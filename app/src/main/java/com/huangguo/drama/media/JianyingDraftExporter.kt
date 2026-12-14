@@ -13,6 +13,9 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -29,6 +32,25 @@ class JianyingDraftExporter {
     private val prettyJson = Json { prettyPrint = true }
     private val compactJson = Json { prettyPrint = false }
 
+    private fun publishDraft(staged: File, target: File, dir: File) {
+        val materials = prettyJson.parseToJsonElement(File(dir, "draft_content.json").readText())
+            .jsonObject.getValue("materials").jsonObject
+        val paths = listOf("videos", "audios").flatMap { materials.getValue(it).jsonArray }
+            .map { it.jsonObject.getValue("path").jsonPrimitive.content }
+        publishMediaZip(staged, target, paths.associateWith { File(dir, it) }, setOf("draft_content.json", "draft_meta_info.json"))
+    }
+
+    private fun verifyChapter(episode: Episode, shots: List<StoryboardShot>, bgm: File?) {
+        bgm?.let { requireDeliveryMedia("第${episode.episodeNumber}章配乐", it) }
+        if (episode.exportedVideoPath.isBlank()) return // 未成片草稿允许占位
+        shots.forEach { shot ->
+            val label = "第${episode.episodeNumber}章第${shot.shotIndex}镜"
+            require(resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath) != null) { "${label}视频缺失" }
+            if (shot.localAudioPath.isNotBlank()) requireDeliveryMedia("${label}配音", File(shot.localAudioPath))
+            if (File(shot.sfxCue).isAbsolute) requireDeliveryMedia("${label}音效", File(shot.sfxCue))
+        }
+    }
+
     fun exportDraftBundle(
         project: DramaProject,
         episode: Episode,
@@ -40,6 +62,7 @@ class JianyingDraftExporter {
         shotPlans: Map<String, EpisodeTimelinePlanner.ShotTimelineEntry> = emptyMap(),
         boundaries: EpisodeBoundaryClips = EpisodeBoundaryClips()
     ): File {
+        verifyChapter(episode, shots, bgmFile)
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         val draftDir = File(outputDir, "jianying_$safeEpisodeId").apply { mkdirs() }
         val mediaDir = File(draftDir, "media").apply { mkdirs() }
@@ -444,13 +467,7 @@ class JianyingDraftExporter {
                 zos.flush()
             }
 
-            if (targetZip.exists()) {
-                targetZip.delete()
-            }
-            if (!tmpZip.renameTo(targetZip)) {
-                tmpZip.copyTo(targetZip, overwrite = true)
-                runCatching { tmpZip.delete() }
-            }
+            publishDraft(tmpZip, targetZip, draftDir)
             succeeded = true
             return targetZip
         } finally {
@@ -471,6 +488,7 @@ class JianyingDraftExporter {
         boundariesByEpisode: Map<String, EpisodeBoundaryClips> = emptyMap()
     ): File {
         require(chapters.isNotEmpty()) { "至少需要选择一个章节才能导出多章剪映草稿" }
+        chapters.forEach { (ep, shots) -> verifyChapter(ep, shots, bgmFilesByEpisodeId[ep.id]) }
 
         val parentDir = outputZipFile.parentFile ?: File(".")
         parentDir.mkdirs()
@@ -874,13 +892,7 @@ class JianyingDraftExporter {
                 zos.flush()
             }
 
-            if (outputZipFile.exists()) {
-                outputZipFile.delete()
-            }
-            if (!tmpZip.renameTo(outputZipFile)) {
-                tmpZip.copyTo(outputZipFile, overwrite = true)
-                runCatching { tmpZip.delete() }
-            }
+            publishDraft(tmpZip, outputZipFile, stagingDir)
             succeeded = true
             return outputZipFile
         } finally {
@@ -968,7 +980,10 @@ class JianyingDraftExporter {
         segments: MutableList<JsonObject>,
         episodeId: String? = null
     ): String? {
-        val source = resolveExistingFile(shot.localAudioPath) ?: return null
+        val source = resolveExistingFile(shot.localAudioPath) ?: run {
+            require(shot.localAudioPath.isBlank()) { "第${shot.shotIndex}镜配音缺失：${shot.localAudioPath}" }
+            return null
+        }
         val audioDurationMs = shot.audioDurationMs.takeIf { it > 0L } ?: (shotDurationUs / 1000L)
         // 负偏移裁掉音频开头，正偏移推迟播放。完全在镜头外的音频不写入草稿。
         if (shot.audioOffsetMs <= -audioDurationMs || shot.audioOffsetMs >= shotDurationUs / 1000L) return null
@@ -1281,13 +1296,10 @@ class JianyingDraftExporter {
     private fun copyFileSafely(source: File, dest: File): Boolean {
         val sameFile = runCatching { source.canonicalFile == dest.canonicalFile }.getOrDefault(false)
         if (sameFile) return true
-        return try {
-            source.copyTo(dest, overwrite = true)
-            dest.exists() && dest.length() > 0L
-        } catch (_: Exception) {
-            runCatching { if (dest.exists()) dest.delete() }
-            false
-        }
+        requireDeliveryMedia("剪映素材", source)
+        copyMediaFileAtomically(source, dest) {}
+        check(dest.length() == source.length() && dest.length() > 0L) { "剪映素材复制不完整：${source.name}" }
+        return true
     }
 
     private fun writeTextAtomically(target: File, content: String) {

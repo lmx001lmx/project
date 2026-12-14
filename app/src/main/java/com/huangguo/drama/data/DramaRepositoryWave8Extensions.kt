@@ -314,10 +314,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
     val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
-    val bgmPath = getEpisodeBgmPath(cleanEpisodeId).trim()
-    val bgmFile = bgmPath.takeIf { it.isNotEmpty() }
-        ?.let { File(it) }
-        ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    val bgmFile = deliveryBgm(cleanEpisodeId)
 
     val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
     val options = FcpXmlExportOptions(
@@ -329,7 +326,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
         ?: File(readPrivateFileFieldWave8("sidecarRootDir") ?: File("."), "exports")
     val safeProjectName = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
     val epCode = formatEpisodeCode(episode.episodeNumber)
-    val outputZipFile = File(exportsRoot, "${safeProjectName}_${epCode}_fcpxml.zip")
+    val outputZipFile = File(fcpPackageDirectory(exportsRoot, project.id, episode.id), "${safeProjectName}_${epCode}_fcpxml.zip")
     val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
 
     withContext(Dispatchers.IO) {
@@ -343,8 +340,13 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
             bgmFile = bgmFile,
             shotPlans = timeline.shotPlans,
             boundaries = timeline.boundaries
-        ).xmlFile
+        ).also { check(it.missingMediaCount == 0) { "自包含包有 ${it.missingMediaCount} 项素材缺失" } }.xmlFile
     }
+}
+
+internal fun fcpPackageDirectory(root: File, projectId: String, episodeId: String): File {
+    fun key(id: String) = java.util.UUID.nameUUIDFromBytes(id.toByteArray(Charsets.UTF_8))
+    return File(root, "fcpxml/${key(projectId)}/${key(episodeId)}")
 }
 
 /**

@@ -225,7 +225,8 @@ data class AgentApprovalRequest(
 @Serializable
 data class AgentNativeReplay(
     val provider: AgentProviderKind,
-    val blocks: List<kotlinx.serialization.json.JsonObject>
+    val blocks: List<kotlinx.serialization.json.JsonObject>,
+    val connectionId: String = ""
 )
 
 @Serializable
@@ -256,7 +257,8 @@ data class AgentSessionState(
     val attachedNovelFilePath: String? = null,
     val projectAspectRatio: String = "16:9",
     val approvedStoryboards: Map<String, String> = emptyMap(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val settledOperationIds: Set<String> = emptySet()
 ) {
     internal fun sanitizedCosts() = copy(
         approvalPolicy = approvalPolicy.sanitized(),

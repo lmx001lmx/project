@@ -55,12 +55,10 @@ class Wave13AudioAndPlayerResilienceTest {
         assertEquals(2_500L, clips.last())
         assertEquals(thirtyMinutesPlusMs, clips.sum())
 
-        val cappedClips = EpisodeAudioMixPipeline.buildBgmClipDurationsMs(
-            bgmDurationMs = 100L,
-            totalVideoDurationMs = 500_000L // would require 5000 loops without cap
-        )
-        assertEquals(EpisodeAudioMixPipeline.MAX_BGM_LOOP_SEGMENTS, cappedClips.size)
-        assertEquals(2000, cappedClips.size)
+        assertTrue(runCatching { EpisodeAudioMixPipeline.buildBgmClipDurationsMs(100L, 500_000L) }
+            .exceptionOrNull() is IllegalArgumentException)
+        assertEquals(720_000L, EpisodeAudioMixPipeline.silenceChunks(720_000L).sum())
+        assertTrue(EpisodeAudioMixPipeline.silenceChunks(720_000L).all { it in 1L..600_000L })
     }
 
     @Test

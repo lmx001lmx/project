@@ -29,6 +29,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -100,7 +101,7 @@ class EpisodeVideoAssembler(private val context: Context) {
                         targetDir = targetDir,
                         requiredBytes = singleSource.length()
                     ).getOrThrow()
-                    singleSource.copyTo(outputFile, overwrite = true)
+                    copyMediaFileAtomically(singleSource, outputFile) { ensureActive() }
                 }
             }
             onProgress(100)
@@ -211,6 +212,7 @@ class EpisodeVideoAssembler(private val context: Context) {
         }
         val composition = compositionBuilder.build()
 
+        try {
         val mergedFile = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<File> { cont ->
                 val handler = Handler(Looper.getMainLooper())
@@ -300,10 +302,14 @@ class EpisodeVideoAssembler(private val context: Context) {
         val completedWorkingFile = mergedFile
             ?: throw IllegalStateException("视频拼接超时（超过 ${timeoutMs / 1000L} 秒）")
         withContext(Dispatchers.IO) {
+            ensureActive()
             finalizeMergedOutputFile(
                 workingOutputFile = completedWorkingFile,
                 outputFile = outputFile
             )
+        }
+        } finally {
+            runCatching { workingOutputFile.delete() }
         }
     }
 
@@ -532,6 +538,8 @@ class EpisodeVideoAssembler(private val context: Context) {
             onProgress: (Int) -> Unit = {},
             singlePassMerge: suspend (List<File>, File, (Int) -> Unit) -> File
         ): File {
+            val work = ActiveMediaWork.acquire(tempDir, outputFile.absoluteFile.parentFile ?: tempDir)
+            try {
             val safeChunkSize = chunkSize.coerceAtLeast(2)
             if (inputFiles.size <= safeChunkSize) {
                 return singlePassMerge(inputFiles, outputFile, onProgress)
@@ -598,6 +606,9 @@ class EpisodeVideoAssembler(private val context: Context) {
                         }
                     }
                 }
+            }
+            } finally {
+                work.close()
             }
         }
 

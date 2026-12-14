@@ -264,7 +264,7 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasAudioTrack = hasVoiceoverTrack || hasSfx
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val validBgmFile = bgmFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
-        val hasBgmCandidate = validBgmFile != null
+        val hasBgmCandidate = validBgmFile != null && bgmVolume > 0f
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
         val hasHookBanner = hookBannerText.isNotBlank()
         val hasColdOpenTitle = chapterCardEnabled && resolvedColdOpenTitle.isNotBlank()
@@ -428,6 +428,8 @@ class EpisodeMediaComposer(private val context: Context) {
         val transformerHandoff = AtomicBoolean(false)
         val transformerCompleted = AtomicBoolean(false)
         var timeoutMs = MIN_EXPORT_TIMEOUT_MS
+        val work = ActiveMediaWork.acquire(workingOutputFile.parentFile!!, File(context.cacheDir, "composer_gaps"))
+        try {
         val resultWorkingFile = try {
             val prepared = withContext(Dispatchers.IO) {
                 val inputs = buildList {
@@ -682,7 +684,8 @@ class EpisodeMediaComposer(private val context: Context) {
                         targetDurationMs = segDurationMs
                     )
                     val cues = if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
-                        buildSegmentSubtitleCues(
+                        EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(
+                            speech = speechWindows(segment.audioFile, segment.audioOffsetMs),
                             narration = segment.narration,
                             dialogue = segment.dialogue,
                             durationMs = segDurationMs,
@@ -1045,7 +1048,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
                 }
 
-                if (validBgmFile != null) {
+                if (validBgmFile != null && hasBgmCandidate) {
                     val bgmEditedItems = EpisodeAudioMixPipeline.buildBgmEditedMediaItems(
                         bgmFile = validBgmFile,
                         bgmDurationMs = bgmDurationMs,
@@ -1198,6 +1201,9 @@ class EpisodeMediaComposer(private val context: Context) {
             }
         }
         return completedFile
+        } finally {
+            work.close()
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -1658,6 +1664,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     }
                 }
                 val transformerHandoff = AtomicBoolean(false)
+                val work = ActiveMediaWork.acquire(targetDir)
                 try {
                     val videoEffects = buildReframeVideoEffects(
                         sourceWidth = srcWidth,
@@ -1771,6 +1778,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     } ?: throw IllegalStateException("跨画幅重构图超时（超过 ${timeoutMs / 1000L} 秒）")
 
                     val reframed = withContext(Dispatchers.IO) {
+                        ensureActive()
                         finalizeOutputFile(
                             workingOutputFile = reframedWorking,
                             outputFile = outputFile,
@@ -1782,10 +1790,9 @@ class EpisodeMediaComposer(private val context: Context) {
                 } finally {
                     // 仅当尚未移交 Transformer 生命周期时在此兜底回收；
                     // 移交后由 onCompleted/onError/cancelAction(主线程 cancel 之后) 负责回收，避免 GL 纹理上传期间提前 recycle。
-                    if (!transformerHandoff.get()) {
-                        recyclePillarboxBitmap()
-                        runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
-                    }
+                    if (!transformerHandoff.get()) recyclePillarboxBitmap()
+                    runCatching { workingOutputFile.delete() }
+                    work.close()
                 }
             }
         }

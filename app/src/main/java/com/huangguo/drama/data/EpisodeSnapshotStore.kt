@@ -185,7 +185,8 @@ class EpisodeSnapshotStore(
         label: String,
         shots: List<StoryboardShot>,
         preserveHistory: Boolean = false,
-        takes: List<ShotTake>? = null
+        takes: List<ShotTake>? = null,
+        deferRetention: Boolean = false
     ): EpisodeSnapshot = withContext(Dispatchers.IO) {
         val normalizedProjectId = projectId.trim()
         val normalizedEpisodeId = episodeId.trim()
@@ -218,10 +219,23 @@ class EpisodeSnapshotStore(
 
             val retained = (existing + snapshot)
                 .sortedByDescending { it.createdAt }
-                .take(maxSnapshotsPerEpisode)
+                .let { if (deferRetention) it else it.take(maxSnapshotsPerEpisode) }
 
             writeSnapshotsAtomicallyLocked(file, retained)
             snapshot
+        }
+    }
+
+    /** Only the completed Room transaction may evict an older snapshot. */
+    internal suspend fun finishDeferredSnapshot(snapshot: EpisodeSnapshot, committed: Boolean) = withContext(Dispatchers.IO) {
+        val file = snapshotFileFor(snapshot.episodeId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val current = readCheckedLocked(file, snapshot.projectId, snapshot.episodeId)
+            if (snapshot in current) {
+                val retained = if (committed) current.sortedByDescending { it.createdAt }.take(maxSnapshotsPerEpisode)
+                    else current.filterNot { it.id == snapshot.id }
+                if (retained != current) writeSnapshotsAtomicallyLocked(file, retained)
+            }
         }
     }
 

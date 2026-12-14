@@ -541,6 +541,8 @@ class NovelAgentComicToolExecutor(
             } }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (stop: com.huangguo.drama.data.remote.BudgetExceededException) {
+            throw stop
         } catch (err: IllegalArgumentException) {
             errorResult("参数校验失败：${sanitizeMessage(err.message.orEmpty())}")
         } catch (err: Exception) {
@@ -745,7 +747,7 @@ class NovelAgentComicToolExecutor(
         }
 
         val totalPanels = chapters.sumOf { it.panels.size }
-        val totalReady = chapters.sumOf { ch -> ch.panels.count { it.status == ComicPanelStatus.READY } }
+        val totalReady = chapters.sumOf { ch -> ch.panels.count { it.isUsable() } }
         val summaryText = if (chapters.isEmpty()) {
             "项目 $projectId 暂无已生成的漫画话次"
         } else {
@@ -769,7 +771,7 @@ class NovelAgentComicToolExecutor(
 
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
         val orderedPages = chapter.pages.sortedBy { it.pageIndex }
-        val readyCount = orderedPanels.count { it.status == ComicPanelStatus.READY }
+        val readyCount = orderedPanels.count { it.isUsable() }
         val failedCount = orderedPanels.count { it.status == ComicPanelStatus.FAILED }
 
         val payload = buildJsonObject {
@@ -1193,7 +1195,7 @@ class NovelAgentComicToolExecutor(
             projectId = projectId,
             chapterId = chapter.id,
             panelId = panel.id,
-            bubbles = parsedBubbles
+            bubbles = parsedBubbles, expectedChapter = chapter
         ) ?: return errorResult("更新分格气泡失败：未找到章节 ${chapter.id} 或分格 ${panel.id}")
 
         val updatedChapter = bubblesUpdated
@@ -1329,7 +1331,11 @@ class NovelAgentComicToolExecutor(
                 artStyle = chapter.artStyle,
                 visionProfile = visionProfile,
                 apiKey = visionApiKey,
-                visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id)
+                visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id) {
+                    val live = comicBookStore.loadChapter(projectId, chapter.id)
+                    if (live == null || live.createdAtMs != chapter.createdAtMs || live.artStyle != chapter.artStyle ||
+                        live.panels.singleOrNull { it.id == panel.id } != panel) throw CancellationException("质检前分格已变更")
+                }
             )
             reportByPanelId[panel.id] = report
         }
@@ -1367,22 +1373,16 @@ class NovelAgentComicToolExecutor(
                         panelId = currentPanel.id,
                         promptOverride = promptOverride,
                         characterPortraitMap = portraitMap,
+                        qualityGate = gate, qualityLlmProfile = visionProfile, qualityApiKey = visionApiKey,
+                        repairOf = currentPanel,
                         maxRetriesPerPanel = 0
                     )
                     val regeneratedPanel = chapter.panels.firstOrNull { it.id == currentPanel.id }
+                    regeneratedPanel?.recheckResult?.let { reportByPanelId[currentPanel.id] = it }
                     if (regeneratedPanel != null && regeneratedPanel.revision > currentPanel.revision &&
                         regeneratedPanel.failureReason.isBlank() && regeneratedPanel.isUsable()) {
                         regeneratedPanelIds += currentPanel.id
                         regeneratedArtifacts += regeneratedPanel.imagePath
-                        val recheckReport = gate.inspectPanel(
-                            panel = regeneratedPanel,
-                            artStyle = chapter.artStyle,
-                            visionProfile = visionProfile,
-                            apiKey = visionApiKey,
-                            visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id)
-                        )
-                        reportByPanelId[regeneratedPanel.id] = recheckReport
-                        chapter = persistQualityScores(chapter, mapOf(regeneratedPanel.id to recheckReport))
                     }
                 }
             }
@@ -1501,7 +1501,7 @@ class NovelAgentComicToolExecutor(
             return errorResult("参数校验失败：rename_chapter 需要非空的 new_title")
         }
 
-        val updated = checkNotNull(comicBookStore.renameChapter(chapter.projectId, chapter.id, newTitle)) { "漫画或分格已删除" }
+        val updated = checkNotNull(comicBookStore.renameChapter(chapter.projectId, chapter.id, newTitle, chapter)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1578,7 +1578,7 @@ class NovelAgentComicToolExecutor(
             )
         }
 
-        val updated = checkNotNull(comicBookStore.reorderPanels(chapter.projectId, chapter.id, requestedOrder)) { "漫画或分格已删除" }
+        val updated = checkNotNull(comicBookStore.reorderPanels(chapter.projectId, chapter.id, requestedOrder, chapter)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1624,7 +1624,7 @@ class NovelAgentComicToolExecutor(
         }
 
         val targetIdx = pageIndex1Based - 1
-        val updated = checkNotNull(comicBookStore.updatePageLayout(chapter.projectId, chapter.id, basePages[targetIdx].pageIndex, template)) { "漫画或分格已删除" }
+        val updated = checkNotNull(comicBookStore.updatePageLayout(chapter.projectId, chapter.id, basePages[targetIdx].pageIndex, template, chapter)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1776,7 +1776,7 @@ class NovelAgentComicToolExecutor(
             currentCoroutineContext()[ComicCallBudget]?.verify()
             live = checkNotNull(comicBookStore.updatePanel(chapter.projectId, chapter.id, expected.id) { panel ->
                 check(panel == expected) { "质检期间分格已修改，请重新质检" }
-                panel.copy(qualityScore = report.score, qualityStatus = report.status)
+                panel.copy(qualityScore = report.score, qualityStatus = report.status, recheckResult = null)
             }) { "质检期间漫画或分格已删除" }
         }
         return live

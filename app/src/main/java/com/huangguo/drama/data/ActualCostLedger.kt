@@ -254,7 +254,13 @@ object ActualCostLedgerAnalyzer {
     fun toCsv(
         entries: List<ActualCostLedgerEntry>,
         shotContext: Map<String, LedgerShotContext> = emptyMap()
-    ): String {
+    ): String = buildString { writeCsv(this, entries, shotContext) }
+
+    internal fun writeCsv(
+        sb: Appendable,
+        entries: List<ActualCostLedgerEntry>,
+        shotContext: Map<String, LedgerShotContext> = emptyMap()
+    ) {
         val projectLabelById = HashMap<String, String>()
         val episodeLabelById = HashMap<String, String>()
         for (ctx in shotContext.values) {
@@ -266,7 +272,6 @@ object ActualCostLedgerAnalyzer {
             }
         }
 
-        val sb = StringBuilder()
         sb.append(
             listOf(
                 "timestamp",
@@ -339,7 +344,6 @@ object ActualCostLedgerAnalyzer {
             sb.append(row.joinToString(",") { escapeCsv(it) })
             sb.append('\n')
         }
-        return sb.toString()
     }
 
     private fun readOptionalString(entry: ActualCostLedgerEntry, getter: Method?): String {

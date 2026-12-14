@@ -8,7 +8,9 @@ internal data class StudioPreview(
     val clips: List<PreviewClip>,
     val bgmPath: String = "",
     val bgmVolume: Float = 0f,
-    val renderedVideoPath: String? = null
+    val renderedVideoPath: String? = null,
+    val film: com.huangguo.drama.data.FilmPlayback? = null,
+    val captureFilmFrame: ((String, Long) -> Unit)? = null
 )
 
 // Rendered previews still need shot timing and subtitles after source files are removed.

@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -41,7 +44,44 @@ data class ComicBatchProgress(
 
 @Serializable
 private data class ComicBatchManifest(val fingerprint: String, val chapterIds: List<String>,
-                                      val completed: Map<Int, String> = emptyMap())
+                                      val completed: Map<Int, String> = emptyMap(),
+                                      val revisions: Map<String, ComicBatchRevision> = emptyMap())
+
+@Serializable
+internal data class ComicBatchRevision(val createdAtMs: Long, val contentVersion: Long)
+
+private fun ComicChapter.revision() = ComicBatchRevision(createdAtMs, contentVersion)
+
+internal class ComicResumeConflict : IllegalStateException("漫画断点与当前稿件不一致，已暂停续作并保留原稿，请在漫画阅读器中继续编辑")
+
+/** Updated under the chapter lock only by writes belonging to this batch. */
+internal class ComicBatchGuard(val id: String, initial: ComicBatchRevision?) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComicBatchGuard>
+    @Volatile var revision = initial
+        private set
+
+    fun verify(chapter: ComicChapter?) {
+        if (chapter?.revision() != revision || (chapter != null && (chapter.id != id || chapter.panels.isEmpty()))) {
+            throw ComicResumeConflict()
+        }
+    }
+
+    fun saved(chapter: ComicChapter) { revision = chapter.revision() }
+}
+
+private fun batchFingerprint(chapters: List<ComicBatchChapterInput>) = UUID.nameUUIDFromBytes(
+    chapters.joinToString("\u0000") { "${it.chapterNumber}:${it.chapterId}:${it.title.length}:${it.title}:${it.text}" }.toByteArray()
+).toString()
+
+internal fun comicBatchFile(legacy: File, chapters: List<ComicBatchChapterInput>): File {
+    val fingerprint = batchFingerprint(chapters)
+    val file = File(legacy.parentFile, "${legacy.nameWithoutExtension}_$fingerprint.json")
+    if (!file.exists() && legacy.isFile &&
+        Json.decodeFromString(ComicBatchManifest.serializer(), legacy.readText()).fingerprint == fingerprint) {
+        check(legacy.renameTo(file)) { "无法迁移漫画批次断点" }
+    }
+    return file
+}
 
 /**
  * 管理多章漫画顺序批量生成与取消协调：
@@ -51,6 +91,7 @@ private data class ComicBatchManifest(val fingerprint: String, val chapterIds: L
  */
 class ComicBatchCoordinator(
     private val manifestFile: File? = null,
+    private val loadChapter: ((String) -> ComicChapter?)? = null,
     private val isChapterComplete: (String) -> Boolean = { true }
 ) {
 
@@ -129,23 +170,30 @@ class ComicBatchCoordinator(
             try {
                 previous?.join()
                 job.ensureActive()
-                val fingerprint = UUID.nameUUIDFromBytes(chapters.joinToString("\u0000") {
-                    "${it.chapterNumber}:${it.chapterId}:${it.title.length}:${it.title}:${it.text}"
-                }.toByteArray()).toString()
+                val fingerprint = batchFingerprint(chapters)
                 val prior = manifestFile?.takeIf { it.isFile }?.let {
                     Json.decodeFromString(ComicBatchManifest.serializer(), it.readText())
                 }?.takeIf { it.fingerprint == fingerprint && it.chapterIds.size == chapters.size }
                 var manifest = prior ?: ComicBatchManifest(fingerprint, chapters.map {
                     it.chapterId.ifBlank { "comic_${UUID.randomUUID()}" }
                 })
+                val guards = if (manifestFile == null || loadChapter == null) emptyMap() else manifest.chapterIds.associateWith { id ->
+                    val chapter = loadChapter.invoke(id)
+                    // A legacy manifest has no revision. It may reuse a compatible chapter, never replace one.
+                    ComicBatchGuard(id, manifest.revisions[id] ?: chapter?.revision()).also { it.verify(chapter) }
+                }
                 val completed = manifest.completed.filterValues(isChapterComplete).toMutableMap()
                 val failed = mutableListOf<Int>()
-                fun checkpoint() = publish { state ->
-                    manifest = manifest.copy(completed = completed.toMap())
+                fun persist() {
+                    manifest = manifest.copy(completed = completed.toMap(), revisions = manifest.revisions +
+                        guards.mapNotNull { (id, guard) -> guard.revision?.let { id to it } }.toMap())
                     manifestFile?.let { file ->
                         val bytes = Json.encodeToString(ComicBatchManifest.serializer(), manifest).toByteArray()
                         ComicExporter.writeFileAtomically(file) { it.write(bytes) }
                     }
+                }
+                fun checkpoint() = publish { state ->
+                    persist()
                     state.copy(completedChapters = completed.size, completedChapterIds = completed.toSortedMap().values.toList(),
                         failedChapterNumbers = failed.toList())
                 }
@@ -160,7 +208,16 @@ class ComicBatchCoordinator(
                     }
                     stage("开始处理第${input.chapterNumber}章")
                     try {
-                        val id = processChapter(input, ::stage)
+                        val guard = guards[input.chapterId]
+                        val id = if (guard == null) processChapter(input, ::stage) else try {
+                            withContext(guard) {
+                                guard.verify(loadChapter?.invoke(input.chapterId))
+                                processChapter(input, ::stage)
+                            }
+                        } finally {
+                            // Cancellation after a partial render must checkpoint only our own successful commits.
+                            persist()
+                        }
                         currentCoroutineContext().ensureActive()
                         require(id.isNotBlank()) { "批次返回空漫画 ID" }
                         completed[index] = id

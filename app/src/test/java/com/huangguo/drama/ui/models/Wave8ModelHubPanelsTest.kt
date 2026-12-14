@@ -84,6 +84,9 @@ class Wave8ModelHubPanelsTest {
         assertNull(parseBudgetInput("abc"))
         assertNull(parseBudgetInput("NaN"))
         assertNull(parseBudgetInput("Infinity"))
+        listOf("1,50", "￥", "CNY", "0.0000000000000000000000001e-500", "1 2").forEach { assertNull(parseBudgetInput(it)) }
+        assertEquals("0.004", formatBudgetInputValue(0.004))
+        assertEquals(0.004, parseBudgetInput(formatBudgetInputValue(0.004))!!, 0.0)
     }
 
     @Test

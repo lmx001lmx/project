@@ -93,7 +93,7 @@ data class ComicRenderOptions(
 )
 
 internal fun Throwable.rethrowComicStop() {
-    if (this is BudgetExceededException || this is CancellationException || this is Error) throw this
+    if (this is BudgetExceededException || this is CancellationException || this is ComicResumeConflict || this is Error) throw this
 }
 
 /**
@@ -156,7 +156,8 @@ class ComicGenerationPipeline(
     /** A reservation wraps one attempt, including the provider's submission and reconciliation context. */
     private suspend fun <T> remoteCall(
         projectId: String, chapterId: String, stage: String, model: String, amount: Double,
-        panelId: String = "", attempt: Int = 1, config: ImageModelConfig? = null, request: suspend () -> T
+        panelId: String = "", attempt: Int = 1, config: ImageModelConfig? = null,
+        verifyTarget: () -> Unit = {}, request: suspend () -> T
     ): T {
         val operation = currentCoroutineContext()[OperationCosts]
         val repository = budgetRepository
@@ -170,9 +171,11 @@ class ComicGenerationPipeline(
                 }
                 if (live != config) throw BudgetExceededException("生图模型已变化，请重新核价")
             }
+            verifyTarget()
         }
         suspend fun dispatch(charge: ComicCostRecorder?): T {
             val submission = currentCoroutineContext()[ModelSubmission]
+            verifyTarget()
             val response = try { request() } catch (error: Throwable) {
                 error.rethrowComicStop()
                 if (charge != null && submission?.unresolved == true) {
@@ -225,10 +228,11 @@ class ComicGenerationPipeline(
         }
     }
 
-    fun visionCall(projectId: String, chapterId: String): ComicVisionCall = { profile, description, request ->
+    fun visionCall(projectId: String, chapterId: String, verifyTarget: () -> Unit = {}): ComicVisionCall = { profile, description, request ->
+        verifyTarget()
         if (!profile.requiresApiKey && !isRemoteHttpUrl(profile.baseUrl.trim())) request()
         else remoteCall(projectId, chapterId, "VISION", profile.modelName,
-            estimateModelRequestCny(description.length), request = request)
+            estimateModelRequestCny(description.length), verifyTarget = verifyTarget, request = request)
     }
 
     /**
@@ -252,7 +256,7 @@ class ComicGenerationPipeline(
         readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
-        val task = comicStore.beginTask(projectId, chapterId, create = true, job = coroutineContext[Job])
+        val task = comicStore.beginTask(projectId, chapterId, create = true, job = coroutineContext[Job], batch = coroutineContext[ComicBatchGuard])
         try {
             val chunks = ComicScriptAdapter.splitLongChapterText(chapterText).ifEmpty { listOf("") }
             val total = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36) ?: if (chunks.size > 1) 16 else null
@@ -260,7 +264,7 @@ class ComicGenerationPipeline(
                 currentCoroutineContext().ensureActive()
                 val count = total?.let { it / chunks.size + if (index < it % chunks.size) 1 else 0 }
                 fun offline() = ComicScriptAdapter.buildFallbackComicChapter(projectId, chapterId, chapterTitle,
-                    text, format, artStyle, characters, scenes, chapterNumber, count ?: 6, count ?: 12)
+                    text, format, artStyle, characters, scenes, chapterNumber, count ?: 6, count ?: 12, readingDirection = readingDirection)
                 if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     offline()
                 } else try {
@@ -271,7 +275,7 @@ class ComicGenerationPipeline(
                         llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     } else llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     val parsed = ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
-                        chapterTitle, format, artStyle, chapterNumber)
+                        chapterTitle, format, artStyle, chapterNumber, readingDirection)
                     if (count == null || parsed.panels.size == count) parsed else offline()
                 } catch (error: Exception) {
                     error.rethrowComicStop()
@@ -311,11 +315,12 @@ class ComicGenerationPipeline(
         qualityGate: ComicQualityGate? = null,
         qualityLlmProfile: AgentModelProfile? = null,
         qualityApiKey: String = "",
-        autoHealFailedPanels: Boolean = false
+        autoHealFailedPanels: Boolean = false,
+        inspectExistingOnly: Boolean = false
     ): ComicChapter {
         return generate(projectId, chapterId, null, null, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, maxConcurrency, onProgress)
+            qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, onProgress)
     }
 
     /**
@@ -335,26 +340,29 @@ class ComicGenerationPipeline(
         qualityGate: ComicQualityGate? = null,
         qualityLlmProfile: AgentModelProfile? = null,
         qualityApiKey: String = "",
-        autoHealFailedPanels: Boolean = false
+        autoHealFailedPanels: Boolean = false,
+        repairOf: ComicPanel? = null
     ): ComicChapter {
         return generate(projectId, chapterId, panelId, promptOverride, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, 1) { _, _, _ -> }
+            qualityApiKey, autoHealFailedPanels, 1, false, repairOf) { _, _, _ -> }
     }
 
     private suspend fun generate(
         projectId: String, chapterId: String, redrawId: String?, promptOverride: String?,
         portraits: Map<String, String>, scenes: Map<String, String>, anchors: Map<String, String>,
         seed: Long?, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?, key: String,
-        heal: Boolean, concurrency: Int, progress: (Int, Int, ComicPanel) -> Unit
+        heal: Boolean, concurrency: Int, inspectExistingOnly: Boolean, repairOf: ComicPanel?,
+        progress: (Int, Int, ComicPanel) -> Unit
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
-        val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job])
+        val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job], batch = coroutineContext[ComicBatchGuard])
         val chapter = checkNotNull(task.initial)
         var staging: File? = null
         try {
             val panels = chapter.panels.filter { redrawId == null || it.id == redrawId }
             require(redrawId == null || panels.size == 1) { "找不到漫画分格 $redrawId" }
+            check(repairOf == null || (gate != null && panels.single() == repairOf)) { "返修前分格已变更，请重新质检" }
             val dir = comicStore.stagingDir(task).also { staging = it }
             val config = budgetRepository?.resolveImageConfigForProject(projectId)
                 ?: (panelImageGenerator as? ConfiguredGenerator)?.config
@@ -364,14 +372,32 @@ class ComicGenerationPipeline(
             val progressLock = Mutex()
             var completed = 0
             coroutineScope {
-                panels.map { original -> async {
+                panels.map { source -> async {
                     semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
-                        comicStore.current(task)
-                        val result = if (redrawId == null && original.isUsable()) original else {
+                        comicStore.verifyPanel(task, source)
+                        var original = source
+                        var fix = promptOverride
+                        var repair = repairOf != null
+                        val readable = redrawId == null && source.hasReadableImage()
+                        if (readable && gate != null && !gate.accepts(source, profile) &&
+                            source.qualityStatus != ComicQualityStatus.VISION_FAILED &&
+                            (profile != null || source.qualityStatus != ComicQualityStatus.VISION_ERROR)) {
+                            val report = gate.inspectPanel(source, chapter.artStyle, profile, key,
+                                visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) })
+                            checkProject(projectId)
+                            original = comicStore.commitPanel(task, source, source.copy(qualityStatus = report.status,
+                                qualityScore = report.score, originalScore = report.score, recheckResult = report,
+                                failureReason = if (report.passed) "" else report.summary))
+                        }
+                        if (readable && gate != null && heal && profile != null && original.qualityStatus == ComicQualityStatus.VISION_FAILED) {
+                            repair = true
+                            fix = buildAutoHealPrompt(original.visualPrompt, original.recheckResult?.suggestedPromptFix.orEmpty())
+                        }
+                        val result = if (inspectExistingOnly || (readable && !repair && (gate != null || original.isUsable()))) original else {
                             val pending = original.copy(
-                                visualPrompt = promptOverride?.trim()?.ifEmpty { null } ?: original.visualPrompt,
-                                revision = original.revision + if (redrawId == null) 0 else 1,
+                                visualPrompt = fix?.trim()?.ifEmpty { null } ?: original.visualPrompt,
+                                revision = original.revision + if (redrawId == null && !readable) 0 else 1,
                                 seed = seed ?: original.seed ?: chapter.seed, status = ComicPanelStatus.RENDERING,
                                 errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
                                 repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(),
@@ -379,8 +405,8 @@ class ComicGenerationPipeline(
                             val candidate = try {
                                 if (config != null) checkRemoteProvider(config)
                                 checkProject(projectId)
-                                val refs = uploads.resolveAll(resolveReferencePaths(pending, portraits, scenes))
-                                generateCandidate(task, dir, pending, config, refs, anchors, retries, gate, profile, key, heal)
+                                val refs = uploads.resolveAll(resolveReferencePaths(pending, portraits, scenes)) { comicStore.verifyPanel(task, original) }
+                                generateCandidate(task, dir, original, pending, config, refs, anchors, retries, gate, profile, key, heal, repair)
                             } catch (error: Exception) {
                                 error.rethrowComicStop()
                                 pending.failed(error.message ?: "漫画生图失败")
@@ -407,9 +433,9 @@ class ComicGenerationPipeline(
         failureReason = reason.ifBlank { "漫画质检未通过" }, errorMessage = reason.ifBlank { "漫画质检未通过" })
 
     private suspend fun generateCandidate(
-        task: ComicBookStore.Task, dir: File, initial: ComicPanel, config: ImageModelConfig?, refs: List<String>,
+        task: ComicBookStore.Task, dir: File, original: ComicPanel, initial: ComicPanel, config: ImageModelConfig?, refs: List<String>,
         anchors: Map<String, String>, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?,
-        key: String, heal: Boolean
+        key: String, heal: Boolean, repairAttempt: Boolean
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
@@ -418,14 +444,14 @@ class ComicGenerationPipeline(
             val attempts = retries.coerceIn(0, 10) + 1
             for (attempt in 1..attempts) {
                 currentCoroutineContext().ensureActive()
-                comicStore.current(task)
+                comicStore.verifyPanel(task, original)
                 val prefix = listOf(projectId, chapter.id, panel.id).joinToString("_") { sanitizeFileToken(it).take(24) }
                 val target = File(dir, "${prefix}_${task.id}_${UUID.randomUUID()}.png")
                 try {
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
                         ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
                     val generated = remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
-                        amount, panel.id, attempt, config) {
+                        amount, panel.id, attempt, config, verifyTarget = { comicStore.verifyPanel(task, original) }) {
                         suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, target, panel.seed)
                         if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
                     }
@@ -443,13 +469,18 @@ class ComicGenerationPipeline(
         val first = draw(initial)
         if (gate == null || first.status != ComicPanelStatus.READY) return first
         suspend fun inspect(panel: ComicPanel): ComicPanelQualityReport {
-            comicStore.current(task)
-            return gate.inspectPanel(panel, chapter.artStyle, profile, key, visionCall(projectId, chapter.id))
+            comicStore.verifyPanel(task, original)
+            return gate.inspectPanel(panel, chapter.artStyle, profile, key,
+                visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) })
         }
         val report = inspect(first)
         val evaluated = first.copy(qualityScore = report.score, qualityStatus = report.status, originalScore = report.score)
+        if (repairAttempt) {
+            val checked = evaluated.copy(originalScore = original.qualityScore, repairPrompt = first.visualPrompt, recheckResult = report)
+            return if (report.passed) checked else checked.failed(report.summary)
+        }
         if (report.passed) return evaluated
-        if (!heal || report.suggestedPromptFix.isBlank()) return evaluated.failed(report.summary)
+        if (!heal || report.status == ComicQualityStatus.VISION_ERROR || report.suggestedPromptFix.isBlank()) return evaluated.failed(report.summary)
         val repair = buildAutoHealPrompt(first.visualPrompt, report.suggestedPromptFix)
         val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1))
         if (repaired.status != ComicPanelStatus.READY) return repaired
@@ -469,7 +500,7 @@ class ComicGenerationPipeline(
         options: ComicRenderOptions = ComicRenderOptions()
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
-        val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job])
+        val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job], batch = coroutineContext[ComicBatchGuard])
         var staging: File? = null
         try {
             val chapter = checkNotNull(task.initial)
@@ -493,7 +524,11 @@ class ComicGenerationPipeline(
                 val cbz = if (exportCbz) ComicExporter.exportImagesToCbz(chapter, images, File(dir, "$name.cbz")) else null
                 checkProject(projectId)
                 val cover = if (options.includeCoverPage) images.first() else null
-                comicStore.commitExport(task, dir, if (cover == null) images else images.drop(1), pdf, cbz, cover)
+                val protected = try { budgetRepository?.comicDeletionProtectedPaths() ?: emptySet() }
+                    catch (error: Exception) { error.rethrowComicStop(); null }
+                val optionsKey = UUID.nameUUIDFromBytes(options.toString().toByteArray()).toString()
+                comicStore.commitExport(task, dir, if (cover == null) images else images.drop(1), pdf, cbz, cover,
+                    optionsKey, protected)
             }
         } finally {
             comicStore.finishTask(task)
@@ -718,12 +753,12 @@ class ComicGenerationPipeline(
         private val uploadedUrlCache = ConcurrentHashMap<String, String>()
         private val pathLocks = ConcurrentHashMap<String, Mutex>()
 
-        suspend fun resolveAll(rawPaths: List<String>): List<String> {
+        suspend fun resolveAll(rawPaths: List<String>, verifyTarget: () -> Unit = {}): List<String> {
             if (rawPaths.isEmpty()) return emptyList()
             val result = LinkedHashSet<String>()
             for (raw in rawPaths) {
                 currentCoroutineContext().ensureActive()
-                val resolved = resolveSingle(raw)
+                val resolved = resolveSingle(raw, verifyTarget)
                 if (resolved.isNotEmpty()) {
                     result += resolved
                 }
@@ -731,7 +766,7 @@ class ComicGenerationPipeline(
             return result.toList()
         }
 
-        private suspend fun resolveSingle(rawPath: String): String {
+        private suspend fun resolveSingle(rawPath: String, verifyTarget: () -> Unit): String {
             val trimmed = rawPath.trim()
             if (trimmed.isEmpty()) return ""
             if (isRemoteHttpUrl(trimmed) || uploader == null) {
@@ -750,6 +785,7 @@ class ComicGenerationPipeline(
             return fileMutex.withLock {
                 uploadedUrlCache[cacheKey]?.let { return@withLock it }
                 currentCoroutineContext().ensureActive()
+                verifyTarget()
                 val uploadedUrl = uploader.invoke(file)?.trim()
                 currentCoroutineContext().ensureActive()
                 if (!uploadedUrl.isNullOrBlank() && isRemoteHttpUrl(uploadedUrl)) {

@@ -59,6 +59,13 @@ object SrtSubtitleExporter {
             val endMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = endMs
 
+            val timed = timedVoice(shot, durationMs)
+            if (timed != null) {
+                for (cue in timed) appendSrtCue(builder, cueIndex++, safeAddDuration(startMs, cue.startMs), safeAddDuration(startMs, cue.endMs),
+                    if (cue.isNarration) formatNarrationLine(cue.text) else formatDialogueLine(cue.speakerName, cue.text))
+                continue
+            }
+
             val cleanNarration = sanitizeSubtitleText(shot.narration)
             val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
 
@@ -107,6 +114,12 @@ object SrtSubtitleExporter {
      * 导出标准 WebVTT（`.vtt`）字幕文件，包含 `WEBVTT` 文件头与 `HH:MM:SS.mmm --> HH:MM:SS.mmm` 时间码，
      * 复用双轨旁白/对白切分与智能折行逻辑，并经 `.tmp` 原子落盘。
      */
+    private fun timedVoice(shot: StoryboardShot, duration: Long): List<EpisodeMediaComposer.TimedSubtitleCue>? {
+        val windows = speechWindows(shot.localAudioPath.takeIf { it.isNotBlank() }?.let(::File), shot.audioOffsetMs)
+        if (windows.isEmpty()) return null
+        return EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(shot.narration, shot.dialogue, duration, speech = windows)
+    }
+
     fun exportWebVtt(
         shots: List<StoryboardShot>,
         outputFile: File,
@@ -122,6 +135,13 @@ object SrtSubtitleExporter {
             val startMs = cursorMs
             val endMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = endMs
+
+            val timed = timedVoice(shot, durationMs)
+            if (timed != null) {
+                for (cue in timed) appendVttCue(builder, safeAddDuration(startMs, cue.startMs), safeAddDuration(startMs, cue.endMs),
+                    if (cue.isNarration) formatNarrationLine(cue.text) else formatDialogueLine(cue.speakerName, cue.text))
+                continue
+            }
 
             val cleanNarration = sanitizeSubtitleText(shot.narration)
             val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
@@ -190,6 +210,14 @@ object SrtSubtitleExporter {
             val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
             if (index < sortedShots.lastIndex) {
                 cursorMs = safeAddDuration(cursorMs, gapBetweenShotsMs.coerceAtLeast(0L))
+            }
+            val timed = timedVoice(shot, durationMs)
+            if (timed != null) {
+                for (cue in timed) {
+                    val text = if (cue.isNarration) formatNarrationLine(cue.text) else formatDialogueLine(cue.speakerName, cue.text)
+                    lines += "${formatLrcTimestamp(safeAddDuration(startMs, cue.startMs))}$text"
+                }
+                continue
             }
 
             when {
@@ -540,7 +568,8 @@ object SrtSubtitleExporter {
                 .filter { it.isNotEmpty() }.joinToString("\n")
             val speaker = sanitizeSubtitleText(speakerResolver(shot))
             val cues = EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(
-                cleanNarration, cleanDialogue, effectiveDurationMs, speaker
+                cleanNarration, cleanDialogue, effectiveDurationMs, speaker,
+                speech = speechWindows(shot.localAudioPath.takeIf { it.isNotBlank() }?.let(::File), shot.audioOffsetMs)
             )
             if (cues.isEmpty()) continue
             // 极短片段可能比台词轮次还短，合成一个合法字幕块，避免零宽、重叠或越界。

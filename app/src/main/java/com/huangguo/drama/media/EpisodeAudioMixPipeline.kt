@@ -141,6 +141,7 @@ internal object EpisodeAudioMixPipeline {
             clips += clip
             remaining -= clip
         }
+        require(remaining == 0L) { "配乐过短，循环超过 $MAX_BGM_LOOP_SEGMENTS 段，请选择更长的配乐" }
         return clips
     }
 
@@ -237,6 +238,15 @@ internal object EpisodeAudioMixPipeline {
     ): SegmentAudioTrackResult {
         checkAudioCancellation(checkCancelled)
         val audioItems = mutableListOf<EditedMediaItem>()
+        fun appendSilence(label: String, durationMs: Long) {
+            for (ms in silenceChunks(durationMs)) {
+                val file = File(gapDir, "gap_${label}_${System.nanoTime()}.wav")
+                generatedGapFiles += file
+                writeSilenceWav(file, ms, checkCancelled)
+                check(file.length() == 44L + 32L * ms) { "静音轨写入不完整" }
+                audioItems += EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file))).setRemoveVideo(true).build()
+            }
+        }
         val voiceDurationsMs = MutableList(validSegments.size) { 0L }
         val effectiveShotDurationsMs = effectiveDurationsMs.toMutableList()
 
@@ -248,14 +258,7 @@ internal object EpisodeAudioMixPipeline {
                     .setRemoveVideo(true)
                     .build()
             } else {
-                val introGapFile = File(gapDir, "gap_intro_${System.nanoTime()}.wav")
-                generatedGapFiles += introGapFile
-                writeSilenceWav(introGapFile, probedIntroDurationMs, checkCancelled)
-                audioItems += EditedMediaItem.Builder(
-                    MediaItem.fromUri(Uri.fromFile(introGapFile))
-                )
-                    .setRemoveVideo(true)
-                    .build()
+                appendSilence("intro", probedIntroDurationMs)
             }
         }
 
@@ -339,13 +342,14 @@ internal object EpisodeAudioMixPipeline {
                     } else {
                         workingAudio
                     }
-                    val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && isWorkingWav) {
+                    val offsetAdjustedAudio = if ((segment.audioOffsetMs != 0L || generatedSfxFile != null) && isWorkingWav) {
                         val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += offsetFile
                         val producedOffset = applyAudioOffsetToWav(
                             inputWav = normalizedAudio,
                             outputWav = offsetFile,
                             offsetMs = segment.audioOffsetMs,
+                            minimumDurationMs = if (generatedSfxFile != null) videoDurMs else 0L,
                             checkCancelled = checkCancelled
                         )
                         cleanupSupersededTempWav(
@@ -477,26 +481,10 @@ internal object EpisodeAudioMixPipeline {
                     accumulatedDriftMs = accumulatedAudioDriftMs
                 )
                 accumulatedAudioDriftMs = nextDriftMs
-                if (gapMs > 0L) {
-                    val gapFile = File(gapDir, "gap_${index}_tail_${System.nanoTime()}.wav")
-                    generatedGapFiles += gapFile
-                    writeSilenceWav(gapFile, gapMs, checkCancelled)
-                    audioItems += EditedMediaItem.Builder(
-                        MediaItem.fromUri(Uri.fromFile(gapFile))
-                    )
-                        .setRemoveVideo(true)
-                        .build()
-                }
+                if (gapMs > 0L) appendSilence("${index}_tail", gapMs)
             } else if (includeAudioItems) {
-                val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
-                generatedGapFiles += gapFile
-                writeSilenceWav(gapFile, videoDurMs + accumulatedAudioDriftMs, checkCancelled)
+                appendSilence("${index}_full", videoDurMs + accumulatedAudioDriftMs)
                 accumulatedAudioDriftMs = 0L
-                audioItems += EditedMediaItem.Builder(
-                    MediaItem.fromUri(Uri.fromFile(gapFile))
-                )
-                    .setRemoveVideo(true)
-                    .build()
             }
         }
 
@@ -508,14 +496,7 @@ internal object EpisodeAudioMixPipeline {
                     .setRemoveVideo(true)
                     .build()
             } else {
-                val outroGapFile = File(gapDir, "gap_outro_${System.nanoTime()}.wav")
-                generatedGapFiles += outroGapFile
-                writeSilenceWav(outroGapFile, probedOutroDurationMs, checkCancelled)
-                audioItems += EditedMediaItem.Builder(
-                    MediaItem.fromUri(Uri.fromFile(outroGapFile))
-                )
-                    .setRemoveVideo(true)
-                    .build()
+                appendSilence("outro", probedOutroDurationMs)
             }
         }
 
@@ -552,6 +533,8 @@ internal object EpisodeAudioMixPipeline {
         voiceDurationsMs: List<Long>,
         introDurationMs: Long
     ): List<EditedMediaItem> {
+        if (!bgmVolume.isFinite() || bgmVolume <= 0f) return emptyList()
+        require(bgmDurationMs > 0L) { "无法读取配乐时长，请重新选择配乐" }
         val bgmClips = buildBgmClipDurationsMs(
             bgmDurationMs = bgmDurationMs,
             totalVideoDurationMs = totalVideoDurationMs
@@ -564,7 +547,7 @@ internal object EpisodeAudioMixPipeline {
             voiceDurationsMs = voiceDurationsMs,
             introDurationMs = introDurationMs
         )
-        val resolvedBaseGain = bgmVolume.coerceIn(0.05f, 1.0f)
+        val resolvedBaseGain = bgmVolume.coerceAtMost(1.0f)
         val resolvedDuckedGain = resolveVoiceDuckedBgmGain(bgmVolume)
         val resolvedDuckedGainRatio = (resolvedDuckedGain / resolvedBaseGain).coerceIn(0.05f, 1.0f)
 
@@ -675,12 +658,20 @@ internal object EpisodeAudioMixPipeline {
         }.array()
     }
 
+    internal fun silenceChunks(durationMs: Long): List<Long> {
+        require(durationMs in 1L..Int.MAX_VALUE.toLong()) { "静音间隔超出支持范围" }
+        return List(((durationMs - 1) / MAX_SILENCE_DURATION_MS + 1).toInt()) { i ->
+            minOf(MAX_SILENCE_DURATION_MS, durationMs - i * MAX_SILENCE_DURATION_MS)
+        }.also { check(it.sum() == durationMs) }
+    }
+
     internal fun writeSilenceWav(file: File, durationMs: Long, checkCancelled: () -> Unit = {}) {
         val sampleRate = 16000
         val channels = 1
         val bitsPerSample = 16
         val blockAlign = channels * (bitsPerSample / 8)
-        val safeDurationMs = durationMs.coerceIn(1L, MAX_SILENCE_DURATION_MS)
+        val safeDurationMs = durationMs.coerceAtLeast(1L)
+        require(safeDurationMs <= (Int.MAX_VALUE - 36L) / 32) { "静音底轨太长，请拆分镜头" }
         val numSamples = ((sampleRate.toLong() * safeDurationMs) / 1000L).coerceAtLeast(1L)
         val dataSizeLong = numSamples * blockAlign.toLong()
         val dataSize = dataSizeLong.coerceAtMost(Int.MAX_VALUE.toLong() - 36L).toInt()
@@ -697,16 +688,19 @@ internal object EpisodeAudioMixPipeline {
         inputWav: File,
         outputWav: File,
         offsetMs: Long,
+        minimumDurationMs: Long = 0L,
         checkCancelled: () -> Unit = {}
     ): File {
         val offset = offsetMs.coerceIn(-MAX_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
-        if (offset == 0L) return inputWav
+        if (offset == 0L && minimumDurationMs <= 0L) return inputWav
         val wav = readPcmWav(inputWav, checkCancelled)?.takeIf { it.bitsPerSample == 16 } ?: return inputWav
         val bytes = (wav.sampleRate * abs(offset) / 1000L) * wav.frameBytes
         val trim = if (offset < 0) minOf(bytes, wav.dataBytes - wav.frameBytes) else 0L
         val padding = if (offset > 0) bytes else 0L
-        val dataSize = wav.dataBytes + padding - trim
-        val riffSize = inputWav.length() - 8 + padding - trim
+        val body = wav.dataBytes + padding - trim
+        val tail = (minimumDurationMs * wav.sampleRate / 1000L * wav.frameBytes - body).coerceAtLeast(0L)
+        val dataSize = body + tail
+        val riffSize = inputWav.length() - 8 + padding - trim + tail
         require(riffSize <= 0xFFFF_FFFFL) { "Offset WAV exceeds RIFF size limit" }
         val length = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
         return writeMediaFileAtomically(outputWav, checkCancelled) { out ->
@@ -718,6 +712,8 @@ internal object EpisodeAudioMixPipeline {
                 out.write(length.putInt(0, dataSize.toInt()).array())
                 writeSilenceBytes(out, padding, checkCancelled)
                 input.seek(wav.dataOffset + trim)
+                input.copyMediaBytes(out, wav.dataBytes - trim, checkCancelled)
+                writeSilenceBytes(out, tail, checkCancelled)
                 input.copyMediaBytes(out, input.length() - input.filePointer, checkCancelled)
             }
         }

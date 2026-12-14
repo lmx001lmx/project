@@ -1098,7 +1098,6 @@ fun WorkbenchProjectsScreen(
                     },
                     onRestoreProject = {
                         onRestoreProject(proj.id)
-                        statusBanner = "已从回收站恢复项目：${proj.title}"
                     },
                     onRequestPurgeProject = { pendingPurgeProject = proj },
                     onToggleEdit = {
@@ -1161,7 +1160,6 @@ fun WorkbenchProjectsScreen(
                             editingProjectId = null
                         }
                         onSoftDeleteProject(proj.id)
-                        statusBanner = "已将「${proj.title}」移入回收站"
                     },
                     onRequestPermanentDelete = { pendingDeleteProject = proj },
                     onCancelEdit = { editingProjectId = null },
@@ -1274,7 +1272,6 @@ fun WorkbenchProjectsScreen(
                         editingProjectId = null
                     }
                     onPurgeTrashedProject(purged.id)
-                    statusBanner = "已彻底删除项目：${purged.title}"
                 }
             )
         }

@@ -15,9 +15,14 @@ import kotlin.math.roundToInt
 @Serializable
 enum class ComicQualityStatus { NOT_CHECKED, LOCAL_ONLY, VISION_PASSED, VISION_FAILED, VISION_ERROR }
 
-internal fun ComicPanel.isUsable(): Boolean = status == ComicPanelStatus.READY && !isPlaceholder &&
-    usedRemote != false && qualityStatus != ComicQualityStatus.VISION_ERROR &&
-    qualityStatus != ComicQualityStatus.VISION_FAILED && ComicExporter.isDecodableImage(File(imagePath))
+internal fun ComicPanel.hasReadableImage(): Boolean = status == ComicPanelStatus.READY && !isPlaceholder &&
+    usedRemote != false && ComicExporter.isDecodableImage(File(imagePath))
+
+internal fun ComicPanel.isUsable(): Boolean = qualityStatus != ComicQualityStatus.VISION_ERROR &&
+    qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
+
+internal fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?): Boolean =
+    isUsable() && (gate == null || gate.accepts(this, vision))
 
 typealias ComicVisionCall = suspend (AgentModelProfile, String, suspend () -> VisionInspectionResult) -> VisionInspectionResult
 
@@ -50,6 +55,10 @@ class ComicQualityGate(
     private val passThreshold: Int = DEFAULT_PASS_THRESHOLD
 ) {
     private val effectivePassThreshold: Int = passThreshold.coerceIn(0, 100)
+
+    internal fun accepts(panel: ComicPanel, vision: AgentModelProfile?): Boolean =
+        panel.qualityScore >= effectivePassThreshold && (panel.qualityStatus == ComicQualityStatus.VISION_PASSED ||
+            (vision == null && panel.qualityStatus == ComicQualityStatus.LOCAL_ONLY))
 
     suspend fun inspectPanel(
         panel: ComicPanel,
@@ -223,6 +232,11 @@ class ComicQualityGate(
         artStyle: ComicArtStyle,
         result: VisionInspectionResult
     ): ComicPanelQualityReport {
+        if (result.reviewError) return ComicPanelQualityReport(
+            panelId = panel.id, panelIndex = panel.panelIndex, passed = false, score = 0,
+            summary = result.summary, issues = result.issues, usedVisionBackend = true,
+            status = ComicQualityStatus.VISION_ERROR
+        )
         val normalizedScore = result.score.coerceIn(0, 100)
         val cleanedIssues = result.issues
             .map { it.trim() }

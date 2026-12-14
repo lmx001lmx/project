@@ -7,12 +7,15 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.CharacterAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -426,7 +429,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         fun scanManagedMediaDir(dir: File?, preserveNonTempFiles: Boolean = false) {
             if (dir == null || !dir.exists() || !dir.isDirectory) return
             dir.walkTopDown().forEach { file ->
-                if (!file.isFile) return@forEach
+                if (!file.isFile || file.name == PORTABLE_OWNER_FILE) return@forEach
                 if (isRecentMediaFile(file)) return@forEach
                 val canonical = canonicalOrAbsolute(file.absolutePath)
                 if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
@@ -452,6 +455,9 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         scanManagedMediaDir(keyframesDir)
         scanManagedMediaDir(audioDir, preserveNonTempFiles = true)
         scanManagedMediaDir(exportsDir, preserveNonTempFiles = true)
+        sidecarRootDir?.portableAssetDirectories()?.forEach { dir ->
+            if (!dir.hasPendingPortableImport()) scanManagedMediaDir(dir)
+        }
 
         // 侧车根目录仅巡检 .tmp / .tmp_* 临时残留，严禁触碰正式 JSON/JSONL 侧车文件
         sidecarRootDir?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
@@ -538,6 +544,8 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
         for (rawPath in report.orphanedFilePaths) {
             currentCoroutineContext().ensureActive()
             val file = File(rawPath)
+            if (file.name == PORTABLE_OWNER_FILE || generateSequence(file.parentFile) { it.parentFile }
+                    .any { it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport() }) continue
             if (file.parentFile?.name == "script_resume") continue
             if (!file.exists() || isRecentMediaFile(file)) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
@@ -547,7 +555,7 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
                     (audioDir != null && isWithinDirectory(file, audioDir)))
             ) continue
             val size = file.length().coerceAtLeast(0L)
-            val deleted = runCatching { file.delete() }.getOrDefault(false)
+            val deleted = runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)
             if (deleted) {
                 deletedCount++
                 freedBytes += size
@@ -570,6 +578,34 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
 fun DramaRepository.projectLifecycleStore(baseDir: File): ProjectLifecycleStore =
     ProjectLifecycleStore.inDirectory(baseDir)
 
+// Shared by repository instances. Never hold a thread-bound sidecar lock over a suspension.
+private val trashLocks = Array(64) { Mutex() }
+internal fun trashLock(id: String) = trashLocks[id.hashCode() and (trashLocks.size - 1)]
+
+suspend fun DramaRepository.restoreTrashedProject(baseDir: File, projectId: String) = withContext(Dispatchers.IO) {
+    trashLock(projectId).withLock {
+        check(dao.getProject(projectId) != null) { "项目已删除，无法恢复" }
+        checkNotNull(projectLifecycleStore(baseDir).restoreProject(projectId)) { "未找到回收站记录" }
+    }
+}
+
+internal suspend fun DramaRepository.purgeTrashedProjectIfUnchanged(
+    baseDir: File,
+    candidate: ProjectLifecycleRecord,
+    retentionDays: Int = 0
+): Boolean = withContext(Dispatchers.IO) {
+    val id = candidate.projectId
+    val store = projectLifecycleStore(baseDir)
+    trashLock(id).withLock {
+        val current = store.getRecord(id) ?: return@withLock false
+        if (!current.isTrashed || current.deletedAtMs != candidate.deletedAtMs ||
+            current !in store.expiredTrashRecords(retentionDays)) return@withLock false
+        deleteProjectUnderTrashLock(id)
+        store.purgeRecord(id)
+        true
+    }
+}
+
 /**
  * 获取基于 [baseDir] 的项目级模型路由覆盖侧车存储实例（`project_routing/routing_<safeId>.json`）。
  */
@@ -585,20 +621,15 @@ suspend fun DramaRepository.purgeExpiredTrashedProjects(
     retentionDays: Int = ProjectLifecycleStore.DEFAULT_RETENTION_DAYS
 ): Int {
     val store = projectLifecycleStore(baseDir)
-    val expiredIds = withContext(Dispatchers.IO) {
-        store.listExpiredTrashProjectIds(retentionDays = retentionDays)
+    val expired = withContext(Dispatchers.IO) {
+        store.expiredTrashRecords(retentionDays)
     }
-    if (expiredIds.isEmpty()) return 0
 
     var purgedCount = 0
-    for (projectId in expiredIds) {
+    for (candidate in expired) {
         currentCoroutineContext().ensureActive()
         try {
-            deleteProject(projectId)
-            withContext(Dispatchers.IO) {
-                store.purgeRecord(projectId)
-            }
-            purgedCount++
+            if (purgeTrashedProjectIfUnchanged(baseDir, candidate, retentionDays)) purgedCount++
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -672,6 +703,26 @@ private suspend fun DramaRepository.findShotByIdWave7(shotId: String): Storyboar
     return null
 }
 
+internal const val PORTABLE_OWNER_FILE = ".project_owner"
+private val portableAssetDirectoryName = Regex("portable_assets_[a-f0-9]{32}")
+
+internal fun File.portableAssetDirectories() = listFiles().orEmpty().filter {
+    it.isDirectory && it.name.matches(portableAssetDirectoryName) && it.canonicalFile.parentFile == canonicalFile
+}
+
+private fun File.hasPendingPortableImport(): Boolean =
+    File(parentFile, "portable_imports/${name.removePrefix("portable_assets_")}.json").exists()
+
+internal fun StoryboardShot.localMediaPaths() = (listOf(localVideoPath, lipSyncedVideoPath, keyframeLocalPath,
+    localAudioPath, firstFrameUrl, lastFrameUrl) + soundEffectParts(sfxCue)).absoluteMediaPaths()
+
+internal fun SceneAsset.localMediaPaths() = listOf(localImagePath, referenceImageUrl).absoluteMediaPaths()
+
+internal fun CharacterAsset.localMediaPaths() =
+    listOf(referenceImageUrl, voiceReferencePath, voiceReferenceUrl).absoluteMediaPaths()
+
+private fun List<String>.absoluteMediaPaths() = map { it.trim().removePrefix("file://") }.filter { it.startsWith('/') }
+
 internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
     excludedShotId: String? = null,
     includeComics: Boolean = true
@@ -696,18 +747,12 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
     }
 
     fun recordShot(shot: StoryboardShot) {
-        recordIfLocal(shot.localVideoPath)
-        recordIfLocal(shot.lipSyncedVideoPath)
-        recordIfLocal(shot.keyframeLocalPath)
-        recordIfLocal(shot.localAudioPath)
-        recordIfLocal(shot.firstFrameUrl)
-        recordIfLocal(shot.lastFrameUrl)
-        soundEffectParts(shot.sfxCue).filter { it.startsWith('/') }.forEach(::recordIfLocal)
+        shot.localMediaPaths().forEach(::recordIfLocal)
     }
 
     val projects = projectsFlow.first()
     for (project in projects) {
-        val episodes = observeEpisodes(project.id).first()
+        val episodes = dao.getEpisodeSummaries(project.id)
         episodes.forEach { episode ->
             recordIfLocal(episode.exportedVideoPath)
             recordIfLocal(getEpisodeBgmPath(episode.id))
@@ -727,13 +772,11 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
             }
         }
         observeCharacters(project.id).first().forEach { character ->
-            recordIfLocal(character.referenceImageUrl)
-            recordIfLocal(character.voiceReferencePath)
+            character.localMediaPaths().forEach(::recordIfLocal)
             recordIfLocal(getCharacterTurnaroundFile(character.id)?.absolutePath)
         }
         observeScenes(project.id).first().forEach { scene ->
-            recordIfLocal(scene.localImagePath)
-            recordIfLocal(scene.referenceImageUrl)
+            scene.localMediaPaths().forEach(::recordIfLocal)
         }
         characterVariantStores().flatMap { it.variantsForMutation(project.id) }.forEach {
             recordIfLocal(it.localImagePath)
@@ -764,12 +807,10 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
                     backup.shots.forEach(::recordShot)
                     backup.takes.forEach { recordIfLocal(it.localVideoPath) }
                     backup.characters.forEach { character ->
-                        recordIfLocal(character.referenceImageUrl)
-                        recordIfLocal(character.voiceReferencePath)
+                        character.localMediaPaths().forEach(::recordIfLocal)
                     }
                     backup.scenes.forEach { scene ->
-                        recordIfLocal(scene.localImagePath)
-                        recordIfLocal(scene.referenceImageUrl)
+                        scene.localMediaPaths().forEach(::recordIfLocal)
                     }
                 }
         }

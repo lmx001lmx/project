@@ -225,9 +225,8 @@ class SecureConfigStore(
     }
 
     val videoConfigsFlow: Flow<List<VideoModelConfig>> = safeDataFlow.map { prefs ->
-        val video = currentCoroutineContext()[AgentExecutionConfig]?.video
-        val configs = decodeVideoConfigs(prefs[videoConfigsKey])
-        if (video == null) configs else configs.map { if (it.providerType == video.providerType) video else it }
+        val video = currentCoroutineContext()[AgentExecutionConfig]?.selectedVideo
+        if (video == null) decodeVideoConfigs(prefs[videoConfigsKey]) else listOf(video)
     }
 
     val llmConfigFlow: Flow<LlmModelConfig> = safeDataFlow.map { prefs ->
@@ -237,11 +236,11 @@ class SecureConfigStore(
     }
 
     val imageConfigFlow: Flow<ImageModelConfig> = safeDataFlow.map { prefs ->
-        currentCoroutineContext()[AgentExecutionConfig]?.image ?: decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+        currentCoroutineContext()[AgentExecutionConfig]?.selectedImage ?: decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
     }
 
     val ttsConfigFlow: Flow<TtsModelConfig> = safeDataFlow.map { prefs ->
-        currentCoroutineContext()[AgentExecutionConfig]?.voice ?: decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
+        currentCoroutineContext()[AgentExecutionConfig]?.selectedVoice ?: decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
     }
 
     val lipSyncConfigFlow: Flow<LipSyncModelConfig> = safeDataFlow.map { prefs ->
@@ -261,7 +260,7 @@ class SecureConfigStore(
     }
 
     val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map {
-        currentCoroutineContext()[AgentExecutionConfig]?.concurrency ?: videoConcurrency(it)
+        currentCoroutineContext()[AgentExecutionConfig]?.let { config -> config.concurrency ?: DEFAULT_MAX_VIDEO_CONCURRENCY } ?: videoConcurrency(it)
     }
 
     private fun videoConcurrency(prefs: Preferences): Int =
@@ -269,7 +268,7 @@ class SecureConfigStore(
             .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
 
     val activeProviderIdFlow: Flow<String> = safeDataFlow.map {
-        currentCoroutineContext()[AgentExecutionConfig]?.video?.providerType?.id ?: activeProvider(it)
+        currentCoroutineContext()[AgentExecutionConfig]?.selectedVideo?.providerType?.id ?: activeProvider(it)
     }
 
     private fun activeProvider(prefs: Preferences): String {
@@ -330,11 +329,20 @@ class SecureConfigStore(
     suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
 
     suspend fun getProviderConfig(providerId: String): VideoModelConfig {
+        currentCoroutineContext()[AgentExecutionConfig]?.let { return it.selectedVideo }
         val normalized = providerId.trim()
         val all = getVideoConfigs()
         return all.firstOrNull { it.providerType.id == normalized }
             ?: all.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
             ?: VideoModelConfig(providerType = VideoProviderType.LOCAL_DEMO)
+    }
+
+    /** Only for polling/downloading a task already accepted by this provider. */
+    internal suspend fun getResumeProviderConfig(providerId: String): VideoModelConfig {
+        val selected = getProviderConfig(providerId)
+        if (selected.providerType.id == providerId || currentCoroutineContext()[AgentExecutionConfig] == null) return selected
+        return decodeVideoConfigs(safeDataFlow.first()[videoConfigsKey]).firstOrNull { it.providerType.id == providerId }
+            ?: VideoModelConfig(VideoProviderType.LOCAL_DEMO)
     }
 
     suspend fun saveProviderConfig(updated: VideoModelConfig) {

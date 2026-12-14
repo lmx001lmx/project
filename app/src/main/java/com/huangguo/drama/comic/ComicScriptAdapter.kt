@@ -64,6 +64,14 @@ object ComicScriptAdapter {
     }.split(Regex("""\n+""")).map { it.trim() }.filter { it.isNotEmpty() }
 
     // 提取引号前的说话人线索，如：沈砚冷声道：“……” / 林晚：“……” / Alex shouted: "..."
+    private val explicitSpeaker = Regex(
+        """(?:^|[\s，。！？、；”」』"])([\u4e00-\u9fa5A-Za-z0-9]{1,8}?)(?:(?:也|又|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|说|道|问|喊|吼|叫)|\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))\s*[：:,，]?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun namedSpeaker(prefix: String) = explicitSpeaker.find(prefix)?.groupValues?.get(1)
+        ?.takeUnless { it in setOf("他", "她", "它", "我", "你", "他们", "她们") }.orEmpty()
+
     private val speakerPrefixRegex = Regex(
         pattern = """([\u4e00-\u9fa5A-Za-z0-9]{1,8})(?:冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|说|道|问|喊|吼|叫|shouted|yelled|whispered|asked|said|thought)?\s*[：:,，]?\s*$""",
         option = RegexOption.IGNORE_CASE
@@ -180,7 +188,8 @@ object ComicScriptAdapter {
         chapterTitle: String,
         format: ComicFormat = ComicFormat.WEBTOON_STRIP,
         artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
-        chapterNumber: Int = 1
+        chapterNumber: Int = 1,
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
     ): ComicChapter {
         val jsonPayload = extractFirstJsonObject(rawText)
             ?: throw IllegalArgumentException("无法从模型输出中提取有效 JSON 对象")
@@ -204,7 +213,7 @@ object ComicScriptAdapter {
                 obj = obj,
                 chapterId = chapterId,
                 index = idx,
-                format = format
+                format = format, readingDirection = readingDirection
             )
         }
 
@@ -220,6 +229,7 @@ object ComicScriptAdapter {
             chapterNumber = chapterNumber,
             title = resolvedTitle,
             format = format,
+            readingDirection = readingDirection,
             artStyle = artStyle,
             panels = panels,
             pages = pages
@@ -238,7 +248,8 @@ object ComicScriptAdapter {
         chapterNumber: Int = 1,
         minPanels: Int = 6,
         maxPanels: Int = 12,
-        targetPanelCount: Int? = null
+        targetPanelCount: Int? = null,
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
     ): ComicChapter = buildFallbackComicChapter(
         projectId = projectId,
         chapterId = chapterId,
@@ -251,7 +262,7 @@ object ComicScriptAdapter {
         chapterNumber = chapterNumber,
         minPanels = minPanels,
         maxPanels = maxPanels,
-        targetPanelCount = targetPanelCount
+        targetPanelCount = targetPanelCount, readingDirection = readingDirection
     )
 
     fun buildFallbackComicChapter(
@@ -266,7 +277,8 @@ object ComicScriptAdapter {
         chapterNumber: Int = 1,
         minPanels: Int = 6,
         maxPanels: Int = 12,
-        targetPanelCount: Int? = null
+        targetPanelCount: Int? = null,
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
     ): ComicChapter {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val safeMin = clampedTarget ?: minPanels.coerceAtLeast(1)
@@ -282,7 +294,7 @@ object ComicScriptAdapter {
                 segment = rawSegment,
                 panelId = panelId,
                 knownCharacters = characters,
-                matchedCharacters = matchedChars
+                matchedCharacters = matchedChars, readingDirection = readingDirection
             )
             val visualPrompt = buildCleanVisualPrompt(
                 rawSegment = rawSegment,
@@ -321,6 +333,7 @@ object ComicScriptAdapter {
             chapterNumber = chapterNumber,
             title = resolvedTitle,
             format = format,
+            readingDirection = readingDirection,
             artStyle = artStyle,
             panels = panels,
             pages = pages
@@ -446,8 +459,11 @@ object ComicScriptAdapter {
         chapter: ComicChapter
     ): ComicFidelityReport {
         val novelDialogues = dialogueRegex.findAll(chapterText)
-            .map { it.groupValues[2].trim() }
-            .filter { it.isNotEmpty() }
+            .map { match ->
+                val end = match.range.first
+                match.groupValues[2].trim() to namedSpeaker(chapterText.substring((end - 40).coerceAtLeast(0), end))
+            }
+            .filter { it.first.isNotEmpty() }
             .toList()
 
         if (novelDialogues.isEmpty()) {
@@ -459,22 +475,36 @@ object ComicScriptAdapter {
             )
         }
 
-        val normalizedBubbles = chapter.panels
-            .flatMap { it.bubbles }
-            .map { it.text.trim() }
-            .filter { it.isNotEmpty() }
-            .map { raw -> raw.lowercase(Locale.ROOT) to normalizeDialogueForMatch(raw) }
+        fun normalized(raw: String) = normalizeDialogueForMatch(raw).ifBlank { raw.trim() }
+        val speakers = mutableListOf<String>()
+        val text = buildString {
+            for (panel in chapter.panels.sortedBy { it.panelIndex }) for (bubble in panel.bubbles) {
+                if (bubble.type == ComicBubbleType.NARRATION || bubble.type == ComicBubbleType.SFX) continue
+                val line = normalized(bubble.text)
+                val speaker = bubble.speaker.trim()
+                append(line)
+                repeat(line.length) { speakers += speaker }
+            }
+        }
 
         var covered = 0
         val missing = mutableListOf<String>()
 
-        for (dialogue in novelDialogues) {
-            val rawLower = dialogue.lowercase(Locale.ROOT)
-            val normDialogue = normalizeDialogueForMatch(dialogue)
-            val isCovered = normalizedBubbles.any { (bubbleLower, normBubble) ->
-                isDialogueCoveredByBubble(rawLower, normDialogue, bubbleLower, normBubble)
+        var cursor = 0
+        for ((dialogue, speaker) in novelDialogues) {
+            val line = normalized(dialogue)
+            var start = text.indexOf(line, cursor)
+            while (start >= 0) {
+                var owner = speaker
+                val compatible = (start until start + line.length).all { i ->
+                    if (owner.isBlank()) owner = speakers[i]
+                    speakers[i].isBlank() || speakers[i].equals(owner, ignoreCase = true)
+                }
+                if (compatible) break
+                start = text.indexOf(line, start + 1)
             }
-            if (isCovered) {
+            if (start >= 0) {
+                cursor = start + line.length
                 covered++
             } else {
                 val snippet = if (dialogue.length > 40) dialogue.safePrefix(40) + "…" else dialogue
@@ -494,40 +524,6 @@ object ComicScriptAdapter {
         return text
             .lowercase(Locale.ROOT)
             .replace(Regex("""[\s\p{P}，。！？、；：“”‘’「」『』（）【】《》…—·~～]"""), "")
-    }
-
-    private fun isDialogueCoveredByBubble(
-        rawDialogueLower: String,
-        normDialogue: String,
-        rawBubbleLower: String,
-        normBubble: String
-    ): Boolean {
-        if (normDialogue.isEmpty()) {
-            return rawBubbleLower.contains(rawDialogueLower)
-        }
-        if (normBubble.isEmpty()) return false
-        if (normBubble.contains(normDialogue)) return true
-        if (normDialogue.contains(normBubble)) return false
-        if (normDialogue.length >= 4 && normBubble.length >= 4) {
-            return bigramRecall(normDialogue, normBubble) >= 0.6f
-        }
-        return false
-    }
-
-    private fun bigramRecall(source: String, candidate: String): Float {
-        if (source.length < 2 || candidate.length < 2) return 0f
-        val candidateBigrams = HashSet<String>(candidate.length)
-        for (i in 0 until candidate.length - 1) {
-            candidateBigrams.add(candidate.substring(i, i + 2))
-        }
-        val total = source.length - 1
-        var hits = 0
-        for (i in 0 until total) {
-            if (source.substring(i, i + 2) in candidateBigrams) {
-                hits++
-            }
-        }
-        return hits.toFloat() / total.toFloat()
     }
 
     /**
@@ -719,7 +715,8 @@ object ComicScriptAdapter {
         obj: JsonObject,
         chapterId: String,
         index: Int,
-        format: ComicFormat
+        format: ComicFormat,
+        readingDirection: ComicReadingDirection
     ): ComicPanel {
         val panelId = buildPanelId(chapterId, index)
         val rawAspect = obj.stringField("aspect", "aspect_ratio", "aspectRatio")
@@ -732,7 +729,7 @@ object ComicScriptAdapter {
             .trim()
         val scene = obj.stringField("scene", "scene_name", "sceneName", "location").orEmpty().trim()
         val characters = parseStringList(obj["characters"] ?: obj["character_names"] ?: obj["characterNames"])
-        val bubbles = parseBubbles(obj["bubbles"] ?: obj["dialogues"], panelId)
+        val bubbles = parseBubbles(obj["bubbles"] ?: obj["dialogues"], panelId, readingDirection)
         val safeZoneHint = obj.stringField("safe_zone_hint", "safeZoneHint", "safe_zone")
             ?.takeIf { it.isNotBlank() }
             ?: inferSafeZoneHint(bubbles)
@@ -762,7 +759,7 @@ object ComicScriptAdapter {
         )
     }
 
-    private fun parseBubbles(element: JsonElement?, panelId: String): List<ComicSpeechBubble> {
+    private fun parseBubbles(element: JsonElement?, panelId: String, readingDirection: ComicReadingDirection): List<ComicSpeechBubble> {
         val arr = element as? JsonArray ?: return emptyList()
         return arr.take(MAX_LLM_BUBBLES_PER_PANEL).mapIndexedNotNull { idx, item ->
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
@@ -775,13 +772,16 @@ object ComicScriptAdapter {
             }
             val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
             val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
-            val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx)
+            val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx, readingDirection)
+            fun coordinate(key: String, default: Float) = if (anchor != ComicBubbleAnchor.CUSTOM) default else
+                (obj[key] as? JsonPrimitive)?.content?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: default
             ComicSpeechBubble(
                 id = "${panelId}_b${idx + 1}",
                 speaker = speaker,
                 text = text,
                 type = type,
-                anchor = anchor
+                anchor = anchor, normalizedX = coordinate("normalized_x", anchor.defaultX),
+                normalizedY = coordinate("normalized_y", anchor.defaultY)
             )
         }
     }
@@ -834,8 +834,9 @@ object ComicScriptAdapter {
         }
     }
 
-    internal fun parseBubbleAnchor(raw: String?, bubbleIndex: Int = 0): ComicBubbleAnchor {
-        val fallback = when (bubbleIndex % 4) {
+    internal fun parseBubbleAnchor(raw: String?, bubbleIndex: Int = 0,
+                                   readingDirection: ComicReadingDirection = ComicReadingDirection.LTR): ComicBubbleAnchor {
+        val fallback = when ((if (readingDirection == ComicReadingDirection.RTL) bubbleIndex xor 1 else bubbleIndex) % 4) {
             0 -> ComicBubbleAnchor.TOP_LEFT
             1 -> ComicBubbleAnchor.TOP_RIGHT
             2 -> ComicBubbleAnchor.BOTTOM_LEFT
@@ -979,7 +980,8 @@ object ComicScriptAdapter {
         segment: String,
         panelId: String,
         knownCharacters: List<CharacterAsset>,
-        matchedCharacters: List<CharacterAsset>
+        matchedCharacters: List<CharacterAsset>,
+        readingDirection: ComicReadingDirection
     ): List<ComicSpeechBubble> {
         val bubbles = mutableListOf<ComicSpeechBubble>()
         val matches = dialogueRegex.findAll(segment).toList()
@@ -995,7 +997,7 @@ object ComicScriptAdapter {
                     ComicBubbleType.SHOUT
                 else -> ComicBubbleType.SPEECH
             }
-            val anchor = if (idx == 0) ComicBubbleAnchor.TOP_LEFT else ComicBubbleAnchor.TOP_RIGHT
+            val anchor = parseBubbleAnchor(null, idx, readingDirection)
             bubbles.add(
                 ComicSpeechBubble(
                     id = "${panelId}_b${bubbles.size + 1}",
@@ -1018,7 +1020,7 @@ object ComicScriptAdapter {
                     speaker = "",
                     text = caption,
                     type = ComicBubbleType.NARRATION,
-                    anchor = if (bubbles.isEmpty()) ComicBubbleAnchor.TOP_CENTER else ComicBubbleAnchor.BOTTOM_RIGHT
+                    anchor = if (bubbles.isEmpty()) ComicBubbleAnchor.TOP_CENTER else parseBubbleAnchor(null, 3, readingDirection)
                 )
             )
         }
@@ -1031,7 +1033,7 @@ object ComicScriptAdapter {
                     speaker = "",
                     text = "${sfxMatch.value}！",
                     type = ComicBubbleType.SFX,
-                    anchor = ComicBubbleAnchor.BOTTOM_LEFT
+                    anchor = parseBubbleAnchor(null, 2, readingDirection)
                 )
             )
         }
@@ -1045,6 +1047,7 @@ object ComicScriptAdapter {
         matchedCharacters: List<CharacterAsset>
     ): String {
         val trimmed = prefix.trim()
+        namedSpeaker(trimmed).takeIf { it.isNotBlank() }?.let { return it }
         val knownMatch = (knownCharacters + matchedCharacters)
             .distinctBy { it.name }
             .filter { it.name.isNotBlank() }

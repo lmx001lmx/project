@@ -464,6 +464,7 @@ class DramaRepository(
         val (episode, shots) = ComicMotionBridge.buildMotionEpisodeAndShots(chapter, projectId,
             chapter.chapterNumber, targetKeyframesDir = keyframesDir, checkActive = { caller.ensureActive() })
         var committed = false
+        var snapshot: EpisodeSnapshot? = null
         try {
             val requestedId = overwrite?.episode?.id ?: episode.id
             episodeShotMutationLock(requestedId).withLock {
@@ -485,7 +486,9 @@ class DramaRepository(
                             val live = inspectComicMotionConflict(projectId, requestedId)
                             check(live != null && live.episode == overwrite.episode && live.shots == overwrite.shots &&
                                 live.takes.sortedBy { it.id } == overwrite.takes.sortedBy { it.id }) { "分集、分镜或拍摄记录已变更，请重新确认" }
-                            saveSnapshotWithTakes(projectId, requestedId, "动态漫覆盖前", live.shots)
+                            live.shots.forEach { requireShotEditable(it) }
+                            snapshot = episodeSnapshotStore.saveSnapshot(projectId, requestedId, "动态漫覆盖前",
+                                live.shots, preserveHistory = true, takes = live.takes, deferRetention = true)
                             live.episode
                         }
                         val converted = shots.map { it.copy(id = UUID.randomUUID().toString(), episodeId = target.id) }
@@ -499,6 +502,12 @@ class DramaRepository(
             }
         } finally {
             if (!committed) shots.map { it.keyframeLocalPath }.filter { it.isNotBlank() }.forEach { File(it).delete() }
+            snapshot?.let { pending ->
+                withContext(NonCancellable) {
+                    // Keep the extra recovery copy if maintenance fails after Room committed.
+                    runCatching { episodeSnapshotStore.finishDeferredSnapshot(pending, committed) }
+                }
+            }
         }
     }
 
@@ -800,14 +809,11 @@ class DramaRepository(
         if (resolvedAspectRatio != existing.aspectRatio) dao.invalidateProjectExports(projectId)
     }
 
-    suspend fun applyLiveActionStylePreset(projectId: String): DramaProject? {
-        val existing = dao.getProject(projectId)?.toDomain() ?: return null
-        val updated = existing.copy(
-            visualStyle = LIVE_ACTION_VISUAL_STYLE,
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.upsertProject(updated.toEntity())
-        return updated
+    suspend fun applyLiveActionStylePreset(projectId: String): DramaProject? = runInRoomTransaction {
+        if (dao.updateProjectVisualStyle(projectId, LIVE_ACTION_VISUAL_STYLE, System.currentTimeMillis()) != 1) {
+            return@runInRoomTransaction null
+        }
+        dao.getProject(projectId)?.toDomain()
     }
 
     @Serializable
@@ -893,8 +899,14 @@ class DramaRepository(
     }
 
     private suspend fun finishDeletion(task: DeletionCleanup) {
-        val retained = collectAllReferencedCanonicalPathsWave7()
         val projectId = task.projectId
+        val comicStores = if (task.wholeProject) {
+            listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }.map(::ComicBookStore)
+        } else emptyList()
+        comicStores.forEach { it.detachDeletedProject(projectId) }
+        // A damaged surviving comic keeps this journal pending until its references can be verified.
+        val retained = collectAllReferencedCanonicalPathsWave7()
+        comicStores.forEach { it.purgeDeletedMedia(projectId, retained) }
         val removed = mutableSetOf<String>()
         fun remove(file: File) {
             if (file.canonicalPath in retained) return
@@ -902,6 +914,21 @@ class DramaRepository(
             removed.add(file.absolutePath)
         }
         task.paths.filter { File(it).isAbsolute }.forEach { remove(File(it)) }
+        if (task.wholeProject) {
+            sidecarRootDir.portableAssetDirectories().forEach { dir ->
+                val owner = File(dir, PORTABLE_OWNER_FILE)
+                if (!owner.isFile || owner.readText() != projectId) return@forEach
+                // Includes extracted staging copies, replaced assets and snapshot-only media.
+                val prefix = dir.canonicalPath + File.separator
+                dir.walkBottomUp().onFail { _, error -> throw error }.forEach { file ->
+                    if (file != dir && file != owner && file.canonicalPath.startsWith(prefix)) {
+                        if (file.isFile) remove(file) else if (file.isDirectory) file.delete()
+                    }
+                }
+                remove(owner)
+                if (retained.none { it.startsWith(prefix) }) check(dir.delete() || !dir.exists())
+            }
+        }
         task.shots.forEach { id ->
             val dir = shotTakesDir(id)
             val prefix = dir.canonicalPath + File.separator
@@ -953,7 +980,11 @@ class DramaRepository(
         exportsDir.listFiles()?.filter { it.isFile && it.name.startsWith("longfilm_${projectId}_") }?.forEach(::remove)
     }
 
-    suspend fun deleteProject(projectId: String) {
+    suspend fun deleteProject(projectId: String) = trashLock(projectId).withLock {
+        deleteProjectUnderTrashLock(projectId)
+    }
+
+    internal suspend fun deleteProjectUnderTrashLock(projectId: String) {
         if (projectId.isBlank()) return
         val projectEpisodes = dao.getProjectEpisodes(projectId)
         val projectShots = dao.getProjectShots(projectId)
@@ -969,21 +1000,12 @@ class DramaRepository(
         }
 
         val pathsToDelete = buildSet {
-            projectShots.forEach { shot ->
-                listOf(shot.localVideoPath, shot.keyframeLocalPath, shot.localAudioPath, shot.lipSyncedVideoPath)
-                    .filter { it.isNotBlank() }
-                    .forEach { add(it) }
-            }
+            projectShots.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectTakes.forEach { take ->
                 if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
             }
-            projectScenes.forEach { scene ->
-                if (scene.localImagePath.isNotBlank()) add(scene.localImagePath)
-            }
-            projectCharacters.forEach { character ->
-                if (character.voiceReferencePath.startsWith("/")) add(character.voiceReferencePath)
-                if (character.referenceImageUrl.startsWith("/")) add(character.referenceImageUrl)
-            }
+            projectScenes.forEach { addAll(it.toDomain().localMediaPaths()) }
+            projectCharacters.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectEpisodes.forEach { ep ->
                 if (ep.exportedVideoPath.isNotBlank()) add(ep.exportedVideoPath)
             }
@@ -992,7 +1014,8 @@ class DramaRepository(
             }
         }
 
-        collectAllReferencedCanonicalPathsWave7()
+        // Physical removal is journalled. Verify comic references after commit, before deleting any media.
+        collectAllReferencedCanonicalPathsWave7(includeComics = false)
         runInRoomTransaction {
             check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
                 dao.getProjectTakes(projectId) == projectTakes && dao.getCharacters(projectId) == projectCharacters &&
@@ -1048,11 +1071,7 @@ class DramaRepository(
     ) {
         val pathsToDelete = buildSet {
             if (exportedVideoPath.isNotBlank()) add(exportedVideoPath)
-            episodeShots.forEach { shot ->
-                listOf(shot.localVideoPath, shot.keyframeLocalPath, shot.localAudioPath, shot.lipSyncedVideoPath)
-                    .filter { it.isNotBlank() }
-                    .forEach { add(it) }
-            }
+            episodeShots.forEach { addAll(it.toDomain().localMediaPaths()) }
             episodeTakes.forEach { take ->
                 if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
             }
@@ -1178,6 +1197,7 @@ class DramaRepository(
     }
 
     suspend fun saveShot(shot: StoryboardShot): Unit = runInRoomTransaction {
+        requireProductionAllowed(shot.projectId)
         val current = dao.getShot(shot.id)?.toDomain()
         if (current != null) {
             require(current.projectId == shot.projectId && current.episodeId == shot.episodeId) { "分镜归属冲突" }
@@ -1193,6 +1213,7 @@ class DramaRepository(
 
     /** Append a draft without ever turning an edit of a deleted row into a create. */
     suspend fun createStoryboardShot(draft: StoryboardShot): Result<StoryboardShot> = runSuspendCatching {
+        requireProductionAllowed(draft.projectId)
         runInRoomTransaction {
             require(draft.id.isNotBlank() && draft.episodeId.isNotBlank() && draft.projectId.isNotBlank()) { "分镜归属不能为空" }
             val episode = dao.getEpisode(draft.episodeId) ?: error("章节已删除")
@@ -1222,6 +1243,7 @@ class DramaRepository(
     }
 
     internal suspend fun saveDialogEdit(base: StoryboardShot, edited: StoryboardShot): StoryboardShot = runInRoomTransaction {
+        requireProductionAllowed(base.projectId)
         val current = dao.getShot(base.id)?.toDomain() ?: error("分镜已删除，未保存更改")
         val merged = current.mergeDialogChanges(base, edited)
         checkNotNull(saveShotEditableFields(merged)) { "分镜归属已变化，请重新打开" }
@@ -1239,6 +1261,7 @@ class DramaRepository(
      * @return 合并后的分镜；分镜不存在时返回 `null`。
      */
     suspend fun saveShotEditableFields(shot: StoryboardShot): StoryboardShot? = runInRoomTransaction {
+        requireProductionAllowed(shot.projectId)
         val current = dao.getShot(shot.id)?.toDomain() ?: return@runInRoomTransaction null
         if (current.episodeId != shot.episodeId || current.projectId != shot.projectId) return@runInRoomTransaction null
         val sameVersion = current.updatedAt == shot.updatedAt
@@ -1708,6 +1731,7 @@ class DramaRepository(
 
     suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
         val globalCfg = configStore.getLlmConfig()
+        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) return globalCfg
         val overrideModel = withContext(Dispatchers.IO) {
             projectModelRoutingStore.getRouting(projectId)?.llmModelName?.trim().orEmpty()
         }
@@ -1716,6 +1740,7 @@ class DramaRepository(
 
     suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
         val globalCfg = configStore.getImageConfig()
+        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) return globalCfg
         val overrideModel = withContext(Dispatchers.IO) {
             projectModelRoutingStore.getRouting(projectId)?.imageModelName?.trim().orEmpty()
         }
@@ -1732,6 +1757,9 @@ class DramaRepository(
 
     private suspend fun routedTtsConfig(projectId: String, forEstimate: Boolean): TtsModelConfig {
         val globalCfg = configStore.getTtsConfig()
+        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) {
+            return if (forEstimate) TtsModelConfig(globalCfg.providerType) else globalCfg
+        }
         val overrideRaw = withContext(Dispatchers.IO) {
             projectModelRoutingStore.getRouting(projectId)?.ttsProviderType?.trim().orEmpty()
         }
@@ -2373,8 +2401,8 @@ class DramaRepository(
         return currentCount
     }
 
-    suspend fun probeLlmConnectivity(): Result<String> = runSuspendCatching {
-        val cfg = configStore.getLlmConfig()
+    suspend fun probeLlmConnectivity(draft: LlmModelConfig? = null): Result<String> = runSuspendCatching {
+        val cfg = draft ?: configStore.getLlmConfig()
         val rawBase = cfg.baseUrl.trim()
         val rawKey = cfg.apiKey.trim()
         if (rawBase.startsWith("local://", ignoreCase = true) || (rawKey.isBlank() && rawBase.isNotBlank())) {
@@ -2404,8 +2432,8 @@ class DramaRepository(
         "LLM 连通正常（$modelLabel）：${res.message}"
     }
 
-    suspend fun probeImageConnectivity(): Result<String> = runSuspendCatching {
-        val cfg = configStore.getImageConfig()
+    suspend fun probeImageConnectivity(draft: ImageModelConfig? = null): Result<String> = runSuspendCatching {
+        val cfg = draft ?: configStore.getImageConfig()
         val rawBase = cfg.baseUrl.trim()
         val rawKey = cfg.apiKey.trim()
         if (cfg.providerType == ImageProviderType.LOCAL_KEYFRAME ||
@@ -2442,8 +2470,8 @@ class DramaRepository(
         "文生图连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
-    suspend fun probeTtsConnectivity(): Result<String> = runSuspendCatching {
-        val cfg = configStore.getTtsConfig()
+    suspend fun probeTtsConnectivity(draft: TtsModelConfig? = null): Result<String> = runSuspendCatching {
+        val cfg = draft ?: configStore.getTtsConfig()
         val rawBase = cfg.baseUrl.trim()
         val rawKey = cfg.apiKey.trim()
         if (cfg.providerType == TtsProviderType.LOCAL_SYNTH_TTS ||
@@ -2479,8 +2507,8 @@ class DramaRepository(
         "TTS 连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
-    suspend fun probeImageHostConnectivity(): Result<String> = runSuspendCatching {
-        val cfg = configStore.getImageHostConfig()
+    suspend fun probeImageHostConnectivity(draft: ImageHostConfig? = null): Result<String> = runSuspendCatching {
+        val cfg = draft ?: configStore.getImageHostConfig()
         if (cfg.mode == ImageHostMode.LITTERBOX_FREE) {
             return@runSuspendCatching "免费图床（Litterbox 24h）免配置就绪，可直接上传角色与关键帧外链"
         }
@@ -2652,10 +2680,7 @@ class DramaRepository(
         val publishedTheaterIds = toDelete.map { "te_user_${it.id}" }
         val candidates = buildSet<String> {
             toDelete.forEach { ep -> ep.exportedVideoPath.takeIf(String::isNotBlank)?.let(::add) }
-            deletedShots.forEach { shot ->
-                listOf(shot.localVideoPath, shot.lipSyncedVideoPath, shot.localAudioPath, shot.keyframeLocalPath)
-                    .filter { it.startsWith('/') }.forEach(::add)
-            }
+            deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
             initialTakes.filter { it.shotId in deletedIds && it.localVideoPath.startsWith('/') }.forEach { add(it.localVideoPath) }
             publishedTheaterIds.mapNotNull { publishedById[it]?.videoUri }.filter { it.startsWith("/") }.forEach(::add)
         }
@@ -2680,10 +2705,10 @@ class DramaRepository(
         storyMemorySummary: String
     ): Result<Episode> = runSuspendCatching {
         require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-        val existing = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val updated = existing.copy(storyMemorySummary = storyMemorySummary.trim())
-        dao.upsertEpisode(updated.toEntity())
-        updated
+        runInRoomTransaction {
+            check(dao.updateEpisodeMemory(episodeId, storyMemorySummary.trim()) == 1) { "剧集不存在" }
+            dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+        }
     }
 
     suspend fun deriveSceneVariant(
@@ -2869,8 +2894,8 @@ class DramaRepository(
         "视频引擎连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
-    suspend fun probeLipSyncConnectivity(): Result<String> = runSuspendCatching {
-        val cfg = configStore.getLipSyncConfig()
+    suspend fun probeLipSyncConnectivity(draft: LipSyncModelConfig? = null): Result<String> = runSuspendCatching {
+        val cfg = draft ?: configStore.getLipSyncConfig()
         if (cfg.providerType == LipSyncProviderType.DISABLED) {
             return@runSuspendCatching "对口型引擎当前已关闭（可在模型配置中按需开启）"
         }

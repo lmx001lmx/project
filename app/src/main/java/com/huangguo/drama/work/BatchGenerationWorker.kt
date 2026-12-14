@@ -641,9 +641,8 @@ class BatchGenerationWorker(
             }
             return result
         }
-        val remaining = ForegroundTimeBudget.begin(applicationContext, type)
-        try {
-            val result = withTimeoutOrNull(remaining) { runGeneration() }
+        val result = ForegroundTimeBudget.shared.runWithinBudget(applicationContext, type) { runGeneration() }
+        run {
             val name = inputData.getString(KEY_WORK_NAME) ?: BackgroundJobSpec.fromTags(tags)?.workName
                 ?: return result ?: Result.retry()
             val store = WorkerCheckpointStore(applicationContext, id.toString())
@@ -677,8 +676,6 @@ class BatchGenerationWorker(
             }
             return Result.success(workDataOf(KEY_WORK_NAME to name, KEY_STAGE to STAGE_PAUSED,
                 KEY_PROGRESS_PERCENT to (checkpoint?.progressPercent ?: 0)))
-        } finally {
-            ForegroundTimeBudget.end(applicationContext, type)
         }
     }
 

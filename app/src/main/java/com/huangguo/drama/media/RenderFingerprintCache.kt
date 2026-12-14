@@ -30,7 +30,7 @@ import java.security.MessageDigest
 object RenderFingerprintCache {
 
     const val FINGERPRINT_FILE_NAME: String = ".render_fingerprint.json"
-    const val RENDER_PIPELINE_VERSION: Int = 4
+    const val RENDER_PIPELINE_VERSION: Int = 5
     const val MAX_CACHE_ENTRIES: Int = 64
     const val CACHE_TTL_MS: Long = 30L * 24L * 60L * 60L * 1000L
 

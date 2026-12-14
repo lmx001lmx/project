@@ -130,6 +130,11 @@ import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
+import com.huangguo.drama.comic.ComicLayoutEngine
+import com.huangguo.drama.comic.ComicExporter
+import com.huangguo.drama.comic.isUsable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -191,17 +196,19 @@ fun ComicReaderScreen(
     val restoredPanelIndex = remember(chapter.projectId, chapter.id, chapter.format, initialPanelIndex) {
         initialPanelIndex ?: chapter.panels.firstOrNull { it.pageIndex == chapter.lastReadPageIndex }?.panelIndex
     }
-    LaunchedEffect(chapter.projectId, chapter.id, chapter.format, activePageIndex) {
-        onReadingProgress(chapter.id, activePageIndex)
+    fun showPage(index: Int) {
+        if (activePageIndex != index) {
+            activePageIndex = index
+            onReadingProgress(chapter.id, index)
+        }
     }
     var showExportMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
 
-    val readyCount = remember(chapter.panels) {
-        chapter.panels.count { it.status == ComicPanelStatus.READY && it.imagePath.isNotBlank() &&
-            !it.isPlaceholder && it.usedRemote != false && it.qualityStatus != ComicQualityStatus.VISION_ERROR &&
-            it.qualityStatus != ComicQualityStatus.VISION_FAILED }
+    var readyCount by remember(chapter.panels) { mutableIntStateOf(0) }
+    LaunchedEffect(chapter.panels) {
+        readyCount = withContext(Dispatchers.IO) { chapter.panels.count { it.isUsable() } }
     }
     val missingCount = chapter.panels.size - readyCount
     val editingPanelIndex = remember(chapter.panels, editingPanelId) {
@@ -612,7 +619,7 @@ fun ComicReaderScreen(
                         missingCount = missingCount,
                         isBusy = isBusy,
                         initialPanelIndex = restoredPanelIndex,
-                        onActivePageChanged = { activePageIndex = it },
+                        onActivePageChanged = ::showPage,
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onPanelPreviewClick = { viewingPanelId = it.id },
                         onPanelEditClick = { editingPanelId = it.id },
@@ -631,7 +638,7 @@ fun ComicReaderScreen(
                         isRightToLeft = isRightToLeft,
                         bookmarkedPages = bookmarkedPages,
                         initialPanelIndex = restoredPanelIndex,
-                        onActivePageChanged = { activePageIndex = it },
+                        onActivePageChanged = ::showPage,
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onToggleBookmark = onToggleBookmark,
                         onChangePageLayout = onChangePageLayout,
@@ -1523,6 +1530,7 @@ private fun MangaPageReaderView(
             }
             MangaSinglePageContent(
                 page = page,
+                rightToLeft = isRightToLeft,
                 displayPageNumber = pagePos + 1,
                 pagePanels = pagePanels,
                 isBusy = isBusy,
@@ -1677,6 +1685,7 @@ private fun MangaPageReaderView(
 @Composable
 private fun MangaSinglePageContent(
     page: ComicPage,
+    rightToLeft: Boolean,
     displayPageNumber: Int,
     pagePanels: List<ComicPanel>,
     isBusy: Boolean,
@@ -1688,6 +1697,12 @@ private fun MangaSinglePageContent(
 ) {
     val context = LocalContext.current
     val renderedPagePath = page.renderedPagePath
+    var readable by remember(renderedPagePath) { mutableStateOf(false) }
+    LaunchedEffect(renderedPagePath) {
+        readable = renderedPagePath.isNotBlank() && withContext(Dispatchers.IO) {
+            ComicExporter.isDecodableImage(File(renderedPagePath))
+        }
+    }
     var zoomScale by zoom
     var panOffset by remember(page.pageIndex, renderedPagePath, zoom) { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1702,7 +1717,7 @@ private fun MangaSinglePageContent(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (renderedPagePath.isNotBlank()) {
+        if (readable) {
             // 已合成页漫整页图（支持双指缩放 1f..3f 与双击 2f <-> 1f 切换）
             Box(
                 modifier = Modifier
@@ -1875,15 +1890,9 @@ private fun MangaSinglePageContent(
                 }
             }
 
-            // 2 列分格预览网格
-            val rows = pagePanels.chunked(2)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                rows.forEach { rowPanels ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowPanels.forEach { panel ->
+            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.72f)) {
+                val rects = ComicLayoutEngine.computePagePanelRects(page.layoutTemplate, 1080f, 1500f, rightToLeft = rightToLeft)
+                pagePanels.zip(rects).forEach { (panel, rect) ->
                             MangaGridPreviewCell(
                                 panel = panel,
                                 onImageClick = {
@@ -1894,13 +1903,9 @@ private fun MangaSinglePageContent(
                                     }
                                 },
                                 onEditClick = { onPanelEditClick(panel) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
+                                    .size(maxWidth * (rect.width / 1080f), maxHeight * (rect.height / 1500f))
                             )
-                        }
-                        if (rowPanels.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
                 }
             }
         }

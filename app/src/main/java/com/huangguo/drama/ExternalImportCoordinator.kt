@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Process
 import android.provider.OpenableColumns
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -26,7 +27,6 @@ import java.nio.file.Files
 internal const val EXTRA_EXTERNAL_IMPORT_CONSUMED = "com.huangguo.drama.EXTRA_EXTERNAL_IMPORT_CONSUMED"
 
 private val SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS = setOf("txt", "epub", "docx", "md", "markdown", "zip")
-private const val MAX_PORTABLE_ARCHIVE_BYTES = 512L * 1024 * 1024
 private val PROVIDER_AUTHORITY = Regex("[A-Za-z0-9_.-]+")
 
 internal fun isExternalContentUri(uri: Uri, packageName: String = BuildConfig.APPLICATION_ID): Boolean {
@@ -75,8 +75,15 @@ internal fun shouldProcessExternalImportIntent(
 ): Boolean {
     if (isRestoredInstance || intent == null) return false
     if (runCatching { intent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false) }.getOrDefault(true)) return false
-    return extractExternalImportUri(intent) != null
+    return intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND
 }
+
+internal fun externalImportHint(intent: Intent): String =
+    if (intent.action == Intent.ACTION_SEND && runCatching { intent.hasExtra(Intent.EXTRA_TEXT) }.getOrDefault(false)) {
+        "请将文字保存为 TXT 或 Markdown 文件后分享，或在导演对话框中粘贴文字"
+    } else {
+        "无法读取此分享，请使用文件选择器选择文件并授予读取权限"
+    }
 
 internal fun markExternalImportIntentConsumed(intent: Intent?) {
     if (intent == null) return
@@ -85,6 +92,8 @@ internal fun markExternalImportIntentConsumed(intent: Intent?) {
     intent.data = null
     intent.clipData = null
     intent.removeExtra(Intent.EXTRA_STREAM)
+    intent.removeExtra(Intent.EXTRA_TEXT)
+    intent.removeExtra(Intent.EXTRA_HTML_TEXT)
 }
 
 internal fun resolveExternalImportExtension(displayName: String, mimeType: String?): String {
@@ -193,6 +202,12 @@ internal suspend fun copyBounded(input: InputStream, output: OutputStream, maxBy
     require(remaining < maxBytes) { "所选文件为空" }
 }
 
+internal fun externalImportLimit(extension: String): Long = when (extension) {
+    "zip" -> ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES
+    "epub", "docx" -> NovelChapterParser.MAX_EPUB_TOTAL_BYTES
+    else -> NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES
+}
+
 internal suspend fun <T> withExternalFile(
     context: Context,
     document: ExternalDocument,
@@ -200,11 +215,7 @@ internal suspend fun <T> withExternalFile(
 ): T = withContext(Dispatchers.IO) {
     requireExternalReadAccess(context, document.uri)
     require(document.extension in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS)
-    val limit = when (document.extension) {
-        "zip" -> MAX_PORTABLE_ARCHIVE_BYTES
-        "epub", "docx" -> NovelChapterParser.MAX_EPUB_TOTAL_BYTES
-        else -> NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES
-    }
+    val limit = externalImportLimit(document.extension)
     val directory = Files.createTempDirectory(context.cacheDir.toPath(), "external_").toFile()
     try {
         val safeTitle = document.title.take(64).replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")

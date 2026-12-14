@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,6 +133,42 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+internal class DirectorDrafts {
+    private val values = androidx.compose.runtime.mutableStateMapOf<Pair<String, String>, String>()
+    private val recent = linkedSetOf<Pair<String, String>>()
+
+    operator fun get(key: Pair<String, String>) = values[key].orEmpty()
+
+    operator fun set(key: Pair<String, String>, value: String) {
+        recent.remove(key)
+        if (value.isEmpty()) values.remove(key) else {
+            values[key] = value
+            recent.add(key)
+        }
+    }
+
+    // Keep whole drafts, newest first, within a bounded Activity saved-state budget.
+    internal fun snapshot(): List<String> = buildList {
+        var remaining = 64 * 1024
+        for (key in recent.toList().asReversed()) {
+            val text = this@DirectorDrafts[key]
+            val size = key.first.length + key.second.length + text.length + 24
+            if (size > remaining) continue
+            remaining -= size
+            add(key.first)
+            add(key.second)
+            add(text)
+        }
+    }
+
+    companion object {
+        fun restore(saved: List<String>) = DirectorDrafts().apply {
+            saved.chunked(3).asReversed().forEach { (project, session, text) -> this[project to session] = text }
+        }
+        val saver = listSaver<DirectorDrafts, String>(save = { it.snapshot() }, restore = { restore(it) })
+    }
+}
 
 private enum class AgentSubPage {
     NONE,
@@ -228,7 +265,9 @@ fun AgentDirectorScreen(
     var activeSubPage by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(AgentSubPage.NONE) }
     var modelSettingsParent by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
     val focusManager = LocalFocusManager.current
-    var composerText by rememberSaveable { mutableStateOf("") }
+    val drafts = rememberSaveable(saver = DirectorDrafts.saver) { DirectorDrafts() }
+    val draftKey = sessionState.projectId to sessionState.sessionId
+    val composerText = drafts[draftKey]
     var showPlusMenuDialog by remember { mutableStateOf(false) }
     var showComicCreationDialog by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
     var initialComicTarget by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf<ComicThumbnail?>(null) }
@@ -533,7 +572,7 @@ fun AgentDirectorScreen(
                 bottomBar = {
                     AgentComposerBar(
                         text = composerText,
-                        onTextChange = { composerText = it },
+                        onTextChange = { drafts[draftKey] = it },
                         isRunning = sessionState.isRunning,
                         isImportingNovel = isImportingNovel,
                         hasProject = activeProject != null,
@@ -551,10 +590,10 @@ fun AgentDirectorScreen(
                             }
                         },
                         onSend = {
-                            val trimmed = composerText.trim()
+                            val trimmed = drafts[draftKey].trim()
                             if (trimmed.isNotEmpty()) {
                                 onSendMessage(trimmed)
-                                composerText = ""
+                                drafts[draftKey] = ""
                             }
                         },
                         onPauseRun = onPauseRun

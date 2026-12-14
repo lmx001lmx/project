@@ -176,7 +176,8 @@ class LocalDramaVideoSynthesizer {
                     dequeueAttempts++
                 }
 
-                if (inputIdx >= 0) {
+                check(inputIdx >= 0) { "本地视频编码输入超时（第 ${frameIdx + 1} 帧）" }
+                run {
                     val ptsUs = frameIdx * frameDurationUs
                     if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
                         // Do NOT call getInputBuffer() when using getInputImage(), as it invalidates the Image
@@ -189,7 +190,7 @@ class LocalDramaVideoSynthesizer {
                             }
                             encoder.queueInputBuffer(inputIdx, 0, safeWidth * safeHeight * 3 / 2, ptsUs, 0)
                         } else {
-                            encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, 0)
+                            error("本地视频编码器未提供图像输入")
                         }
                     } else {
                         val inputBuf: ByteBuffer? = encoder.getInputBuffer(inputIdx)
@@ -222,11 +223,12 @@ class LocalDramaVideoSynthesizer {
                                 )
                                 tight
                             }
-                            val copyLen = targetBuf.size.coerceAtMost(inputBuf.remaining())
+                            check(inputBuf.remaining() >= targetBuf.size) { "视频编码输入缓冲区不足" }
+                            val copyLen = targetBuf.size
                             inputBuf.put(targetBuf, 0, copyLen)
                             encoder.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
                         } else {
-                            encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, 0)
+                            error("本地视频编码器未提供输入缓冲区")
                         }
                     }
                 }
@@ -276,6 +278,7 @@ class LocalDramaVideoSynthesizer {
                 }
                 eosAttempts++
             }
+            check(eosSent) { "本地视频编码结束信号发送超时" }
 
             drainEncoder(
                 codec = encoder,
@@ -298,10 +301,9 @@ class LocalDramaVideoSynthesizer {
             check(tempOutputFile.exists() && tempOutputFile.length() > 0L) {
                 "本地视频合成失败：临时输出文件为空"
             }
-            if (!tempOutputFile.renameTo(outputFile)) {
-                tempOutputFile.copyTo(outputFile, overwrite = true)
-                runCatching { tempOutputFile.delete() }
-            }
+            currentCoroutineContext().ensureActive()
+            java.nio.file.Files.move(tempOutputFile.toPath(), outputFile.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             completedSuccessfully = true
         } finally {
             bitmap?.let { bmp ->
@@ -450,7 +452,8 @@ class LocalDramaVideoSynthesizer {
             val outputIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
             when {
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!endOfStream || ++emptyRetries >= MAX_EOS_DRAIN_RETRIES) break
+                    if (!endOfStream) break
+                    check(++emptyRetries < MAX_EOS_DRAIN_RETRIES) { "本地视频编码未收到输出结束信号" }
                 }
 
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -468,9 +471,10 @@ class LocalDramaVideoSynthesizer {
                     val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     try {
                         val encodedData = codec.getOutputBuffer(outputIndex)
-                        if (encodedData != null && bufferInfo.size > 0 && started &&
+                        if (bufferInfo.size > 0 &&
                             (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
                         ) {
+                            check(started && encodedData != null) { "本地视频编码器输出帧不完整" }
                             encodedData.position(bufferInfo.offset)
                             encodedData.limit(bufferInfo.offset + bufferInfo.size)
                             muxer.writeSampleData(trackIdx, encodedData, bufferInfo)

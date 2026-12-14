@@ -421,6 +421,7 @@ class GainAndFadeAudioProcessor(
             silenceGapMs: Int = 350,
             outputFile: File,
             requireAllSegments: Boolean = false,
+            embedSpeechTiming: Boolean = false,
             checkCancelled: () -> Unit = {}
         ): File {
             val tempDecodedFiles = mutableListOf<File>()
@@ -450,14 +451,25 @@ class GainAndFadeAudioProcessor(
                 }
                 val rate = segments.first().sampleRate
                 val silenceFrames = rate.toLong() * silenceGapMs.coerceAtLeast(0) / 1000L
+                // A private RIFF chunk travels with the voice file across snapshots, ZIP imports and takes.
+                val timing = if (embedSpeechTiming) ByteBuffer.allocate(8 + segments.size * 16)
+                    .order(ByteOrder.LITTLE_ENDIAN).put("hgT1".toByteArray()).putInt(segments.size * 16) else null
                 var totalFrames = 0L
                 for ((index, wav) in segments.withIndex()) {
-                    totalFrames += wav.framesAt(rate)
                     if (index != 0) totalFrames += silenceFrames
+                    timing?.putLong(totalFrames)
+                    totalFrames += wav.framesAt(rate)
+                    timing?.putLong(totalFrames)
                     require(totalFrames <= MAX_WAV_DATA_BYTES / 2) { "Concatenated WAV exceeds RIFF size limit" }
                 }
                 return writeMediaFileAtomically(outputFile, checkCancelled) { out ->
-                    out.write(buildMonoPcm16WavHeader(rate, totalFrames * 2))
+                    val header = buildMonoPcm16WavHeader(rate, totalFrames * 2)
+                    if (timing != null) {
+                        val size = 36L + totalFrames * 2 + timing.capacity()
+                        require(size <= 0xFFFF_FFFFL)
+                        ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).putInt(4, size.toInt())
+                    }
+                    out.write(header)
                     val buffer = ByteBuffer.allocate(AUDIO_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                     for ((index, wav) in segments.withIndex()) {
                         if (index != 0) writeSilenceBytes(out, silenceFrames * 2, checkCancelled)
@@ -485,6 +497,7 @@ class GainAndFadeAudioProcessor(
                             }
                         }
                     }
+                    if (timing != null) out.write(timing.array())
                 }
             } finally {
                 tempDecodedFiles.forEach { it.delete() }
@@ -578,6 +591,28 @@ internal data class PcmWav(
 }
 
 /** RIFF 的长度为无符号 32 位数。只读取固定大小的块头和 fmt，未知块按偶数字节对齐跳过。 */
+internal fun speechWindows(file: File?, offsetMs: Long): List<Pair<Long, Long>> {
+    if (file == null) return emptyList()
+    val wav = readPcmWav(file) ?: return emptyList()
+    val start = wav.dataOffset + wav.dataBytes
+    val size = file.length() - start
+    if (size !in 24L..1_048_584L || (size - 8) % 16 != 0L) return emptyList()
+    return try {
+        val bytes = ByteArray(size.toInt())
+        RandomAccessFile(file, "r").use { it.seek(start); it.readFully(bytes) }
+        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (data.int != 0x31546768 || data.int != bytes.size - 8) return emptyList()
+        var last = 0L
+        List(data.remaining() / 16) {
+            val a = data.long
+            val b = data.long
+            if (a < last || b <= a || b > wav.frameCount) return emptyList()
+            last = b
+            (a * 1000 / wav.sampleRate + offsetMs) to (b * 1000 / wav.sampleRate + offsetMs)
+        }
+    } catch (_: IOException) { emptyList() }
+}
+
 internal fun readPcmWav(file: File, checkCancelled: () -> Unit = {}): PcmWav? {
     if (!file.isFile || !file.canRead() || file.length() < WAV_HEADER_SIZE) return null
     return try {

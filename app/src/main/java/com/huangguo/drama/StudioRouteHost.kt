@@ -34,6 +34,9 @@ import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
 import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.loadFilmPlayback
+import com.huangguo.drama.data.selectPublishSubtitles
+import com.huangguo.drama.data.extractShotFrameAtMsImpl
 import com.huangguo.drama.data.storyBibleCoverage
 import com.huangguo.drama.data.EpisodeFinishingOptions
 import com.huangguo.drama.data.updateEpisodeTransitions
@@ -286,6 +289,12 @@ internal fun StudioRouteContent(
         val activeStudioEpisodeId = resolveActiveEpisodeIdForUndo(
             selectedStudioEpisodeId.ifBlank { initialEpisodeId.orEmpty() }, eps
         )
+        val analysisVersions = remember(projectId) { mutableMapOf<String, Long>() }
+        LaunchedEffect(projectId, selectedStudioEpisodeId) {
+            val id = selectedStudioEpisodeId.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+            kotlinx.coroutines.delay(150)
+            withContext(Dispatchers.IO) { repository.saveLastActiveEpisodeId(projectId, id) }
+        }
         var finishingSubtitleConfig by remember(projectId) { mutableStateOf(SubtitleBurnInConfig()) }
         var finishingTransitionPreset by remember(projectId) { mutableStateOf(TransitionDurationPreset.STANDARD) }
         var finishingWatermarkConfig by remember(projectId) { mutableStateOf(WatermarkConfig()) }
@@ -735,14 +744,12 @@ internal fun StudioRouteContent(
             onActiveEpisodeChanged = { epId ->
                 selectedStudioEpisodeId = epId
                 if (activeStudioEpisodeId != epId) {
+                    analysisVersions.clear()
                     wave5PromptLintSummary = ""
                     wave5PromptRiskyCount = 0
                     wave5PromptHighRiskCount = 0
                     wave5PacingScore = null
                     wave5PacingSummary = ""
-                }
-                if (projectId.isNotBlank()) {
-                    repository.saveLastActiveEpisodeId(projectId, epId)
                 }
             },
             availableDiskSpaceBytes = availableDiskSpaceBytes,
@@ -894,6 +901,18 @@ internal fun StudioRouteContent(
                 wave5PromptHighRiskCount = wave5PromptHighRiskCount,
                 wave5PacingScore = wave5PacingScore,
                 wave5PacingSummary = wave5PacingSummary,
+                beginAnalysis = { kind, episode ->
+                    val version = (analysisVersions[kind] ?: 0L) + 1
+                    val expected = selectedStudioEpisodeId
+                    if (episode != activeStudioEpisodeId || (expected.isNotBlank() && expected != episode)) {
+                        throw CancellationException("已切换剧集")
+                    }
+                    analysisVersions[kind] = version
+                    val validate: () -> Unit = {
+                        if (analysisVersions[kind] != version || selectedStudioEpisodeId != expected) throw CancellationException("分析已过期")
+                    }
+                    validate
+                },
                 onUpdatePromptLint = { summaryText, risky, highRisk ->
                     wave5PromptLintSummary = summaryText
                     wave5PromptRiskyCount = risky
@@ -1153,6 +1172,8 @@ internal fun buildStudioWave2Actions(
         onUpdateCharacterVoiceSpeed = { charId, speed ->
             repository.updateCharacterVoiceSpeed(charId, speed)
         },
+        loadFilmPlayback = { id, version -> repository.loadFilmPlayback(id, version) },
+        captureFilmFrame = { film, shotId, filmMs -> repository.extractShotFrameAtMsImpl(shotId, filmMs, true, film) },
         onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
             repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
         }
@@ -1187,7 +1208,8 @@ internal fun buildStudioWave3Actions(
     onUpdatePromptLint: (String, Int, Int) -> Unit,
     onUpdatePacing: (Int?, String) -> Unit,
     finishingSubtitleConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
-    preferredCoverAspect: CoverAspectPreset? = null
+    preferredCoverAspect: CoverAspectPreset? = null,
+    beginAnalysis: (String, String) -> (() -> Unit) = { _, _ -> {} }
 ): ProjectStudioWave3Actions {
     return ProjectStudioWave3Actions(
         continuityStates = wave3ContinuityItems,
@@ -1425,7 +1447,12 @@ internal fun buildStudioWave3Actions(
                     com.huangguo.drama.data.episodeCoverFile(repository.exportsDir, projId, epId, ratio)
                         .takeIf { it.isFile && it.canRead() && it.length() > 0L }
                 } ?: error("请先生成本集 ${supported.joinToString(" 或 ")} 封面")
-                val subtitleFiles = repository.findEpisodeSubtitleFiles(projId, epId)
+                val (subtitleFiles, skipped) = selectPublishSubtitles(
+                    repository.findEpisodeSubtitleFiles(projId, epId), requireNotNull(ep) { "剧集不存在" }.exportedAt
+                )
+                if (skipped.isNotEmpty()) withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "已跳过过期字幕，需随包交付请重新导出：${skipped.joinToString { it.name }}", Toast.LENGTH_LONG).show()
+                }
                 val res = repository.buildProjectPublishPackage(
                     projectId = projId,
                     platform = selectedPublishPlatform,
@@ -1571,7 +1598,9 @@ internal fun buildStudioWave3Actions(
         pacingSummary = wave5PacingSummary,
         onRunPromptLint = { epId ->
             try {
+                val validate = beginAnalysis("lint", epId)
                 val summary = repository.lintEpisodePrompts(epId)
+                validate()
                 onUpdatePromptLint(summary.summaryText, summary.riskyShotCount, summary.highRiskCount)
                 Result.success(summary.summaryText)
             } catch (e: CancellationException) {
@@ -1582,11 +1611,13 @@ internal fun buildStudioWave3Actions(
         },
         onAutoSanitizePrompts = { epId ->
             try {
+                val validate = beginAnalysis("lint", epId)
                 val count = repository.autoSanitizeEpisodePrompts(projectId, epId) { step ->
                     undoRedoManager.recordEdit(step)
                     onUndoStateBump()
                 }
                 val updatedSummary = repository.lintEpisodePrompts(epId)
+                validate()
                 onUpdatePromptLint(updatedSummary.summaryText, updatedSummary.riskyShotCount, updatedSummary.highRiskCount)
                 Result.success(count)
             } catch (e: CancellationException) {
@@ -1597,7 +1628,9 @@ internal fun buildStudioWave3Actions(
         },
         onAnalyzePacing = { epId ->
             try {
+                val validate = beginAnalysis("pacing", epId)
                 val report = repository.analyzeEpisodePacing(epId)
+                validate()
                 onUpdatePacing(report.rhythmScore, report.summaryText)
                 Result.success(report.summaryText)
             } catch (e: CancellationException) {
@@ -1608,11 +1641,13 @@ internal fun buildStudioWave3Actions(
         },
         onAutoOptimizePacing = { epId ->
             try {
+                val validate = beginAnalysis("pacing", epId)
                 val opt = repository.autoOptimizeEpisodePacing(projectId, epId) { step ->
                     undoRedoManager.recordEdit(step)
                     onUndoStateBump()
                 }
                 val updatedReport = repository.analyzeEpisodePacing(epId)
+                validate()
                 onUpdatePacing(updatedReport.rhythmScore, updatedReport.summaryText)
                 Result.success(opt.modifiedCount)
             } catch (e: CancellationException) {

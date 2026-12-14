@@ -28,6 +28,8 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [34])
 class NovelAgentClientProtocolTest {
 
     @get:Rule
@@ -492,9 +494,13 @@ class NovelAgentClientProtocolTest {
             ```
         """.trimIndent()
         val visionResult = client.parseVisionInspectionResult(malformedVisionJson)
-        assertTrue(visionResult.passed)
-        assertEquals(80, visionResult.score)
-        assertEquals("视觉质检通过", visionResult.summary)
+        assertFalse(visionResult.passed)
+        assertTrue(visionResult.reviewError)
+        assertEquals(0, visionResult.score)
+        listOf("{}", "无法审核", """{"score":99,"passed":"true"}""").forEach {
+            assertTrue(client.parseVisionInspectionResult(it).reviewError)
+        }
+        assertTrue(client.parseVisionInspectionResult("""{"score":93,"passed":true}""").passed)
         assertEquals(listOf("人物手指多出一条", "背景光影略暗"), visionResult.issues)
 
         // OpenAI response with non-primitive finish_reason and reasoning_content
@@ -582,12 +588,14 @@ class NovelAgentClientProtocolTest {
     }
 
     @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun visionInspection_supportsAnthropicAndGeminiPayloads() = runBlocking {
         val server = MockWebServer()
         server.start()
         try {
             val smallImage = File(tempFolder.root, "frame.png")
-            smallImage.writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            com.huangguo.drama.comic.writeComicTestPng(smallImage)
+            smallImage.appendText("not-image-metadata")
 
             // 1. Anthropic Vision
             server.enqueue(
@@ -669,6 +677,11 @@ class NovelAgentClientProtocolTest {
             val gemParts = ((gemJson["contents"] as JsonArray)[0] as JsonObject)["parts"] as JsonArray
             val inlineData = (gemParts[1] as JsonObject)["inlineData"] as JsonObject
             assertEquals("image/png", (inlineData["mimeType"] as? JsonPrimitive)?.contentOrNull)
+            val sent = java.util.Base64.getDecoder().decode((inlineData.getValue("data") as JsonPrimitive).content)
+            assertFalse(String(sent, Charsets.ISO_8859_1).contains("not-image-metadata"))
+            smallImage.writeText("not an image")
+            assertTrue(client.inspectImage(geminiProfile, "unused", smallImage.absolutePath, "雪夜").reviewError)
+            assertEquals(2, server.requestCount)
         } finally {
             server.shutdown()
         }

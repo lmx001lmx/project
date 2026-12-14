@@ -127,7 +127,8 @@ class MiniMaxHailuoAdapter(
                         authHeaders(config)
                     )
                     if (!fileResp.isSuccessful) {
-                        throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body, retryAfterMs = fileResp.retryAfterMs)
+                        throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body,
+                            retryAfterMs = fileResp.retryAfterMs, resultFileLookup = true)
                     }
                     val fileParsed = fileResp.parsedJson
                         ?: throw AdapterException(

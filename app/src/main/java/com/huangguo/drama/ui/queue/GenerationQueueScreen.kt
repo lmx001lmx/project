@@ -31,6 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import com.huangguo.drama.runCatchingCancellable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -281,7 +284,7 @@ fun GenerationQueueScreen(
     onRunNowTask: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRetryAllFailed: (() -> Unit)? = null,
-    onExportCostLedgerCsv: (() -> String)? = null,
+    onExportCostLedgerCsv: (suspend () -> String)? = null,
     pausedCheckpoints: List<BatchCheckpointUiItem> = emptyList(),
     onPauseActiveBatch: (String) -> Unit = {},
     onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit = {},
@@ -309,6 +312,8 @@ fun GenerationQueueScreen(
         )
     }
     var csvExportNotice by remember { mutableStateOf<String?>(null) }
+    var exportingCsv by remember { mutableStateOf(false) }
+    val exportScope = rememberCoroutineScope()
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     val runningCount = remember(activeTasks) { activeTasks.count { it.isRunning } }
@@ -554,12 +559,24 @@ fun GenerationQueueScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(HuangguoColors.SurfaceCard)
                             .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
-                            .clickable {
+                            .clickable(enabled = !exportingCsv) {
+                                if (exportingCsv) return@clickable
                                 val exportCsv = onExportCostLedgerCsv
-                                csvExportNotice = if (exportCsv != null) {
-                                    exportCsv().ifBlank { "花费账本 CSV 已导出" }
+                                if (exportCsv != null) {
+                                    exportingCsv = true
+                                    csvExportNotice = "正在导出花费账本…"
+                                    exportScope.launch {
+                                        try {
+                                            csvExportNotice = runCatchingCancellable { exportCsv() }.fold(
+                                                { it.ifBlank { "花费账本 CSV 已导出" } },
+                                                { "导出失败，请检查存储空间和写入权限后重试" }
+                                            )
+                                        } finally {
+                                            exportingCsv = false
+                                        }
+                                    }
                                 } else {
-                                    "当前环境暂未接入真实花费 CSV 导出服务"
+                                    csvExportNotice = "当前环境暂未接入真实花费 CSV 导出服务"
                                 }
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),

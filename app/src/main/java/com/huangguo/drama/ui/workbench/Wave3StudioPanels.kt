@@ -1224,7 +1224,7 @@ fun ProExportAndPublishPanel(
                                         ExportDeliveryHelper.saveFileToPublicDownloads(context, readyOutputFile)
                                     }
                                     deliveryFeedback = savedResult.fold(
-                                        onSuccess = { "已保存到下载目录：${readyOutputFile.name}" },
+                                        onSuccess = { if (it.startsWith("content://")) "已保存到下载目录：${readyOutputFile.name}" else "已保存到应用目录：$it" },
                                         onFailure = { err -> "保存到下载失败：${err.message ?: "未知错误"}" }
                                     )
                                 }

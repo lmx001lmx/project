@@ -257,6 +257,7 @@ class FcpXmlTimelineExporter(
                 shotPlans = shotPlans,
                 boundariesByEpisode = boundariesByEpisode
             )
+            check(built.missingMediaCount == 0) { "工程包缺少 ${built.missingMediaCount} 项素材，请补齐后导出" }
             val xmlEntryName = "${sanitizePathToken(outputZipFile.nameWithoutExtension, "timeline")}.fcpxml"
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 16_384)).use { zos ->
                 val xmlBytes = built.xmlContent.toByteArray(Charsets.UTF_8)
@@ -266,7 +267,7 @@ class FcpXmlTimelineExporter(
 
                 val buffer = ByteArray(16_384)
                 for ((mediaFileName, sourceFile) in built.packagedMediaEntries) {
-                    if (!isReadableNonEmptyFile(sourceFile)) continue
+                    requireDeliveryMedia("工程包素材", sourceFile)
                     val entryName = "media/$mediaFileName"
                     val entry = ZipEntry(entryName)
                     if (isAlreadyCompressedMedia(sourceFile)) {
@@ -290,13 +291,7 @@ class FcpXmlTimelineExporter(
                 zos.flush()
             }
 
-            if (outputZipFile.exists()) {
-                outputZipFile.delete()
-            }
-            if (!tmpZip.renameTo(outputZipFile)) {
-                tmpZip.copyTo(outputZipFile, overwrite = true)
-                runCatching { tmpZip.delete() }
-            }
+            publishMediaZip(tmpZip, outputZipFile, built.packagedMediaEntries.associate { "media/${it.first}" to it.second }, setOf(xmlEntryName))
             succeeded = true
             return FcpXmlExportResult(
                 xmlFile = outputZipFile,
@@ -468,6 +463,7 @@ class FcpXmlTimelineExporter(
             )
             val chapterLabel = "第${episode.episodeNumber}章 $safeEpisodeTitle"
             val chapterStartFrames = timelineCursorFrames
+            val chapterStartMs = timelineCursorMs
             val chapterFirstClipIndex = spineClips.size
 
             if (orderedShots.isEmpty()) {
@@ -559,6 +555,11 @@ class FcpXmlTimelineExporter(
                 )
 
                 val existingVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
+                if (packageRelativeMedia) {
+                    val label = "第${episode.episodeNumber}章第${shot.shotIndex}镜"
+                    require(existingVideo != null) { "${label}视频缺失：${shot.localVideoPath}" }
+                    if (shot.localAudioPath.isNotBlank()) requireDeliveryMedia("${label}配音", File(shot.localAudioPath))
+                }
                 val videoAsset = if (existingVideo != null) {
                     val canonicalKey = "video:${resolveCanonicalKey(existingVideo)}"
                     val videoHasAudio = runCatching { videoHasAudioProbe(existingVideo) }.getOrDefault(false)
@@ -632,8 +633,12 @@ class FcpXmlTimelineExporter(
                         if (cleanComment.isEmpty()) continue
                         val tagLabel = note.tag.label
                         if (!note.resolved) {
-                            spineClip.reviewMarkers += ReviewMarkerEntry(
-                                startFramesInParent = spineClip.startFrames,
+                            val startMs = plan?.startMs ?: (timelineCursorMs - chapterStartMs - effectiveDurationMs)
+                            val elapsedMs = (note.timestampMs - startMs).coerceIn(0L, effectiveDurationMs - 1L)
+                            val frame = clipOffsetFrames + msToFrames(elapsedMs, fps).coerceAtMost(effectiveDurationFrames - 1L)
+                            val parent = shotClips.last { it.offsetFrames <= frame }
+                            parent.reviewMarkers += ReviewMarkerEntry(
+                                startFramesInParent = parent.startFrames + frame - parent.offsetFrames,
                                 value = "[$tagLabel] $cleanComment"
                             )
                             totalMarkerCount++
@@ -690,6 +695,9 @@ class FcpXmlTimelineExporter(
                 val mix = options.sfxMixSpecs[shot.id] ?: ShotSfxMixSpec()
                 if (options.includeBgmAndSfxTracks && mix.sfxGain > 0f) {
                     val sfxFileAndLabel = resolveOrSynthesizeSfx(shot, companionMediaDir)
+                    if (packageRelativeMedia && shot.sfxCue.isNotBlank() && !shot.sfxCue.equals("none", true)) {
+                        require(sfxFileAndLabel != null) { "第${episode.episodeNumber}章第${shot.shotIndex}镜音效缺失：${shot.sfxCue}" }
+                    }
                     if (sfxFileAndLabel != null) {
                         val (sfxFile, sfxName) = sfxFileAndLabel
                         val sfxDurationMs = probeAudioDurationMs(
@@ -733,13 +741,7 @@ class FcpXmlTimelineExporter(
             if (options.includeBgmAndSfxTracks && chapterDurationFrames > 0L && chapterFirstClipIndex < spineClips.size) {
                 val chapterDurationMs = ((chapterDurationFrames * 1000L) / fps.toLong()).coerceAtLeast(1000L)
                 val explicitBgm = bgmFilesByEpisodeId[episode.id]
-                val resolvedBgm = resolveOrSynthesizeBgm(
-                    episode = episode,
-                    explicitBgmFile = explicitBgm,
-                    durationMs = chapterDurationMs,
-                    mediaDir = companionMediaDir,
-                    chapterIndex = chapterIndex
-                )
+                val resolvedBgm = explicitBgm?.takeIf(::isReadableNonEmptyFile)?.let { it to it.name }
                 if (resolvedBgm != null) {
                     val (bgmFile, bgmLabel) = resolvedBgm
                     val probedBgmDurationMs = probeAudioDurationMs(bgmFile, chapterDurationMs)
@@ -788,8 +790,8 @@ class FcpXmlTimelineExporter(
         if (packageRelativeMedia) {
             val usedMediaNames = mutableSetOf<String>()
             for (asset in assets) {
-                val srcFile = asset.sourceFile ?: continue
-                if (!isReadableNonEmptyFile(srcFile)) continue
+                val srcFile = requireNotNull(asset.sourceFile) { "缺少工程素材：${asset.name}" }
+                requireDeliveryMedia("工程素材", srcFile)
                 val uniqueName = buildUniqueMediaFilename(
                     rawFileName = srcFile.name,
                     fallbackStem = asset.id,
@@ -881,7 +883,9 @@ class FcpXmlTimelineExporter(
                 sb.append(" format=\"").append(escapeXml(asset.formatId)).append("\"")
             }
             if (asset.hasAudio) {
-                sb.append(" audioSources=\"1\" audioChannels=\"2\" audioRate=\"48000\"")
+                asset.sourceFile?.let(::audioProperties)?.let { (rate, channels) ->
+                    sb.append(" audioSources=\"1\" audioChannels=\"$channels\" audioRate=\"$rate\"")
+                }
             }
             sb.append(">\n")
             sb.append("            <media-rep kind=\"original-media\" src=\"")
@@ -1056,61 +1060,20 @@ class FcpXmlTimelineExporter(
         }.getOrNull()
     }
 
-    private fun resolveOrSynthesizeBgm(
-        episode: EpisodeEntity,
-        explicitBgmFile: File?,
-        durationMs: Long,
-        mediaDir: File,
-        chapterIndex: Int
-    ): Pair<File, String>? {
-        if (explicitBgmFile != null) {
-            return if (isReadableNonEmptyFile(explicitBgmFile)) {
-                explicitBgmFile to explicitBgmFile.name
-            } else {
-                null
-            }
-        }
-
-        val style = episode.bgmStyle.trim()
-        if (style.isEmpty() || style.equals("none", ignoreCase = true) || style == "无") {
-            return null
-        }
-
-        // 若 bgmStyle 直接是本地文件路径
-        val directBgm = resolveExistingFile(style)
-        if (directBgm != null) {
-            return directBgm to directBgm.name
-        }
-
-        val preset = resolveBgmPreset(style)
+    private fun audioProperties(file: File): Pair<Int, Int>? {
+        readPcmWav(file)?.let { return it.sampleRate to it.channels }
         return runCatching {
-            mediaDir.mkdirs()
-            val safeEpToken = sanitizePathToken(episode.id, "ep_${chapterIndex + 1}")
-            val bgmFile = File(mediaDir, "bgm_${safeEpToken}_${preset.id}.wav")
-            val generated = BuiltInBgmSynthesizer.generatePresetWav(
-                preset = preset,
-                durationMs = durationMs,
-                outputFile = bgmFile
-            )
-            if (isReadableNonEmptyFile(generated)) {
-                generated to "BGM_${preset.label}"
-            } else {
-                null
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.absolutePath)
+                val track = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                    .first { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                (track.getInteger(MediaFormat.KEY_SAMPLE_RATE) to track.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                    .takeIf { it.first > 0 && it.second > 0 }
+            } finally {
+                extractor.release()
             }
         }.getOrNull()
-    }
-
-    private fun resolveBgmPreset(style: String): BgmMoodPreset {
-        val lower = style.lowercase()
-        return when {
-            lower.contains("甜") || lower.contains("恋") || lower.contains("romance") || lower.contains("钢琴") ->
-                BgmMoodPreset.SWEET_ROMANCE
-            lower.contains("赛博") || lower.contains("cyber") || lower.contains("科幻") || lower.contains("电子") ->
-                BgmMoodPreset.CYBER_PULSE
-            lower.contains("燃") || lower.contains("战神") || lower.contains("逆袭") || lower.contains("epic") ->
-                BgmMoodPreset.EPIC_REVENGE
-            else -> BgmMoodPreset.TENSE_SUSPENSE
-        }
     }
 
     private fun buildShotClipName(

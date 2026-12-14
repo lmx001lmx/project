@@ -562,8 +562,9 @@ class VideoGenerationCoordinator(
         val routedProviderId = shot.providerId.takeIf { resuming }
             ?: projectRouting?.videoProviderId?.trim()?.takeIf { it.isNotBlank() }
             ?: shot.providerId
-        val basePrimaryConfig = configStore.getProviderConfig(routedProviderId)
-        if (plan != null && (projectRouting != plan.routing || plan.videos?.contains(basePrimaryConfig) != true)) {
+        val basePrimaryConfig = if (resuming) configStore.getResumeProviderConfig(routedProviderId)
+            else configStore.getProviderConfig(routedProviderId)
+        if (plan != null && (projectRouting != plan.routing || (!resuming && plan.videos?.contains(basePrimaryConfig) != true))) {
             return Result.failure(IllegalStateException("视频模型或路由已变化，请重新核价"))
         }
         if (resuming && basePrimaryConfig.providerType.id != shot.providerId) {
@@ -572,7 +573,9 @@ class VideoGenerationCoordinator(
         val primaryConfig = if (resuming) {
             basePrimaryConfig.copy(modelName = shot.modelName.ifBlank { basePrimaryConfig.modelName })
         } else basePrimaryConfig.copy(
-            modelName = projectRouting?.videoModelName?.trim()?.takeIf { it.isNotBlank() }
+            modelName = projectRouting?.videoModelName?.trim()?.takeIf {
+                it.isNotBlank() && coroutineContext[com.huangguo.drama.agent.AgentExecutionConfig] == null
+            }
                 ?: basePrimaryConfig.modelName,
             defaultResolution = projectRouting?.videoResolution?.trim()?.takeIf { it.isNotBlank() }
                 ?: basePrimaryConfig.defaultResolution
@@ -1452,7 +1455,7 @@ class VideoGenerationCoordinator(
                             adapter.pollStatus(config, submission)
                         }
                     } catch (error: AdapterException) {
-                        if (error.httpCode == 404 || error.httpCode == 410) {
+                        if (!error.resultFileLookup && (error.httpCode == 404 || error.httpCode == 410)) {
                             throw RemoteTaskTerminalException(error)
                         }
                         throw error

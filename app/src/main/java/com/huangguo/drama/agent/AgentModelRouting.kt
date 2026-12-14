@@ -4,6 +4,9 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.put
 import java.net.URI
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -14,9 +17,32 @@ internal class AgentExecutionConfig(
     val image: ImageModelConfig?,
     val video: VideoModelConfig?,
     val concurrency: Int?,
-    val voice: TtsModelConfig?
+    val voice: TtsModelConfig?,
+    val scriptProfile: AgentModelProfile? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<AgentExecutionConfig>
+
+    // Only callers outside an Agent execution inherit the workbench's default route.
+    val selectedVideo = video ?: VideoModelConfig(VideoProviderType.LOCAL_DEMO)
+    val selectedImage = image ?: ImageModelConfig()
+    val selectedVoice = voice ?: TtsModelConfig()
+}
+
+internal fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelProfile) {
+    val reasoning = profile.usesReasoningChatProtocol
+    if (!reasoning) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+    if (reasoning && profile.thinkingEnabled) {
+        put("reasoning_effort", when (profile.thinkingEffort) {
+            AgentThinkingEffort.LOW -> "low"
+            AgentThinkingEffort.MEDIUM -> "medium"
+            AgentThinkingEffort.HIGH, AgentThinkingEffort.MAX -> "high"
+        })
+    }
+    if (profile.maxTokens > 0) {
+        val limit = if (reasoning && profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX)
+            maxOf(profile.maxTokens, 16384) else profile.maxTokens
+        put(if (reasoning) "max_completion_tokens" else "max_tokens", limit)
+    }
 }
 
 internal fun inferLlmProviderKind(baseUrl: String): AgentProviderKind {

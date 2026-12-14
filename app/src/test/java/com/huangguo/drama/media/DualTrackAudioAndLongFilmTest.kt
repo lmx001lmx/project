@@ -72,6 +72,22 @@ class DualTrackAudioAndLongFilmTest {
     }
 
     @Test
+    fun measuredSpeechWindowsKeepSpeakerChangesOutOfTheSilenceGap() {
+        val voices = listOf(400, 1250).map { ms -> tempFolder.newFile("$ms.wav").also {
+            writePcm16Wav(it, 16000, 1, generateSineMono(16000, ms, amplitude = 8000))
+        } }
+        val file = GainAndFadeAudioProcessor.concatenateWavFilesWithSilence(
+            voices, 280, tempFolder.newFile("merged.wav"), requireAllSegments = true, embedSpeechTiming = true)
+        assertEquals(1930L, GainAndFadeAudioProcessor.readWavDurationMs(file))
+        val speech = speechWindows(file, 120L)
+        assertEquals(listOf(120L to 520L, 800L to 2050L), speech)
+        val cues = EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues("", "阿青：你好\n阿白：你好", 1800L, speech = speech)
+        assertEquals(listOf("阿青", "阿白"), cues.map { it.speakerName })
+        assertEquals(listOf(120L to 520L, 800L to 1800L), cues.map { it.startMs to it.endMs })
+        assertTrue(speechWindows(voices.first(), 0L).isEmpty())
+    }
+
+    @Test
     fun concatenateWavFilesWithSilenceProducesExactDurationAndInsertsSilenceGap() {
         val sampleRate = 16_000
         val d1Ms = 600

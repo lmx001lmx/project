@@ -1335,13 +1335,15 @@ class ImageHostUploader(
     }
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
-        val resolvedMime = when (imageFile.extension.lowercase()) {
+        return uploadFile(config, imageFile, imageUploadMime(imageFile))
+    }
+
+    internal fun imageUploadMime(imageFile: File): String =
+        when (com.huangguo.drama.comic.ComicExporter.imageExtension(imageFile) ?: imageFile.extension.lowercase()) {
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
             else -> "image/png"
         }
-        return uploadFile(config, imageFile, resolvedMime)
-    }
 
     suspend fun uploadFile(
         config: ImageHostConfig,

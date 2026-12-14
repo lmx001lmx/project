@@ -54,6 +54,27 @@ class LargeProjectDaoProjectionTest {
     }
 
     @Test
+    fun oversizedChapterRoundTripsAcrossByteBoundariesAndTargetedUpdates() = runTest {
+        val project = makeProject("large", "长章", 1L).copy(aspectRatio = "21:9")
+        val source = "章🌕句".repeat(310_000)
+        val episode = makeEpisode("long", project.id, 2, "第二章").copy(
+            sourceNovelText = source, exportedVideoPath = "/finished.mp4", exportedAt = 99L)
+        dao.upsertProject(project)
+        dao.upsertEpisode(episode)
+        assertTrue(checkNotNull(dao.getEpisodeReadRow(episode.id)).episode.sourceNovelText.isEmpty())
+        assertEquals(episode, dao.observeEpisodes(project.id).first().single())
+        assertEquals(1, dao.updateProjectVisualStyle(project.id, "新风格", 10L))
+        assertEquals(project.copy(visualStyle = "新风格", updatedAt = 10L), dao.getProject(project.id))
+        assertEquals(1, dao.updateEpisodeMemory(episode.id, "前情"))
+        assertEquals(episode.copy(storyMemorySummary = "前情"), dao.getEpisode(episode.id))
+        dao.deleteEpisodeCascade(episode.id, "te_user_long")
+        dao.deleteProject(project.id)
+        assertEquals(0, dao.updateEpisodeMemory(episode.id, "已删除"))
+        assertEquals(0, dao.updateProjectVisualStyle(project.id, "已删除", 11L))
+        assertTrue(dao.getProjectEpisodes(project.id).isEmpty())
+    }
+
+    @Test
     fun multiProjectAndEpisodeProgressAggregation_andEpisodeShotOrdering_areExact() = runTest {
         // Insert 3 projects: proj-1 (multi-episode mixed states), proj-2 (single episode), proj-3 (no shots)
         dao.upsertProject(makeProject("proj-1", "霓虹暗涌", 3000L))

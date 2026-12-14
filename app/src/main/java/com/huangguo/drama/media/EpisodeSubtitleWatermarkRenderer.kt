@@ -275,7 +275,8 @@ internal object EpisodeSubtitleWatermarkRenderer {
         durationMs: Long,
         defaultSpeakerName: String = "",
         defaultSpeakerColorHex: Long = 0L,
-        speakerColorByName: Map<String, Long> = emptyMap()
+        speakerColorByName: Map<String, Long> = emptyMap(),
+        speech: List<Pair<Long, Long>> = emptyList()
     ): List<EpisodeMediaComposer.TimedSubtitleCue> {
         val safeDurationMs = durationMs.coerceAtLeast(1L)
         val cleanNarration = narration
@@ -289,6 +290,23 @@ internal object EpisodeSubtitleWatermarkRenderer {
             .replace(Regex("\\s+"), " ")
             .trim()
 
+        if (speech.isNotEmpty()) {
+            val turns = parseDialogueSubtitleTurns(dialogue, defaultSpeakerName)
+            val firstDialogue = if (cleanNarration.isEmpty()) 0 else 1
+            if (speech.size == turns.size + firstDialogue) {
+                return speech.flatMapIndexed { index, (start, end) ->
+                    val from = start.coerceAtLeast(0L)
+                    val until = end.coerceAtMost(safeDurationMs)
+                    if (from >= until) return@flatMapIndexed emptyList()
+                    val turn = turns.getOrNull(index - firstDialogue)
+                    val name = turn?.speakerName.orEmpty()
+                    splitDialogueIntoSubtitleBeats(turn?.text ?: cleanNarration, until - from).map { (text, a, b) ->
+                        EpisodeMediaComposer.TimedSubtitleCue(text, from + a, from + b, turn == null, name,
+                            speakerColorByName[name] ?: defaultSpeakerColorHex)
+                    }
+                }
+            }
+        }
         return when {
             cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> emptyList()
             cleanNarration.isEmpty() -> {

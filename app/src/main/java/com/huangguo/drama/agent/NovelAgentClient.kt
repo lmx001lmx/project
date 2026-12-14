@@ -23,7 +23,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -33,6 +32,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.ByteString.Companion.encodeUtf8
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -81,12 +81,37 @@ data class AgentLlmTurnResult(
     val nativeReplay: AgentNativeReplay? = null
 )
 
+internal fun AgentLlmTurnResult.incompleteReason(): String? {
+    val reason = finishReason.trim().lowercase(Locale.ROOT)
+    return when {
+        reason in setOf("length", "max_tokens", "model_context_window_exceeded") -> "模型输出已截断"
+        reason !in setOf("", "stop", "end_turn", "stop_sequence", "tool_calls", "tool_use", "function_call") ->
+            "模型受限或中止（${reason.take(64)}）"
+        toolCalls.isNotEmpty() -> null
+        reason in setOf("tool_calls", "tool_use", "function_call") -> "模型未返回有效工具调用"
+        content.isBlank() -> "模型未返回有效正文"
+        else -> null
+    }
+}
+
+private fun AgentModelProfile.replayConnectionId(): String = JsonArray(listOf(
+    id, providerKind.name, AgentProviderCatalog.normalizeConnectionUrl(baseUrl), modelName.trim(), apiKeyAlias
+).map { JsonPrimitive(it) }).toString().encodeUtf8().sha256().hex()
+
+private fun AgentModelProfile.requiresReasoningReplay(): Boolean {
+    if (providerKind != AgentProviderKind.OPENAI_COMPATIBLE) return false
+    val host = runCatching { java.net.URI(baseUrl.trim()).host }.getOrNull()
+    val model = modelName.lowercase(Locale.ROOT).substringAfterLast('/')
+    return host.equals("api.deepseek.com", ignoreCase = true) || model == "deepseek-reasoner" || model.startsWith("deepseek-v3.2")
+}
+
 data class VisionInspectionResult(
     val passed: Boolean,
     val score: Int,
     val summary: String,
     val issues: List<String> = emptyList(),
-    val rawResponse: String = ""
+    val rawResponse: String = "",
+    val reviewError: Boolean = false
 )
 
 /**
@@ -158,7 +183,11 @@ class NovelAgentClient(
 
         val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
         return try {
-            parseTurnResult(profile.providerKind, responseText)
+            val turn = parseTurnResult(profile.providerKind, responseText)
+            val replay = turn.nativeReplay?.takeIf {
+                it.provider != AgentProviderKind.OPENAI_COMPATIBLE || profile.requiresReasoningReplay()
+            }
+            turn.copy(nativeReplay = replay?.copy(connectionId = profile.replayConnectionId()))
         } catch (error: IOException) {
             // A malformed success response can still be billable. Stop the outer director retry loop.
             throw AgentTransportExhaustedException(error.message.orEmpty())
@@ -189,7 +218,7 @@ class NovelAgentClient(
                 passed = false,
                 score = 0,
                 summary = "待检图片路径为空",
-                issues = listOf("图片路径缺失")
+                issues = listOf("图片路径缺失"), reviewError = true
             )
         }
 
@@ -203,7 +232,7 @@ class NovelAgentClient(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
-                    return VisionInspectionResult(false, 0, "待检图片下载失败、格式不受支持或超过 4MB 体积上限")
+                    return VisionInspectionResult(false, 0, "待检图片下载失败、格式不受支持或超过 4MB 体积上限", reviewError = true)
                 }
             } else {
                 remoteUrl = cleanPath
@@ -216,7 +245,7 @@ class NovelAgentClient(
                     passed = false,
                     score = 0,
                     summary = "待检图片不存在或为空: ${imageFile.absolutePath}",
-                    issues = listOf("图片文件缺失")
+                    issues = listOf("图片文件缺失"), reviewError = true
                 )
             }
             remoteUrl = null
@@ -231,7 +260,7 @@ class NovelAgentClient(
                     passed = false,
                     score = 0,
                     summary = err.message.orEmpty().ifBlank { "待检图片加载失败或超过安全体积上限" },
-                    issues = listOf("图片体积超限或无法安全解码")
+                    issues = listOf("图片体积超限或无法安全解码"), reviewError = true
                 )
             }
         }
@@ -254,7 +283,10 @@ class NovelAgentClient(
         val headers = buildAuthHeaders(profile.providerKind, apiKey)
 
         val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
-        val turn = parseTurnResult(profile.providerKind, responseText)
+        val turn = try { parseTurnResult(profile.providerKind, responseText) } catch (_: IOException) { null }
+        if (turn == null || turn.incompleteReason() != null || turn.toolCalls.isNotEmpty()) {
+            return VisionInspectionResult(false, 0, "视觉审核未返回完整判定，请人工复核", rawResponse = responseText, reviewError = true)
+        }
         return parseVisionInspectionResult(turn.content)
     }
 
@@ -302,36 +334,18 @@ class NovelAgentClient(
         }
     }
 
-    internal fun resolveOpenAiReasoningEffort(profile: AgentModelProfile): String = when (profile.thinkingEffort) {
-        AgentThinkingEffort.LOW -> "low"
-        AgentThinkingEffort.MEDIUM -> "medium"
-        AgentThinkingEffort.HIGH -> "high"
-        AgentThinkingEffort.MAX -> "high"
-    }
-
     private fun buildOpenAiChatPayload(
         profile: AgentModelProfile,
         messages: List<AgentLlmMessage>,
         tools: List<AgentToolSpec>
     ): JsonObject = buildJsonObject {
         put("model", profile.modelName.trim())
-        if (!profile.usesReasoningChatProtocol) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-        if (profile.usesReasoningChatProtocol && profile.thinkingEnabled) {
-            put("reasoning_effort", resolveOpenAiReasoningEffort(profile))
-        }
-        if (profile.maxTokens > 0) {
-            val effectiveMaxTokens = if (profile.usesReasoningChatProtocol && profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX) {
-                maxOf(profile.maxTokens, 16384)
-            } else {
-                profile.maxTokens
-            }
-            put(if (profile.usesReasoningChatProtocol) "max_completion_tokens" else "max_tokens", effectiveMaxTokens)
-        }
+        putOpenAiGenerationOptions(profile)
         put(
             "messages",
             buildJsonArray {
                 messages.forEach { msg ->
-                    add(encodeMessage(msg))
+                    add(encodeMessage(msg, profile))
                 }
             }
         )
@@ -384,7 +398,8 @@ class NovelAgentClient(
                     appendBlocks("user", listOf(block))
                 }
                 "assistant" -> {
-                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.ANTHROPIC }?.let { replay ->
+                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.ANTHROPIC &&
+                        (it.connectionId.isEmpty() || it.connectionId == profile.replayConnectionId()) }?.let { replay ->
                         val calls = replay.blocks.filter {
                             it["type"].asStringOrNull() == "tool_use" && !it["name"].asStringOrNull().isNullOrBlank()
                         }
@@ -523,7 +538,8 @@ class NovelAgentClient(
                     appendParts("user", listOf(part))
                 }
                 "assistant" -> {
-                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.GEMINI }?.let { replay ->
+                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.GEMINI &&
+                        (it.connectionId.isEmpty() || it.connectionId == profile.replayConnectionId()) }?.let { replay ->
                         val calls = replay.blocks.mapNotNull { it["functionCall"] as? JsonObject }
                         msg.toolCalls.zip(calls).forEach { (call, native) ->
                             toolCallIdToName[call.id] = call.name
@@ -945,8 +961,14 @@ class NovelAgentClient(
         return (exp + jitter).coerceAtMost(20_000L)
     }
 
-    internal fun encodeMessage(msg: AgentLlmMessage): JsonObject = buildJsonObject {
+    internal fun encodeMessage(msg: AgentLlmMessage, profile: AgentModelProfile? = null): JsonObject = buildJsonObject {
         put("role", msg.role)
+        if (msg.role == "assistant" && msg.toolCalls.isNotEmpty() && profile?.requiresReasoningReplay() == true) {
+            msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.OPENAI_COMPATIBLE &&
+                it.connectionId == profile.replayConnectionId() }?.blocks?.singleOrNull()?.get("reasoning_content")?.let {
+                put("reasoning_content", it)
+            }
+        }
         if (msg.content != null) {
             put("content", msg.content)
         } else if (msg.toolCalls.isNotEmpty()) {
@@ -1049,11 +1071,15 @@ class NovelAgentClient(
                 ?: ""
 
             val toolCalls = parseOpenAiToolCalls(messageObj["tool_calls"])
+            val replay = (messageObj["reasoning_content"] as? JsonPrimitive)?.takeIf {
+                it.isString && toolCalls.isNotEmpty()
+            }?.let { AgentNativeReplay(AgentProviderKind.OPENAI_COMPATIBLE, listOf(buildJsonObject { put("reasoning_content", it) })) }
             AgentLlmTurnResult(
                 content = content,
                 reasoningContent = reasoningContent,
                 toolCalls = toolCalls,
-                finishReason = finishReason
+                nativeReplay = replay,
+                finishReason = if (messageObj["refusal"].asStringOrNull().isNullOrBlank()) finishReason else "refusal"
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -1233,41 +1259,16 @@ class NovelAgentClient(
 
     internal fun parseVisionInspectionResult(rawContent: String): VisionInspectionResult {
         val cleaned = stripMarkdownCodeFences(rawContent).trim()
-        val jsonBlock = extractFirstJsonObject(cleaned)
-        if (jsonBlock != null) {
-            val parsed = try {
-                json.parseToJsonElement(jsonBlock).asJsonObjectOrNull()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                null
-            }
-            if (parsed != null) {
-                val score = (parsed["score"].asIntOrNull() ?: 80).coerceIn(0, 100)
-                val passed = parsed["passed"].asBooleanOrNull() ?: (score >= 70)
-                val summary = parsed["summary"].asStringOrNull().orEmpty()
-                    .ifBlank { if (passed) "视觉质检通过" else "视觉质检发现一致性问题" }
-                val issues = parsed["issues"].asJsonArrayOrNull()?.mapNotNull { item ->
-                    extractIssueString(item)
-                }.orEmpty()
-                return VisionInspectionResult(
-                    passed = passed,
-                    score = score,
-                    summary = summary,
-                    issues = issues,
-                    rawResponse = rawContent
-                )
-            }
+        val parsed = try { Json.parseToJsonElement(cleaned) as? JsonObject } catch (_: IllegalArgumentException) { null }
+        val score = (parsed?.get("score") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        val passed = (parsed?.get("passed") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+        val issues = parsed?.get("issues").asJsonArrayOrNull()?.mapNotNull(::extractIssueString).orEmpty()
+        if (score == null || score !in 0..100 || passed == null) {
+            return VisionInspectionResult(false, 0, "视觉审核判定无效，请人工复核", issues, rawContent, reviewError = true)
         }
-        val lower = cleaned.lowercase(Locale.ROOT)
-        val heuristicPassed = !lower.contains("不通过") && !lower.contains("严重畸变") && !lower.contains("failed")
-        return VisionInspectionResult(
-            passed = heuristicPassed,
-            score = if (heuristicPassed) 78 else 50,
-            summary = cleaned.take(240).ifBlank { "视觉质检完成" },
-            issues = if (heuristicPassed) emptyList() else listOf(cleaned.take(160)),
-            rawResponse = rawContent
-        )
+        val summary = parsed?.get("summary").asStringOrNull().orEmpty()
+            .ifBlank { if (passed) "视觉质检通过" else "视觉质检发现一致性问题" }
+        return VisionInspectionResult(passed, score, summary, issues, rawContent)
     }
 
     private fun extractIssueString(item: JsonElement): String? {
@@ -1289,45 +1290,17 @@ class NovelAgentClient(
             throw IOException("待检图片不存在或为空: ${imageFile.absolutePath}")
         }
 
-        val forceCompress = fileLength > VISION_COMPRESS_THRESHOLD_BYTES
-        val compressedJpeg = downsampleAndCompressToJpeg(imageFile, fileLength, forceCompress)
-        if (compressedJpeg != null) {
-            if (compressedJpeg.size.toLong() > VISION_RAW_FALLBACK_MAX_BYTES) {
-                throw IOException("图片压缩后仍超过安全体积上限 (4MB)")
-            }
-            return EncodedVisionImage(
-                mimeType = "image/jpeg",
-                base64Data = Base64.getEncoder().encodeToString(compressedJpeg)
-            )
-        }
-
-        if (fileLength > VISION_RAW_FALLBACK_MAX_BYTES) {
-            val sizeMb = String.format(Locale.US, "%.2f", fileLength.toDouble() / (1024.0 * 1024.0))
-            throw IOException("待检图片过大 (${sizeMb}MB)，超过安全上限 4MB 且当前环境无法降采样压缩")
-        }
-
-        val rawBytes = imageFile.readBytes()
-        val mimeType = detectImageMimeType(imageFile)
-        return EncodedVisionImage(
-            mimeType = mimeType,
-            base64Data = Base64.getEncoder().encodeToString(rawBytes)
-        )
+        // Never upload raw file bytes. Decode even small files and strip any non-image data.
+        return downsampleAndEncode(imageFile) ?: throw IOException("图片无法安全解码或压缩至 4MB 以内")
     }
 
-    private fun downsampleAndCompressToJpeg(
-        imageFile: File,
-        fileLength: Long,
-        forceCompress: Boolean
-    ): ByteArray? {
+    private fun downsampleAndEncode(imageFile: File): EncodedVisionImage? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
             val srcW = bounds.outWidth
             val srcH = bounds.outHeight
             if (srcW <= 0 || srcH <= 0) return null
-            if (!forceCompress && max(srcW, srcH) <= VISION_MAX_EDGE_PX && fileLength <= VISION_MAX_BYTES) {
-                return null
-            }
 
             var sampleSize = 1
             while (max(srcW / sampleSize, srcH / sampleSize) > VISION_MAX_EDGE_PX * 2) {
@@ -1357,15 +1330,21 @@ class NovelAgentClient(
 
             try {
                 val baos = ByteArrayOutputStream()
+                if (bounds.outMimeType == "image/png" && imageFile.length() <= VISION_MAX_BYTES &&
+                    workingBitmap.compress(Bitmap.CompressFormat.PNG, 100, baos) && baos.size() in 1..VISION_MAX_BYTES) {
+                    return EncodedVisionImage("image/png", Base64.getEncoder().encodeToString(baos.toByteArray()))
+                }
+                baos.reset()
                 var quality = 85
-                workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                if (!workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) return null
                 while (baos.size() > VISION_MAX_BYTES && quality > 40) {
                     baos.reset()
                     quality -= 10
-                    workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                    if (!workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) return null
                 }
                 val bytes = baos.toByteArray()
-                if (bytes.isEmpty()) null else bytes
+                if (bytes.isEmpty() || bytes.size > VISION_RAW_FALLBACK_MAX_BYTES) null
+                else EncodedVisionImage("image/jpeg", Base64.getEncoder().encodeToString(bytes))
             } finally {
                 workingBitmap.recycle()
             }
@@ -1469,13 +1448,6 @@ class NovelAgentClient(
         val withoutOpen = trimmed.substring(firstNewLine + 1)
         val closeIdx = withoutOpen.lastIndexOf("```")
         return if (closeIdx >= 0) withoutOpen.substring(0, closeIdx).trim() else withoutOpen.trim()
-    }
-
-    private fun extractFirstJsonObject(text: String): String? {
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return text.substring(start, end + 1)
     }
 
     internal fun resolveChatCompletionsEndpoint(baseUrl: String): String {
@@ -1642,29 +1614,11 @@ class NovelAgentClient(
         }
     }
 
-    private fun detectImageMimeType(file: File): String = detectImageMimeTypeFromPath(file.name)
-
-    private fun detectImageMimeTypeFromPath(path: String): String {
-        val clean = path.substringBefore('?').substringBefore('#')
-        val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        return when (ext) {
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            else -> "image/jpeg"
-        }
-    }
-
     private fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
 
     private fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
 
     private fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
-
-    private fun JsonElement?.asIntOrNull(): Int? {
-        val primitive = this as? JsonPrimitive ?: return null
-        return primitive.intOrNull ?: primitive.doubleOrNull?.roundToInt()
-    }
 
     private fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 

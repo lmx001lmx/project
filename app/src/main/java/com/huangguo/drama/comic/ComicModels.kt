@@ -229,6 +229,18 @@ data class ComicPanel(
     val failureReason: String = ""
 )
 
+internal fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicPanel {
+    require(id == expected.id && id == draft.id)
+    fun <T> merge(live: T, before: T, after: T): T {
+        if (before == after) return live
+        check(live == before || live == after) { "同一字段已被修改，请重新打开分格" }
+        return after
+    }
+    return copy(cameraAngle = merge(cameraAngle, expected.cameraAngle, draft.cameraAngle),
+        characterNames = merge(characterNames, expected.characterNames, draft.characterNames),
+        aspect = merge(aspect, expected.aspect, draft.aspect), bubbles = merge(bubbles, expected.bubbles, draft.bubbles))
+}
+
 @Serializable
 data class ComicPage(
     val pageIndex: Int,
@@ -262,7 +274,8 @@ data class ComicChapter(
     val fidelityReport: ComicFidelityReport? = null,
     val processedChars: Int = 0,
     val truncated: Boolean = false,
-    val exportedCoverPath: String = ""
+    val exportedCoverPath: String = "",
+    val exportOptionsKey: String = ""
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 
@@ -304,7 +317,7 @@ data class ComicChapter(
         format = format,
         artStyle = artStyle,
         panelCount = panels.size,
-        readyPanelCount = panels.count { it.status == ComicPanelStatus.READY },
+        readyPanelCount = panels.count { it.isUsable() },
         updatedAtMs = updatedAtMs
     )
 }

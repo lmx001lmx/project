@@ -812,6 +812,45 @@ class Wave13CrashRecoveryAndLanPolicyTest {
         )
     }
 
+    @Test
+    fun `Hailuo missing result file preserves accepted job through retries`() = runTest {
+        val shot = seedShot(VideoProviderType.HAILUO)
+        saveProvider(VideoProviderType.HAILUO)
+        val submits = AtomicInteger()
+        val lookups = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            var code = 200
+            val body = when {
+                request.method == "POST" -> {
+                    submits.incrementAndGet()
+                    """{"task_id":"accepted"}""".toResponseBody()
+                }
+                request.url.encodedPath == "/v1/query/video_generation" -> {
+                    assertEquals("accepted", request.url.queryParameter("task_id"))
+                    """{"status":"Success","file_id":"rendered"}""".toResponseBody()
+                }
+                request.url.encodedPath == "/v1/files/retrieve" -> {
+                    code = when (lookups.incrementAndGet()) { 1 -> 404; 2 -> 410; else -> 200 }
+                    """{"download_url":"https://media.example.test/done.mp4"}""".toResponseBody()
+                }
+                else -> mockVideoBody()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("mock").body(body).build()
+        }.build()
+        val coordinator = coordinator(client, MiniMaxHailuoAdapter(HttpAdapterSupport(client)))
+        for (code in listOf(404, 410)) {
+            val error = coordinator.generateShot(shot.id).exceptionOrNull() as AdapterException
+            assertEquals(code, error.httpCode)
+            val row = checkNotNull(db.dramaDao().getShot(shot.id))
+            assertEquals("accepted", row.remoteTaskId)
+            assertEquals(ShotStatus.POLLING.name, row.statusName)
+        }
+        assertEquals(ShotStatus.COMPLETED, coordinator.generateShot(shot.id).getOrThrow().status)
+        assertEquals(1, submits.get())
+        assertEquals("accepted", ledgerEntries().single().taskId)
+    }
+
     private suspend fun assertDurationTier(
         provider: VideoProviderType,
         requestedSeconds: Int,

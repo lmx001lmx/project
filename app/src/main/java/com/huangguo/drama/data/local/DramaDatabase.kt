@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -28,6 +29,7 @@ import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -248,6 +250,28 @@ data class ShotProjectRefRow(
     val episodeId: String
 )
 
+// Keep ordinary chapters in one query. A single large source text can exceed CursorWindow
+// even with LIMIT 1, so fetch those bytes separately in the same read transaction.
+private const val SOURCE_CHUNK_BYTES = 262144
+private const val BOUNDED_EPISODE_COLUMNS = "id, projectId, episodeNumber, title, synopsis, hookEnding, " +
+    "exportedVideoPath, exportedAt, bgmStyle, burnSubtitles, storyMemorySummary, subtitleStyleId, " +
+    "length(CAST(sourceNovelText AS BLOB)) AS sourceBytes, " +
+    "CASE WHEN length(CAST(sourceNovelText AS BLOB)) <= $SOURCE_CHUNK_BYTES THEN sourceNovelText ELSE '' END AS sourceNovelText"
+
+data class EpisodeReadRow(@Embedded val episode: EpisodeEntity, val sourceBytes: Int)
+
+private suspend fun DramaDao.readCompleteEpisode(row: EpisodeReadRow): EpisodeEntity {
+    if (row.sourceBytes <= SOURCE_CHUNK_BYTES) return row.episode
+    val bytes = ByteArray(row.sourceBytes)
+    for (offset in bytes.indices step SOURCE_CHUNK_BYTES) {
+        val chunk = getEpisodeSourceChunk(row.episode.id, offset + 1)
+        check(chunk.size == minOf(SOURCE_CHUNK_BYTES, bytes.size - offset)) { "章节原文读取不完整" }
+        chunk.copyInto(bytes, offset)
+    }
+    // Room creates UTF-8 SQLite databases. Decode only after joining split multibyte characters.
+    return row.episode.copy(sourceNovelText = bytes.decodeToString(throwOnInvalidSequence = true))
+}
+
 @Dao
 interface DramaDao {
     // Projects
@@ -262,6 +286,9 @@ interface DramaDao {
 
     @Query("UPDATE drama_projects SET isPublishedToTheater = 1, updatedAt = :now WHERE id = :projectId")
     suspend fun markProjectPublished(projectId: String, now: Long): Int
+
+    @Query("UPDATE drama_projects SET visualStyle = :style, updatedAt = :now WHERE id = :projectId")
+    suspend fun updateProjectVisualStyle(projectId: String, style: String, now: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProject(project: DramaProjectEntity)
@@ -391,8 +418,11 @@ interface DramaDao {
     suspend fun deleteObsoleteShotTakes(shotId: String, keepTakeId: String, rollbackTakeId: String = "")
 
     // Episodes
-    @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
-    fun observeEpisodes(projectId: String): Flow<List<EpisodeEntity>>
+    @Query("SELECT COUNT(*) FROM episodes WHERE projectId = :projectId")
+    fun observeEpisodeInvalidations(projectId: String): Flow<Int>
+
+    fun observeEpisodes(projectId: String): Flow<List<EpisodeEntity>> =
+        observeEpisodeInvalidations(projectId).map { getProjectEpisodes(projectId) }
 
     @Query(
         "SELECT id, projectId, episodeNumber, title, synopsis, hookEnding, " +
@@ -412,11 +442,25 @@ interface DramaDao {
     )
     suspend fun getEpisodeSummaries(projectId: String): List<EpisodeSummaryRow>
 
-    @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
-    suspend fun getProjectEpisodes(projectId: String): List<EpisodeEntity>
+    @Query("SELECT $BOUNDED_EPISODE_COLUMNS FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
+    suspend fun getEpisodeReadRows(projectId: String): List<EpisodeReadRow>
 
-    @Query("SELECT * FROM episodes WHERE id = :episodeId")
-    suspend fun getEpisode(episodeId: String): EpisodeEntity?
+    @Query("SELECT $BOUNDED_EPISODE_COLUMNS FROM episodes WHERE id = :episodeId")
+    suspend fun getEpisodeReadRow(episodeId: String): EpisodeReadRow?
+
+    @Query("SELECT substr(CAST(sourceNovelText AS BLOB), :startByte, $SOURCE_CHUNK_BYTES) FROM episodes WHERE id = :episodeId")
+    suspend fun getEpisodeSourceChunk(episodeId: String, startByte: Int): ByteArray
+
+    @Transaction
+    suspend fun getProjectEpisodes(projectId: String): List<EpisodeEntity> =
+        getEpisodeReadRows(projectId).map { readCompleteEpisode(it) }
+
+    @Transaction
+    suspend fun getEpisode(episodeId: String): EpisodeEntity? =
+        getEpisodeReadRow(episodeId)?.let { readCompleteEpisode(it) }
+
+    @Query("UPDATE episodes SET storyMemorySummary = :summary WHERE id = :episodeId")
+    suspend fun updateEpisodeMemory(episodeId: String, summary: String): Int
 
     @Query("UPDATE episodes SET exportedVideoPath = '', exportedAt = 0 WHERE id = :episodeId AND (exportedAt != 0 OR exportedVideoPath != '')")
     suspend fun invalidateEpisodeExport(episodeId: String)

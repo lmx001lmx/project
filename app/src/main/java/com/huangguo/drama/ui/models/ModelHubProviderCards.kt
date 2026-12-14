@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -136,6 +137,63 @@ internal fun AdvancedConnectionParamsSection(
                 content = content
             )
         }
+    }
+}
+
+/** Keep credentials in memory only. Always check ownership again when taking a save/probe snapshot. */
+internal class ConnectionCredential(url: String, initial: String, provider: Any? = null) {
+    private var owner by mutableStateOf(provider to url.trim())
+    private var secret by mutableStateOf(initial)
+
+    fun moveTo(url: String, provider: Any? = null) {
+        val next = provider to url.trim()
+        if (owner != next) {
+            owner = next
+            secret = ""
+        }
+    }
+
+    fun edit(url: String, value: String, provider: Any? = null) {
+        if (owner == (provider to url.trim())) secret = value
+    }
+
+    fun forConnection(url: String, provider: Any? = null): String =
+        if (owner == (provider to url.trim())) secret else ""
+}
+
+@Composable
+private fun <T> DraftProbe(label: String, draft: T, probe: (suspend (T) -> Result<String>)?) {
+    // Disposing this group cancels a stale request and discards its local result.
+    key(draft) {
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        var message by remember { mutableStateOf("") }
+        if (message.isNotEmpty()) Text(message, color = HuangguoColors.TextPrimary, fontSize = 12.sp)
+        ConnectivityProbeButton(
+            idleLabel = "测试${label}连通性",
+            probingLabel = "${label}连通性测试中...",
+            isProbing = busy,
+            onClick = {
+                if (probe == null) {
+                    message = "当前环境暂未接入${label}连通性探测服务"
+                } else if (!busy) {
+                    busy = true
+                    message = ""
+                    scope.launch {
+                        try {
+                            val result = probe(draft).getOrThrow()
+                            message = "${label}连通性正常：$result"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            message = "${label}连通性失败：${e.message ?: "请检查配置"}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -317,8 +375,8 @@ internal fun ImageAndHostTab(
     onSaveImage: (ImageModelConfig) -> Unit,
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeImageConnectivity: (suspend () -> Result<String>)? = null,
-    onProbeImageHostConnectivity: (suspend () -> Result<String>)? = null
+    onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null,
+    onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -349,15 +407,15 @@ internal fun ImageModelConfigCard(
     imageConfig: ImageModelConfig,
     onSaveImage: (ImageModelConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeImageConnectivity: (suspend () -> Result<String>)? = null
+    onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null
 ) {
-    val scope = rememberCoroutineScope()
-    var isProbingImage by remember { mutableStateOf(false) }
     var imgProvider by remember(imageConfig) { mutableStateOf(imageConfig.providerType) }
     var imgBaseUrl by remember(imageConfig) { mutableStateOf(imageConfig.baseUrl) }
     var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
-    var imgKey by remember(imageConfig) { mutableStateOf(imageConfig.apiKey) }
+    val credential = remember(imageConfig) { ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType) }
     var imgSize by remember(imageConfig) { mutableStateOf(imageConfig.size.ifBlank { "720x1280" }) }
+    val draft = imageConfig.copy(providerType = imgProvider, baseUrl = imgBaseUrl.trim(), modelName = imgModel.trim(),
+        apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(), size = imgSize.trim().ifBlank { "720x1280" })
 
     val imageReadyBadge = when {
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地关键帧兜底"
@@ -428,6 +486,7 @@ internal fun ImageModelConfigCard(
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
                         .clickable {
+                            credential.moveTo(p.defaultBaseUrl, p)
                             imgProvider = p
                             imgBaseUrl = p.defaultBaseUrl
                             imgModel = p.defaultModel
@@ -446,8 +505,8 @@ internal fun ImageModelConfigCard(
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
-                value = imgKey,
-                onValueChange = { imgKey = it },
+                value = credential.forConnection(imgBaseUrl, imgProvider),
+                onValueChange = { credential.edit(imgBaseUrl, it, imgProvider) },
                 label = { Text("文生图 API Key") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
@@ -481,7 +540,7 @@ internal fun ImageModelConfigCard(
             ) {
                 OutlinedTextField(
                     value = imgBaseUrl,
-                    onValueChange = { imgBaseUrl = it },
+                    onValueChange = { credential.moveTo(it, imgProvider); imgBaseUrl = it },
                     label = { Text("文生图 Base URL") },
                     singleLine = true,
                     colors = hubFieldColors(),
@@ -502,54 +561,17 @@ internal fun ImageModelConfigCard(
             onClick = {
                 val trimmedUrl = imgBaseUrl.trim()
                 val trimmedModel = imgModel.trim()
-                val trimmedSize = imgSize.trim().ifBlank { "720x1280" }
                 if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && !isValidHttpUrl(trimmedUrl)) {
                     onNotice("文生图 Base URL 必须以 http:// 或 https:// 开头")
                 } else if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && trimmedModel.isBlank()) {
                     onNotice("文生图 Model ID 不能为空")
                 } else {
-                    onSaveImage(
-                        imageConfig.copy(
-                            providerType = imgProvider,
-                            baseUrl = trimmedUrl,
-                            modelName = trimmedModel,
-                            apiKey = imgKey.trim(),
-                            size = trimmedSize
-                        )
-                    )
+                    onSaveImage(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        ConnectivityProbeButton(
-            idleLabel = "测试生图连通性",
-            probingLabel = "生图连通性测试中...",
-            isProbing = isProbingImage,
-            onClick = {
-                val probe = onProbeImageConnectivity
-                if (probe == null) {
-                    onNotice("当前环境暂未接入生图连通性探测服务")
-                } else {
-                    scope.launch {
-                        isProbingImage = true
-                        onNotice("正在测试文生图模型连通性...")
-                        try {
-                            probe().onSuccess { msg ->
-                                onNotice("生图连通性正常：$msg")
-                            }.onFailure { err ->
-                                onNotice("生图连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            onNotice("生图连通性异常：${e.message ?: "连接失败"}")
-                        } finally {
-                            isProbingImage = false
-                        }
-                    }
-                }
-            }
-        )
+        DraftProbe("生图", draft, onProbeImageConnectivity)
     }
 }
 
@@ -558,14 +580,19 @@ internal fun ImageHostConfigCard(
     imageHostConfig: ImageHostConfig,
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeImageHostConnectivity: (suspend () -> Result<String>)? = null
+    onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null
 ) {
-    val scope = rememberCoroutineScope()
-    var isProbingImageHost by remember { mutableStateOf(false) }
     var hostMode by remember(imageHostConfig) { mutableStateOf(imageHostConfig.mode) }
     var hostUploadUrl by remember(imageHostConfig) { mutableStateOf(imageHostConfig.uploadUrl) }
-    var hostKey by remember(imageHostConfig) { mutableStateOf(imageHostConfig.apiKey) }
+    val credential = remember(imageHostConfig) { ConnectionCredential(imageHostConfig.uploadUrl, imageHostConfig.apiKey, imageHostConfig.mode) }
     var hostPublicUrlOverride by remember(imageHostConfig) { mutableStateOf(imageHostConfig.publicUrlOverride) }
+    val hostKey = credential.forConnection(hostUploadUrl, hostMode)
+    val sameHost = hostMode == imageHostConfig.mode && hostUploadUrl.trim() == imageHostConfig.uploadUrl.trim()
+    val draft = (if (sameHost) imageHostConfig else ImageHostConfig()).copy(
+        mode = hostMode, uploadUrl = if (hostMode == ImageHostMode.LITTERBOX_FREE) "" else hostUploadUrl.trim(),
+        apiKey = if (hostMode == ImageHostMode.CUSTOM_MULTIPART) hostKey.trim() else "",
+        publicUrlOverride = if (hostMode == ImageHostMode.PRESIGNED_PUT) hostPublicUrlOverride.trim() else ""
+    )
 
     Column(
         modifier = Modifier
@@ -597,7 +624,12 @@ internal fun ImageHostConfigCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                        .clickable { hostMode = mode }
+                        .clickable(enabled = !active) {
+                            hostMode = mode
+                            hostUploadUrl = ""
+                            hostPublicUrlOverride = ""
+                            credential.moveTo("", mode)
+                        }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
@@ -613,7 +645,11 @@ internal fun ImageHostConfigCard(
             ImageHostMode.PRESIGNED_PUT -> {
                 OutlinedTextField(
                     value = hostUploadUrl,
-                    onValueChange = { hostUploadUrl = it },
+                    onValueChange = {
+                        if (hostUploadUrl.trim() != it.trim()) hostPublicUrlOverride = ""
+                        credential.moveTo(it, hostMode)
+                        hostUploadUrl = it
+                    },
                     label = { Text("预签名 PUT URL") },
                     singleLine = true,
                     colors = hubFieldColors(),
@@ -635,7 +671,7 @@ internal fun ImageHostConfigCard(
             ImageHostMode.CUSTOM_MULTIPART -> {
                 OutlinedTextField(
                     value = hostUploadUrl,
-                    onValueChange = { hostUploadUrl = it },
+                    onValueChange = { credential.moveTo(it, hostMode); hostUploadUrl = it },
                     label = { Text("图床上传 URL (用于本地首尾帧转公网URL)") },
                     singleLine = true,
                     colors = hubFieldColors(),
@@ -646,7 +682,7 @@ internal fun ImageHostConfigCard(
                 ) {
                     OutlinedTextField(
                         value = hostKey,
-                        onValueChange = { hostKey = it },
+                        onValueChange = { credential.edit(hostUploadUrl, it, hostMode) },
                         label = { Text("图床 API Key (选填)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -663,15 +699,7 @@ internal fun ImageHostConfigCard(
                 val trimmedPublicUrl = hostPublicUrlOverride.trim()
                 when (hostMode) {
                     ImageHostMode.LITTERBOX_FREE -> {
-                        onSaveImageHost(
-                            imageHostConfig.copy(
-                                mode = ImageHostMode.LITTERBOX_FREE,
-                                uploadUrl = trimmedHostUrl,
-                                apiKey = hostKey.trim(),
-                                publicUrlOverride = trimmedPublicUrl
-                            )
-                        )
-                        onNotice("已启用免配置免费图床(24h)")
+                        onSaveImageHost(draft)
                     }
                     ImageHostMode.PRESIGNED_PUT -> {
                         if (!isValidHttpUrl(trimmedHostUrl)) {
@@ -679,65 +707,21 @@ internal fun ImageHostConfigCard(
                         } else if (trimmedPublicUrl.isNotBlank() && !isValidHttpUrl(trimmedPublicUrl)) {
                             onNotice("公网访问 URL 必须以 http:// 或 https:// 开头")
                         } else {
-                            onSaveImageHost(
-                                imageHostConfig.copy(
-                                    mode = ImageHostMode.PRESIGNED_PUT,
-                                    uploadUrl = trimmedHostUrl,
-                                    apiKey = hostKey.trim(),
-                                    publicUrlOverride = trimmedPublicUrl
-                                )
-                            )
-                            onNotice("OSS/COS 预签名 PUT 图床配置已保存")
+                            onSaveImageHost(draft)
                         }
                     }
                     ImageHostMode.CUSTOM_MULTIPART -> {
                         if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
                             onNotice("图床上传 URL 必须以 http:// 或 https:// 开头")
                         } else {
-                            onSaveImageHost(
-                                imageHostConfig.copy(
-                                    mode = ImageHostMode.CUSTOM_MULTIPART,
-                                    uploadUrl = trimmedHostUrl,
-                                    apiKey = hostKey.trim(),
-                                    publicUrlOverride = trimmedPublicUrl
-                                )
-                            )
-                            onNotice("自定义 Multipart 图床配置已保存")
+                            onSaveImageHost(draft)
                         }
                     }
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        ConnectivityProbeButton(
-            idleLabel = "测试图床连通性",
-            probingLabel = "图床连通性测试中...",
-            isProbing = isProbingImageHost,
-            onClick = {
-                val probe = onProbeImageHostConnectivity
-                if (probe == null) {
-                    onNotice("当前环境暂未接入图床连通性探测服务")
-                } else {
-                    scope.launch {
-                        isProbingImageHost = true
-                        onNotice("正在测试图床连通性...")
-                        try {
-                            probe().onSuccess { msg ->
-                                onNotice("图床连通性正常：$msg")
-                            }.onFailure { err ->
-                                onNotice("图床连通性失败：${err.message ?: "请检查图床地址或网络连接"}")
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            onNotice("图床连通性异常：${e.message ?: "连接失败"}")
-                        } finally {
-                            isProbingImageHost = false
-                        }
-                    }
-                }
-            }
-        )
+        DraftProbe("图床", draft, onProbeImageHostConnectivity)
     }
 }
 
@@ -746,13 +730,13 @@ internal fun LlmProviderConfigCard(
     llmConfig: LlmModelConfig,
     onSaveLlm: (LlmModelConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeLlmConnectivity: (suspend () -> Result<String>)? = null
+    onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null
 ) {
-    val scope = rememberCoroutineScope()
-    var isProbingLlm by remember { mutableStateOf(false) }
     var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
     var modelName by remember(llmConfig) { mutableStateOf(llmConfig.modelName) }
-    var apiKey by remember(llmConfig) { mutableStateOf(llmConfig.apiKey) }
+    val credential = remember(llmConfig) { ConnectionCredential(llmConfig.baseUrl, llmConfig.apiKey) }
+    val apiKey = credential.forConnection(baseUrl)
+    val draft = llmConfig.copy(baseUrl = baseUrl.trim(), modelName = modelName.trim(), apiKey = apiKey.trim())
 
     Column(
         modifier = Modifier
@@ -778,7 +762,7 @@ internal fun LlmProviderConfigCard(
         )
         OutlinedTextField(
             value = apiKey,
-            onValueChange = { apiKey = it },
+            onValueChange = { credential.edit(baseUrl, it) },
             label = { Text("API Key (未填则自动用本地爽剧节拍引擎)") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
@@ -790,7 +774,7 @@ internal fun LlmProviderConfigCard(
         ) {
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it },
+                onValueChange = { credential.moveTo(it); baseUrl = it },
                 label = { Text("Base URL") },
                 singleLine = true,
                 colors = hubFieldColors(),
@@ -807,40 +791,12 @@ internal fun LlmProviderConfigCard(
                 } else if (apiKey.trim().isNotBlank() && (trimmedUrl.isBlank() || trimmedModel.isBlank())) {
                     onNotice("填写 API Key 时必须同时填写 Base URL 和 Model ID")
                 } else {
-                    onSaveLlm(llmConfig.copy(baseUrl = trimmedUrl, modelName = trimmedModel, apiKey = apiKey.trim()))
+                    onSaveLlm(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        ConnectivityProbeButton(
-            idleLabel = "测试编剧连通性",
-            probingLabel = "编剧连通性测试中...",
-            isProbing = isProbingLlm,
-            onClick = {
-                val probe = onProbeLlmConnectivity
-                if (probe == null) {
-                    onNotice("当前环境暂未接入编剧模型连通性探测服务")
-                } else {
-                    scope.launch {
-                        isProbingLlm = true
-                        onNotice("正在测试编剧模型连通性...")
-                        try {
-                            probe().onSuccess { msg ->
-                                onNotice("编剧连通性正常：$msg")
-                            }.onFailure { err ->
-                                onNotice("编剧连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            onNotice("编剧连通性异常：${e.message ?: "连接失败"}")
-                        } finally {
-                            isProbingLlm = false
-                        }
-                    }
-                }
-            }
-        )
+        DraftProbe("编剧", draft, onProbeLlmConnectivity)
     }
 }
 
@@ -849,15 +805,15 @@ internal fun TtsProviderConfigCard(
     ttsConfig: TtsModelConfig,
     onSaveTts: (TtsModelConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeTtsConnectivity: (suspend () -> Result<String>)? = null
+    onProbeTtsConnectivity: (suspend (TtsModelConfig) -> Result<String>)? = null
 ) {
-    val scope = rememberCoroutineScope()
-    var isProbingTts by remember { mutableStateOf(false) }
     var ttsProvider by remember(ttsConfig) { mutableStateOf(ttsConfig.providerType) }
     var ttsBaseUrl by remember(ttsConfig) { mutableStateOf(ttsConfig.baseUrl) }
     var ttsModel by remember(ttsConfig) { mutableStateOf(ttsConfig.modelName) }
-    var ttsKey by remember(ttsConfig) { mutableStateOf(ttsConfig.apiKey) }
+    val credential = remember(ttsConfig) { ConnectionCredential(ttsConfig.baseUrl, ttsConfig.apiKey, ttsConfig.providerType) }
     var ttsVoice by remember(ttsConfig) { mutableStateOf(ttsConfig.defaultVoiceId) }
+    val draft = ttsConfig.copy(providerType = ttsProvider, baseUrl = ttsBaseUrl.trim(), modelName = ttsModel.trim(),
+        apiKey = credential.forConnection(ttsBaseUrl, ttsProvider).trim(), defaultVoiceId = ttsVoice.trim())
 
     Column(
         modifier = Modifier
@@ -892,6 +848,7 @@ internal fun TtsProviderConfigCard(
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
                         .clickable {
+                            credential.moveTo(p.defaultBaseUrl, p)
                             ttsProvider = p
                             ttsBaseUrl = p.defaultBaseUrl
                             ttsModel = p.defaultModel
@@ -910,8 +867,8 @@ internal fun TtsProviderConfigCard(
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
-                value = ttsKey,
-                onValueChange = { ttsKey = it },
+                value = credential.forConnection(ttsBaseUrl, ttsProvider),
+                onValueChange = { credential.edit(ttsBaseUrl, it, ttsProvider) },
                 label = { Text("TTS API Key") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
@@ -923,7 +880,7 @@ internal fun TtsProviderConfigCard(
             ) {
                 OutlinedTextField(
                     value = ttsBaseUrl,
-                    onValueChange = { ttsBaseUrl = it },
+                    onValueChange = { credential.moveTo(it, ttsProvider); ttsBaseUrl = it },
                     label = { Text("TTS Base URL") },
                     singleLine = true,
                     colors = hubFieldColors(),
@@ -949,40 +906,12 @@ internal fun TtsProviderConfigCard(
                 } else if (ttsProvider != TtsProviderType.LOCAL_SYNTH_TTS && trimmedModel.isBlank()) {
                     onNotice("TTS Model 不能为空")
                 } else {
-                    onSaveTts(ttsConfig.copy(providerType = ttsProvider, baseUrl = trimmedUrl, modelName = trimmedModel, apiKey = ttsKey.trim(), defaultVoiceId = ttsVoice.trim()))
+                    onSaveTts(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        ConnectivityProbeButton(
-            idleLabel = "测试配音连通性",
-            probingLabel = "配音连通性测试中...",
-            isProbing = isProbingTts,
-            onClick = {
-                val probe = onProbeTtsConnectivity
-                if (probe == null) {
-                    onNotice("当前环境暂未接入配音连通性探测服务")
-                } else {
-                    scope.launch {
-                        isProbingTts = true
-                        onNotice("正在测试配音模型连通性...")
-                        try {
-                            probe().onSuccess { msg ->
-                                onNotice("配音连通性正常：$msg")
-                            }.onFailure { err ->
-                                onNotice("配音连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            onNotice("配音连通性异常：${e.message ?: "连接失败"}")
-                        } finally {
-                            isProbingTts = false
-                        }
-                    }
-                }
-            }
-        )
+        DraftProbe("配音", draft, onProbeTtsConnectivity)
     }
 }
 
@@ -991,13 +920,14 @@ internal fun LipSyncProviderConfigCard(
     lipSyncConfig: LipSyncModelConfig,
     onSaveLipSync: (LipSyncModelConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeLipSyncConnectivity: (suspend () -> Result<String>)? = null
+    onProbeLipSyncConnectivity: (suspend (LipSyncModelConfig) -> Result<String>)? = null
 ) {
-    val scope = rememberCoroutineScope()
-    var isProbingLipSync by remember { mutableStateOf(false) }
     var lipProvider by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.providerType) }
     var lipBaseUrl by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.baseUrl) }
-    var lipKey by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.apiKey) }
+    val credential = remember(lipSyncConfig) { ConnectionCredential(lipSyncConfig.baseUrl, lipSyncConfig.apiKey, lipSyncConfig.providerType) }
+    val secondary = remember(lipSyncConfig) { ConnectionCredential(lipSyncConfig.baseUrl, lipSyncConfig.secondaryKey, lipSyncConfig.providerType) }
+    val draft = lipSyncConfig.copy(providerType = lipProvider, baseUrl = lipBaseUrl.trim(),
+        apiKey = credential.forConnection(lipBaseUrl, lipProvider).trim(), secondaryKey = secondary.forConnection(lipBaseUrl, lipProvider))
 
     Column(
         modifier = Modifier
@@ -1031,6 +961,8 @@ internal fun LipSyncProviderConfigCard(
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
                         .clickable {
+                            credential.moveTo(p.defaultBaseUrl, p)
+                            secondary.moveTo(p.defaultBaseUrl, p)
                             lipProvider = p
                             lipBaseUrl = p.defaultBaseUrl
                         }
@@ -1040,8 +972,8 @@ internal fun LipSyncProviderConfigCard(
         }
         if (lipProvider != LipSyncProviderType.DISABLED) {
             OutlinedTextField(
-                value = lipKey,
-                onValueChange = { lipKey = it },
+                value = credential.forConnection(lipBaseUrl, lipProvider),
+                onValueChange = { credential.edit(lipBaseUrl, it, lipProvider) },
                 label = {
                     Text(
                         if (lipProvider == LipSyncProviderType.FAL_LATENTSYNC) {
@@ -1070,7 +1002,11 @@ internal fun LipSyncProviderConfigCard(
             ) {
                 OutlinedTextField(
                     value = lipBaseUrl,
-                    onValueChange = { lipBaseUrl = it },
+                    onValueChange = {
+                        credential.moveTo(it, lipProvider)
+                        secondary.moveTo(it, lipProvider)
+                        lipBaseUrl = it
+                    },
                     label = { Text("对口型 Base URL") },
                     singleLine = true,
                     colors = hubFieldColors(),
@@ -1085,41 +1021,12 @@ internal fun LipSyncProviderConfigCard(
                 if (lipProvider != LipSyncProviderType.DISABLED && !isValidHttpUrl(trimmedLipUrl)) {
                     onNotice("对口型 Base URL 必须以 http:// 或 https:// 开头")
                 } else {
-                    onSaveLipSync(lipSyncConfig.copy(providerType = lipProvider, baseUrl = trimmedLipUrl, apiKey = lipKey.trim()))
-                    onNotice("对口型配置已保存")
+                    onSaveLipSync(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        ConnectivityProbeButton(
-            idleLabel = "测试口型连通性",
-            probingLabel = "口型连通性测试中...",
-            isProbing = isProbingLipSync,
-            onClick = {
-                val probe = onProbeLipSyncConnectivity
-                if (probe == null) {
-                    onNotice("当前环境暂未接入口型连通性探测服务")
-                } else {
-                    scope.launch {
-                        isProbingLipSync = true
-                        onNotice("正在测试对口型引擎连通性...")
-                        try {
-                            probe().onSuccess { msg ->
-                                onNotice("口型连通性正常：$msg")
-                            }.onFailure { err ->
-                                onNotice("口型连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            onNotice("口型连通性异常：${e.message ?: "连接失败"}")
-                        } finally {
-                            isProbingLipSync = false
-                        }
-                    }
-                }
-            }
-        )
+        DraftProbe("口型", draft, onProbeLipSyncConnectivity)
     }
 }
 
@@ -1127,13 +1034,15 @@ internal fun LipSyncProviderConfigCard(
 internal fun ProviderEditDialog(
     config: VideoModelConfig,
     onDismiss: () -> Unit,
-    onSave: (VideoModelConfig) -> Unit
+    onSave: suspend (VideoModelConfig) -> Unit
 ) {
-    val providerKey = config.providerType.id
+    val providerKey = config
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     var baseUrl by remember(providerKey) { mutableStateOf(config.baseUrl) }
     var modelName by remember(providerKey) { mutableStateOf(config.modelName) }
-    var apiKey by remember(providerKey) { mutableStateOf(config.apiKey) }
-    var secondaryKey by remember(providerKey) { mutableStateOf(config.secondaryKey) }
+    val credential = remember(providerKey) { ConnectionCredential(config.baseUrl, config.apiKey) }
+    val secondary = remember(providerKey) { ConnectionCredential(config.baseUrl, config.secondaryKey) }
     var resolution by remember(providerKey) { mutableStateOf(config.defaultResolution) }
     var showSecret by remember(providerKey) { mutableStateOf(false) }
     var validationError by remember(providerKey) { mutableStateOf<String?>(null) }
@@ -1145,7 +1054,7 @@ internal fun ProviderEditDialog(
     var statusPath by remember(providerKey) { mutableStateOf(config.customTemplate.statusPath) }
     var videoUrlPath by remember(providerKey) { mutableStateOf(config.customTemplate.videoUrlPath) }
 
-    BackHandler { onDismiss() }
+    BackHandler { if (!saving) onDismiss() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1153,7 +1062,7 @@ internal fun ProviderEditDialog(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onDismiss() }
+            ) { if (!saving) onDismiss() }
             .padding(horizontal = 18.dp, vertical = 24.dp)
             .imePadding(),
         contentAlignment = Alignment.Center
@@ -1185,7 +1094,15 @@ internal fun ProviderEditDialog(
                 ) {
                     OutlinedTextField(
                         value = baseUrl,
-                        onValueChange = { baseUrl = it },
+                        onValueChange = {
+                            credential.moveTo(it)
+                            secondary.moveTo(it)
+                            if (it.trim() != baseUrl.trim()) {
+                                bodyTemplate = com.huangguo.drama.domain.model.CustomApiTemplate().requestBodyTemplate
+                                showSecret = false
+                            }
+                            baseUrl = it
+                        },
                         label = { Text("API Base URL") },
                         singleLine = true,
                         colors = hubFieldColors(),
@@ -1201,8 +1118,8 @@ internal fun ProviderEditDialog(
                     )
                     if (config.providerType.requiresApiKey) {
                         OutlinedTextField(
-                            value = apiKey,
-                            onValueChange = { apiKey = it },
+                            value = credential.forConnection(baseUrl),
+                            onValueChange = { credential.edit(baseUrl, it) },
                             label = {
                                 Text(
                                     if (config.providerType == VideoProviderType.KLING) "API Token 或 AccessKey" else "API Key (Bearer)"
@@ -1231,8 +1148,8 @@ internal fun ProviderEditDialog(
                     AdvancedConnectionParamsSection(summaryHint = advancedHint) {
                         if (config.providerType == VideoProviderType.KLING) {
                             OutlinedTextField(
-                                value = secondaryKey,
-                                onValueChange = { secondaryKey = it },
+                                value = secondary.forConnection(baseUrl),
+                                onValueChange = { secondary.edit(baseUrl, it) },
                                 label = { Text("SecretKey (可选，填写后自动JWT签名)") },
                                 singleLine = true,
                                 visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1280,8 +1197,9 @@ internal fun ProviderEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
-                    TextButton(onClick = {
+                    TextButton(enabled = !saving, onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !saving, onClick = {
+                        if (saving) return@TextButton
                         val trimmedUrl = baseUrl.trim()
                         val trimmedModel = modelName.trim()
                         val isRemote = config.providerType != VideoProviderType.LOCAL_DEMO
@@ -1298,14 +1216,15 @@ internal fun ProviderEditDialog(
                             }
                             else -> {
                                 validationError = null
-                                onSave(
-                                    config.copy(
+                                val template = if (trimmedUrl == config.baseUrl.trim()) config.customTemplate
+                                    else com.huangguo.drama.domain.model.CustomApiTemplate()
+                                val draft = config.copy(
                                         baseUrl = trimmedUrl,
                                         modelName = trimmedModel,
-                                        apiKey = apiKey.trim(),
-                                        secondaryKey = secondaryKey.trim(),
+                                        apiKey = credential.forConnection(trimmedUrl).trim(),
+                                        secondaryKey = secondary.forConnection(trimmedUrl).trim(),
                                         defaultResolution = resolution,
-                                        customTemplate = config.customTemplate.copy(
+                                        customTemplate = template.copy(
                                             submitPath = submitPath.trim(),
                                             pollPathTemplate = pollPath.trim(),
                                             requestBodyTemplate = bodyTemplate,
@@ -1314,7 +1233,18 @@ internal fun ProviderEditDialog(
                                             videoUrlPath = videoUrlPath.trim()
                                         )
                                     )
-                                )
+                                saving = true
+                                scope.launch {
+                                    try {
+                                        onSave(draft)
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Exception) {
+                                        validationError = "配置保存失败，请检查存储后重试"
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
                             }
                         }
                     }) {

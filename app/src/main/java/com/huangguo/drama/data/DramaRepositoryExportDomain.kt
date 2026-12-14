@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.CharacterVisualVariant
 import com.huangguo.drama.data.local.ProjectArcConfig
@@ -115,6 +116,7 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
     val charsCloned = remapped.characters.map { ch ->
         ch.copy(
             voiceReferencePath = cloneLocalPath(ch.voiceReferencePath, audioDir, "clone_voice_${sanitizeToken(ch.id, "char")}"),
+            voiceReferenceUrl = cloneLocalPath(ch.voiceReferenceUrl, audioDir, "clone_voice_ref_${sanitizeToken(ch.id, "char")}"),
             referenceImageUrl = cloneLocalPath(ch.referenceImageUrl, keyframesDir, "clone_char_${sanitizeToken(ch.id, "char")}")
         )
     }
@@ -188,6 +190,9 @@ internal fun DramaRepository.findLatestProjectCoverFileImpl(projectId: String, e
     return candidates.sortedWith(comparator).firstOrNull()
 }
 
+internal fun selectPublishSubtitles(files: List<File>, exportedAt: Long): Pair<List<File>, List<File>> =
+    files.partition { it.parentFile?.name != "drafts" && it.isFile && it.length() > 0 && it.canRead() && it.lastModified() >= exportedAt }
+
 internal fun DramaRepository.findEpisodeSubtitleFilesImpl(projectId: String, episodeId: String): List<File> {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -216,29 +221,32 @@ internal fun DramaRepository.findEpisodeSubtitleFilesImpl(projectId: String, epi
         .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
 }
 
+private suspend fun DramaRepository.backupSnapshot(projectId: String) = requireRoomTransaction {
+    ProjectBackupPayload(
+        project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在"),
+        characters = dao.getCharacters(projectId).map { it.toDomain() },
+        scenes = dao.getScenes(projectId).map { it.toDomain() },
+        episodes = dao.getProjectEpisodes(projectId).map { it.toDomain() },
+        shots = dao.getProjectShots(projectId).map { it.toDomain() }
+            .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex }),
+        takes = dao.getProjectTakes(projectId).map { it.toDomain() }
+    )
+}
+
 internal suspend fun DramaRepository.exportProjectBackupJsonImpl(
     projectId: String,
     outputDir: File?): Result<ProjectBackupSummary> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val scenes = dao.getScenes(projectId).map { it.toDomain() }
-    val episodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    val shots = dao.getProjectShots(projectId)
-        .map { it.toDomain() }
-        .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
-    val takes = dao.getProjectTakes(projectId).map { it.toDomain() }
+    val snapshot = backupSnapshot(projectId)
     val targetDir = outputDir ?: File(exportsDir, "backups")
     withContext(Dispatchers.IO) {
         ProjectBackupManager.exportProjectBackup(
-            project = project,
-            characters = characters,
-            scenes = scenes,
-            episodes = episodes,
-            shots = shots,
-            takes = takes,
+            project = snapshot.project,
+            characters = snapshot.characters,
+            scenes = snapshot.scenes,
+            episodes = snapshot.episodes,
+            shots = snapshot.shots,
+            takes = snapshot.takes,
             outputDir = targetDir
         )
     }
@@ -283,16 +291,7 @@ private suspend fun DramaRepository.insertIndependentProject(remapped: RemappedP
 
 internal suspend fun DramaRepository.duplicateProjectImpl(projectId: String): Result<DramaProject> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val source = requireRoomTransaction {
-        ProjectBackupPayload(
-            project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在"),
-            characters = dao.getCharacters(projectId).map { it.toDomain() },
-            scenes = dao.getScenes(projectId).map { it.toDomain() },
-            episodes = dao.getProjectEpisodes(projectId).map { it.toDomain() },
-            shots = dao.getProjectShots(projectId).map { it.toDomain() },
-            takes = dao.getProjectTakes(projectId).map { it.toDomain() }
-        )
-    }
+    val source = backupSnapshot(projectId)
     val remapped = ProjectBackupManager.remapIdentifiers(source)
     val clonedProject = remapped.project.copy(
         title = "${remapped.project.title} (副本)",
@@ -307,16 +306,13 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
     outputZipFile: File
 ): Result<File> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val scenes = dao.getScenes(projectId).map { it.toDomain() }
-    val episodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    val shots = dao.getProjectShots(projectId)
-        .map { it.toDomain() }
-        .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
-    val takes = dao.getProjectTakes(projectId).map { it.toDomain() }
+    val snapshot = backupSnapshot(projectId)
+    val project = snapshot.project
+    val characters = snapshot.characters
+    val scenes = snapshot.scenes
+    val episodes = snapshot.episodes
+    val shots = snapshot.shots
+    val takes = snapshot.takes
 
     val projectEpisodeIds = episodes.map { it.id }.toSet()
     val projectShotIds = shots.map { it.id }.toSet()
@@ -480,6 +476,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
                 outro = plan.outro?.let { "" to it.second })
         }.toMap()
         SidecarExportBundle(
+            comicChapters = ComicBookStore(primarySidecarStoreDir()).archiveChapters(projectId),
             filmPlansJson = plans.takeIf { it.isNotEmpty() }?.let { repoJson.encodeToString(it) },
             glossaryJson = glossaryJson,
             lockedShotIds = lockedShotIds,
@@ -526,7 +523,8 @@ internal data class PortableImportJournal(
     val shotIds: List<String> = emptyList(),
     val characterIds: List<String> = emptyList(),
     val ledger: List<String> = emptyList(),
-    val presets: String? = null
+    val presets: String? = null,
+    val hasComics: Boolean = false
 )
 
 private suspend fun DramaRepository.finishPortableImport(journal: File) {
@@ -546,6 +544,7 @@ private suspend fun DramaRepository.finishPortableImport(journal: File) {
             require(record.shotIds.all { it.matches(Regex("shot_[a-f0-9]{12}")) })
             require(record.episodeIds.all { it.matches(Regex("ep_[a-f0-9]{12}")) })
             require(record.characterIds.all { it.matches(Regex("char_[a-f0-9]{12}")) })
+            if (record.hasComics) ComicBookStore(primarySidecarStoreDir()).rollbackArchive(projectId)
             removeLockedShotIds(record.shotIds.toSet())
             removeLastActiveEpisodeForProject(projectId)
             cleanupEpisodeBgmAssets(record.episodeIds)
@@ -600,6 +599,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
     try {
         val imported = ProjectBackupManager.importPortableProjectArchive(zipFile, assetsTargetDir)
         require(dao.getProject(imported.project.id) == null) { "导入项目 ID 已存在" }
+        atomicWriteText(File(assetsTargetDir, PORTABLE_OWNER_FILE), imported.project.id)
         val journalEpisodes = imported.episodes.map { it.id }
         val journalShots = imported.shots.map { it.id }
         val journalCharacters = imported.characters.map { it.id }
@@ -675,7 +675,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
         }
         val journalState = PortableImportJournal(
             imported.project.id, journalEpisodes, journalShots, journalCharacters, ledgerLines,
-            presets
+            presets, hasComics = imported.sidecar.comicChapters.isNotEmpty()
         )
         val importedEpisodes = withContext(Dispatchers.IO) {
             imported.episodes.map { ep ->
@@ -698,7 +698,10 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 dao.importPortableRows(imported.project.toEntity(), imported.characters.map { it.toEntity() },
                     imported.scenes.map { it.toEntity() }, importedEpisodes.map { it.toEntity() },
                     imported.shots.map { it.toEntity() }, imported.takes.map { it.toEntity() })
+                val comicStore = if (journalState.hasComics) ComicBookStore(primarySidecarStoreDir()) else null
+                comicStore?.requireImportDestination(imported.project.id)
                 atomicWriteText(journal, repoJson.encodeToString(journalState))
+                comicStore?.installArchive(imported.project.id, imported.sidecar.comicChapters, assetsTargetDir)
                 if (!imported.sidecar.isEmpty()) {
                     if (imported.sidecar.lockedShotIds.isNotEmpty()) {
                         persistLockedShotIds(getLockedShotIds() + imported.sidecar.lockedShotIds)
@@ -741,43 +744,44 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
     }
 }
 
-internal fun DramaRepository.collectProjectCostLedgerLines(
+// Called inside the ledger lock. Import holds its own mutex while acquiring this lock,
+// so read atomic journal snapshots here without acquiring the import mutex in reverse.
+internal suspend fun DramaRepository.mergePendingPortableLedgers() {
+    val records = withContext(Dispatchers.IO) {
+        val dir = File(sidecarRootDir, "portable_imports")
+        if (java.nio.file.Files.notExists(dir.toPath())) return@withContext emptyList<PortableImportJournal>()
+        val files = checkNotNull(dir.listFiles()) { "无法读取工程导入记录" }
+        files.filter { it.extension == "json" && !it.name.startsWith('.') }.mapNotNull { file ->
+            val text = try { file.readText() } catch (e: java.io.FileNotFoundException) {
+                if (java.nio.file.Files.notExists(file.toPath())) return@mapNotNull null
+                throw e
+            }
+            repoJson.decodeFromString<PortableImportJournal>(text).takeIf { it.ledger.isNotEmpty() }
+        }
+    }
+    for (record in records) {
+        check(record.projectId.isNotBlank()) { "导入账本缺少项目编号" }
+        if (dao.getProject(record.projectId) != null) {
+            restoreImportedSidecar(record.projectId, SidecarRestorePayload(costLedgerLines = record.ledger))
+        }
+    }
+}
+
+internal suspend fun DramaRepository.collectProjectCostLedgerLines(
     projectId: String,
     projectEpisodeIds: Set<String>,
     projectShotIds: Set<String>
-): List<String> {
-    if (!costLedgerFile.exists() || !costLedgerFile.isFile) return emptyList()
-    return try {
-        val matched = mutableListOf<String>()
-        for (rawLine in costLedgerFile.readLines(Charsets.UTF_8)) {
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty()) continue
-            val belongs = try {
-                val obj = repoJson.parseToJsonElement(trimmed) as? JsonObject
-                if (obj != null) {
-                    val lineProjectId = (obj["projectId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                    val lineEpisodeId = (obj["episodeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                    val lineShotId = (obj["shotId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                    lineProjectId == projectId ||
-                        (lineEpisodeId != null && lineEpisodeId in projectEpisodeIds) ||
-                        (lineShotId != null && lineShotId in projectShotIds)
-                } else {
-                    false
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
-            if (belongs) {
-                matched.add(trimmed)
-            }
+): List<String> = BudgetLedgerCoordinator.withLedgerLock {
+    mergePendingPortableLedgers()
+    withContext(Dispatchers.IO) {
+        if (java.nio.file.Files.notExists(costLedgerFile.toPath())) return@withContext emptyList()
+        costLedgerFile.useLines { lines ->
+            lines.map { it.trim() }.filter { it.isNotEmpty() }.filter { line ->
+                val entry = ActualCostLedgerAnalyzer.parseLines(listOf(line), strict = true).single()
+                if (entry.projectId.isNotBlank()) entry.projectId.trim() == projectId
+                else entry.episodeId.trim() in projectEpisodeIds || entry.shotId.trim() in projectShotIds
+            }.toList()
         }
-        matched
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
     }
 }
 
@@ -884,11 +888,13 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
                 costLedgerFile.parentFile?.let { parent ->
                     if (!parent.exists()) parent.mkdirs()
                 }
-                val existingText = if (costLedgerFile.exists() && costLedgerFile.isFile) {
+                val existingText = if (!java.nio.file.Files.notExists(costLedgerFile.toPath())) {
                     costLedgerFile.readText(Charsets.UTF_8)
                 } else {
                     ""
                 }
+                ActualCostLedgerAnalyzer.parseLines(existingText.lineSequence().asIterable(), strict = true)
+                ActualCostLedgerAnalyzer.parseLines(candidateLedgerLines, strict = true)
                 fun paymentId(obj: JsonObject) = (obj["id"] as? JsonPrimitive)?.content.orEmpty()
                     .ifBlank { legacyLedgerId(obj) }
                 val payments = mutableSetOf<String>()
@@ -911,6 +917,7 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
                     fields.remove("reservationId")
                     JsonObject(fields).toString()
                 }
+                if (validLedgerLines.isEmpty()) return@withContext
                 val builder = StringBuilder(existingText)
                 if (builder.isNotEmpty() && !builder.endsWith("\n")) {
                     builder.append('\n')
@@ -1149,6 +1156,12 @@ internal suspend fun DramaRepository.generateEpisodeCoverPosterImpl(episodeId: S
     }
 }
 
+internal suspend fun DramaRepository.deliveryBgm(episodeId: String, selected: File? = null): File? = withContext(Dispatchers.IO) {
+    val pointer = File(episodeBgmDir, "${sanitizeEpisodeBgmId(episodeId)}.path")
+    val bound = pointer.takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotBlank() }?.let(::File)
+    (selected ?: bound)?.also { com.huangguo.drama.media.requireDeliveryMedia("章节 $episodeId 配乐", it) }
+}
+
 internal suspend fun DramaRepository.exportJianyingDraftImpl(episodeId: String, bgmFile: File?): Result<String> = runSuspendCatching {
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
     val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
@@ -1161,7 +1174,7 @@ internal suspend fun DramaRepository.exportJianyingDraftImpl(episodeId: String, 
             episode = episode,
             shots = timeline.selectShots(shots),
             outputDir = File(exportsDir, "jianying"),
-            bgmFile = bgmFile,
+            bgmFile = deliveryBgm(episodeId, bgmFile),
             sfxMixSpecs = sfxMixSpecs,
             shotPlans = timeline.shotPlans,
             boundaries = timeline.boundaries
@@ -1184,7 +1197,7 @@ internal suspend fun DramaRepository.exportJianyingDraftZipImpl(episodeId: Strin
                 episode = episode,
                 shots = timeline.selectShots(shots),
                 outputDir = exportsDir,
-                bgmFile = bgmFile,
+                bgmFile = deliveryBgm(episodeId, bgmFile),
                 sfxMixSpecs = sfxMixSpecs,
                 shotPlans = timeline.shotPlans,
                 boundaries = timeline.boundaries
@@ -1259,7 +1272,45 @@ internal fun DramaRepository.filmPlanDir(id: String) =
 
 private fun DramaRepository.filmPlanFile(id: String, time: Long) = File(filmPlanDir(id), "$time.json")
 
-// Reserve a distinct generation even for a cache hit. Only Room's committed exportedAt makes
+internal data class FilmPosition(val shotId: String, val sourceMs: Long, val nextId: String?)
+
+class FilmPlayback internal constructor(
+    internal val episodeId: String, internal val exportedAt: Long, internal val plan: FilmPlan
+) {
+    internal fun locate(positionMs: Long): FilmPosition? {
+        val index = plan.shots.binarySearchBy(positionMs) { it.startMs }.let { if (it >= 0) it else -it - 2 }
+        val shot = plan.shots.getOrNull(index) ?: return null
+        var elapsed = positionMs - shot.startMs
+        if (elapsed !in 0L until shot.durationMs) return null
+        for ((start, end) in shot.ranges) {
+            if (elapsed < end - start) return FilmPosition(shot.id, start + elapsed, plan.shots.getOrNull(index + 1)?.id)
+            elapsed -= end - start
+        }
+        return null
+    }
+}
+
+internal suspend fun DramaRepository.loadFilmPlayback(id: String, generation: Long): FilmPlayback? = withContext(Dispatchers.IO) {
+    val ep = dao.getEpisode(id)?.toDomain() ?: return@withContext null
+    if (ep.exportedAt != generation || generation <= 0L) return@withContext null
+    val file = File(ep.exportedVideoPath)
+    val plan = runCatching { repoJson.decodeFromString<FilmPlan>(filmPlanFile(id, generation).readText()) }
+        .getOrNull() ?: return@withContext null
+    val shots = dao.getEpisodeShots(id).sortedBy { it.shotIndex }
+    if (!file.isFile || file.length() <= 0 || plan.path != file.absolutePath || plan.bytes != file.length() ||
+        plan.modified != file.lastModified() || plan.shots.isEmpty() ||
+        plan.shots.map { it.id to it.updatedAt } != shots.map { it.id to it.updatedAt }) return@withContext null
+    var cursor = plan.intro?.second ?: 0L
+    for (shot in plan.shots) {
+        if (cursor < 0 || shot.startMs != cursor || shot.durationMs <= 0 || shot.id.isBlank() ||
+            shot.ranges.any { (start, end) -> start < 0 || start >= end || end > shot.sourceMs } ||
+            shot.ranges.sumOf { it.second - it.first } != shot.durationMs) return@withContext null
+        cursor += shot.durationMs
+    }
+    FilmPlayback(id, generation, plan)
+}
+
+// Reserve a distinct generation for new renders. Only Room's committed exportedAt makes
 // a plan visible; losing a concurrent commit can never replace an earlier film's timeline.
 internal suspend fun DramaRepository.persistFilmTimeline(
     episodeId: String, file: File, shots: List<StoryboardShot>, glossary: ProjectGlossaryConfig,
@@ -1959,7 +2010,7 @@ internal suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long
             val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return
             val size = file.length().coerceAtLeast(0L)
-            if (runCatching { file.delete() }.getOrDefault(false)) {
+            if (runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
                 deletedCanonical.add(canonical)
                 freedBytes += size
             }
@@ -1984,13 +2035,12 @@ internal suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long
             composerGapsDir.walkTopDown().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 if (!file.isFile) return@forEach
-                val isStaleGapFile = isOrphanedTempFile(file) ||
-                    (nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS)
+                val isStaleGapFile = nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS
                 if (!isStaleGapFile) return@forEach
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length().coerceAtLeast(0L)
-                if (runCatching { file.delete() }.getOrDefault(false)) {
+                if (runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
                     deletedCanonical.add(canonical)
                     freedBytes += size
                 }
@@ -2422,6 +2472,7 @@ internal suspend fun DramaRepository.exportMultiChapterJianyingDraftImpl(
         jianyingExporter.exportMultiChapterJianyingDraft(
             project = project,
             chapters = chapters,
+            bgmFilesByEpisodeId = targetEpisodes.mapNotNull { ep -> deliveryBgm(ep.id)?.let { ep.id to it } }.toMap(),
             outputZipFile = outputZipFile,
             characters = characters,
             sfxMixSpecs = sfxMixSpecs,

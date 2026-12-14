@@ -80,7 +80,8 @@ class AgentModelSlotStore(
         coerceInputValues = true
         isLenient = true
         prettyPrint = true
-    }
+    },
+    deferInitialRead: Boolean = false
 ) {
     private val ioMutex = Mutex()
     // Legacy governance is shared by all agent sessions. Do not overlap paid operations.
@@ -105,8 +106,8 @@ class AgentModelSlotStore(
 
     private val bootstrapDeferredRef = AtomicReference<CompletableDeferred<Unit>?>(null)
 
-    private val initialStore: PersistedAgentModelStore = readPersistedStoreBlocking()
-    private val initialSecrets: Map<String, String> = loadSecretsIntoCacheBlocking()
+    private val initialStore = if (deferInitialRead) PersistedAgentModelStore() else readPersistedStoreBlocking()
+    private val initialSecrets = if (deferInitialRead) emptyMap() else loadSecretsIntoCacheBlocking()
 
     /**
      * 记录用户显式清空过的 API Key alias（持久化在 [PersistedAgentModelStore.clearedKeyAliases] 中），
@@ -464,6 +465,11 @@ class AgentModelSlotStore(
                 val current = withContext(Dispatchers.IO) { readPersistedStoreBlocking() }
                 syncClearedAliasesInMemory(current.clearedKeyAliases)
 
+                _registryState.value = current.registry
+                _approvalPolicyState.value = current.approvalPolicy.sanitized()
+                _configuredKeyAliasesState.value = extractConfiguredAliases(withContext(Dispatchers.IO) {
+                    cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                })
                 if (!forceOverwrite && current.schemaVersion >= 2) return@withLock current.registry
                 if (!forceOverwrite && current.registry.profiles.isNotEmpty() && current.registry.assignments.isNotEmpty()) {
                     val tts = secureConfigStore.getTtsConfig()
@@ -849,7 +855,7 @@ class AgentModelSlotStore(
             )
         }
 
-        AgentExecutionConfig(script, image, video, videoProfile?.maxConcurrency?.coerceIn(1, 3), voice)
+        AgentExecutionConfig(script, image, video, videoProfile?.maxConcurrency?.coerceIn(1, 3), voice, scriptProfile)
     }
 
     private fun resolveLegacySyncApiKey(

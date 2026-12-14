@@ -190,7 +190,7 @@ class Wave12AudioAndPreviewPlayerTest {
         assertEquals(1, positiveOffsetPlan.periodCount)
         assertEquals(0L, positiveOffsetPlan.audioStartMs)
         assertEquals(5_000L, positiveOffsetPlan.audioEndMs)
-        assertEquals(500L, positiveOffsetPlan.droppedLeadingSilenceMs)
+        assertEquals(500L, positiveOffsetPlan.leadingSilenceMs)
 
         // Negative offset (-500ms): 1-period SINGLE_AUDIO_CLIP trimmed from 500ms..5500ms
         val negativeOffsetPlan = resolveSinglePeriodPreviewAudioPlan(baseClip.copy(audioOffsetMs = -500L))
@@ -198,7 +198,7 @@ class Wave12AudioAndPreviewPlayerTest {
         assertEquals(1, negativeOffsetPlan.periodCount)
         assertEquals(500L, negativeOffsetPlan.audioStartMs)
         assertEquals(5_500L, negativeOffsetPlan.audioEndMs)
-        assertEquals(0L, negativeOffsetPlan.droppedLeadingSilenceMs)
+        assertEquals(0L, negativeOffsetPlan.leadingSilenceMs)
 
         // Short voice (2000ms on 5000ms clip): 1-period SINGLE_AUDIO_CLIP (no trailing SilenceMediaSource concat)
         val shortVoicePlan = resolveSinglePeriodPreviewAudioPlan(

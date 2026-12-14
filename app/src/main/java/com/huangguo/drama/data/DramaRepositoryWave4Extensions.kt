@@ -242,37 +242,27 @@ fun DramaRepository.exportActualCostLedgerCsv(
     ledgerFile: File,
     outputCsvFile: File
 ): File {
-    val lines = if (ledgerFile.exists() && ledgerFile.isFile) {
-        ledgerFile.readLines(Charsets.UTF_8)
-    } else {
-        emptyList()
+    val entries = if (Files.notExists(ledgerFile.toPath())) emptyList() else ledgerFile.useLines { lines ->
+        ActualCostLedgerAnalyzer.parseLines(lines.asIterable()).filterNot { it.historicalCopy }
     }
-    val entries = ActualCostLedgerAnalyzer.parseLines(lines)
-    val csvContent = ActualCostLedgerAnalyzer.toCsv(entries.filterNot { it.historicalCopy })
-
-    val parent = outputCsvFile.parentFile
-    if (parent != null && !parent.exists()) {
-        parent.mkdirs()
-    }
-    val tempFile = File(parent ?: outputCsvFile.absoluteFile.parentFile, ".${outputCsvFile.name}.tmp")
-    FileOutputStream(tempFile).use { fos ->
-        fos.write(csvContent.toByteArray(Charsets.UTF_8))
-        fos.flush()
-        runCatching { fos.fd.sync() }
-    }
+    val parent = checkNotNull(outputCsvFile.absoluteFile.parentFile)
+    Files.createDirectories(parent.toPath())
+    val tempFile = File.createTempFile(".ledger_", ".tmp", parent)
     try {
-        Files.move(
-            tempFile.toPath(),
-            outputCsvFile.toPath(),
-            StandardCopyOption.REPLACE_EXISTING,
-            StandardCopyOption.ATOMIC_MOVE
-        )
-    } catch (_: AtomicMoveNotSupportedException) {
-        Files.move(
-            tempFile.toPath(),
-            outputCsvFile.toPath(),
-            StandardCopyOption.REPLACE_EXISTING
-        )
+        FileOutputStream(tempFile).use { fos ->
+            fos.bufferedWriter(Charsets.UTF_8).use { writer ->
+                ActualCostLedgerAnalyzer.writeCsv(writer, entries)
+                writer.flush()
+                fos.fd.sync()
+            }
+        }
+        try {
+            Files.move(tempFile.toPath(), outputCsvFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tempFile.toPath(), outputCsvFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(tempFile.toPath())
     }
     return outputCsvFile
 }

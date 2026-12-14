@@ -92,10 +92,10 @@ fun ModelHubAndProfileScreen(
     followedDramas: List<TheaterDramaItem>,
     allDramas: List<TheaterDramaItem>,
     watchHistory: List<WatchHistoryEntity>,
-    onSaveVideoConfig: (VideoModelConfig) -> Unit,
-    onSetDefaultProvider: (String) -> Unit,
+    onSaveVideoConfig: suspend (VideoModelConfig) -> Unit,
+    onSetDefaultProvider: suspend (String) -> Unit,
     onTestProvider: suspend (VideoModelConfig) -> ConnectionTestResult,
-    onSaveLlmConfig: (LlmModelConfig) -> Unit,
+    onSaveLlmConfig: suspend (LlmModelConfig) -> Unit,
     onClearLogs: () -> Unit,
     onPlayDrama: ((TheaterDramaItem) -> Unit)? = null,
     onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
@@ -103,21 +103,21 @@ fun ModelHubAndProfileScreen(
     ttsConfig: TtsModelConfig = TtsModelConfig(),
     lipSyncConfig: LipSyncModelConfig = LipSyncModelConfig(),
     imageHostConfig: ImageHostConfig = ImageHostConfig(),
-    onSaveImageConfig: (ImageModelConfig) -> Unit = {},
-    onSaveTtsConfig: (TtsModelConfig) -> Unit = {},
-    onSaveLipSyncConfig: (LipSyncModelConfig) -> Unit = {},
-    onSaveImageHostConfig: (ImageHostConfig) -> Unit = {},
-    onProbeLlmConnectivity: (suspend () -> Result<String>)? = null,
-    onProbeImageConnectivity: (suspend () -> Result<String>)? = null,
+    onSaveImageConfig: suspend (ImageModelConfig) -> Unit = {},
+    onSaveTtsConfig: suspend (TtsModelConfig) -> Unit = {},
+    onSaveLipSyncConfig: suspend (LipSyncModelConfig) -> Unit = {},
+    onSaveImageHostConfig: suspend (ImageHostConfig) -> Unit = {},
+    onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null,
+    onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null,
     onClearModelLogs: (suspend () -> Int)? = null,
-    onProbeTtsConnectivity: (suspend () -> Result<String>)? = null,
-    onProbeImageHostConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeTtsConnectivity: (suspend (TtsModelConfig) -> Result<String>)? = null,
+    onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null,
     onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
     onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
     onProbeVideoConnectivity: (suspend () -> Result<String>)? = null,
-    onProbeLipSyncConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeLipSyncConnectivity: (suspend (LipSyncModelConfig) -> Result<String>)? = null,
     modelCallStats: ModelCallStats? = null,
     maxVideoConcurrency: Int = 2,
     onSaveMaxVideoConcurrency: (suspend (Int) -> Unit)? = null,
@@ -139,9 +139,9 @@ fun ModelHubAndProfileScreen(
     activeShots: List<StoryboardShot> = emptyList(),
     activeContinuityWarnings: List<String> = emptyList(),
     audioHostConfig: AudioHostConfig = AudioHostConfig(),
-    onSaveAudioHostConfig: (AudioHostConfig) -> Unit = {},
+    onSaveAudioHostConfig: suspend (AudioHostConfig) -> Unit = {},
     costGovernanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
-    onSaveCostGovernanceConfig: (CostGovernanceConfig) -> Unit = {},
+    onSaveCostGovernanceConfig: suspend (CostGovernanceConfig) -> Unit = {},
     encryptedBackupState: Wave8EncryptedBackupUiState = Wave8EncryptedBackupUiState(),
     onExportEncryptedConfig: (CharArray) -> Unit = {},
     onImportEncryptedConfig: (CharArray) -> Unit = {},
@@ -156,9 +156,29 @@ fun ModelHubAndProfileScreen(
 
     var editingProvider by remember { mutableStateOf<VideoModelConfig?>(null) }
     var testNotice by remember { mutableStateOf<String?>(null) }
+    val pendingSaves = remember { mutableSetOf<String>() }
+    fun save(label: String, write: suspend () -> Unit) {
+        if (!pendingSaves.add(label)) return
+        testNotice = "正在保存${label}…"
+        scope.launch {
+            try {
+                write()
+                testNotice = "${label}已保存"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                testNotice = "${label}保存失败，仍使用原配置。请检查存储后重试"
+            } finally {
+                pendingSaves.remove(label)
+            }
+        }
+    }
     var testingProviders by remember { mutableStateOf(emptySet<String>()) }
     val preflightChecker = remember { ProductionPreflightChecker() }
-    var preflightReport by remember { mutableStateOf<PreflightReport?>(null) }
+    var preflightReport by remember(activeProject, activeEpisodes, activeShots, activeContinuityWarnings,
+        videoConfigs, activeDefaultProviderId, imageConfig, llmConfig, ttsConfig, lipSyncConfig, imageHostConfig, audioHostConfig) {
+        mutableStateOf<PreflightReport?>(null)
+    }
     var deviceCodecReport by remember { mutableStateOf<DeviceCodecReport?>(null) }
     var isRunningPreflight by remember { mutableStateOf(false) }
     var isPreflightExpanded by remember { mutableStateOf(false) }
@@ -326,10 +346,18 @@ fun ModelHubAndProfileScreen(
                                     scope.launch {
                                         isRunningPreflight = true
                                         try {
-                                            val primaryVideo = videoConfigs.firstOrNull {
-                                                it.providerType.id == activeDefaultProviderId
-                                            } ?: videoConfigs.firstOrNull()
-                                                ?: VideoModelConfig(VideoProviderType.LOCAL_DEMO)
+                                            val routing = withContext(Dispatchers.IO) {
+                                                activeProject?.let { ledgerRepository?.projectModelRoutingStore?.getRouting(it.id) }
+                                            }
+                                            val provider = routing?.videoProviderId.orEmpty().trim()
+                                                .ifBlank { activeShots.firstOrNull()?.providerId.orEmpty() }
+                                                .ifBlank { activeProject?.defaultProviderId.orEmpty() }
+                                                .ifBlank { activeDefaultProviderId }
+                                            val base = videoConfigs.firstOrNull { it.providerType.id == provider }
+                                                ?: error("未找到项目视频服务配置：$provider")
+                                            val primaryVideo = base.copy(
+                                                modelName = routing?.videoModelName.orEmpty().trim().ifBlank { base.modelName },
+                                                defaultResolution = routing?.videoResolution.orEmpty().trim().ifBlank { base.defaultResolution })
                                             val backups = videoConfigs.filter {
                                                 it.providerType.id != primaryVideo.providerType.id
                                             }
@@ -400,7 +428,7 @@ fun ModelHubAndProfileScreen(
                             cfg = cfg,
                             isDefault = isDefault,
                             isTesting = isTesting,
-                            onSetDefault = { onSetDefaultProvider(cfg.providerType.id) },
+                            onSetDefault = { save("默认视频引擎") { onSetDefaultProvider(cfg.providerType.id) } },
                             onEdit = { editingProvider = cfg },
                             onTest = {
                                 if (cfg.providerType.id !in testingProviders) {
@@ -442,8 +470,7 @@ fun ModelHubAndProfileScreen(
                         Wave8AudioHostConfigCard(
                             config = audioHostConfig,
                             onSaveAudioHostConfig = {
-                                onSaveAudioHostConfig(it)
-                                testNotice = "公网音频托管配置已保存"
+                                save("公网音频托管配置") { onSaveAudioHostConfig(it) }
                             }
                         )
                     }
@@ -453,8 +480,7 @@ fun ModelHubAndProfileScreen(
                             costConfig = costGovernanceConfig,
                             providerStatuses = providerHealthStatuses,
                             onSaveCostGovernanceConfig = {
-                                onSaveCostGovernanceConfig(it)
-                                testNotice = "预算治理配置已保存"
+                                save("预算治理配置") { onSaveCostGovernanceConfig(it) }
                             },
                             onResetCircuitBreaker = { providerId ->
                                 onResetProviderCircuit(providerId)
@@ -488,11 +514,8 @@ fun ModelHubAndProfileScreen(
                 1 -> ImageAndHostTab(
                     imageConfig = imageConfig,
                     imageHostConfig = imageHostConfig,
-                    onSaveImage = {
-                        onSaveImageConfig(it)
-                        testNotice = "文生图关键帧配置已保存"
-                    },
-                    onSaveImageHost = onSaveImageHostConfig,
+                    onSaveImage = { save("文生图关键帧配置") { onSaveImageConfig(it) } },
+                    onSaveImageHost = { save("图床配置") { onSaveImageHostConfig(it) } },
                     onNotice = { testNotice = it },
                     onProbeImageConnectivity = onProbeImageConnectivity,
                     onProbeImageHostConnectivity = onProbeImageHostConnectivity
@@ -510,15 +533,9 @@ fun ModelHubAndProfileScreen(
                     onResumeDrama = onResumeDrama ?: onPlayDrama?.let { play ->
                         { drama, _ -> play(drama) }
                     },
-                    onSaveLlm = {
-                        onSaveLlmConfig(it)
-                        testNotice = "AI 编剧模型配置已加密保存"
-                    },
-                    onSaveTts = {
-                        onSaveTtsConfig(it)
-                        testNotice = "分角色配音 TTS 配置已保存"
-                    },
-                    onSaveLipSync = onSaveLipSyncConfig,
+                    onSaveLlm = { save("AI 编剧模型配置") { onSaveLlmConfig(it) } },
+                    onSaveTts = { save("分角色配音 TTS 配置") { onSaveTtsConfig(it) } },
+                    onSaveLipSync = { save("对口型配置") { onSaveLipSyncConfig(it) } },
                     onNotice = { testNotice = it },
                     onClearLogs = onClearLogs,
                     onProbeLlmConnectivity = onProbeLlmConnectivity,
@@ -571,14 +588,14 @@ private fun LlmAndLogsTab(
     onSaveLipSync: (LipSyncModelConfig) -> Unit,
     onNotice: (String) -> Unit,
     onClearLogs: () -> Unit,
-    onProbeLlmConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null,
     onClearModelLogs: (suspend () -> Int)? = null,
-    onProbeTtsConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeTtsConnectivity: (suspend (TtsModelConfig) -> Result<String>)? = null,
     onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
     onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
-    onProbeLipSyncConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeLipSyncConnectivity: (suspend (LipSyncModelConfig) -> Result<String>)? = null,
     modelCallStats: ModelCallStats? = null,
     backgroundWorkPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
     onSaveBackgroundWorkPolicy: (suspend (BackgroundWorkPolicy) -> Unit)? = null,

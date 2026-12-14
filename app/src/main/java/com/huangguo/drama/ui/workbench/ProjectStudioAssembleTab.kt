@@ -53,6 +53,7 @@ import com.huangguo.drama.copyBounded
 import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.FilmPlayback
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -1121,11 +1122,12 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
-        onCaptureCurrentFrameAsNextFirstFrame = wave2Actions.onExtractShotFrameAtMs?.let { extractFrame ->
-            { shotId, sourceTimestampMs ->
+        loadFilmPlayback = wave2Actions.loadFilmPlayback,
+        captureFilmFrame = wave2Actions.captureFilmFrame?.let { extractFrame ->
+            { film, shotId, filmMs ->
                 scope.launch {
                     try {
-                        extractFrame(shotId, sourceTimestampMs, true).fold(
+                        extractFrame(film, shotId, filmMs).fold(
                             onSuccess = { file ->
                                 session.statusBanner = "已截取当前帧设为下一镜首帧：${file.name}"
                             },
@@ -1496,7 +1498,8 @@ private fun AssembleAndPublishTab(
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     reviewNotes: List<ShotReviewNote> = emptyList(),
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
-    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
+    loadFilmPlayback: (suspend (String, Long) -> FilmPlayback?)? = null,
+    captureFilmFrame: ((FilmPlayback, String, Long) -> Unit)? = null,
     proExportStatus: ProExportStatusUi = ProExportStatusUi(),
     selectedPublishPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
     onSelectPublishPlatform: ((PublishPlatformPreset) -> Unit)? = null,
@@ -1529,6 +1532,18 @@ private fun AssembleAndPublishTab(
     onFinishingStateChange: (AssembleFinishingUiState) -> Unit = {}
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
+    var playback by remember(currentEp?.id, currentEp?.exportedAt, currentEp?.exportedVideoPath, shots) {
+        mutableStateOf<FilmPlayback?>(null)
+    }
+    LaunchedEffect(currentEp?.id, currentEp?.exportedAt, currentEp?.exportedVideoPath, shots) {
+        if (currentEp != null && currentEp.exportedVideoPath.isNotBlank()) {
+            playback = loadFilmPlayback?.invoke(currentEp.id, currentEp.exportedAt)
+        }
+    }
+    val film = playback
+    val capture: ((String, Long) -> Unit)? = if (film != null && captureFilmFrame != null) {
+        { shotId, filmMs -> captureFilmFrame(film, shotId, filmMs) }
+    } else null
     val exportedEpisodes = episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
     val exportedEpisodeIds = exportedEpisodes.map { it.id }
     var excludedMergeIds by remember(projectTitle) { mutableStateOf(emptySet<String>()) }
@@ -1783,6 +1798,7 @@ private fun AssembleAndPublishTab(
             item(key = "inline_cinema_preview_${currentEp.id}_${currentEp.exportedAt}") {
                 InlineCinemaPreviewPlayer(
                     videoPath = currentEp.exportedVideoPath,
+                    film = film,
                     aspectRatio = projectAspectRatio,
                     title = if (projectTitle.isNotBlank()) {
                         "$projectTitle · 第${currentEp.episodeNumber}集 ${currentEp.title}"
@@ -1795,11 +1811,11 @@ private fun AssembleAndPublishTab(
                     seekRequest = inlineSeekRequest,
                     onPositionChanged = { posMs ->
                         previewPositionMs = posMs
-                        selectedTimelineShotId = resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                        selectedTimelineShotId = film?.locate(posMs)?.shotId.orEmpty()
                     },
                     onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                     reviewNotes = reviewNotes,
-                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame
+                    onCaptureFilmFrame = capture
                 )
             }
             item(key = "long_film_and_cache_actions") {
@@ -1835,7 +1851,7 @@ private fun AssembleAndPublishTab(
                         hasBgm = selectedBgmFile != null,
                         onSelectShot = { shotId ->
                             selectedTimelineShotId = shotId
-                            val startMs = resolveShotStartPositionMs(shots, shotId)
+                            val startMs = film?.plan?.shots?.find { it.id == shotId }?.startMs ?: resolveShotStartPositionMs(shots, shotId)
                             previewPositionMs = startMs
                             inlineSeekToken += 1L
                             inlineSeekRequest = startMs to inlineSeekToken
@@ -2009,7 +2025,8 @@ private fun AssembleAndPublishTab(
                                 label = "预览成片 MP4",
                                 selected = true
                             ) {
-                                onPreviewSequence(StudioPreview(previewClips, renderedVideoPath = exportedMp4File.absolutePath))
+                                onPreviewSequence(StudioPreview(previewClips, renderedVideoPath = exportedMp4File.absolutePath,
+                                    film = film, captureFilmFrame = capture))
                             }
                         }
                         ChipButton(

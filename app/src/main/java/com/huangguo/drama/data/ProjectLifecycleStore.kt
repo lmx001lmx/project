@@ -145,7 +145,12 @@ class ProjectLifecycleStore(storagePath: File) {
     fun listExpiredTrashProjectIds(
         retentionDays: Int = DEFAULT_RETENTION_DAYS,
         nowMs: Long = System.currentTimeMillis()
-    ): List<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
+    ): List<String> = expiredTrashRecords(retentionDays, nowMs).map { it.projectId }
+
+    internal fun expiredTrashRecords(
+        retentionDays: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ProjectLifecycleRecord> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val safeDays = retentionDays.coerceAtLeast(0)
         val cutoffMs = nowMs - safeDays.toLong() * MILLIS_PER_DAY
         readAllLocked()
@@ -156,7 +161,6 @@ class ProjectLifecycleStore(storagePath: File) {
                 deletedAt != null && deletedAt > 0L && deletedAt <= cutoffMs
             }
             .sortedBy { it.deletedAtMs ?: Long.MAX_VALUE }
-            .map { it.projectId }
             .toList()
     }
 

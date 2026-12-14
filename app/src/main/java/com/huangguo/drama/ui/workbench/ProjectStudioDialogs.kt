@@ -362,13 +362,14 @@ internal fun VideoSequencePreviewDialog(
             if (preview.renderedVideoPath != null) {
                 InlineCinemaPreviewPlayer(
                     videoPath = preview.renderedVideoPath,
+                    film = preview.film,
                     aspectRatio = aspectRatio,
                     title = "成片审片台",
                     clips = preview.clips,
                     onAddQuickReviewNote = onAddQuickReviewNote,
                     onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                     reviewNotes = reviewNotes,
-                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame
+                    onCaptureFilmFrame = preview.captureFilmFrame
                 )
             } else {
                 InlineCinemaPreviewPlaylist(

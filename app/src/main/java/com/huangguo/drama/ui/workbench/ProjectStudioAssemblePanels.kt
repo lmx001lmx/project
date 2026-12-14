@@ -1252,7 +1252,7 @@ internal fun AssembleWave8AdvancedExportSection(
                                 ExportDeliveryHelper.saveFileToPublicDownloads(context, recentWave8File)
                             }
                             savedResult.fold(
-                                onSuccess = { onStatusMessage("已保存到系统下载目录：${recentWave8File.name}") },
+                                onSuccess = { onStatusMessage(if (it.startsWith("content://")) "已保存到系统下载目录：${recentWave8File.name}" else "已保存到应用目录：$it") },
                                 onFailure = { err -> onStatusMessage("保存到下载失败：${err.message ?: "未知错误"}") }
                             )
                         }

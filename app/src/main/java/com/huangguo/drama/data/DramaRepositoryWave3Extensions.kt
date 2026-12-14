@@ -56,7 +56,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
     val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
-    val bgmFile = resolveExistingFile(getEpisodeBgmPath(cleanEpisodeId))
+    val bgmFile = deliveryBgm(cleanEpisodeId)
     val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
 
     return withContext(Dispatchers.IO) {
@@ -108,7 +108,7 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
 
     val bgmFilesByEpisodeId = LinkedHashMap<String, File>()
     for (episode in episodes) {
-        val bgmFile = resolveExistingFile(getEpisodeBgmPath(episode.id))
+        val bgmFile = deliveryBgm(episode.id)
         if (bgmFile != null) {
             bgmFilesByEpisodeId[episode.id] = bgmFile
         }
@@ -267,8 +267,9 @@ suspend fun DramaRepository.buildProjectPublishPackage(
             mapOf(ratio to coverFile)
         } else emptyMap()
         if (target != null) {
-            require(subtitleFiles.none { it.parentFile == File(exportsDir, "drafts") || it.lastModified() < episodes.single().exportedAt }) {
-                "字幕早于当前成片或为草稿，请重新导出后再打包"
+            val stale = selectPublishSubtitles(subtitleFiles, episodes.single().exportedAt).second
+            require(stale.isEmpty()) {
+                "字幕早于当前成片、不可读或为草稿，请重新导出后再打包：${stale.joinToString { it.name }}"
             }
         }
         PublishPackageRequest(

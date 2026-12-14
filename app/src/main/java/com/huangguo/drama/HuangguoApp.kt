@@ -201,7 +201,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         }
         ttsHelper = DramaTtsHelper(this)
 
-        agentModelSlotStore = AgentModelSlotStore(filesDir)
+        agentModelSlotStore = AgentModelSlotStore(filesDir, deferInitialRead = true)
         agentModelSlotStore.markBootstrapPending()
         configStore.bindAgentSlots(agentModelSlotStore)
         agentSessionStore = AgentSessionStore(filesDir)
@@ -393,6 +393,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                 AgentContextCompactor.compact(messages = messages, projectTitle = projectTitle).messages
             }
         )
+        val initialAgentSessionId = novelAgentCore.sessionState.value.sessionId
         appScope.launch { novelAgentCore.observeApprovalPolicy() }
         appScope.launch {
             try {
@@ -400,7 +401,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             } finally {
                 agentModelSlotStore.completeBootstrap()
             }
-            runCatching { novelAgentCore.restoreLatestSessionIfAvailable() }
+            runCatching { novelAgentCore.restoreLatestSessionIfAvailable(initialAgentSessionId) }
                 .onFailure { e ->
                     if (e is CancellationException) throw e
                     Log.e(TAG, "Failed to restore latest agent session", e)

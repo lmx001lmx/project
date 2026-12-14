@@ -52,7 +52,8 @@ object ComicMotionBridge {
                 val keyframe = if (targetKeyframesDir == null || panel.status != ComicPanelStatus.READY) "" else {
                     if (!panel.isUsable()) throw IOException("漫画分格无法转换：${panel.id}")
                     val source = File(panel.imagePath)
-                    val target = File(targetKeyframesDir, "motion_${UUID.randomUUID()}.png")
+                    val extension = ComicExporter.imageExtension(source) ?: throw IOException("未知的漫画图片格式")
+                    val target = File(targetKeyframesDir, "motion_${UUID.randomUUID()}.$extension")
                     copies += target
                     ComicExporter.writeFileAtomically(target) { output ->
                         source.inputStream().use { input ->

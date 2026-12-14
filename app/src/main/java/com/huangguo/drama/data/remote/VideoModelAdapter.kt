@@ -478,7 +478,8 @@ class AdapterException(
     val httpCode: Int,
     override val message: String,
     val rawBody: String = "",
-    val retryAfterMs: Long? = null
+    val retryAfterMs: Long? = null,
+    val resultFileLookup: Boolean = false
 ) : Exception(message)
 
 class VideoModelAdapterRegistry(

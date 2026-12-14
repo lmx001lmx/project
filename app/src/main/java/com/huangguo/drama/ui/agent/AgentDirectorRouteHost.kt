@@ -52,6 +52,13 @@ import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.comic.ComicMotionConflict
 import com.huangguo.drama.comic.isUsable
+import com.huangguo.drama.comic.mergeEditorDraft
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.huangguo.drama.comic.hasReadableImage
+import com.huangguo.drama.comic.meetsQuality
+import com.huangguo.drama.comic.comicBatchFile
+import com.huangguo.drama.comic.ComicResumeConflict
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPageRenderer
 import com.huangguo.drama.comic.ComicQualityGate
@@ -192,6 +199,7 @@ fun AgentDirectorRouteHost(
     val isComicBusy = tasks[pid] != null
     var comicChapters by remember(pid, sessionId) { mutableStateOf<List<ComicChapterSummary>>(emptyList()) }
     var activeComicChapter by remember(pid, sessionId) { mutableStateOf<ComicChapter?>(null) }
+    val progressLock = remember(pid, sessionId) { Mutex() }
     var comicStatusMessage by remember(pid, sessionId) { mutableStateOf("") }
     var comicReloadJob by remember(pid, sessionId) { mutableStateOf<Job?>(null) }
     var shareChapter by remember(pid, sessionId) { mutableStateOf<ComicChapter?>(null) }
@@ -207,10 +215,15 @@ fun AgentDirectorRouteHost(
         val store = comicBookStore ?: return
         comicReloadJob?.cancel()
         comicReloadJob = comicScope.launch {
+            val damaged = mutableListOf<String>()
             val loadedSummaries = withContext(Dispatchers.IO) {
-                runCatching { store.listChapterSummaries(pid) }.getOrDefault(emptyList())
+                runCatching { store.scanChapters(pid) { id, _ -> damaged += id }.map { it.toSummary() } }
+                    .getOrElse { damaged += "目录读取失败"; emptyList() }
             }
             if (!isCurrent()) return@launch
+            if (damaged.isNotEmpty()) {
+                comicStatusMessage = "漫画读取异常：${damaged.take(3).joinToString()}。已保留原文件，请从备份恢复。"
+            }
             comicChapters = loadedSummaries
             val targetId = preferredChapterId
                 ?: activeComicChapter?.id?.takeIf { id -> loadedSummaries.any { it.id == id } }
@@ -237,6 +250,8 @@ fun AgentDirectorRouteHost(
         val live = ComicCallBudget(repository, pid, ::current)
         val job = comicScope.launch(start = CoroutineStart.LAZY) {
             try {
+                val owner = checkNotNull(coroutineContext[Job])
+                withContext(Dispatchers.IO) { comicBookStore?.trackProjectJob(pid, owner) }
                 withContext(live) {
                     live.verify()
                     val execute: suspend () -> Unit = {
@@ -625,16 +640,19 @@ fun AgentDirectorRouteHost(
                 val optionsKey = UUID.nameUUIDFromBytes(
                     "${request.artStyle.name}\u0000${request.format.name}\u0000${readingDirection.name}\u0000${request.targetPanelCount ?: 0}\u0000${request.selectedCharacterNames?.sorted()?.joinToString(",").orEmpty()}".toByteArray()
                 ).toString()
-                val manifestFile = if (custom) null else File(context.filesDir, "comic_batches/${safePid}_$optionsKey.json")
+                val manifestFile = if (custom) null else withContext(Dispatchers.IO) {
+                    comicBatchFile(File(context.filesDir, "comic_batches/${safePid}_$optionsKey.json"), inputs)
+                }
                 val coordinator = ComicBatchCoordinator(
                     manifestFile = manifestFile,
+                    loadChapter = { id -> store.loadChapter(pid, id) },
                     isChapterComplete = { id ->
                         store.loadChapter(pid, id)?.let { chapter ->
                             chapter.artStyle == request.artStyle &&
                                 chapter.format == request.format &&
                                 chapter.readingDirection == readingDirection &&
                                 chapter.panels.isNotEmpty() &&
-                                chapter.panels.all { it.isUsable() } &&
+                                chapter.panels.all { it.meetsQuality(gate, vision?.first) } &&
                                 chapter.renderedImagePaths().isNotEmpty() &&
                                 chapter.renderedImagePaths().all { ComicExporter.isDecodableImage(File(it)) }
                         } == true
@@ -648,11 +666,9 @@ fun AgentDirectorRouteHost(
                             onStageUpdate = { _, stage -> progress(stage) }
                         ) { input, reportStage ->
                             val chapterId = input.chapterId.ifBlank { "comic_ch_${input.chapterNumber}_${UUID.randomUUID()}" }
-                            val existing = store.loadChapter(pid, chapterId)?.takeIf {
-                                it.artStyle == request.artStyle &&
-                                    it.format == request.format &&
-                                    it.readingDirection == readingDirection &&
-                                    it.panels.isNotEmpty()
+                            val existing = store.loadChapter(pid, chapterId)?.also {
+                                if (it.artStyle != request.artStyle || it.format != request.format ||
+                                    it.readingDirection != readingDirection || it.panels.isEmpty()) throw ComicResumeConflict()
                             }
                             val adapted = if (existing != null) {
                                 withContext(Dispatchers.Main.immediate) {
@@ -687,27 +703,42 @@ fun AgentDirectorRouteHost(
                                     }.also { activeComicChapter = it }
                                 }
                             }
-                            val pendingPanels = adapted.panels.filter { !it.isUsable() }
+                            fun visionEstimate(panels: List<com.huangguo.drama.comic.ComicPanel>): Double =
+                                if (vision == null) 0.0 else panels.sumOf {
+                                    estimateModelRequestCny(it.visualPrompt.length + it.cameraAngle.length +
+                                        it.sceneName.length + it.characterNames.sumOf { name -> name.length + 1 } + 1024)
+                                }
+                            val unchecked = adapted.panels.filter {
+                                gate != null && it.hasReadableImage() && !gate.accepts(it, vision?.first) &&
+                                    it.qualityStatus != ComicQualityStatus.VISION_FAILED
+                            }
+                            val checked = if (unchecked.isEmpty()) adapted else withContext(Dispatchers.Main.immediate) {
+                                if (!isCurrent()) throw CancellationException()
+                                val label = "第 ${input.chapterNumber} 话补检 ${unchecked.size} 格已有图片"
+                                reportStage(label)
+                                paidChapter(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, label, visionEstimate(unchecked), adapted) {
+                                    pipeline.renderChapterPanels(pid, adapted.id, qualityGate = gate, qualityLlmProfile = vision?.first,
+                                        qualityApiKey = vision?.second.orEmpty(), inspectExistingOnly = true)
+                                }.also { activeComicChapter = it }
+                            }
+                            check(gate == null || checked.panels.none { it.hasReadableImage() && it.qualityStatus == ComicQualityStatus.VISION_ERROR }) {
+                                "视觉审核异常，请核实模型配置并重试补检"
+                            }
+                            val pendingPanels = checked.panels.filter { !it.meetsQuality(gate, vision?.first) }
                             val rendered = if (pendingPanels.isEmpty()) {
-                                adapted
+                                checked
                             } else {
                                 reportStage("$model · 正在绘制第 ${input.chapterNumber} 话…")
-                                val visionCost = if (vision?.first?.requiresApiKey == true && vision.second.isNotBlank()) {
-                                    pendingPanels.sumOf {
-                                        estimateModelRequestCny(
-                                            it.visualPrompt.length + it.cameraAngle.length +
-                                                it.sceneName.length + it.characterNames.sumOf { name -> name.length + 1 } + 1024
-                                        )
-                                    }
-                                } else 0.0
-                                val ceiling = (2 * imageCost * pendingPanels.size + visionCost) * if (request.enableQualityGate) 2 else 1
+                                val newPanels = if (gate == null) emptyList() else pendingPanels.filterNot { it.hasReadableImage() }
+                                val ceiling = 2 * imageCost * (pendingPanels.size + newPanels.size) +
+                                    visionEstimate(pendingPanels) + visionEstimate(newPanels)
                                 withContext(Dispatchers.Main.immediate) {
                                     if (!isCurrent()) throw CancellationException()
                                     paidChapter(
                                         NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
                                         "$model · 第 ${input.chapterNumber} 话《${adapted.title}》待绘制 ${pendingPanels.size} 格（含重试及返修上限）",
                                         ceiling,
-                                        adapted
+                                        checked
                                     ) {
                                         check(repository.resolveImageConfigForProject(pid) == imageConfig) { "绘图模型已改变" }
                                         pipeline.renderChapterPanels(
@@ -721,7 +752,7 @@ fun AgentDirectorRouteHost(
                                 }
                             }
                             val chapterQuality = rendered.panels.map { it.qualityStatus }
-                            val failed = rendered.panels.count { !it.isUsable() }
+                            val failed = rendered.panels.count { !it.meetsQuality(gate, vision?.first) }
                             check(failed == 0) { "$failed 格未完成。${qualitySummary(chapterQuality)}" }
                             reportStage("正在合成第 ${input.chapterNumber} 话页面…")
                             val composed = pipeline.composeAndExportChapter(pid, rendered.id, exportPdf = false, exportCbz = false)
@@ -756,7 +787,7 @@ fun AgentDirectorRouteHost(
                             if (report.missingSnippets.isNotEmpty()) {
                                 add("第 ${ch.chapterNumber} 话 ${report.missingSnippets.size} 条对白待补充")
                             }
-                        }
+                        } ?: add("第 ${ch.chapterNumber} 话对白覆盖率待复核")
                     }
                 }
                 val suffix = buildList {
@@ -784,9 +815,7 @@ fun AgentDirectorRouteHost(
                 val updated = withContext(Dispatchers.IO) {
                     ComicCallBudget(repository, pid, ::isCurrent).verify()
                     checkNotNull(store.updatePanel(pid, current.id, expected.id) { panel ->
-                        check(panel == expected) { "分格已更改，请重新打开" }
-                        panel.copy(cameraAngle = draft.cameraAngle, characterNames = draft.characterNames,
-                            aspect = draft.aspect, bubbles = draft.bubbles)
+                        panel.mergeEditorDraft(expected, draft)
                     }) { "分格已删除" }
                 }
                 check(isCurrent() && activeComicChapter?.id == current.id)
@@ -795,9 +824,16 @@ fun AgentDirectorRouteHost(
             }
         },
         onComicReadingProgress = { chapterId, index ->
-            comicScope.launch {
-                if (isCurrent() && activeComicChapter?.id == chapterId) withContext(Dispatchers.IO) {
-                    comicBookStore?.updateReadingProgress(pid, chapterId, index)
+            val chapter = activeComicChapter
+            if (isCurrent() && chapter?.id == chapterId && chapter.lastReadPageIndex != index) {
+                activeComicChapter = chapter.copy(lastReadPageIndex = index)
+                comicScope.launch {
+                    progressLock.withLock {
+                        if (activeComicChapter?.let { it.id == chapterId && it.lastReadPageIndex != index } == true) return@withLock
+                        withContext(Dispatchers.IO) {
+                            comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
+                        }
+                    }
                 }
             }
         },
@@ -812,7 +848,7 @@ fun AgentDirectorRouteHost(
                     ids.add(idx - 1, panelId)
                     launchComicTask("更新漫画") {
                         val updated = withContext(Dispatchers.IO) {
-                            store.reorderPanels(current.projectId, current.id, ids)
+                            store.reorderPanels(current.projectId, current.id, ids, current)
                         }
                         if (updated != null) activeComicChapter = updated
                     }
@@ -830,7 +866,7 @@ fun AgentDirectorRouteHost(
                     ids.add(idx + 1, panelId)
                     launchComicTask("更新漫画") {
                         val updated = withContext(Dispatchers.IO) {
-                            store.reorderPanels(current.projectId, current.id, ids)
+                            store.reorderPanels(current.projectId, current.id, ids, current)
                         }
                         if (updated != null) activeComicChapter = updated
                     }
@@ -858,7 +894,7 @@ fun AgentDirectorRouteHost(
             if (!isComicBusy) {
                 launchComicTask("更新漫画") {
                     val updated = withContext(Dispatchers.IO) {
-                        store.updatePageLayout(current.projectId, current.id, pageIndex, template)
+                        store.updatePageLayout(current.projectId, current.id, pageIndex, template, current)
                     }
                     if (updated != null) {
                         activeComicChapter = updated
@@ -875,7 +911,7 @@ fun AgentDirectorRouteHost(
                     if (!add(pageIndex)) remove(pageIndex)
                 }.sorted()
                 val updated = withContext(Dispatchers.IO) {
-                    store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks)
+                    store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
                 }
                 if (updated != null) activeComicChapter = updated
             }
@@ -885,7 +921,7 @@ fun AgentDirectorRouteHost(
             val current = activeComicChapter ?: return@AgentDirectorScreen
             launchComicTask("更新漫画") {
                 val updated = withContext(Dispatchers.IO) {
-                    store.renameChapter(current.projectId, current.id, newTitle)
+                    store.renameChapter(current.projectId, current.id, newTitle, current)
                 }
                 if (updated != null) {
                     activeComicChapter = updated

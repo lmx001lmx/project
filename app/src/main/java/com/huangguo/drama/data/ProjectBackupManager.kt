@@ -1,6 +1,10 @@
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.COMIC_MEDIA_PREFIX
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.packComicChapters
+import com.huangguo.drama.comic.restoreComicChapters
 import com.huangguo.drama.media.soundEffectParts
 
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -44,6 +48,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -86,7 +91,8 @@ data class SidecarExportBundle(
     val characterVariantsJson: String? = null,
     val projectArcJson: String? = null,
     val shotSfxMixJson: String? = null,
-    val filmPlansJson: String? = null
+    val filmPlansJson: String? = null,
+    val comicChapters: List<ComicChapter> = emptyList()
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -107,7 +113,7 @@ data class SidecarExportBundle(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty()
 }
 
 /**
@@ -139,7 +145,8 @@ data class SidecarRestorePayload(
     val characterVariantsJson: String? = null,
     val projectArcJson: String? = null,
     val shotSfxMixJson: String? = null,
-    val filmPlansJson: String? = null
+    val filmPlansJson: String? = null,
+    val comicChapters: List<ComicChapter> = emptyList()
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -163,7 +170,7 @@ data class SidecarRestorePayload(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty()
 }
 
 @Serializable
@@ -193,7 +200,8 @@ data class PortableArchiveSidecarManifest(
     val lifecycleRecordJson: String? = null,
     val characterVariantsEntryPath: String? = null,
     val projectArcEntryPath: String? = null,
-    val shotSfxMixEntryPath: String? = null
+    val shotSfxMixEntryPath: String? = null,
+    val comicChaptersEntryPath: String? = null
 )
 
 @Serializable
@@ -251,11 +259,54 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY = "sidecar/character_variants.json"
     private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
     private const val FILM_PLANS_ENTRY = "sidecar/film_timelines.json"
+    private const val COMIC_CHAPTERS_ENTRY = "sidecar/comic_chapters.json"
     private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
-    private const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
-    private const val MAX_ZIP_TOTAL_BYTES = 8L * 1024 * 1024 * 1024
-    private const val MAX_ZIP_ENTRIES = 20_000
+    internal const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
+    internal const val MAX_ZIP_TOTAL_BYTES = 8L * 1024 * 1024 * 1024
+    internal const val MAX_ZIP_ENTRIES = 20_000
+    internal const val MAX_PORTABLE_ARCHIVE_BYTES = MAX_ZIP_TOTAL_BYTES
+
+    internal fun checkArchiveCapacity(count: Int, binarySizes: Sequence<Long>) {
+        require(count <= MAX_ZIP_ENTRIES) { "工程包条目超过 $MAX_ZIP_ENTRIES 个" }
+        var remaining = MAX_ZIP_TOTAL_BYTES
+        binarySizes.forEach { bytes ->
+            require(bytes in 0L..MAX_ZIP_BINARY_ENTRY_BYTES) { "工程包单个素材不能超过 2 GiB" }
+            require(bytes <= remaining) { "工程包解压后不能超过 8 GiB" }
+            remaining -= bytes
+        }
+    }
+
+    // Check the actual serialized sizes, including the manifest and all sidecars, before publishing.
+    private fun checkStagedArchive(file: File, sidecarTexts: Set<String>) {
+        require(file.length() <= MAX_PORTABLE_ARCHIVE_BYTES) { "工程包超过导入大小上限" }
+        ZipFile(file).use { archive ->
+            var remainingText = MAX_ZIP_TEXT_ENTRY_BYTES
+            checkArchiveCapacity(archive.size(), archive.entries().asSequence().map { entry ->
+                when (entry.name) {
+                    ARCHIVE_JSON_ENTRY, ARCHIVE_SIDECAR_MANIFEST_ENTRY ->
+                        require(entry.size <= MAX_ZIP_TEXT_ENTRY_BYTES) { "工程包主数据或清单超过 64 MiB" }
+                    in sidecarTexts -> {
+                        require(entry.size <= remainingText) { "工程包附属文本合计超过 64 MiB" }
+                        remainingText -= entry.size
+                    }
+                }
+                entry.size
+            })
+        }
+    }
+
+    private fun ProjectBackupPayload.requireValidOwnership() {
+        val episodeIds = episodes.mapTo(hashSetOf()) { it.id }
+        val shotIds = shots.mapTo(hashSetOf()) { it.id }
+        require(episodeIds.size == episodes.size && shots.size == shotIds.size &&
+            takes.distinctBy { it.id }.size == takes.size && episodes.all { it.projectId == project.id } &&
+            shots.all { it.projectId == project.id && it.episodeId in episodeIds } &&
+            takes.all { it.projectId == project.id && it.shotId in shotIds } &&
+            characters.all { it.projectId == project.id } && scenes.all { it.projectId == project.id }) {
+            "工程数据归属不完整或重复，请检查章节、分镜及其版本"
+        }
+    }
     private val sha256Pattern = Regex("[0-9a-f]{64}")
 
     private val backupJson = Json {
@@ -353,6 +404,7 @@ object ProjectBackupManager {
             takes = takes
         )
 
+        payload.requireValidOwnership()
         val tempFile = File(outputFile.parentFile ?: File("."), "${outputFile.name}.tmp")
         try {
             BufferedOutputStream(FileOutputStream(tempFile)).use { bos ->
@@ -770,6 +822,10 @@ object ProjectBackupManager {
 
             // 20. Shot SFX mix JSON (shot_sfx_mix.json)
             sidecar.filmPlansJson?.let { sidecarTextEntriesToPack[FILM_PLANS_ENTRY] = it }
+            if (sidecar.comicChapters.isNotEmpty()) {
+                val chapters = packComicChapters(project.id, sidecar.comicChapters, sidecarFilesToPack)
+                sidecarTextEntriesToPack[COMIC_CHAPTERS_ENTRY] = backupJson.encodeToString(chapters)
+            }
             val rawShotSfxMix = sidecar.shotSfxMixJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawShotSfxMix != null) {
                 shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
@@ -801,7 +857,8 @@ object ProjectBackupManager {
             lifecycleRecordJson = lifecycleRecordEntryPath,
             characterVariantsEntryPath = characterVariantsEntryPath,
             projectArcEntryPath = projectArcEntryPath,
-            shotSfxMixEntryPath = shotSfxMixEntryPath
+            shotSfxMixEntryPath = shotSfxMixEntryPath,
+            comicChaptersEntryPath = COMIC_CHAPTERS_ENTRY.takeIf { it in sidecarTextEntriesToPack }
         )
 
         val normalizedProject = project.copy(
@@ -828,6 +885,9 @@ object ProjectBackupManager {
         )
 
         require(missingMedia.isEmpty()) { "无法完整迁移，以下本地素材缺失或为空：${missingMedia.joinToString("；")}" }
+        payload.requireValidOwnership()
+        checkArchiveCapacity(2 + relativeToFile.size + sidecarFilesToPack.size + sidecarTextEntriesToPack.size,
+            (relativeToFile.values.asSequence() + sidecarFilesToPack.values.asSequence()).map { it.length() })
         val tempZipFile = File(
             outputZipFile.parentFile ?: File("."),
             ".${outputZipFile.name}.${UUID.randomUUID().toString().take(8)}.tmp"
@@ -887,6 +947,7 @@ object ProjectBackupManager {
                 manifestBos.flush()
                 zos.closeEntry()
             }
+            checkStagedArchive(tempZipFile, sidecarTextEntriesToPack.keys)
             val movedAtomically = try {
                 Files.move(
                     tempZipFile.toPath(),
@@ -991,6 +1052,7 @@ object ProjectBackupManager {
         if (!zipFile.exists() || !zipFile.isFile) {
             throw IllegalArgumentException("工程压缩包不存在: ${zipFile.absolutePath}")
         }
+        require(zipFile.length() <= MAX_PORTABLE_ARCHIVE_BYTES) { "工程包超过导入大小上限" }
         if (!assetsTargetDir.exists() && !assetsTargetDir.mkdirs()) {
             throw IOException("无法创建资产解压目录: ${assetsTargetDir.absolutePath}")
         }
@@ -1072,6 +1134,7 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
                             normalizedName == FILM_PLANS_ENTRY ||
+                            normalizedName == COMIC_CHAPTERS_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(
@@ -1103,6 +1166,7 @@ object ProjectBackupManager {
                             actualEntrySha256[normalizedName] = digestHex
                         }
                         normalizedName.startsWith(ARCHIVE_SIDECAR_MEDIA_PREFIX) ||
+                            normalizedName.startsWith(COMIC_MEDIA_PREFIX) ||
                             normalizedName.startsWith(ARCHIVE_SIDECAR_BGM_PREFIX) ||
                             normalizedName.startsWith(ARCHIVE_SIDECAR_TAKES_PREFIX) -> {
                             val targetExisted = resolvedTarget.exists()
@@ -1136,6 +1200,12 @@ object ProjectBackupManager {
                 throw IllegalArgumentException("不支持的工程包 archiveVersion: $effectiveArchiveVersion")
             }
 
+            if (parsedPayload.archiveVersion == ARCHIVE_VERSION_V2) {
+                require(parsedSidecarManifest?.archiveVersion == ARCHIVE_VERSION_V2 &&
+                    parsedSidecarManifest.originalProjectId == parsedPayload.project.id && parsedPayload.project.id.isNotBlank()) {
+                    "V2 工程包缺少有效的附属清单，或清单与工程不匹配"
+                }
+            }
             if (parsedSidecarManifest != null) {
                 if (parsedSidecarManifest.minSupportedArchiveVersion !in ARCHIVE_VERSION_V1..CURRENT_ARCHIVE_VERSION) {
                     throw IllegalArgumentException(
@@ -1157,6 +1227,9 @@ object ProjectBackupManager {
                         if (actualHash != expectedHash) {
                             throw IOException("工程包完整性校验失败：条目 $normalizedEntry SHA-256 校验不匹配")
                         }
+                    }
+                    require(actualEntrySha256.keys == parsedSidecarManifest.entrySha256.keys) {
+                        "工程包完整性校验失败：清单未覆盖全部条目"
                     }
                 }
             }
@@ -1543,8 +1616,16 @@ object ProjectBackupManager {
                 )
             }
 
+            val comicEntry = parsedSidecarManifest.comicChaptersEntryPath
+            val comicText = extractedSidecarTexts[COMIC_CHAPTERS_ENTRY]
+            require(if (comicEntry == null) comicText == null else comicEntry == COMIC_CHAPTERS_ENTRY &&
+                comicText != null && comicEntry in parsedSidecarManifest.entrySha256) { "工程包漫画清单不完整" }
+            val comics = restoreComicChapters(parsedPayload.project.id, remapResult.newProjectId,
+                comicText?.let { backupJson.decodeFromString<List<ComicChapter>>(it) }.orEmpty(),
+                extractedSidecarFiles, parsedSidecarManifest.entrySha256)
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
+                comicChapters = comics,
                 glossaryJson = restoredGlossary,
                 introVideoFile = introFile,
                 outroVideoFile = outroFile,
@@ -1662,6 +1743,7 @@ object ProjectBackupManager {
     }
 
     private fun remapIdentifiersInternal(payload: ProjectBackupPayload): IdentifierRemapResult {
+        payload.requireValidOwnership()
         val now = System.currentTimeMillis()
         val oldProjectId = payload.project.id
         val newProjectId = newId("proj")
@@ -1695,8 +1777,8 @@ object ProjectBackupManager {
         }
 
         val shotIdMap = LinkedHashMap<String, String>(payload.shots.size)
-        val remappedShots = payload.shots.mapNotNull { shot ->
-            val mappedEpisodeId = episodeIdMap[shot.episodeId] ?: return@mapNotNull null
+        val remappedShots = payload.shots.map { shot ->
+            val mappedEpisodeId = episodeIdMap.getValue(shot.episodeId)
             val mappedShotId = shotIdMap.getOrPut(shot.id) { newId("shot") }
             val mappedCharacterIds = shot.characterIds
                 .mapNotNull { oldCharId -> characterIdMap[oldCharId] }
@@ -1718,8 +1800,8 @@ object ProjectBackupManager {
         }
 
         val takeIdMap = LinkedHashMap<String, String>(payload.takes.size)
-        val remappedTakes = payload.takes.mapNotNull { take ->
-            val mappedShotId = shotIdMap[take.shotId] ?: return@mapNotNull null
+        val remappedTakes = payload.takes.map { take ->
+            val mappedShotId = shotIdMap.getValue(take.shotId)
             take.copy(
                 id = takeIdMap.remapTakeId(take.id),
                 shotId = mappedShotId,

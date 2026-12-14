@@ -64,6 +64,7 @@ import com.huangguo.drama.data.BatchReplacePreview
 import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.FilmPlayback
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
@@ -123,7 +124,9 @@ data class ProjectStudioWave2Actions(
     val onUpdateStyleControls: (suspend (projectId: String, moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> ProjectStyleControls)? = null,
     val onLoadCharacterVoiceSpeeds: (suspend () -> Map<String, Float>)? = null,
     val onUpdateCharacterVoiceSpeed: (suspend (characterId: String, speed: Float) -> Float)? = null,
-    val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
+    val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null,
+    val loadFilmPlayback: (suspend (String, Long) -> FilmPlayback?)? = null,
+    val captureFilmFrame: (suspend (FilmPlayback, String, Long) -> Result<File>)? = null
 )
 
 data class ProjectStudioWave3Actions(

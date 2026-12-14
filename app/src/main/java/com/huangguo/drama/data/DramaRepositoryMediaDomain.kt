@@ -470,6 +470,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String, expec
                     silenceGapMs = silenceGapMs,
                     outputFile = out,
                     requireAllSegments = true,
+                    embedSpeechTiming = true,
                     checkCancelled = { context.ensureActive() }
                 )
             }
@@ -1183,7 +1184,8 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     val fingerprint = inputFingerprint()
     suspend fun commitIfCurrent(file: File): Boolean {
         if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
-        val exportTime = persistFilmTimeline(episode.id, file, shots, glossary, sfxMixSpecs)
+        val existing = if (episode.exportedVideoPath == file.absolutePath) loadFilmPlayback(episode.id, episode.exportedAt) else null
+        val exportTime = existing?.exportedAt ?: persistFilmTimeline(episode.id, file, shots, glossary, sfxMixSpecs)
         if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
         return runInRoomTransaction {
             val currentGlossary = withContext(Dispatchers.IO) { getProjectGlossary(episode.projectId) }
@@ -1512,6 +1514,7 @@ internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(strict: Boo
 
 internal suspend fun DramaRepository.readBudgetEntries(strict: Boolean = true): List<ActualCostLedgerEntry> =
     BudgetLedgerCoordinator.withLedgerLock {
+        if (strict) mergePendingPortableLedgers()
         withContext(Dispatchers.IO) {
             try {
                 val path = BudgetLedgerCoordinator.ledgerKey(costLedgerFile)
@@ -1765,6 +1768,13 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
         throw BudgetExceededException("无法核实请求费用，已暂停远端调用（$stageLabel）")
     }
     if (estimatedNextCostCny > 0.0) {
+        try {
+            BudgetLedgerCoordinator.withLedgerLock { mergePendingPortableLedgers() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw BudgetExceededException("导入费用账本尚未恢复，已暂停远端调用（$stageLabel）")
+        }
         currentCoroutineContext()[BatchCostLimit]?.checkNext(this, estimatedNextCostCny, stageLabel)
         val operation = currentCoroutineContext()[OperationCosts]
         if (operation != null && operation.maxCostCny != null &&
@@ -1973,10 +1983,17 @@ internal fun DramaRepository.resolveVideoDurationMs(videoFile: File, shots: List
 internal suspend fun DramaRepository.extractShotFrameAtMsImpl(
     shotId: String,
     timestampMs: Long,
-    setAsNextShotFirstFrame: Boolean): Result<File> = runSuspendCatching {
+    setAsNextShotFirstFrame: Boolean,
+    film: FilmPlayback? = null): Result<File> = runSuspendCatching {
     require(shotId.isNotBlank()) { "分镜 ID 不能为空" }
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
-    val videoPath = shot.localVideoPath.trim()
+    val position = film?.locate(timestampMs)
+    suspend fun matchesFilm(): Boolean = film == null || (position?.shotId == shotId &&
+        film.episodeId == shot.episodeId && loadFilmPlayback(shot.episodeId, film.exportedAt)?.plan == film.plan)
+    require(matchesFilm()) { "成片已变更或当前位置不属于分镜，请重新打开成片" }
+    val videoPath = if (film == null) shot.localVideoPath.trim() else withContext(Dispatchers.IO) {
+        resolveShotVideoFile(shot)?.absolutePath.orEmpty()
+    }
     require(videoPath.isNotBlank()) { "当前分镜尚未生成本地视频，无法精准抽帧" }
     val videoFile = File(videoPath)
     val videoValid = withContext(Dispatchers.IO) {
@@ -1985,13 +2002,14 @@ internal suspend fun DramaRepository.extractShotFrameAtMsImpl(
     require(videoValid) { "分镜视频文件不存在或为空：${videoFile.absolutePath}" }
 
     suspend fun nextShot() = if (setAsNextShotFirstFrame) {
-        dao.getEpisodeShots(shot.episodeId).firstOrNull { it.shotIndex > shot.shotIndex }?.toDomain()
+        dao.getEpisodeShots(shot.episodeId).filter { it.shotIndex > shot.shotIndex }.minByOrNull { it.shotIndex }?.toDomain()
     } else null
     val next = nextShot()
+    require(film == null || (next != null && next.id == position?.nextId)) { "下一镜不存在或顺序已改变" }
     require(!isShotLocked(shotId) && (next == null || !isShotLocked(next.id))) { "请先解锁要修改的分镜" }
     requireNoVideoWork(shot)
     next?.let { requireNoVideoWork(it) }
-    val safeTimestampMs = timestampMs.coerceAtLeast(0L)
+    val safeTimestampMs = position?.sourceMs ?: timestampMs.coerceAtLeast(0L)
     val frameFile = withContext(Dispatchers.IO) {
         if (!keyframesDir.exists()) keyframesDir.mkdirs()
         val outFile = File(
@@ -2014,6 +2032,7 @@ internal suspend fun DramaRepository.extractShotFrameAtMsImpl(
     val resolvedFrameRef = publicUrl.ifBlank { frameFile.absolutePath }
     val now = System.currentTimeMillis()
     saveProducedMedia(frameFile, "抽帧期间源镜头或下一镜已变更，已放弃写入") {
+        if (!matchesFilm()) return@saveProducedMedia null
         if (dao.getShot(shotId)?.toDomain() != shot || nextShot() != next || isShotLocked(shotId) ||
             isVideoGenerating(shotId) || (next != null && (isShotLocked(next.id) || isVideoGenerating(next.id)))) return@saveProducedMedia null
         // The tail is derived from the source video. Only the next clip's input changed.

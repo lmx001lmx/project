@@ -236,6 +236,7 @@ object AgentContextCompactor {
 
     private fun estimateMessageChars(message: AgentChatMessage): Int {
         var total = message.content.length + message.reasoningContent.length
+        total += message.nativeReplay?.blocks?.sumOf { it.toString().length } ?: 0
         for (inv in message.toolInvocations) {
             total += inv.argumentsJson.length + inv.summary.length + inv.payloadJson.length
         }

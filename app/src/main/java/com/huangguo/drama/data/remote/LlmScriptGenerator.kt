@@ -12,6 +12,9 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.putOpenAiGenerationOptions
+import kotlinx.serialization.json.JsonObjectBuilder
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
@@ -196,6 +199,25 @@ class LlmScriptGenerator(
     private val checkpoints = ChapterCheckpoints()
     var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
 
+    internal suspend fun scriptRequestBody(
+        config: LlmModelConfig,
+        temperature: Double = config.temperature.toDouble(),
+        maxTokens: Int = DEFAULT_LLM_MAX_TOKENS,
+        messages: JsonObjectBuilder.() -> Unit
+    ): String {
+        val execution = currentCoroutineContext()[AgentExecutionConfig]
+        val profile = execution?.scriptProfile
+        if (execution != null) check(profile != null && execution.script == config) { "编剧连接已变化，请重新核价" }
+        return buildJsonObject {
+            put("model", config.modelName.ifBlank { "deepseek-chat" })
+            if (profile == null) {
+                put("temperature", temperature)
+                put("max_tokens", maxTokens)
+            } else putOpenAiGenerationOptions(profile)
+            messages()
+        }.toString()
+    }
+
     private suspend fun postScriptRequest(
         budgetGate: (suspend (Double, String) -> Unit)?,
         config: LlmModelConfig,
@@ -368,10 +390,7 @@ class LlmScriptGenerator(
                 ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续电影分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
             """.trimIndent()
 
-            val body = buildJsonObject {
-                put("model", llmConfig.modelName.ifBlank { "deepseek-chat" })
-                put("temperature", llmConfig.temperature.toDouble())
-                put("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+            val body = scriptRequestBody(llmConfig) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -627,10 +646,7 @@ class LlmScriptGenerator(
                 请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个电影级分镜与更新后的 storyMemorySummary。
             """.trimIndent()
 
-            val body = buildJsonObject {
-                put("model", config.modelName.ifBlank { "deepseek-chat" })
-                put("temperature", config.temperature.toDouble())
-                put("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+            val body = scriptRequestBody(config) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -908,10 +924,7 @@ class LlmScriptGenerator(
                 $trimmedNovel
             """.trimIndent()
 
-            val body = buildJsonObject {
-                put("model", config.modelName.ifBlank { "deepseek-chat" })
-                put("temperature", config.temperature.toDouble())
-                put("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+            val body = scriptRequestBody(config) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -1608,10 +1621,7 @@ class LlmScriptGenerator(
             $chapterText
         """.trimIndent()
 
-        val body = buildJsonObject {
-            put("model", config.modelName.ifBlank { "deepseek-chat" })
-            put("temperature", config.temperature.toDouble())
-            put("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+        val body = scriptRequestBody(config) {
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
@@ -2620,10 +2630,7 @@ class LlmScriptGenerator(
                 $boundedSample
             """.trimIndent()
 
-            val body = buildJsonObject {
-                put("model", config.modelName.ifBlank { "deepseek-chat" })
-                put("temperature", config.temperature.toDouble().coerceIn(0.1, 0.7))
-                put("max_tokens", 2048)
+            val body = scriptRequestBody(config, config.temperature.toDouble().coerceIn(0.1, 0.7), 2048) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -3660,10 +3667,7 @@ class LlmScriptGenerator(
                 $missingBlock
             """.trimIndent()
 
-            val body = buildJsonObject {
-                put("model", config.modelName.ifBlank { "deepseek-chat" })
-                put("temperature", config.temperature.toDouble().coerceIn(0.1, 0.5))
-                put("max_tokens", DEFAULT_LLM_MAX_TOKENS)
+            val body = scriptRequestBody(config, config.temperature.toDouble().coerceIn(0.1, 0.5)) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")

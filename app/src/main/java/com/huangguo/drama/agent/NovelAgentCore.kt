@@ -29,6 +29,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
+import okio.ByteString.Companion.encodeUtf8
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -83,6 +85,7 @@ class NovelAgentCore(
     // 仅由本次审批恢复的循环持有，完成、暂停、异常或进入下一个审批时自动失效。
     private class ApprovalGrant(
         var portraitProject: String? = null,
+        var portraitVersion: String? = null,
         var comicScope: String? = null,
         var budgetScope: String? = null,
         var budgetTool: String? = null,
@@ -92,18 +95,21 @@ class NovelAgentCore(
     private val _sessionState = MutableStateFlow(
         initialSession?.sanitizedCosts() ?: AgentSessionState(
             sessionId = newSessionId(),
-            approvalPolicy = modelSlotStore.loadApprovalPolicy()
+            approvalPolicy = modelSlotStore.approvalPolicyState.value
         )
     )
     val sessionState: StateFlow<AgentSessionState> = _sessionState.asStateFlow()
+    private val bootstrapSessionId = _sessionState.value.sessionId.takeIf { initialSession == null }
 
     /**
      * 冷启动会话恢复：优先加载最近一个带有待审批请求的会话，否则加载最近活跃会话，
      * 并将异常残留的 RUNNING / PENDING 工具调用收敛为 FAILED。
      */
-    suspend fun restoreLatestSessionIfAvailable(): Boolean {
+    suspend fun restoreLatestSessionIfAvailable(expectedSessionId: String? = bootstrapSessionId): Boolean {
         return runMutex.withLock {
-            if (_sessionState.value.messages.isNotEmpty() || _sessionState.value.isRunning) {
+            val placeholder = _sessionState.value
+            if (expectedSessionId != bootstrapSessionId || placeholder.sessionId != bootstrapSessionId ||
+                placeholder.messages.isNotEmpty() || placeholder.isRunning || placeholder.pendingApproval != null) {
                 return@withLock false
             }
             val summaries = sessionHistory("")
@@ -152,7 +158,13 @@ class NovelAgentCore(
     }
 
     private fun releaseQueue(owner: Any) = synchronized(controlLock) {
-        if (queueOwner === owner) queueOwner = null
+        // Normal drains release ownership together with the empty check. An aborted drain
+        // must discard its own remaining messages before a new sender can take over.
+        if (queueOwner === owner) {
+            pendingMessageQueue.clear()
+            _queuedMessageCount.value = 0
+            queueOwner = null
+        }
     }
 
     private fun shouldContinueMessageQueue(owner: Any): Boolean = synchronized(controlLock) {
@@ -491,7 +503,8 @@ class NovelAgentCore(
     suspend fun compactContextNow(): Boolean {
         return runMutex.withLock {
             val current = _sessionState.value
-            if (current.isRunning || current.messages.isEmpty()) {
+            if (current.isRunning || current.messages.isEmpty() || current.pendingApproval != null ||
+                current.messages.any { msg -> msg.toolInvocations.any { it.status == ToolCallStatus.WAITING_APPROVAL } }) {
                 return@withLock false
             }
             val contextHint = current.projectTitle.ifBlank { current.sessionId }
@@ -677,14 +690,14 @@ class NovelAgentCore(
                                 projectAspectRatio = project?.aspectRatio ?: current.projectAspectRatio,
                                 approvalPolicy = modelSlotStore.approvalPolicyState.value
                             )
-                            val llmMessages = buildLlmConversation(snapshot)
+                            val resumed = resume?.takeIf { iteration == 0 }
+                            val llmMessages = if (resumed == null) buildLlmConversation(snapshot) else emptyList()
                             updateStatusOnlyForGeneration(runGen, "总控导演正在规划第 ${iteration + 1} 步...")
 
                             val repo = budgetRepository
                             val estimate = estimateModelRequestCny(llmMessages.sumOf { msg ->
-                                msg.content.orEmpty().length + msg.toolCalls.sumOf { it.argumentsJson.length }
+                                msg.requestChars()
                             } + toolSpecs.sumOf { it.description.length + it.parametersSchemaJson.length })
-                            val resumed = resume?.takeIf { iteration == 0 }
                             val turnResult = if (resumed != null) {
                                 // Resume the exact paused invocation before attempting another billable planning turn.
                                 AgentLlmTurnResult("", toolCalls = listOf(AgentLlmToolCall(resumed.id, resumed.toolName, resumed.argumentsJson)))
@@ -750,11 +763,12 @@ class NovelAgentCore(
                             currentCoroutineContext().ensureActive()
                             if (!isGenerationActive(runGen)) return@launch
 
+                            turnResult.incompleteReason()?.let { error("$it，请检查模型配置后继续") }
                             if (turnResult.toolCalls.isEmpty()) {
                                 val finalAssistantMsg = AgentChatMessage(
                                     id = newMessageId(),
                                     role = AgentMessageRole.ASSISTANT,
-                                    content = turnResult.content.ifBlank { "本阶段制作任务已完成。" },
+                                    content = turnResult.content,
                                     reasoningContent = turnResult.reasoningContent,
                                     previewVideoPath = _sessionState.value.latestPreviewVideoPath
                                 )
@@ -773,6 +787,7 @@ class NovelAgentCore(
                             val normalizedToolCalls = if (resumed != null) turnResult.toolCalls else
                                 deduplicateToolCalls(turnResult.toolCalls, usedToolCallIds, turnResult.nativeReplay != null)
                             val paidInTurn = mutableSetOf<Pair<String, Any>>()
+                            val successfulImports = mutableMapOf<List<String>, AgentToolExecutionResult>()
                             val targetsInTurn = mutableSetOf<String>()
                             normalizedToolCalls.forEach { usedToolCallIds.add(it.id) }
 
@@ -821,11 +836,13 @@ class NovelAgentCore(
 
                                 val currentState = _sessionState.value
                                 val execResult = try {
+                                    val importKey = if (call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)
+                                        importIdentity(call.argumentsJson, snapshot) else null
                                     if (call.name in NovelAgentComicTools.PAID_TOOLS) {
                                         val args = runCatching { json.parseToJsonElement(call.argumentsJson) }.getOrNull()
                                         check(paidInTurn.add(call.name to (args ?: call.argumentsJson.trim()))) { "同轮重复漫画付费请求已阻止" }
                                     }
-                                    toolExecutor.execute(
+                                    importKey?.let { successfulImports[it] } ?: toolExecutor.execute(
                                         toolName = call.name,
                                         argsJson = call.argumentsJson,
                                         context = ToolExecutionContext(
@@ -834,10 +851,11 @@ class NovelAgentCore(
                                             approvalPolicy = modelSlotStore.approvalPolicyState.value,
                                             spentCny = currentState.spentCny,
                                             approvedPortraitProjectId = grant.portraitProject,
+                                            approvedPortraitVersion = grant.portraitVersion,
                                             approvedComicScope = grant.comicScope,
                                             onConsumeComicApproval = { grant.comicScope = null },
-                                            onCancelledComicCost = { delta ->
-                                                recordComicCost(currentState.sessionId, currentState.projectId, delta)
+                                            onOperationSettled = { operation, delta ->
+                                                recordOperationCost(currentState.sessionId, operation, delta, call.id)
                                             },
                                             claimComicOperation = claimedComicVersions::add,
                                             claimComicTarget = { target ->
@@ -855,7 +873,10 @@ class NovelAgentCore(
                                             approvedStoryboards = currentState.approvedStoryboards,
                                             attachedNovelFilePath = currentState.attachedNovelFilePath,
                                             attachedNovelTitle = currentState.projectTitle,
-                                            onConsumePortraitApproval = { grant.portraitProject = null },
+                                            onConsumePortraitApproval = {
+                                                grant.portraitProject = null
+                                                grant.portraitVersion = null
+                                            },
                                             onConsumeBudgetApproval = {
                                                 grant.budgetScope = null
                                                 grant.budgetTool = null
@@ -863,9 +884,15 @@ class NovelAgentCore(
                                             },
                                             onStatusUpdate = { status -> updateStatusOnlyForGeneration(runGen, status) }
                                         )
-                                    )
+                                    ).also { result ->
+                                        if (importKey != null && result.ok && result.approvalRequest == null) {
+                                            successfulImports[importKey] = result.copy(costDeltaCny = 0.0, operationId = null)
+                                        }
+                                    }
                                 } catch (ce: CancellationException) {
                                     throw ce
+                                } catch (stop: BudgetExceededException) {
+                                    throw stop
                                 } catch (err: NonRetryableHttpException) {
                                     throw err
                                 } catch (err: Exception) {
@@ -902,14 +929,20 @@ class NovelAgentCore(
                                     (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
                                         call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)
 
-                                val (boundProjectId, boundProjectTitle) = extractProjectBindingFromPayload(
-                                    payloadJson = if (call.name in NovelAgentComicTools.TOOL_NAMES) "" else execResult.payloadJson,
-                                    fallbackId = _sessionState.value.projectId,
-                                    fallbackTitle = _sessionState.value.projectTitle
-                                )
                                 val importedNovelSucceeded =
                                     call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT &&
                                         execResult.ok && approvalReq == null
+                                val (boundProjectId, boundProjectTitle) = extractProjectBindingFromPayload(
+                                    payloadJson = if (importedNovelSucceeded) execResult.payloadJson else "",
+                                    fallbackId = currentState.projectId,
+                                    fallbackTitle = currentState.projectTitle
+                                )
+                                val preview = execResult.previewVideoPath?.takeIf {
+                                    val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }.getOrNull()
+                                    (args?.get("project_id") as? JsonPrimitive)?.contentOrNull.orEmpty().trim().ifBlank {
+                                        currentState.projectId
+                                    } == boundProjectId
+                                }
 
                                 updateAndPersistForGeneration(runGen) { state ->
                                     val nextMessages = state.messages.map { msg ->
@@ -924,7 +957,7 @@ class NovelAgentCore(
                                                         payloadJson = execResult.payloadJson,
                                                         artifactPaths = execResult.artifactPaths,
                                                         previewVideoPath = execResult.previewVideoPath,
-                                                        costDeltaCny = delta,
+                                                        costDeltaCny = if (execResult.operationId in state.settledOperationIds) inv.costDeltaCny else delta,
                                                         finishedAtMs = finishedAt
                                                     )
                                                     approvalReq != null && inv.status == ToolCallStatus.PENDING -> inv.copy(
@@ -953,9 +986,11 @@ class NovelAgentCore(
                                     state.copy(
                                         projectId = boundProjectId,
                                         projectTitle = boundProjectTitle,
+                                        approvedStoryboards = if (boundProjectId == state.projectId) state.approvedStoryboards else emptyMap(),
                                         messages = nextMessages,
-                                        spentCny = (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
-                                        latestPreviewVideoPath = execResult.previewVideoPath ?: state.latestPreviewVideoPath.takeIf { state.projectId == boundProjectId },
+                                        spentCny = if (execResult.operationId in state.settledOperationIds) state.spentCny
+                                            else (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
+                                        latestPreviewVideoPath = preview ?: state.latestPreviewVideoPath.takeIf { state.projectId == boundProjectId },
                                         pendingApproval = approvalReq ?: state.pendingApproval,
                                         attachedNovelFilePath = if (importedNovelSucceeded) null else state.attachedNovelFilePath,
                                         activeStatusText = approvalReq?.title ?: execResult.summary,
@@ -1118,6 +1153,14 @@ class NovelAgentCore(
         }
     }
 
+    private fun importIdentity(arguments: String, snapshot: AgentSessionState): List<String>? {
+        val args = runCatching { Json.parseToJsonElement(arguments) as? JsonObject }.getOrNull() ?: return null
+        val attached = snapshot.attachedNovelFilePath?.takeIf(String::isNotBlank)
+        val source = if (attached != null) "attachment:$attached" else args.str("novel_text").encodeUtf8().sha256().hex()
+        return listOf(args.str("project_id").trim(), source, args.str("title").trim().ifBlank { snapshot.projectTitle },
+            args.str("visual_style").trim().ifBlank { RepositoryNovelToolExecutor.DEFAULT_CINEMA_VISUAL_STYLE })
+    }
+
     internal fun deduplicateToolCalls(
         toolCalls: List<AgentLlmToolCall>,
         existingIds: Set<String> = emptySet(),
@@ -1149,13 +1192,17 @@ class NovelAgentCore(
         // An approval decision follows the paused assistant message in the transcript.
         val end = original.indexOfLast { it.role == AgentMessageRole.ASSISTANT }
         if (end < 0 || original[end].toolInvocations.isEmpty()) return compacted
-        var start = end
-        while (start > 0 && original[start - 1].toolInvocations.isNotEmpty()) start--
-        val tail = original.drop(start)
-        if (tail.none { it.nativeReplay != null }) return compacted
+        // Keep the most recent tool turn intact, including freshly read source and skill text.
+        // Restore older signed calls only as complete turns that still fit the context budget.
+        val tail = original.drop(end)
         val ids = tail.mapTo(hashSetOf()) { it.id }
-        return compacted.filterNot { it.id in ids } + tail
+        val signed = original.filter { it.nativeReplay != null }.associateBy { it.id }
+        return compacted.filterNot { it.id in ids }.map { signed[it.id] ?: it } + tail
     }
+
+    private fun AgentLlmMessage.requestChars(): Int = content.orEmpty().length + role.length +
+        toolCallId.orEmpty().length + name.orEmpty().length + toolCalls.sumOf { it.argumentsJson.length + it.id.length + it.name.length } +
+        (nativeReplay?.blocks?.sumOf { it.toString().length } ?: 0)
 
     internal fun buildLlmConversation(state: AgentSessionState): List<AgentLlmMessage> {
         val effectiveMessages = contextCompactor?.let { compactor ->
@@ -1220,7 +1267,8 @@ class NovelAgentCore(
         }
 
         // 上下文预算保护：对倒数 6 条消息之前的历史 tool 输出进行截断，防止 context_length_exceeded
-        val recentCutoffIndex = (result.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(1)
+        val lastTurn = result.indexOfLast { it.role == "assistant" }.takeIf { it > 0 } ?: result.size
+        val recentCutoffIndex = minOf(lastTurn, (result.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(1))
         for (idx in 1 until recentCutoffIndex) {
             val msg = result[idx]
             if (msg.role == "tool") {
@@ -1232,6 +1280,15 @@ class NovelAgentCore(
                 }
             }
         }
+        var chars = result.drop(1).sumOf { it.requestChars() }
+        val limit = CompactionConfig().maxTotalChars
+        var first = 1
+        while (chars > limit && first < lastTurn) {
+            chars -= result[first++].requestChars()
+            while (first < lastTurn && result[first].role == "tool") chars -= result[first++].requestChars()
+        }
+        check(chars <= limit) { "最近工具结果超过上下文容量，请分段读取或另开会话" }
+        if (first > 1) result.subList(1, first).clear()
         return result
     }
 
@@ -1338,7 +1395,8 @@ class NovelAgentCore(
             ?.takeUnless { it.isEmpty() || it == "*" }
         return when (pending.kind) {
             ApprovalKind.CHARACTER_PORTRAITS -> ApprovalGrant(
-                portraitProject = scope("project_id") ?: state.projectId.takeUnless { it.isBlank() || it == "*" }
+                portraitProject = scope("project_id")?.takeIf { scope("portrait_version") != null },
+                portraitVersion = scope("portrait_version")
             )
             ApprovalKind.BUDGET_LIMIT -> {
                 val tool = scope("tool_name") ?: state.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
@@ -1507,7 +1565,7 @@ class NovelAgentCore(
         }
         val title = explicitProjectTitle
             .ifBlank { projectLevelTitle }
-            .ifBlank { fallbackTitle }
+            .ifBlank { if (id == fallbackId) fallbackTitle else "" }
         return id to title
     }
 
@@ -1580,7 +1638,7 @@ class NovelAgentCore(
             live.verify()
             val context = ToolExecutionContext(session, projectId, modelSlotStore.approvalPolicyState.value,
                 _sessionState.value.spentCny, approvedBudgetEpisodeId = scope.takeIf { approved },
-                onCancelledComicCost = { delta -> recordComicCost(session, projectId, delta) },
+                onOperationSettled = { operation, delta -> recordOperationCost(session, operation, delta) },
                 approvedBudgetToolName = tool.takeIf { approved }, approvedBudgetEstimatedCostCny = estimate.takeIf { approved })
             return owner.runBudgeted(projectId, scope, tool, label, estimate, context) {
                 live.verify()
@@ -1593,18 +1651,32 @@ class NovelAgentCore(
             if (!confirm(request)) throw CancellationException("已取消漫画付费操作")
             run(true)
         } ?: initial
-        recordComicCost(session, projectId, result.costDeltaCny)
-        check(result.ok && result.approvalRequest == null) { result.summary }
+        if (result.approvalRequest != null) throw BudgetExceededException(result.summary)
+        check(result.ok) { result.summary }
         return checkNotNull(output)
     }
 
-    private suspend fun recordComicCost(session: String, project: String, delta: Double) {
-        if (delta <= 0.0) return
-        withContext(NonCancellable) {
-            updateAndPersist { state ->
-                if (state.sessionId != session || state.projectId.ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID } !=
-                    project.ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }) state
-                else state.copy(spentCny = (state.spentCny + delta).safeCny())
+    private suspend fun recordOperationCost(session: String, operation: String, delta: Double, invocation: String? = null) {
+        if (delta <= 0.0 || !delta.isFinite()) return
+        fun settle(state: AgentSessionState): AgentSessionState {
+            if (state.sessionId != session || operation in state.settledOperationIds) return state
+            return state.copy(
+                spentCny = (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
+                settledOperationIds = state.settledOperationIds + operation,
+                messages = if (invocation == null) state.messages else state.messages.map { msg ->
+                    if (msg.toolInvocations.none { it.id == invocation }) msg else msg.copy(
+                        toolInvocations = msg.toolInvocations.map { call ->
+                            if (call.id != invocation) call else call.copy(costDeltaCny = call.costDeltaCny + delta)
+                        }
+                    )
+                }
+            )
+        }
+        withContext(NonCancellable + ioDispatcher) {
+            persistMutex.withLock {
+                val current = _sessionState.updateAndGet(::settle)
+                if (current.sessionId == session) sessionStore.saveSession(current)
+                else sessionStore.loadSession(session)?.let { sessionStore.saveSession(settle(it)) }
             }
         }
     }

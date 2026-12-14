@@ -3,6 +3,12 @@ package com.huangguo.drama.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicPage
+import com.huangguo.drama.comic.ComicPanel
+import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
@@ -261,6 +267,96 @@ class Wave2DirectorToolsIntegrationTest {
         val shot2: StoryboardShot,
         val shot3: StoryboardShot
     )
+
+    @Test
+    fun `portable zip restores editable comic and earlier images independently from deleted source`() = runTest {
+        val repo = buildRepository("comic_src")
+        val pid = seedProjectFixture().project.id
+        val store = ComicBookStore(repo.primarySidecarStoreDir())
+        val old = store.panelImageFile(pid, "book", "p", 1)
+        val current = store.panelImageFile(pid, "book", "p", 2)
+        val first = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGPQwgEYhpYEAE98H4GdMRWAAAAAAElFTkSuQmCC")
+        old.writeBytes(first)
+        current.writeBytes(java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOIxAEYhpYEABVOQsG1ZU+AAAAAAElFTkSuQmCC"))
+        val published = current.copyTo(File(store.exportsDir(pid, "book"), "page.png"))
+        val panel = ComicPanel("p", 0, visualPrompt = "灯下", revision = 2,
+            imagePath = current.absolutePath, historyImagePaths = listOf(old.absolutePath), status = ComicPanelStatus.READY,
+            bubbles = listOf(ComicSpeechBubble("bubble", speaker = "沈砚", text = "等我。")))
+        store.saveChapter(ComicChapter("book", pid, 1, "长安", panels = listOf(panel), pages = listOf(
+            ComicPage(0, panelIds = listOf("p"))), exportedStripPaths = listOf(published.absolutePath),
+            exportedVersion = 3, contentVersion = 3, bookmarkedPageIndices = listOf(0)))
+        val zip = repo.exportPortableProjectArchive(pid, File(testRootDir, "comic.zip")).getOrThrow()
+        java.util.zip.ZipFile(zip).use { archive ->
+            val text = archive.getInputStream(archive.getEntry("sidecar/comic_chapters.json")).bufferedReader().use { it.readText() }
+            assertFalse(text.contains(repo.primarySidecarStoreDir().absolutePath))
+        }
+        val originalZip = zip.readBytes()
+        assertTrue(old.delete())
+        assertTrue(repo.exportPortableProjectArchive(pid, zip).isFailure)
+        assertArrayEquals(originalZip, zip.readBytes())
+        repo.deleteProject(pid)
+        assertFalse(current.exists())
+        assertFalse(published.exists())
+
+        val target = buildRepository("comic_dst")
+        val newId = target.importPortableProjectArchive(zip).getOrThrow().id
+        val targetStore = ComicBookStore(target.primarySidecarStoreDir())
+        val chapter = checkNotNull(targetStore.loadChapter(newId, "book"))
+        val restored = chapter.panels.single()
+        assertNotEquals(pid, newId)
+        assertEquals(panel.bubbles, restored.bubbles)
+        assertEquals(listOf("p"), chapter.pages.single().panelIds)
+        assertEquals(listOf(0), chapter.bookmarkedPageIndices)
+        assertTrue(File(chapter.exportPaths().single()).isFile)
+        assertEquals(targetStore.chapterMediaDir(newId, "book"), File(restored.imagePath).parentFile)
+        val earlier = restored.historyImagePaths.single()
+        assertArrayEquals(first, File(earlier).readBytes())
+        val reverted = checkNotNull(targetStore.revertPanelRevision(newId, "book", "p", earlier))
+        assertEquals(earlier, reverted.panels.single().imagePath)
+        assertTrue(reverted.exportPaths().isEmpty())
+        target.deleteProject(newId)
+        assertFalse(File(earlier).exists())
+    }
+
+    @Test
+    fun `corrupt survivor delays physical cleanup while valid comics and shared files survive`() = runTest {
+        val repo = buildRepository("comic_cleanup")
+        val deleted = seedProjectFixture().project.id
+        val survivor = repo.createProject("留存", DramaGenre.ANCIENT_MYSTERY, "故事", "写实", VideoProviderType.LOCAL_DEMO.id).id
+        val root = repo.primarySidecarStoreDir()
+        val store = ComicBookStore(root)
+        val shared = store.panelImageFile(deleted, "book", "p").apply { writeText("shared") }
+        val orphan = store.panelImageFile(deleted, "book", "unused").apply { writeText("unused") }
+        val chapter = ComicChapter("book", deleted, 1, "原稿", panels = listOf(
+            ComicPanel("p", 0, visualPrompt = "夜", imagePath = shared.absolutePath)))
+        store.saveChapter(chapter)
+        store.saveChapter(chapter.copy(projectId = survivor))
+        store.saveChapter(ComicChapter("bad", survivor, 2, "损坏话"))
+        val broken = File(root, "agent_comics/$survivor/bad/chapter.json")
+        val original = broken.readText()
+        broken.writeText("{")
+        val batches = File(root, "comic_batches").apply { mkdirs() }
+        val key = UUID.randomUUID()
+        val legacy = File(batches, "${deleted}_$key.json").apply { writeText("{}") }
+        val resumed = File(batches, "${deleted}_${key}_${UUID.randomUUID()}.json").apply { writeText("{}") }
+        val unrelated = File(batches, "${deleted}_other_$key.json").apply { writeText("{}") }
+        assertEquals(listOf("book"), store.listChapters(survivor).map { it.id })
+        assertTrue(repo.exportPortableProjectArchive(survivor, File(testRootDir, "bad.zip")).isFailure)
+        repo.deleteProject(deleted)
+        assertNull(db.dramaDao().getProject(deleted))
+        assertTrue(repo.pendingDeletionCleanup.value)
+        assertNull(store.loadChapter(deleted, "book"))
+        assertFalse(legacy.exists() || resumed.exists())
+        assertTrue(unrelated.exists() && shared.exists() && orphan.exists())
+        broken.writeText(original)
+        repo.retryDeletionCleanup()
+        assertFalse(repo.pendingDeletionCleanup.value)
+        assertTrue(shared.isFile)
+        assertFalse(orphan.exists())
+        assertEquals(2, store.listChapters(survivor).size)
+    }
 
     @Test
     fun `review notes CRUD unresolved filter HTML export and v2 archive round-trip`() = runTest {

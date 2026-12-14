@@ -118,19 +118,15 @@ fun formatByteSize(bytes: Long): String {
  * - 非法数字、负数、NaN 或无穷大返回 `null`
  */
 fun parseBudgetInput(raw: String): Double? {
-    val cleaned = raw
-        .trim()
-        .removePrefix("¥")
-        .removePrefix("￥")
-        .removePrefix("CNY")
-        .removePrefix("cny")
-        .replace(",", "")
-        .trim()
-    if (cleaned.isEmpty()) return 0.0
-    val parsed = cleaned.toDoubleOrNull() ?: return null
-    if (!parsed.isFinite() || parsed < 0.0) return null
-    return parsed
+    if (raw.isBlank()) return 0.0
+    if (raw.length > 512) return null
+    val number = budgetPattern.matchEntire(raw.trim())?.groupValues?.get(1)?.replace(",", "") ?: return null
+    val parsed = number.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    // Reject rounding, including a positive amount underflowing to the unlimited sentinel.
+    return parsed.takeIf { java.math.BigDecimal.valueOf(it).compareTo(number.toBigDecimal()) == 0 }
 }
+
+private val budgetPattern = Regex("""(?:[¥￥]|CNY)?\s*((?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
 
 /**
  * 将剩余熔断冷却毫秒数格式化为中文倒计时文本。
@@ -149,11 +145,7 @@ fun formatCooldownDuration(remainingMs: Long): String {
 
 internal fun formatBudgetInputValue(amountCny: Double): String {
     if (!amountCny.isFinite() || amountCny <= 0.0) return ""
-    return if (amountCny % 1.0 == 0.0) {
-        amountCny.toLong().toString()
-    } else {
-        String.format(Locale.US, "%.2f", amountCny)
-    }
+    return java.math.BigDecimal.valueOf(amountCny).stripTrailingZeros().toPlainString()
 }
 
 // ==================== UI State Models ====================
@@ -411,7 +403,7 @@ fun Wave8AudioHostConfigCard(
 ) {
     var enabled by remember(config) { mutableStateOf(config.enabled) }
     var uploadUrl by remember(config) { mutableStateOf(config.uploadUrl) }
-    var apiKey by remember(config) { mutableStateOf(config.apiKey) }
+    val credential = remember(config) { ConnectionCredential(config.uploadUrl, config.apiKey) }
     var authHeaderName by remember(config) { mutableStateOf(config.authHeaderName) }
     var authValuePrefix by remember(config) { mutableStateOf(config.authValuePrefix) }
     var formFieldName by remember(config) { mutableStateOf(config.formFieldName) }
@@ -468,6 +460,7 @@ fun Wave8AudioHostConfigCard(
         OutlinedTextField(
             value = uploadUrl,
             onValueChange = {
+                credential.moveTo(it)
                 uploadUrl = it
                 validationError = null
             },
@@ -479,8 +472,8 @@ fun Wave8AudioHostConfigCard(
         )
 
         OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
+            value = credential.forConnection(uploadUrl),
+            onValueChange = { credential.edit(uploadUrl, it) },
             label = { Text("API Key / Token (可选)") },
             singleLine = true,
             visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -579,7 +572,7 @@ fun Wave8AudioHostConfigCard(
                         AudioHostConfig(
                             enabled = enabled,
                             uploadUrl = trimmedUrl,
-                            apiKey = apiKey.trim(),
+                            apiKey = credential.forConnection(trimmedUrl).trim(),
                             authHeaderName = authHeaderName.trim().ifEmpty { "Authorization" },
                             authValuePrefix = authValuePrefix,
                             formFieldName = formFieldName.trim().ifEmpty { "file" },
@@ -637,6 +630,7 @@ fun Wave8CostGovernanceAndBreakerCard(
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val parsedMonthly = parseBudgetInput(monthlyInput)
+    val hasCap = (parsedMonthly ?: 0.0) > 0 || (parseBudgetInput(projectInput) ?: 0.0) > 0
     val openCount = providerStatuses.count { it.state == CircuitState.OPEN }
     val halfOpenCount = providerStatuses.count { it.state == CircuitState.HALF_OPEN }
     val closedCount = providerStatuses.count { it.state == CircuitState.CLOSED }
@@ -663,7 +657,7 @@ fun Wave8CostGovernanceAndBreakerCard(
                 )
             }
             Wave8Badge(
-                text = if (hardStopEnabled) "硬拦截开启" else "仅预警",
+                text = if (!hasCap) "未设上限" else if (hardStopEnabled) "硬拦截开启" else "仅预警",
                 background = if (hardStopEnabled) HuangguoColors.WarningSoftBg else HuangguoColors.SurfaceElevated,
                 contentColor = if (hardStopEnabled) HuangguoColors.WarningInk else HuangguoColors.TextSecondary
             )
@@ -701,6 +695,7 @@ fun Wave8CostGovernanceAndBreakerCard(
             )
         }
 
+        Text("小数用点，逗号仅作三位分组。留空或 0 表示不限额。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
         if (parsedMonthly != null && parsedMonthly > 0.0) {
             val dailyReference = parsedMonthly / 30.0
             Text(
@@ -795,6 +790,7 @@ fun Wave8CostGovernanceAndBreakerCard(
                 when {
                     monthly == null -> validationError = "月度预算上限格式无效，请输入非负数字"
                     project == null -> validationError = "项目预算上限格式无效，请输入非负数字"
+                    hardStopEnabled && !hasCap -> validationError = "开启硬拦截需设置至少一项大于 0 的上限"
                     warningPct == null ||
                         warningPct !in CostGovernanceConfig.MIN_WARNING_THRESHOLD_PERCENT..CostGovernanceConfig.MAX_WARNING_THRESHOLD_PERCENT ->
                         validationError = "预警阈值需在 ${CostGovernanceConfig.MIN_WARNING_THRESHOLD_PERCENT}% ~ ${CostGovernanceConfig.MAX_WARNING_THRESHOLD_PERCENT}% 之间"

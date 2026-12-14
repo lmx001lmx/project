@@ -64,7 +64,7 @@ class ComicModelsAndStoreTest {
             characterNames = listOf("林墨", "苏璃"),
             sceneName = "月夜竹林",
             bubbles = listOf(bubble1, bubble2, bubble3),
-            imagePath = "/tmp/p1_r2.png",
+            imagePath = writeComicTestPng(tempFolder.newFile("p1_r2.png")).absolutePath,
             renderedPath = "/tmp/p1_rendered.png",
             status = ComicPanelStatus.READY,
             qualityScore = 94,
@@ -253,8 +253,12 @@ class ComicModelsAndStoreTest {
             title = "其他项目"
         )
 
-        store.saveChapter(ch3)
-        store.saveChapter(ch1)
+        val png = writeComicTestPng(tempFolder.newFile("ready.png"))
+        fun withImages(chapter: ComicChapter) = chapter.copy(panels = chapter.panels.map {
+            if (it.status == ComicPanelStatus.READY) it.copy(imagePath = png.absolutePath) else it
+        })
+        store.saveChapter(withImages(ch3))
+        store.saveChapter(withImages(ch1))
         store.saveChapter(ch2)
         store.saveChapter(otherProjectChapter)
 
@@ -270,6 +274,8 @@ class ComicModelsAndStoreTest {
         assertEquals(0, summaries[1].readyPanelCount)
         assertEquals(2, summaries[2].panelCount)
         assertEquals(2, summaries[2].readyPanelCount)
+        png.writeText("broken")
+        assertTrue(store.listChapterSummaries("proj_sort").all { it.readyPanelCount == 0 })
     }
 
     @Test

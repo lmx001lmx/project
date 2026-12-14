@@ -122,12 +122,12 @@ object ExportDeliveryHelper {
                         }
                     }
                 } ?: error("无法打开下载目录输出流: $itemUri")
-                check(written > 0L) { "写入下载目录失败，字节数为 0" }
+                check(written > 0L && written == sourceFile.length()) { "写入下载目录不完整" }
 
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }
-                resolver.update(itemUri, completedValues, null, null)
+                check(resolver.update(itemUri, completedValues, null, null) == 1) { "系统未发布下载文件" }
                 itemUri.toString()
             } catch (t: Throwable) {
                 runCatching { resolver.delete(itemUri, null, null) }

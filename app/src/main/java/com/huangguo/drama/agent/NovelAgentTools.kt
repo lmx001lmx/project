@@ -59,6 +59,10 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import okio.HashingSource
+import okio.blackholeSink
+import okio.buffer
+import okio.source
 import kotlin.math.round
 
 data class AgentToolSpec(
@@ -75,7 +79,8 @@ data class AgentToolExecutionResult(
     val artifactPaths: List<String> = emptyList(),
     val approvalRequest: AgentApprovalRequest? = null,
     val previewVideoPath: String? = null,
-    val costDeltaCny: Double = 0.0
+    val costDeltaCny: Double = 0.0,
+    val operationId: String? = null
 )
 
 data class ToolExecutionContext(
@@ -84,6 +89,7 @@ data class ToolExecutionContext(
     val approvalPolicy: AgentApprovalPolicy,
     val spentCny: Double,
     val approvedPortraitProjectId: String? = null,
+    val approvedPortraitVersion: String? = null,
     val approvedBudgetEpisodeId: String? = null,
     val approvedBudgetToolName: String? = null,
     val approvedBudgetEstimatedCostCny: Double? = null,
@@ -94,7 +100,7 @@ data class ToolExecutionContext(
     val onConsumeBudgetApproval: () -> Unit = {},
     val approvedComicScope: String? = null,
     val onConsumeComicApproval: () -> Unit = {},
-    val onCancelledComicCost: suspend (Double) -> Unit = {},
+    val onOperationSettled: suspend (String, Double) -> Unit = { _, _ -> },
     val claimComicTarget: (String) -> Boolean = { true },
     val claimComicOperation: (String) -> Boolean = { true },
     val isCurrentProject: () -> Boolean = { true },
@@ -158,6 +164,30 @@ interface NovelToolExecutor {
         argsJson: String,
         context: ToolExecutionContext
     ): AgentToolExecutionResult
+}
+
+internal fun portraitVersion(projectId: String, characters: List<CharacterAsset>, scenes: List<SceneAsset>): String {
+    val sortedCharacters = characters.sortedBy { it.id }
+    val sortedScenes = scenes.sortedBy { it.id }
+    val paths = sortedCharacters.map { it.referenceImageUrl } + sortedScenes.map { it.localImagePath.ifBlank { it.referenceImageUrl } }
+    val versions = paths.map { path ->
+        val file = File(path.removePrefix("file://"))
+        if (!file.isAbsolute || !file.isFile) path else {
+            val digest = HashingSource.sha256(file.source())
+            digest.buffer().use { it.readAll(blackholeSink()) }
+            digest.hash.hex()
+        }
+    }
+    return okio.ByteString.of(*Json.encodeToString(listOf(projectId, Json.encodeToString(sortedCharacters),
+        Json.encodeToString(sortedScenes), Json.encodeToString(versions))).toByteArray()).sha256().hex()
+}
+
+internal fun authorizedVisionPath(path: String, assets: Collection<String>): String? {
+    if (path.isBlank() || assets.none { it.trim() == path }) return null
+    if (path.startsWith("https://", true) || path.startsWith("http://", true)) return path
+    val file = File(path.removePrefix("file://"))
+    if (!file.isAbsolute || !file.isFile || !file.canRead() || file.length() == 0L) return null
+    return file.canonicalPath.takeIf { it == file.absolutePath }
 }
 
 /**
@@ -235,6 +265,8 @@ class RepositoryNovelToolExecutor(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (stop: BudgetExceededException) {
+            throw stop
         } catch (err: Exception) {
             val msg = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
             AgentToolExecutionResult(
@@ -609,8 +641,9 @@ class RepositoryNovelToolExecutor(
             )
         }
 
-        val hasPortraitGrant = context.approvedPortraitProjectId != null &&
-            (context.approvedPortraitProjectId == projectId || context.approvedPortraitProjectId == "*")
+        val version = withContext(Dispatchers.IO) { portraitVersion(projectId, refreshedCharacters, refreshedScenes) }
+        val hasPortraitGrant = pendingImageCalls == 0 && !singleCharacter && appearanceFeedback.isEmpty() &&
+            context.approvedPortraitProjectId == projectId && context.approvedPortraitVersion == version
         if (hasPortraitGrant) {
             context.onConsumePortraitApproval()
         }
@@ -625,6 +658,7 @@ class RepositoryNovelToolExecutor(
                 metadataJson = buildJsonObject {
                     put("project_id", projectId)
                     put("character_count", refreshedCharacters.size)
+                    put("portrait_version", version)
                 }.toString()
             )
         } else {
@@ -881,6 +915,8 @@ class RepositoryNovelToolExecutor(
                         if (hasMedia(generated)) paths += generated else failures[shot.id] = "未生成有效文件"
                     } catch (ce: CancellationException) {
                         throw ce
+                    } catch (stop: BudgetExceededException) {
+                        throw stop
                     } catch (err: Exception) {
                         failures[shot.id] = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
                     }
@@ -928,6 +964,16 @@ class RepositoryNovelToolExecutor(
         }
 
         val projectId = resolveProjectId(args, context)
+        if (projectId.isBlank() || projectId != context.projectId || !context.isCurrentProject()) {
+            return errorResult("视觉审核仅允许使用当前项目的图片")
+        }
+        suspend fun authorizedPath(): String? {
+            val assets = repository.observeCharacters(projectId).first().map { it.referenceImageUrl } +
+                repository.observeScenes(projectId).first().flatMap { listOf(it.localImagePath, it.referenceImageUrl) } +
+                repository.observeProjectShots(projectId).first().flatMap { listOf(it.keyframeLocalPath, it.firstFrameUrl, it.lastFrameUrl) }
+            return withContext(Dispatchers.IO) { authorizedVisionPath(imagePath, assets) }
+        }
+        val authorized = authorizedPath() ?: return errorResult("图片不属于当前项目或已失效")
         val profile = visionPair.first
         val estimate = estimateModelRequestCny(expectedDesc.length)
         return runBudgeted(
@@ -935,15 +981,17 @@ class RepositoryNovelToolExecutor(
             TOOL_INSPECT_VISUAL_CONSISTENCY, "视觉质检", estimate, context
         ) {
             context.onStatusUpdate("正在调用视觉质检模型审核画面一致性...")
+            check(context.isCurrentProject() && authorizedPath() == authorized) { "待检图片已变化，请重新选择" }
             val result = repository.withModelCallBudget(
                 projectId, estimate, "VISION", profile.modelName,
                 accepted = { response -> response.rawResponse.isNotEmpty() }
-            ) { agentClient.inspectImage(profile, visionPair.second, imagePath, expectedDesc) }
+            ) { agentClient.inspectImage(profile, visionPair.second, authorized, expectedDesc) }
             visualInspectionResult(result, imagePath)
         }
     }
 
     private fun visualInspectionResult(result: VisionInspectionResult, imagePath: String): AgentToolExecutionResult {
+        if (result.reviewError) return errorResult(result.summary)
         val payload = buildJsonObject {
             put("passed", result.passed)
             put("score", result.score)
@@ -978,7 +1026,8 @@ class RepositoryNovelToolExecutor(
         val pending = planned.filterNot { hasReadyVideo(it) || repository.isShotLocked(it.id) }
         val estimatedCost = roundToCents(pending.filterNot { it.hasPendingRemoteTask() }.sumOf { shot ->
             val providerId = plan.routing?.videoProviderId?.trim().orEmpty().ifBlank { shot.providerId }
-            val provider = plan.videos?.firstOrNull { it.providerType.id == providerId.trim() }?.providerType
+            val provider = plan.videos?.singleOrNull()?.providerType
+                ?: plan.videos?.firstOrNull { it.providerType.id == providerId.trim() }?.providerType
                 ?: VideoProviderType.LOCAL_DEMO
             repository.estimateVideoShotCostCny(provider, shot.durationSeconds)
         })
@@ -1342,19 +1391,34 @@ class RepositoryNovelToolExecutor(
                 request = send
             )
         }
+        var interrupted: Throwable? = null
         val completed = try {
             withContext(operationCosts + requestBudget) { operation() }
         } catch (ce: CancellationException) {
-            if (toolName in NovelAgentComicTools.PAID_TOOLS) context.onCancelledComicCost(operationCosts.amountCny())
+            interrupted = ce
             throw ce
         } catch (err: Exception) {
-            if (paused == null && operationCosts.amountCny() == 0.0) throw err
+            if (paused == null && (err is BudgetExceededException || operationCosts.amountCny() == 0.0)) {
+                interrupted = err
+                throw err
+            }
             errorResult(err.message.orEmpty().ifBlank { "执行 $toolName 失败" })
+        } finally {
+            // Children have joined. Only committed ledger rows are reflected in OperationCosts.
+            val paid = operationCosts.amountCny()
+            if (paid > 0.0) withContext(kotlinx.coroutines.NonCancellable) {
+                try {
+                    context.onOperationSettled(operationCosts.id, paid)
+                } catch (failure: Exception) {
+                    interrupted?.addSuppressed(failure) ?: throw failure
+                }
+            }
         }
         val result = paused ?: completed
         val delta = operationCosts.amountCny()
         val payload = json.parseToJsonElement(result.payloadJson).jsonObject
         result.copy(
+            operationId = operationCosts.id,
             costDeltaCny = delta,
             payloadJson = JsonObject(payload + ("cost_delta_cny" to JsonPrimitive(delta))).toString()
         )
@@ -1478,7 +1542,7 @@ class RepositoryNovelToolExecutor(
         const val TOOL_COMPOSE_CHAPTER_VIDEO = "compose_chapter_video"
         const val TOOL_MERGE_LONG_FILM = "merge_long_film"
 
-        private const val DEFAULT_CINEMA_VISUAL_STYLE =
+        internal const val DEFAULT_CINEMA_VISUAL_STYLE =
             "电影级真人写实质感，35mm 自然光影，16:9 长篇小说忠实影视化构图"
 
         /**

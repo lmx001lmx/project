@@ -76,12 +76,18 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.FilmPlayback
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.resolveVoiceDuckedBgmGain
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import com.huangguo.drama.media.EpisodeAudioMixPipeline
+import com.huangguo.drama.media.EpisodeMediaComposer
+import com.huangguo.drama.media.EpisodeSubtitleWatermarkRenderer
+import com.huangguo.drama.media.speechWindows
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -119,7 +125,8 @@ fun InlineCinemaPreviewPlayer(
     onPositionChanged: (Long) -> Unit = {},
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
     reviewNotes: List<ShotReviewNote> = emptyList(),
-    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
+    film: FilmPlayback? = null,
+    onCaptureFilmFrame: ((shotId: String, filmMs: Long) -> Unit)? = null,
     subtitleText: String = "",
     clips: List<PreviewClip> = emptyList(),
     activeShotStartOffsetMs: Long = 0L,
@@ -230,7 +237,8 @@ fun InlineCinemaPreviewPlayer(
                 onPositionChanged = onPositionChanged,
                 onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                 reviewNotes = reviewNotes,
-                onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame,
+                film = film,
+                onCaptureFilmFrame = onCaptureFilmFrame,
                 subtitleText = subtitleText,
                 clips = clips,
                 activeShotStartOffsetMs = activeShotStartOffsetMs,
@@ -327,12 +335,30 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
+    val delayedVoiceDir = remember { File(context.cacheDir, "preview_voice_${java.util.UUID.randomUUID()}") }
     LaunchedEffect(validClips) {
         val activePlayer = player ?: return@LaunchedEffect
-        val audioPlans = withContext(Dispatchers.IO) {
-            validClips.map { resolveSinglePeriodPreviewAudioPlan(it) }
-        }
         runCatching {
+            val audioPlans = withContext(Dispatchers.IO) {
+                validClips.map { clip ->
+                    val plan = resolveSinglePeriodPreviewAudioPlan(clip)
+                    if (plan.leadingSilenceMs <= 0L) clip to plan else {
+                        val voice = requireNotNull(clip.audioFile)
+                        val hash = java.util.UUID.nameUUIDFromBytes("${voice.absolutePath}:${voice.lastModified()}:${voice.length()}:${plan.leadingSilenceMs}".toByteArray())
+                        delayedVoiceDir.mkdirs()
+                        val output = File(delayedVoiceDir, "$hash.wav")
+                        if (!output.isFile) {
+                            val decoded = File(delayedVoiceDir, "${hash}_decoded.wav")
+                            val owner = coroutineContext
+                            try {
+                                val pcm = EpisodeAudioMixPipeline.ensurePcm16MonoWav(voice, decoded) { owner.ensureActive() }
+                                check(EpisodeAudioMixPipeline.applyAudioOffsetToWav(pcm, output, plan.leadingSilenceMs) { owner.ensureActive() } == output)
+                            } finally { decoded.delete() }
+                        }
+                        clip.copy(audioPath = output.absolutePath) to plan
+                    }
+                }
+            }
             val hadExistingItems = activePlayer.mediaItemCount > 0
             val savedIndex = if (hadExistingItems) {
                 activePlayer.currentMediaItemIndex.coerceAtLeast(0)
@@ -350,7 +376,8 @@ fun InlineCinemaPreviewPlaylist(
             val sources = validClips.mapIndexedNotNull { index, clip ->
                 val videoItem = buildPreviewVideoItem(clip) ?: return@mapIndexedNotNull null
                 val videoSource = factory.createMediaSource(videoItem)
-                val audioSource = buildPreviewAudioSource(factory, clip, audioPlans[index])
+                val (audioClip, plan) = audioPlans[index]
+                val audioSource = buildPreviewAudioSource(factory, audioClip, plan)
                 if (audioSource != null) {
                     MergingMediaSource(true, videoSource, audioSource)
                 } else {
@@ -377,6 +404,7 @@ fun InlineCinemaPreviewPlaylist(
             currentClipIndex = targetIndex
             currentPositionMs = targetPositionMs
         }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
             playerFallback = true
             isPlaying = false
         }
@@ -452,6 +480,7 @@ fun InlineCinemaPreviewPlaylist(
                 player?.clearMediaItems()
                 player?.release()
             }
+            java.util.concurrent.ForkJoinPool.commonPool().execute { delayedVoiceDir.deleteRecursively() }
         }
     }
 
@@ -634,7 +663,7 @@ fun InlineCinemaPreviewPlaylist(
                         modifier = Modifier.fillMaxSize()
                     )
                     if (subtitlesEnabled) {
-                        PreviewSubtitleOverlay(clip = validClips[safeClipIndex])
+                        PreviewSubtitleOverlay(currentClip, currentPositionMs)
                     }
                 }
             }
@@ -901,7 +930,7 @@ fun InlineCinemaPreviewPlaylist(
                         modifier = Modifier.fillMaxSize()
                     )
                     if (subtitlesEnabled) {
-                        PreviewSubtitleOverlay(clip = validClips[safeClipIndex])
+                        PreviewSubtitleOverlay(currentClip, currentPositionMs)
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1124,7 +1153,7 @@ internal data class PreviewAudioSourcePlan(
     val silenceDurationMs: Long = 0L,
     val audioStartMs: Long = 0L,
     val audioEndMs: Long = 0L,
-    val droppedLeadingSilenceMs: Long = 0L
+    val leadingSilenceMs: Long = 0L
 )
 
 /**
@@ -1133,7 +1162,7 @@ internal data class PreviewAudioSourcePlan(
  * ExoPlayer/Media3 的 [MergingMediaSource] 要求所有子源周期数完全一致；
  * 视频源为单周期媒体源（通过 [DefaultMediaSourceFactory] 支持裁剪），若音频侧传入多周期 `ConcatenatingMediaSource`
  * 会抛出 `IllegalMergeException(REASON_PERIOD_COUNT_MISMATCH)`。
- * 当配音短于视频时，单周期音频播完后由合并源自然保持静音；正偏移不再拼接前导静音周期。
+ * 正偏移先写入同一 WAV，避免增加播放周期。
  */
 internal fun resolveSinglePeriodPreviewAudioPlan(clip: PreviewClip): PreviewAudioSourcePlan {
     if (!clip.hasPlayableAudio() || clip.audioFile == null) {
@@ -1144,26 +1173,13 @@ internal fun resolveSinglePeriodPreviewAudioPlan(clip: PreviewClip): PreviewAudi
     }
     val timing = resolvePreviewAudioTiming(clip)
     if (timing.hasVoiceAudio) {
-        val resolvedAudioEndMs = if (timing.leadingSilenceMs > 0L && timing.audioStartMs == 0L) {
-            val clipDurationMs = resolvePreviewClipDurationMs(clip)
-            if (clipDurationMs > 0L) {
-                if (clip.audioDurationMs > 0L) {
-                    clipDurationMs.coerceAtMost(clip.audioDurationMs)
-                } else {
-                    clipDurationMs
-                }
-            } else {
-                timing.audioEndMs
-            }
-        } else {
-            timing.audioEndMs
-        }
+        val resolvedAudioEndMs = timing.audioEndMs + timing.leadingSilenceMs
         return PreviewAudioSourcePlan(
             strategy = PreviewAudioSourceStrategy.SINGLE_AUDIO_CLIP,
             periodCount = 1,
             audioStartMs = timing.audioStartMs,
             audioEndMs = resolvedAudioEndMs,
-            droppedLeadingSilenceMs = timing.leadingSilenceMs
+            leadingSilenceMs = timing.leadingSilenceMs
         )
     }
     val silenceMs = (timing.leadingSilenceMs + timing.trailingSilenceMs).coerceAtLeast(0L)
@@ -1239,7 +1255,20 @@ private fun seekLoopingPlayer(player: Player?, playlistPositionMs: Long) {
 }
 
 @Composable
-private fun PreviewSubtitleOverlay(clip: PreviewClip) {
+private fun PreviewSubtitleOverlay(clip: PreviewClip, positionMs: Long) {
+    var cues by remember(clip) { mutableStateOf<List<EpisodeMediaComposer.TimedSubtitleCue>?>(null) }
+    LaunchedEffect(clip) {
+        cues = withContext(Dispatchers.IO) {
+            val windows = speechWindows(clip.audioFile, clip.audioOffsetMs)
+            if (windows.isEmpty()) null else EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(
+                clip.narration, clip.dialogue, resolvePreviewClipDurationMs(clip), clip.speakerName, speech = windows)
+        }
+    }
+    cues?.let { timed ->
+        val cue = timed.firstOrNull { positionMs >= it.startMs && positionMs < it.endMs } ?: return
+        PreviewSubtitleTextOverlay(listOf(cue.speakerName, cue.text).filter(String::isNotBlank).joinToString("："))
+        return
+    }
     val subtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
         .filter { it.isNotBlank() }
         .joinToString("：")
@@ -1349,7 +1378,8 @@ private fun ActiveCinemaPreviewStage(
     onPositionChanged: (Long) -> Unit = {},
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
     reviewNotes: List<ShotReviewNote> = emptyList(),
-    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
+    film: FilmPlayback? = null,
+    onCaptureFilmFrame: ((shotId: String, filmMs: Long) -> Unit)? = null,
     subtitleText: String = "",
     clips: List<PreviewClip> = emptyList(),
     activeShotStartOffsetMs: Long = 0L,
@@ -1478,16 +1508,11 @@ private fun ActiveCinemaPreviewStage(
         }
     }
 
-    val clipTimelineEntries = remember(clips) { buildPreviewClipTimelineEntries(clips) }
+    val subtitles = remember(clips) { buildPreviewClipTimelineEntries(clips).associate { it.clip.shotId to it.subtitleText } }
     val displayPositionMs = if (isSeeking) seekDraftPositionMs else currentPositionMs
-    val activeShotContext = resolveActiveShotFromTimelineEntries(
-        timelineEntries = clipTimelineEntries,
-        episodePositionMs = displayPositionMs,
-        fallbackShotId = currentShotId,
-        fallbackSubtitleText = subtitleText,
-        fallbackShotStartOffsetMs = activeShotStartOffsetMs,
-        fallbackShotTrimStartMs = activeShotTrimStartMs
-    )
+    val active = film?.locate(displayPositionMs)
+    val activeSubtitle = active?.let { subtitles[it.shotId] }.orEmpty()
+    val canAnnotate = active != null && !useStaticFallback && !isSeeking
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -1539,8 +1564,8 @@ private fun ActiveCinemaPreviewStage(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            if (subtitlesEnabled && !isFullscreen && activeShotContext.subtitleText.isNotBlank()) {
-                PreviewSubtitleTextOverlay(subtitleText = activeShotContext.subtitleText)
+            if (subtitlesEnabled && !isFullscreen && activeSubtitle.isNotBlank()) {
+                PreviewSubtitleTextOverlay(subtitleText = activeSubtitle)
             }
         }
     }
@@ -1714,26 +1739,20 @@ private fun ActiveCinemaPreviewStage(
                     isActive = isFullscreen,
                     onClick = { isFullscreen = !isFullscreen }
                 )
-                if (onCaptureCurrentFrameAsNextFirstFrame != null) {
+                if (onCaptureFilmFrame != null && canAnnotate && active?.nextId != null) {
                     MinimalControlChip(
                         label = "抓当前帧→下镜首帧",
                         icon = null,
                         isActive = false,
                         onClick = {
-                            val sourceTimestampMs = resolveShotLocalFrameTimestampMs(
-                                episodePositionMs = displayPositionMs,
-                                shotStartOffsetMs = activeShotContext.shotStartOffsetMs,
-                                shotTrimStartMs = activeShotContext.shotTrimStartMs
-                            )
-                            onCaptureCurrentFrameAsNextFirstFrame(
-                                activeShotContext.shotId,
-                                sourceTimestampMs
-                            )
+                            val now = exoPlayer?.currentPosition ?: return@MinimalControlChip
+                            val frame = film?.locate(now) ?: return@MinimalControlChip
+                            if (frame.nextId != null) onCaptureFilmFrame(frame.shotId, now)
                         }
                     )
                 }
                 val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
-                if (hasQuickReviewHandler) {
+                if (hasQuickReviewHandler && canAnnotate) {
                     MinimalControlChip(
                         label = if (showQuickReviewBar) "收起批注" else "记批注",
                         icon = null,
@@ -1785,16 +1804,16 @@ private fun ActiveCinemaPreviewStage(
             onJumpToTimestamp = jumpToTimestamp
         )
         val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
-        if (showQuickReviewBar && hasQuickReviewHandler) {
-            val baseLabel = if (currentShotId.isNotBlank()) "当前镜头" else "成片审片"
+        if (showQuickReviewBar && hasQuickReviewHandler && canAnnotate && active != null) {
+            val baseLabel = "当前镜头"
             InlineQuickReviewNoteBar(
                 shotLabel = "$baseLabel · ${formatPlayerTimeMmSs(displayPositionMs)}",
                 onSave = { tag, comment ->
                     val capturedMs = displayPositionMs.coerceAtLeast(0L)
                     if (onAddQuickReviewNoteWithTimestamp != null) {
-                        onAddQuickReviewNoteWithTimestamp(currentShotId, tag, comment, capturedMs)
+                        onAddQuickReviewNoteWithTimestamp(active.shotId, tag, comment, capturedMs)
                     } else {
-                        onAddQuickReviewNote?.invoke(currentShotId, tag, comment)
+                        onAddQuickReviewNote?.invoke(active.shotId, tag, comment)
                     }
                     showQuickReviewBar = false
                 },
@@ -1866,8 +1885,8 @@ private fun ActiveCinemaPreviewStage(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (subtitlesEnabled && activeShotContext.subtitleText.isNotBlank()) {
-                        PreviewSubtitleTextOverlay(subtitleText = activeShotContext.subtitleText)
+                    if (subtitlesEnabled && activeSubtitle.isNotBlank()) {
+                        PreviewSubtitleTextOverlay(subtitleText = activeSubtitle)
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
