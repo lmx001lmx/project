@@ -2061,10 +2061,10 @@ private fun AgentApprovalCard(
 
             // Budget bar for BUDGET_LIMIT
             if (approval.kind == ApprovalKind.BUDGET_LIMIT) {
-                val cap = (if (approval.budgetCapCny > 0.0) approval.budgetCapCny else sessionState.approvalPolicy.budgetCapCny)
-                    .coerceAtLeast(1.0)
-                val spent = maxOf(approval.currentSpentCny, sessionState.spentCny).coerceAtLeast(0.0)
-                val progress = (spent / cap).toFloat().coerceIn(0f, 1f)
+                // Show the trigger snapshot rather than substituting a later policy or session total.
+                val request = approval.sanitized()
+                val cap = request.budgetCapCny
+                val spent = request.currentSpentCny
 
                 Column(
                     modifier = Modifier
@@ -2079,27 +2079,29 @@ private fun AgentApprovalCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "已用 ¥${String.format(Locale.US, "%.2f", spent)}",
+                            text = "审批计入 ¥${String.format(Locale.US, "%.2f", spent)}",
                             color = HuangguoColors.TextPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "当前上限 ¥${String.format(Locale.US, "%.0f", cap)}",
+                            text = if (cap > 0.0) String.format(Locale.US, "项目审批阈值 ¥%.2f", cap) else "每次付费前审批",
                             color = HuangguoColors.WarningInk,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        color = HuangguoColors.FlameOrange,
-                        trackColor = HuangguoColors.BorderSubtle
-                    )
+                    if (cap > 0.0) {
+                        LinearProgressIndicator(
+                            progress = { (spent / cap).toFloat().coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = HuangguoColors.FlameOrange,
+                            trackColor = HuangguoColors.BorderSubtle
+                        )
+                    }
                     if (approval.estimatedCostCny > 0.0) {
                         Text(
                             text = "本步预计新增费用：¥${String.format(Locale.US, "%.2f", approval.estimatedCostCny)}",

@@ -586,6 +586,24 @@ class NovelAgentCoreTest {
     }
 
     @Test
+    fun budgetLabelMatchesTheApprovalGateForDisabledPerCallAndCumulativePolicies() {
+        val policy = AgentApprovalPolicy(budgetCapCny = 0.50)
+        val perCall = policy.copy(budgetCapCny = 0.0)
+        val disabled = policy.copy(pauseOnBudgetLimit = false)
+        fun gated(p: AgentApprovalPolicy, cost: Double) = RepositoryNovelToolExecutor.shouldTriggerBudgetGate(p, 0.40, cost)
+        assertEquals("预算审批已关闭", disabled.budgetApprovalLabel())
+        assertFalse(gated(disabled, 1.0))
+        for (p in listOf(perCall, policy.copy(budgetCapCny = Double.NaN), policy.copy(budgetCapCny = -1.0))) {
+            assertEquals("每次付费前审批", p.budgetApprovalLabel())
+            assertFalse(gated(p, 0.0))
+            assertTrue(gated(p, 0.01))
+        }
+        assertEquals("项目累计审批阈值 ¥0.50", policy.budgetApprovalLabel())
+        assertFalse(gated(policy, 0.10))
+        assertTrue(gated(policy, 0.11))
+    }
+
+    @Test
     fun zeroBudgetCap_interceptsPaidCallsWhenPauseOnBudgetLimitEnabled() = runTest {
         val zeroCapEnabled = AgentApprovalPolicy(
             pauseAfterCharacterPortraits = false,

@@ -13,6 +13,13 @@ import com.huangguo.drama.agent.RepositoryShotMediaRegenerator
 import com.huangguo.drama.comic.ComicBatchChapterInput
 import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBatchJobMetadata
+import com.huangguo.drama.comic.ComicBibleState
+import com.huangguo.drama.comic.ComicBibleStore
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicCharacterBibleEntry
+import com.huangguo.drama.comic.ComicPanel
+import com.huangguo.drama.comic.writeComicTestPng
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
@@ -587,6 +594,39 @@ class Wave12BudgetGovernanceTest {
                 assertTrue(scriptFiles().isEmpty())
             }
         }
+    }
+
+    @Test
+    fun permanentComicDeletionRetriesPrivateCheckpointsAndExcludesOnlyItsOwnHistory() = runBlocking {
+        val (repo) = buildFixture("comic_purge")
+        val removed = insertMediaShot("remove_book").projectId
+        val retained = insertMediaShot("keep_book").projectId
+        val store = ComicBookStore(context.filesDir)
+        val exclusive = writeComicTestPng(store.panelImageFile(removed, "ch", "a"))
+        val shared = writeComicTestPng(store.panelImageFile(removed, "ch", "b"))
+        val original = store.saveChapter(ComicChapter("ch", removed, 1, "雨", panels = listOf(
+            ComicPanel("a", 0, visualPrompt = "雨", imagePath = exclusive.path),
+            ComicPanel("b", 1, visualPrompt = "雪", imagePath = shared.path))))
+        store.updateContinuity(original, "雪夜")
+        val bibles = ComicBibleStore(context.filesDir)
+        bibles.saveBible(ComicBibleState(retained, characters = listOf(
+            ComicCharacterBibleEntry("甲", frontPortraitPath = shared.path))))
+        val recovery = File(context.filesDir, "agent_comics/.candidate_resume")
+        recovery.writeText("unavailable")
+        repo.deleteProject(removed)
+        assertNull(repo.dao.getProject(removed))
+        assertTrue(repo.pendingDeletionCleanup.value)
+        assertTrue(shared.isFile && exclusive.isFile)
+        assertTrue(recovery.delete())
+        val stale = File(recovery, "$removed/ch/a/manifest.json").apply { parentFile!!.mkdirs(); writeText("old") }
+        val live = File(recovery, "$retained/ch/a/manifest.json").apply { parentFile!!.mkdirs(); writeText("live") }
+        repo.retryDeletionCleanup()
+        assertFalse(repo.pendingDeletionCleanup.value)
+        assertFalse(exclusive.exists())
+        assertFalse(stale.exists())
+        assertTrue(shared.isFile)
+        assertEquals("live", live.readText())
+        assertEquals(shared.path, bibles.loadBible(retained)?.characters?.single()?.frontPortraitPath)
     }
 
     @Test

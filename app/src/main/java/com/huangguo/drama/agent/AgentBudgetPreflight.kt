@@ -25,7 +25,7 @@ internal suspend fun DramaRepository.inspectAgentBudget(
             val spent = maxOf(session.spentCny, projectBudgetUsageCny(projectId))
             // A positive probe uses the same strict configuration and ledger checks as submission.
             if (RepositoryNovelToolExecutor.shouldTriggerBudgetGate(session.approvalPolicy, spent, 0.01)) {
-                add(issue("SESSION_CAP", "会话审批剩余额度不足 ¥0.01（已用或预留 ¥$spent），请暂停付费生产"))
+                add(issue("SESSION_CAP", "${session.approvalPolicy.budgetApprovalLabel()}，新增 ¥0.01 也需先确认（当前审批计入 ¥$spent）"))
             }
             assertWithinBudget(projectId, 0.01, "生产预检（最低 ¥0.01）")
         }

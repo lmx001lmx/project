@@ -448,7 +448,8 @@ class ComicBookStore internal constructor(
         }
         // Reclaim only directories created by this publisher and only after the new index is durable.
         if (protectedPaths != null) runCatching {
-            val keep = protectedPaths + allMediaPaths(includeTrash = true)
+            val keep = protectedPaths + allMediaPaths(includeTrash = true) +
+                ComicBibleStore(rootFilesDir).allProtectedCanonicalPathsForAllProjects()
             val parent = destination.parentFile ?: return@runCatching
             parent.listFiles()?.filter { dir -> dir != destination && dir.isDirectory &&
                 dir.name.matches(Regex("v[0-9]+_[a-f0-9-]{36}")) && !Files.isSymbolicLink(dir.toPath())
@@ -536,12 +537,18 @@ class ComicBookStore internal constructor(
         projectId: String,
         chapters: List<ComicChapter>,
         assetsDir: File,
-        bible: ComicBibleState? = null
+        bible: ComicBibleState? = null,
+        productionSettings: ComicProductionSettings? = null
     ) = lock.withLock {
         requireImportDestination(projectId)
         val staging = File(assetsDir, COMIC_MEDIA_PREFIX).canonicalFile
         val destination = projectDir(projectId)
-        if (bible != null || chapters.isNotEmpty()) ensureDirectory(staging)
+        if (bible != null || chapters.isNotEmpty() || productionSettings != null) ensureDirectory(staging)
+        productionSettings?.let { settings ->
+            require(settings.maxBudgetCny.isFinite() && settings.maxBudgetCny >= 0.0) { "工程包制作预算配置无效" }
+            writeFileAtomically(File(staging, "production_settings.json"),
+                json.encodeToString(ComicProductionSettings.serializer(), settings), null)
+        }
         for (chapter in chapters) {
             require(chapter.projectId == projectId)
             val finalDir = chapterDir(projectId, chapter.id)
@@ -715,14 +722,19 @@ class ComicBookStore internal constructor(
 
     /** Only sweep the deleted project's own directory. Other projects may still share individual files. */
     internal fun purgeDeletedMedia(projectId: String, retained: Set<String>) = lock.withLock {
-        runCatching {
-            safeChild(comicsRootDir, ".adapt_resume/${validateSegment(projectId, "projectId")}").deleteRecursively()
-        }
-        runCatching {
-            safeChild(comicsRootDir, ".candidate_resume/${validateSegment(projectId, "projectId")}").deleteRecursively()
-        }
-        runCatching {
-            bundleImportJournalDir(projectId).deleteRecursively()
+        val safeProject = validateSegment(projectId, "projectId")
+        for (parentName in listOf(".adapt_resume", ".candidate_resume", ".bundle_imports")) {
+            val parent = safeChild(comicsRootDir, parentName)
+            if (Files.notExists(parent.toPath())) continue
+            check(parent.isDirectory && !Files.isSymbolicLink(parent.toPath())) { "漫画恢复目录不可用：$parentName" }
+            val bucket = safeChild(parent, safeProject)
+            // Preserve the repository deletion journal until removal is verified. Never follow
+            // stale directory links while deleting one project's private recovery records.
+            if (!Files.notExists(bucket.toPath())) {
+                Files.walk(bucket.toPath()).use { paths ->
+                    paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                }
+            }
         }
         val dir = projectDir(projectId)
         if (Files.notExists(dir.toPath())) return@withLock
@@ -1376,7 +1388,6 @@ class ComicBookStore internal constructor(
         val protectedCanonicalPaths = mutableSetOf<String>()
         protectedCanonicalPaths += protectedPaths
         protectedCanonicalPaths += otherChapterPaths(targetFile)
-        protectedCanonicalPaths += ComicBibleStore(rootFilesDir).allProtectedCanonicalPaths(existing.projectId)
         snapshotMediaPathsLocked(chapterDir(projectId, chapterId)).forEach { protectedCanonicalPaths += it }
         existing.panels.forEach { panel ->
             if (panel.imagePath.isNotBlank()) {
@@ -1466,7 +1477,9 @@ class ComicBookStore internal constructor(
         deletedCount
     }
 
-    private fun otherChapterPaths(targetFile: File): Set<String> = allMediaPaths(targetFile.canonicalFile, includeTrash = true)
+    private fun otherChapterPaths(targetFile: File): Set<String> =
+        allMediaPaths(targetFile.canonicalFile, includeTrash = true) +
+            ComicBibleStore(rootFilesDir).allProtectedCanonicalPathsForAllProjects()
 
     internal fun allMediaPaths(
         exclude: File? = null,
@@ -3124,7 +3137,8 @@ class ComicBookStore internal constructor(
     private fun snapshotMediaPathsLocked(chapterDir: File): Set<String> {
         recoverPendingTxIfAnyLocked(chapterDir)
         val dir = File(chapterDir, "snapshots")
-        if (!dir.isDirectory) return emptySet()
+        if (Files.notExists(dir.toPath())) return emptySet()
+        if (!dir.isDirectory) throw IOException("无法扫描漫画历史：$dir")
         val paths = mutableSetOf<String>()
         listOf(undoFile(dir), redoFile(dir)).forEach { file ->
             readStackLocked(file).forEach { snap ->
@@ -3236,7 +3250,8 @@ class ComicBookStore internal constructor(
     internal fun commitPanelCandidates(
         task: Task,
         original: ComicPanel,
-        candidates: List<ComicPanelCandidate>
+        candidates: List<ComicPanelCandidate>,
+        protectedPaths: Set<String>?
     ): ComicChapter = lock.withLock {
         val live = verifyPanel(task, original)
         val idx = live.panels.indexOfFirst { it.id == original.id }
@@ -3255,7 +3270,7 @@ class ComicBookStore internal constructor(
             }
             val mergedCandidates = (savedCandidates + panel.candidates)
                 .distinctBy { it.id }
-                .take(8)
+                .take(MAX_PANEL_CANDIDATES)
             val keptCandidateIds = mergedCandidates.mapTo(hashSetOf()) { it.id }
             val evictedCandidates = panel.candidates.filter { it.id !in keptCandidateIds }
             val updatedPanels = live.panels.toMutableList().apply {
@@ -3267,20 +3282,21 @@ class ComicBookStore internal constructor(
                 live.copy(panels = updatedPanels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)),
                 task = task
             )
-            if (evictedCandidates.isNotEmpty()) runCatching {
-                val keepPaths = mutableSetOf<String>()
+            if (protectedPaths != null && evictedCandidates.isNotEmpty()) runCatching {
+                val keepPaths = protectedPaths.toMutableSet()
                 keepPaths += otherChapterPaths(task.file)
                 keepPaths += snapshotMediaPathsLocked(chapterDir(savedChapter.projectId, savedChapter.id))
-                ComicBibleStore(rootFilesDir).allProtectedCanonicalPaths(savedChapter.projectId).forEach { keepPaths += it }
                 savedChapter.mediaPaths().forEach { keepPaths += canonicalPathOrRaw(it) }
-                val mediaCanonical = mediaDir.canonicalFile.toPath()
+                tasks.values.filter { it !== task }.forEach { active ->
+                    active.initial?.mediaPaths()?.forEach { keepPaths += canonicalPathOrRaw(it) }
+                }
+                val mediaCanonical = mediaDir.canonicalFile
                 evictedCandidates.forEach { cand ->
-                    val candidateFile = cand.imagePath.trim().takeIf { it.isNotEmpty() }?.let(::File) ?: return@forEach
-                    val canonicalFile = candidateFile.canonicalFile
-                    if (canonicalFile.toPath().startsWith(mediaCanonical) &&
-                        canonicalFile.canonicalPath !in keepPaths
+                    val file = File(cand.imagePath)
+                    if (file.name.startsWith("${panel.id}_cand_") && !Files.isSymbolicLink(file.toPath()) &&
+                        file.canonicalFile.parentFile == mediaCanonical && file.canonicalPath !in keepPaths
                     ) {
-                        canonicalFile.delete()
+                        file.delete()
                     }
                 }
             }
@@ -3486,6 +3502,7 @@ class ComicBookStore internal constructor(
         private val tasks = ConcurrentHashMap<File, Task>()
         private val projectJobs = ConcurrentHashMap<File, MutableSet<Job>>()
         private const val ROOT_DIR_NAME = "agent_comics"
+        internal const val MAX_PANEL_CANDIDATES = 8
         private const val MAX_SNAPSHOT_DEPTH = 15
         private const val CHAPTER_FILE_NAME = "chapter.json"
         private const val MEDIA_DIR_NAME = "media"

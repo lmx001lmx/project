@@ -501,8 +501,10 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             ep.id to plan.copy(path = "", modified = 0L, intro = plan.intro?.let { "" to it.second },
                 outro = plan.outro?.let { "" to it.second })
         }.toMap()
+        val comics = ComicBookStore(primarySidecarStoreDir())
         SidecarExportBundle(
-            comicChapters = ComicBookStore(primarySidecarStoreDir()).archiveChapters(projectId),
+            comicChapters = comics.archiveChapters(projectId),
+            comicProductionSettings = comics.loadProductionSettings(projectId),
             comicBible = ComicBibleStore(primarySidecarStoreDir()).archiveBible(projectId),
             filmPlansJson = plans.takeIf { it.isNotEmpty() }?.let { repoJson.encodeToString(it) },
             glossaryJson = glossaryJson,
@@ -700,7 +702,8 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 it.projectId == imported.project.id && episodeByShot[it.shotId] == it.episodeId
             }) { "导入的分镜批注不属于当前工程" }
         }
-        val hasComicRestore = imported.sidecar.comicChapters.isNotEmpty() || imported.sidecar.comicBible != null
+        val hasComicRestore = imported.sidecar.comicChapters.isNotEmpty() || imported.sidecar.comicBible != null ||
+            imported.sidecar.comicProductionSettings != null
         val journalState = PortableImportJournal(
             imported.project.id, journalEpisodes, journalShots, journalCharacters, ledgerLines,
             presets, hasComics = hasComicRestore
@@ -733,7 +736,8 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                     imported.project.id,
                     imported.sidecar.comicChapters,
                     assetsTargetDir,
-                    imported.sidecar.comicBible
+                    imported.sidecar.comicBible,
+                    imported.sidecar.comicProductionSettings
                 )
                 if (!imported.sidecar.isEmpty()) {
                     if (imported.sidecar.lockedShotIds.isNotEmpty()) {

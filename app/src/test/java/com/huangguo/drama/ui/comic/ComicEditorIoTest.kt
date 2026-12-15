@@ -21,10 +21,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-@RunWith(RobolectricTestRunner::class)
+// Only files, coroutine scheduling and snapshot state are involved. Keep these mutations out of
+// Robolectric's reusable Android sandbox, where a previous UI test has installed a frame observer.
 class ComicEditorIoTest {
     @get:Rule val temp = TemporaryFolder()
 

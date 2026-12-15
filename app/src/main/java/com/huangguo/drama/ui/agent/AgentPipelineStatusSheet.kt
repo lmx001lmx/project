@@ -50,7 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentSessionState
+import com.huangguo.drama.agent.safeCny
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.agent.ToolCallStatus
@@ -60,7 +62,6 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private const val MAX_DISCRETE_SLOTS = 24
 private const val IDLE_PLACEHOLDER_SLOTS = 8
@@ -189,8 +190,7 @@ fun AgentPipelineStatusSheet(
 
             BudgetCostCard(
                 spentCny = sessionState.spentCny,
-                budgetCapCny = sessionState.approvalPolicy.sanitized().budgetCapCny,
-                pauseOnBudgetLimit = sessionState.approvalPolicy.pauseOnBudgetLimit
+                policy = sessionState.approvalPolicy
             )
 
             QuickActionsSection(
@@ -846,39 +846,10 @@ private fun ToolInvocationRow(invocation: AgentToolInvocation) {
 @Composable
 private fun BudgetCostCard(
     spentCny: Double,
-    budgetCapCny: Double,
-    pauseOnBudgetLimit: Boolean
+    policy: AgentApprovalPolicy
 ) {
-    val safeSpent = if (spentCny.isNaN() || spentCny < 0.0) 0.0 else spentCny
-    val hasCap = pauseOnBudgetLimit && budgetCapCny > 0.0
-    val ratio = if (hasCap) (safeSpent / budgetCapCny).toFloat().coerceIn(0f, 1f) else 0f
-    val percentInt = if (hasCap) ((safeSpent / budgetCapCny) * 100.0).roundToInt().coerceAtLeast(0) else 0
-    val (barColor, statusText, statusBg, statusFg) = when {
-        !hasCap -> BudgetVisualSpec(
-            barColor = HuangguoColors.EmeraldDone,
-            statusText = if (pauseOnBudgetLimit) "逐次审批" else "预算审批已关闭",
-            statusBg = HuangguoColors.SandContainer,
-            statusFg = HuangguoColors.TextSecondary
-        )
-        safeSpent >= budgetCapCny -> BudgetVisualSpec(
-            barColor = HuangguoColors.CrimsonHot,
-            statusText = "本会话已达阈值",
-            statusBg = HuangguoColors.ErrorSoftBg,
-            statusFg = HuangguoColors.ErrorInk
-        )
-        ratio >= 0.75f -> BudgetVisualSpec(
-            barColor = HuangguoColors.MangoAmber,
-            statusText = "本会话接近阈值",
-            statusBg = HuangguoColors.WarningSoftBg,
-            statusFg = HuangguoColors.WarningInk
-        )
-        else -> BudgetVisualSpec(
-            barColor = HuangguoColors.EmeraldDone,
-            statusText = "按项目累计审批",
-            statusBg = HuangguoColors.SuccessSoftBg,
-            statusFg = HuangguoColors.EmeraldDone
-        )
-    }
+    // The session doesn't include other sessions' charges or outstanding project reservations.
+    // Never calculate project utilization from the session subtotal.
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -906,96 +877,40 @@ private fun BudgetCostCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(statusBg)
+                        .background(HuangguoColors.SandContainer)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = statusText,
+                        text = policy.budgetApprovalLabel(),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = statusFg
+                        color = HuangguoColors.TextSecondary
                     )
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = String.format(Locale.US, "¥%.2f", safeSpent),
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = HuangguoColors.TextPrimary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = when {
-                            !pauseOnBudgetLimit -> "/ 不按 Agent 预算暂停"
-                            hasCap -> "/ 项目审批阈值 ${String.format(Locale.US, "¥%.2f", budgetCapCny)}"
-                            else -> "/ 每次付费前审批"
-                        },
-                        fontSize = 12.sp,
-                        color = HuangguoColors.TextMuted,
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                }
-                if (hasCap) {
-                    Text(
-                        text = "$percentInt%",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = barColor
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(9.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(HuangguoColors.SandContainer)
-            ) {
-                if (ratio > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(ratio)
-                            .height(9.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(barColor)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = String.format(Locale.US, "¥%.2f", spentCny.safeCny()),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = HuangguoColors.TextPrimary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "本会话累计估算费用",
-                    fontSize = 11.5.sp,
-                    color = HuangguoColors.TextMuted
-                )
-                Text(
-                    text = if (hasCap) "审批按项目累计费用判断" else "硬限额仍独立生效",
-                    fontSize = 11.5.sp,
-                    color = HuangguoColors.TextMuted
+                    fontSize = 12.sp,
+                    color = HuangguoColors.TextMuted,
+                    modifier = Modifier.padding(bottom = 2.dp)
                 )
             }
+            Text(
+                text = "项目占用还包括其他会话和未结预留。项目、月度硬限额独立生效。",
+                fontSize = 11.5.sp,
+                color = HuangguoColors.TextMuted
+            )
         }
     }
 }
-
-private data class BudgetVisualSpec(
-    val barColor: Color,
-    val statusText: String,
-    val statusBg: Color,
-    val statusFg: Color
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

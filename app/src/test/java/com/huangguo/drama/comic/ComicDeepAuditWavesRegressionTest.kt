@@ -464,6 +464,27 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun emptyEpisodesContributeNeitherCoverageNorPriceAndNeverEnterTheBatch() {
+        val empty = Episode("empty", "p", 1, "空章", " \n\t", sourceNovelText = "\r\n")
+        val valid = Episode("valid", "p", 2, "雨夜", "灯火未熄。")
+        val settings = ComicProductionSettings(targetPanelCount = 6)
+        fun plan(episodes: List<Episode>) = ComicBookPlanner.buildBookProductionPlan(
+            "p", episodes, emptyList(), costPerPanelCny = 0.5, productionSettings = settings)
+        val episodes = listOf(empty, valid)
+        val result = plan(episodes)
+        val baseline = plan(listOf(valid))
+        assertEquals(1, result.totalBookEpisodes)
+        assertEquals(1, result.pendingEpisodes)
+        assertEquals(0, result.coveredEpisodes)
+        assertEquals(0, result.items.first().pendingSubEpisodes)
+        assertEquals(0, result.items.first().estimatedPanels)
+        assertEquals(baseline.totalEstimatedCostCny, result.totalEstimatedCostCny, 0.0)
+        assertEquals(baseline.suggestedBatches, result.suggestedBatches)
+        assertEquals(2, ComicBookPlanner.buildPendingBatchInputs("p", episodes, emptyList(), listOf(1, 2), settings).single().chapterNumber)
+        assertTrue(plan(listOf(empty)).suggestedBatches.isEmpty())
+    }
+
+    @Test
     fun recordedAutomaticAndMixedRequestsDoNotMatchFixedProduction() {
         val settings = ComicProductionSettings(targetPanelCount = 12)
         val legacy = ComicChapter("legacy", "p", 1, "初雪", artStyle = settings.artStyle,
@@ -496,6 +517,39 @@ class ComicDeepAuditWavesRegressionTest {
         assertEquals(3, candidates.size)
         assertTrue(candidates.all { ComicExporter.isDecodableImage(File(it.imagePath)) })
         assertFalse(store.candidateResumeDir("p", "ch", "panel").exists())
+    }
+
+    @Test
+    fun candidateOverflowOnlyReclaimsUnreferencedDrawingsAndSkipsAnIncompleteScan() = runTest {
+        val store = ComicBookStore(temp.root)
+        store.saveChapter(ComicChapter("ch", "p", 1, "初雨", panels = listOf(ComicPanel("panel", 0, visualPrompt = "雨"))))
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, out -> Result.success(writePng(out)) })
+        suspend fun draw(seed: Long) = pipeline.generatePanelCandidates("p", "ch", "panel", candidateCount = 4, baseSeed = seed)
+            .panels.single().candidates.map { File(it.imagePath) }
+        val first = draw(1)
+        assertEquals(4, first.size)
+        val bibles = ComicBibleStore(temp.root)
+        bibles.saveBible(ComicBibleState("other", characters = listOf(
+            ComicCharacterBibleEntry("甲", frontPortraitPath = first[0].path))))
+        val shared = store.saveChapter(ComicChapter("shared", "other", 1, "雨巷", panels = listOf(
+            ComicPanel("ref", 0, visualPrompt = "雨", imagePath = first[1].path))))
+        store.updateContinuity(shared, "雨停了")
+        val current = checkNotNull(store.loadChapter("other", "shared"))
+        store.saveChapter(current.copy(panels = listOf(current.panels.single().copy(imagePath = ""))))
+        val owner = checkNotNull(store.loadChapter("p", "ch"))
+        store.saveChapter(owner.copy(panels = listOf(owner.panels.single().copy(historyImagePaths = listOf(first[2].path)))))
+        val second = draw(2).take(4)
+        assertTrue(first.all { it.exists() })
+        val remaining = draw(3)
+        assertEquals(8, remaining.size)
+        assertTrue(remaining.none { it in first })
+        assertTrue(first.take(3).all { ComicExporter.isDecodableImage(it) })
+        assertFalse(first.last().exists())
+        File(temp.root, "agent_comics/other/comic_bible.json").writeText("{")
+        val next = draw(4)
+        assertTrue(next.none { it in second })
+        assertTrue(second.all { it.exists() })
+        assertTrue(next.all { ComicExporter.isDecodableImage(it) })
     }
 
     @Test

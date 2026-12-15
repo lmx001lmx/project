@@ -542,6 +542,10 @@ class Wave7LifecycleRoutingAndBatchTest {
                 imageModelName = "project-img"
             )
         )
+        assertEquals("project-llm", repo.resolveLlmConfigForProject(project.id).modelName)
+        assertEquals("project-img", repo.resolveImageConfigForProject(project.id).modelName)
+        assertEquals("global-llm", repo.resolveLlmConfigForProject("other").modelName)
+        assertEquals("global-img", repo.resolveImageConfigForProject("other").modelName)
         val routingFile = repo.projectModelRoutingStore.routingFileFor(project.id)
         assertTrue(routingFile.exists())
         routingFile.writeText("", Charsets.UTF_8)

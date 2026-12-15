@@ -1466,10 +1466,12 @@ class RepositoryNovelToolExecutor(
         val approval = AgentApprovalRequest(
             id = "appr_budget_${UUID.randomUUID().toString().take(8)}",
             kind = ApprovalKind.BUDGET_LIMIT,
-            title = "预计费用超出预算上限",
-            description = String.format(
+            title = if (cap > 0.0) "预计费用超过项目审批阈值" else "本次付费需要审批",
+            description = if (cap <= 0.0) {
+                String.format(Locale.ROOT, "%s预计费用 ¥%.2f。当前设置为每次付费前审批。", scopeLabel, estimatedCostCny)
+            } else String.format(
                 Locale.ROOT,
-                "%s预计费用 ¥%.2f，加上当前已用及预留的 ¥%.2f 将超过预算上限 ¥%.2f。请确认是否放行本次执行或提高预算上限。",
+                "%s预计费用 ¥%.2f，加上当前计入审批的 ¥%.2f 将超过项目累计审批阈值 ¥%.2f。",
                 scopeLabel,
                 estimatedCostCny,
                 realSpent,
@@ -1499,13 +1501,7 @@ class RepositoryNovelToolExecutor(
         }
         return AgentToolExecutionResult(
             ok = true,
-            summary = String.format(
-                Locale.ROOT,
-                "%s预计耗费 ¥%.2f（超预算上限 ¥%.2f），已暂停等待预算审批",
-                scopeLabel,
-                estimatedCostCny,
-                cap
-            ),
+            summary = String.format(Locale.ROOT, "%s预计耗费 ¥%.2f，已暂停等待预算审批", scopeLabel, estimatedCostCny),
             payloadJson = payload.toString(),
             approvalRequest = approval
         )

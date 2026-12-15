@@ -19,7 +19,11 @@ import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicCharacterBibleEntry
+import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicExporter
+import com.huangguo.drama.comic.ComicPanelAspect
+import com.huangguo.drama.comic.ComicProductionSettings
+import com.huangguo.drama.comic.ComicSceneBibleEntry
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
@@ -39,7 +43,9 @@ import com.huangguo.drama.data.remote.ScriptCheckpointCommit
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -273,6 +279,63 @@ class DataDeepAuditWavesRegressionTest {
                 assertTrue(checkNotNull(kotlin.coroutines.coroutineContext[ChapterCheckpoint]).responses.isEmpty())
             }
         }
+    }
+
+    @Test
+    fun assetDeletionKeepsAnotherProjectsInactiveOutfitAndAlternateSceneAngle() = runTest {
+        val repo = buildRepository()
+        val owner = DramaProject("owner", "原稿", DramaGenre.NOVEL_GENERAL, "雨夜")
+        val other = owner.copy(id = "reader")
+        repo.dao.upsertProject(owner.toEntity())
+        repo.dao.upsertProject(other.toEntity())
+        val portrait = writePng(File(repo.keyframesDir, "raincoat.png"))
+        val angle = writePng(File(repo.keyframesDir, "alley.png"))
+        val spare = writePng(File(repo.keyframesDir, "unused.png"))
+        val lead = CharacterAsset("lead", owner.id, "甲", "主角", "短发", "雨衣", referenceImageUrl = portrait.path)
+        val scene = SceneAsset("alley", owner.id, "巷子", "雨中", localImagePath = angle.path)
+        repo.dao.upsertCharacter(lead.toEntity())
+        repo.saveScene(scene)
+        repo.saveScene(scene.copy(id = "unused", name = "旧景", localImagePath = spare.path))
+        val outfit = ComicCharacterOutfit("rain", "雨衣", referenceImagePath = "file://${portrait.path}")
+        val bible = ComicBibleStore(repo.primarySidecarStoreDir())
+        bible.saveBible(ComicBibleState(other.id,
+            characters = listOf(ComicCharacterBibleEntry("甲", activeOutfitId = "dry", outfits = listOf(
+                ComicCharacterOutfit("dry", "常服"), outfit))),
+            scenes = listOf(ComicSceneBibleEntry("巷子", alternateAnglePaths = listOf(angle.path)))))
+        repo.deleteCharacter(lead.id)
+        repo.deleteScene(scene.id)
+        repo.deleteScene("unused")
+        assertNull(repo.dao.getCharacter(lead.id))
+        assertNull(repo.dao.getScene(scene.id))
+        assertTrue(ComicExporter.isDecodableImage(portrait))
+        assertTrue(ComicExporter.isDecodableImage(angle))
+        assertFalse(spare.exists())
+    }
+
+    @Test
+    fun portableZipRestoresPreferencesAloneWithoutCreatingJobsOrOverwritingTheSource() = runTest {
+        val repo = buildRepository()
+        val project = DramaProject("preferences", "制作模板", DramaGenre.NOVEL_GENERAL, "梗概")
+        repo.dao.upsertProject(project.toEntity())
+        val store = ComicBookStore(repo.primarySidecarStoreDir())
+        val template = ComicProductionSettings(targetPanelCount = 12, maxBudgetCny = 19.5, draftOnly = true,
+            selectedCharacterNames = emptyList(), splitUltraLongChapters = false, aspectOverride = null)
+        val other = template.copy(selectedCharacterNames = null, aspectOverride = ComicPanelAspect.ULTRAWIDE_21_9)
+        val originalZip = temp.newFile("preferences.zip")
+        store.saveProductionSettings(project.id, template)
+        repo.exportPortableProjectArchive(project.id, originalZip).getOrThrow()
+        store.saveProductionSettings(project.id, other)
+        val restored = repo.importPortableProjectArchive(originalZip).getOrThrow()
+        assertTrue(restored.id != project.id)
+        assertEquals(template, store.loadProductionSettings(restored.id))
+        assertEquals(other, store.loadProductionSettings(project.id))
+        assertTrue(store.archiveChapters(restored.id).isEmpty())
+        assertTrue(File(repo.primarySidecarStoreDir(), "comic_batches").listFiles().isNullOrEmpty())
+        val secondZip = temp.newFile("all_references.zip")
+        repo.exportPortableProjectArchive(project.id, secondZip).getOrThrow()
+        val second = repo.importPortableProjectArchive(secondZip).getOrThrow()
+        assertEquals(other, store.loadProductionSettings(second.id))
+        assertEquals(template, store.loadProductionSettings(restored.id))
     }
 
     @Test

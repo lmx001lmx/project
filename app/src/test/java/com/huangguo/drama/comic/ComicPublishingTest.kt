@@ -511,6 +511,44 @@ class ComicPublishingTest {
         assertTrue(ch2.enableQualityGate)
     }
 
+    @Test fun omnibusRejectsMixedDirectionsBeforeRenderingAndHonorsChangedBodySettings() = runTest {
+        val store = ComicBookStore(temp.root)
+        val page = chapter(store, "page")
+        val strip = chapter(store, "strip", 2).let { original ->
+            store.saveChapter(original.copy(format = ComicFormat.WEBTOON_STRIP, pages = emptyList(),
+                readingDirection = ComicReadingDirection.RTL,
+                panels = original.panels.map { it.copy(aspect = ComicPanelAspect.TALL_9_16) }))
+        }
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("不应重新绘图") })
+        suspend fun publish(config: ComicBookPublishConfig) = pipeline.composeOmnibusExport(
+            "project", listOf(page.id, strip.id), "合订本", exportPdf = false, publishConfig = config)
+        val mixed = ComicPublishPreflightChecker.checkChapters(listOf(page, strip))
+        assertTrue(mixed.any { it.code == "MIXED_READING_DIRECTION" })
+        val config = ComicBookPublishConfig(exportWidthPx = 720, maxStripHeightPx = 2048, exportFormat = ComicExportFormat.JPEG)
+        assertTrue(runCatching { publish(config) }.exceptionOrNull()?.message.orEmpty().contains("阅读方向"))
+        assertNull(store.loadChapter("project", page.id)?.exportedVersion)
+        store.saveChapter(strip.copy(readingDirection = ComicReadingDirection.LTR))
+        val first = publish(config)
+        // The first image is a manga page. Each of the three tall panels needs its own strip.
+        assertEquals(4, first.totalPageCount)
+        ZipFile(first.exportedCbzPath).use { zip ->
+            assertEquals(listOf("001.jpg", "002.jpg", "003.jpg", "004.jpg", "ComicInfo.xml"),
+                zip.entries().toList().map { it.name })
+        }
+        first.sourceImagePaths.forEach { path ->
+            val image = readComicTestImage(File(path))
+            assertEquals(720, image.width)
+            assertTrue(image.height in 1..2048)
+        }
+        val second = publish(config.copy(exportWidthPx = 800, maxStripHeightPx = 8192, exportFormat = ComicExportFormat.PNG))
+        assertEquals(2, second.totalPageCount)
+        second.sourceImagePaths.forEach { path ->
+            assertTrue(path.endsWith(".png"))
+            assertEquals(800, readComicTestImage(File(path)).width)
+        }
+        assertTrue(readComicTestImage(File(second.sourceImagePaths.last())).height > 2048)
+    }
+
     @Test fun standardOmnibusUsesCustomCoverMetadataAndKeepsOnlyThreeArtifacts() = runTest {
         val store = ComicBookStore(temp.root)
         val first = chapter(store, "one", 1)

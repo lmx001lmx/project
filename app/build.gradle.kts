@@ -135,6 +135,9 @@ android {
                 it.timeout.set(Duration.ofMinutes(8))
                 it.testLogging {
                     events("started", "passed", "failed", "skipped")
+                    // Keep the idle-resource diagnosis and thread location even if a task timeout
+                    // prevents Gradle from finishing the HTML report.
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 }
             }
         }

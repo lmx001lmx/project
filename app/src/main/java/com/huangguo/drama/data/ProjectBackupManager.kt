@@ -6,6 +6,7 @@ import com.huangguo.drama.comic.COMIC_BIBLE_MEDIA_PREFIX
 import com.huangguo.drama.comic.COMIC_MEDIA_PREFIX
 import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicProductionSettings
 import com.huangguo.drama.comic.packComicBible
 import com.huangguo.drama.comic.packComicChapters
 import com.huangguo.drama.comic.restoreComicBible
@@ -98,7 +99,8 @@ data class SidecarExportBundle(
     val shotSfxMixJson: String? = null,
     val filmPlansJson: String? = null,
     val comicChapters: List<ComicChapter> = emptyList(),
-    val comicBible: ComicBibleState? = null
+    val comicBible: ComicBibleState? = null,
+    val comicProductionSettings: ComicProductionSettings? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -119,7 +121,8 @@ data class SidecarExportBundle(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() && comicBible == null
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() &&
+            comicBible == null && comicProductionSettings == null
 }
 
 /**
@@ -153,7 +156,8 @@ data class SidecarRestorePayload(
     val shotSfxMixJson: String? = null,
     val filmPlansJson: String? = null,
     val comicChapters: List<ComicChapter> = emptyList(),
-    val comicBible: ComicBibleState? = null
+    val comicBible: ComicBibleState? = null,
+    val comicProductionSettings: ComicProductionSettings? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -177,7 +181,8 @@ data class SidecarRestorePayload(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() && comicBible == null
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() &&
+            comicBible == null && comicProductionSettings == null
 }
 
 @Serializable
@@ -209,7 +214,8 @@ data class PortableArchiveSidecarManifest(
     val projectArcEntryPath: String? = null,
     val shotSfxMixEntryPath: String? = null,
     val comicChaptersEntryPath: String? = null,
-    val comicBibleEntryPath: String? = null
+    val comicBibleEntryPath: String? = null,
+    val comicProductionSettingsEntryPath: String? = null
 )
 
 @Serializable
@@ -270,6 +276,7 @@ object ProjectBackupManager {
     private const val FILM_PLANS_ENTRY = "sidecar/film_timelines.json"
     private const val COMIC_CHAPTERS_ENTRY = "sidecar/comic_chapters.json"
     private const val COMIC_BIBLE_ENTRY = "sidecar/comic_bible.json"
+    private const val COMIC_SETTINGS_ENTRY = "sidecar/comic_production_settings.json"
     private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
     internal const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
@@ -837,6 +844,11 @@ object ProjectBackupManager {
                 val packedBible = packComicBible(project.id, bible, sidecarFilesToPack)
                 sidecarTextEntriesToPack[COMIC_BIBLE_ENTRY] = backupJson.encodeToString(packedBible)
             }
+            // Preferences only: no job manifest, approval, quote, or resume token is portable.
+            sidecar.comicProductionSettings?.let { settings ->
+                require(settings.maxBudgetCny.isFinite() && settings.maxBudgetCny >= 0.0) { "漫画制作预算无效" }
+                sidecarTextEntriesToPack[COMIC_SETTINGS_ENTRY] = backupJson.encodeToString(settings)
+            }
             val rawShotSfxMix = sidecar.shotSfxMixJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawShotSfxMix != null) {
                 shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
@@ -870,7 +882,8 @@ object ProjectBackupManager {
             projectArcEntryPath = projectArcEntryPath,
             shotSfxMixEntryPath = shotSfxMixEntryPath,
             comicChaptersEntryPath = COMIC_CHAPTERS_ENTRY.takeIf { it in sidecarTextEntriesToPack },
-            comicBibleEntryPath = COMIC_BIBLE_ENTRY.takeIf { it in sidecarTextEntriesToPack }
+            comicBibleEntryPath = COMIC_BIBLE_ENTRY.takeIf { it in sidecarTextEntriesToPack },
+            comicProductionSettingsEntryPath = COMIC_SETTINGS_ENTRY.takeIf { it in sidecarTextEntriesToPack }
         )
 
         val normalizedProject = project.copy(
@@ -1156,6 +1169,7 @@ object ProjectBackupManager {
                             normalizedName == FILM_PLANS_ENTRY ||
                             normalizedName == COMIC_CHAPTERS_ENTRY ||
                             normalizedName == COMIC_BIBLE_ENTRY ||
+                            normalizedName == COMIC_SETTINGS_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(
@@ -1664,8 +1678,18 @@ object ProjectBackupManager {
                     checksums = parsedSidecarManifest.entrySha256
                 )
             }
+            val settingsEntry = parsedSidecarManifest.comicProductionSettingsEntryPath
+            val settingsText = extractedSidecarTexts[COMIC_SETTINGS_ENTRY]
+            require(if (settingsEntry == null) settingsText == null else settingsEntry == COMIC_SETTINGS_ENTRY &&
+                settingsText != null && settingsEntry in parsedSidecarManifest.entrySha256) { "工程包漫画制作设置清单不完整" }
+            val settings = settingsText?.let { raw ->
+                backupJson.decodeFromString<ComicProductionSettings>(raw).also {
+                    require(it.maxBudgetCny.isFinite() && it.maxBudgetCny >= 0.0) { "工程包制作预算配置无效" }
+                }
+            }
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
+                comicProductionSettings = settings,
                 comicChapters = comics,
                 comicBible = restoredBible,
                 glossaryJson = restoredGlossary,

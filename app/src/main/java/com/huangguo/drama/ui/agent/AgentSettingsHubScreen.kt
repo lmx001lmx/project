@@ -94,13 +94,8 @@ fun AgentSettingsHubScreen(
                 !approvalPolicy.pauseAfterChapterStoryboard -> "仅预算审批"
             else -> "关键节点手动审批"
         }
-        val capLabel = when {
-            !approvalPolicy.pauseOnBudgetLimit -> "预算审批已关闭"
-            approvalPolicy.budgetCapCny > 0.0 ->
-                "项目累计审批阈值 ¥${String.format(Locale.US, "%.2f", approvalPolicy.budgetCapCny)}"
-            else -> "每次付费前审批"
-        }
-        val spentLabel = if (spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.1f", spentCny)}" else ""
+        val capLabel = approvalPolicy.budgetApprovalLabel()
+        val spentLabel = if (spentCny.isFinite() && spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.2f", spentCny)}" else ""
         "$modeLabel · $capLabel$spentLabel"
     }
 

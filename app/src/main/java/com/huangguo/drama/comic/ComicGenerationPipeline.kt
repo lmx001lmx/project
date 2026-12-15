@@ -869,7 +869,13 @@ class ComicGenerationPipeline(
                 results += reviewed
             }
             checkProject(projectId)
-            comicStore.commitPanelCandidates(task, original, results).also {
+            // Only an overflow can evict files. A failed reference scan must skip cleanup,
+            // not lose the newly paid results or assume that the old files are unused.
+            val protected = if (original.candidates.size + results.size > ComicBookStore.MAX_PANEL_CANDIDATES) {
+                try { budgetRepository?.comicDeletionProtectedPaths() ?: emptySet() }
+                catch (error: Exception) { error.rethrowComicStop(); null }
+            } else emptySet()
+            comicStore.commitPanelCandidates(task, original, results, protected).also {
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { comicStore.withCheckpointOwner(task) { resumeDir.deleteRecursively() } }
                 }

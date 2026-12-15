@@ -1062,6 +1062,27 @@ class ComicPipelineConsistencyTest {
         assertTrue("应包含上一话章节标题与场景", prompt.contains("初入废墟") && prompt.contains("古城废墟"))
         assertTrue(ch2.enableQualityGate)
         assertEquals(listOf("主角", "女主"), ch2.selectedCharacterNames)
+
+        // A queue containing only chapters one and three must not skip an already finished
+        // chapter two. If no prior chapter survives, use the queue's cached context instead.
+        store.updateContinuity(ch2, "城门已闭，改走水路")
+        suspend fun batchPrompt(project: String): String {
+            capturedPrompts.clear()
+            val slot = testVisionProfile().copy(providerKind = AgentProviderKind.LOCAL_BUILTIN, baseUrl = "") to ""
+            pipeline.executeBatchChapterLifecycle(project, ComicBatchChapterInput(3, "清晨", "少年走向渡口。", "ch3"),
+                ComicBatchJobMetadata(projectId = project, draftOnly = true), emptyList(), emptyList(),
+                ComicCreationContextMaps(), scriptSlot = slot, visionSlot = null, gate = null, imageCostCny = 0.0,
+                modelDisplayLabel = "mock", previousContinuity = "批次缓存：石门前", reportStage = {}) { _, _, _, _, block ->
+                block()
+            }
+            return capturedPrompts.single()
+        }
+        val saved = batchPrompt("proj_cont")
+        assertTrue(saved.contains("城门已闭，改走水路"))
+        assertFalse(saved.contains("批次缓存：石门前"))
+        val fallback = batchPrompt("other_project")
+        assertTrue(fallback.contains("批次缓存：石门前"))
+        assertFalse(fallback.contains("城门已闭，改走水路"))
     }
 
     @Test

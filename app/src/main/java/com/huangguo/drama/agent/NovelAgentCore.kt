@@ -800,7 +800,8 @@ class NovelAgentCore(
                             } catch (err: DirectorApprovalRequired) {
                                 val approval = AgentApprovalRequest(
                                     id = newMessageId(), kind = ApprovalKind.BUDGET_LIMIT,
-                                    title = "导演规划已达预算上限", description = "下一次导演请求预计 ¥${String.format(Locale.ROOT, "%.2f", estimate)}，请调整额度后继续。",
+                                    title = "导演规划需要预算审批",
+                                    description = "${snapshot.approvalPolicy.budgetApprovalLabel()}。下一次导演请求预计 ¥${String.format(Locale.ROOT, "%.2f", estimate)}，请调整额度后继续。",
                                     currentSpentCny = err.spent, estimatedCostCny = estimate,
                                     budgetCapCny = snapshot.approvalPolicy.budgetCapCny
                                 )
@@ -1428,8 +1429,8 @@ class NovelAgentCore(
         if (!state.attachedNovelFilePath.isNullOrBlank()) {
             appendLine("- attached_novel_file: 已就绪（调用 import_novel_text 时可直接省略 novel_text，系统将自动无损读取完整原著）")
         }
-        appendLine("- 当前已累计花费: ¥${String.format(Locale.ROOT, "%.2f", state.spentCny)}")
-        appendLine("- 预算上限: ¥${String.format(Locale.ROOT, "%.2f", state.approvalPolicy.budgetCapCny)}")
+        appendLine("- 本会话累计估算费用: ¥${String.format(Locale.ROOT, "%.2f", state.spentCny)}")
+        appendLine("- ${state.approvalPolicy.budgetApprovalLabel()}；项目和月度硬限额独立生效，不得用会话费用推算项目余额。")
     }
 
     private fun buildApprovalDecisionPrompt(

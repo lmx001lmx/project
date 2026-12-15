@@ -157,6 +157,12 @@ data class AgentApprovalPolicy(
     fun sanitized(): AgentApprovalPolicy = copy(
         budgetCapCny = budgetCapCny.safeCny()
     )
+
+    internal fun budgetApprovalLabel(): String = when {
+        !pauseOnBudgetLimit -> "预算审批已关闭"
+        budgetCapCny.safeCny() == 0.0 -> "每次付费前审批"
+        else -> String.format(java.util.Locale.ROOT, "项目累计审批阈值 ¥%.2f", budgetCapCny)
+    }
 }
 
 @Serializable

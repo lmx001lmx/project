@@ -245,10 +245,9 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
     fun allProtectedCanonicalPaths(projectId: String): Set<String> = lock.withLock {
         val bible = archiveBible(projectId) ?: return@withLock emptySet()
-        bible.allMediaPaths().mapNotNull { path ->
-            path.trim().takeIf { it.isNotEmpty() }
-                ?.let { runCatching { File(it.removePrefix("file://")).canonicalPath }.getOrNull() }
-        }.toSet()
+        bible.allMediaPaths().mapTo(mutableSetOf()) { path ->
+            File(path.trim().removePrefix("file://")).canonicalPath
+        }
     }
 
     internal fun allProtectedCanonicalPathsForAllProjects(excludedProjectId: String? = null): Set<String> = lock.withLock {
@@ -260,7 +259,7 @@ class ComicBibleStore(private val rootFilesDir: File) {
         for (dir in dirs) {
             val pid = dir.name
             if (pid == excluded) continue
-            if (java.nio.file.Files.exists(File(dir, BIBLE_FILE_NAME).toPath())) {
+            if (!java.nio.file.Files.notExists(File(dir, BIBLE_FILE_NAME).toPath())) {
                 paths += allProtectedCanonicalPaths(pid)
             }
         }
