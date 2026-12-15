@@ -141,6 +141,7 @@ import com.huangguo.drama.comic.ComicPublicationSelection
 import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import com.huangguo.drama.comic.ComicLayoutEngine
@@ -240,14 +241,17 @@ fun ComicReaderScreen(
     var publicationSelection by remember(chapter.projectId) { mutableStateOf<ComicPublicationSelection?>(null) }
     var inpaintTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<Pair<String, Int>?>(null) }
     var showSnapshotsDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
-    val history by produceState<Pair<List<com.huangguo.drama.comic.ComicBookStore.ComicSnapshotEntry>, Boolean>?>(
-        null, chapter.projectId, chapter.id, chapter.updatedAtMs, chapter.contentVersion
-    ) {
-        value = null
-        value = withContext(Dispatchers.IO) {
-            runCatching { studioCallbacks.loadSnapshots(chapter.id) to studioCallbacks.canRedo(chapter.id) }.getOrNull()
+    var historyAttempt by remember(chapter.projectId, chapter.id) { mutableIntStateOf(0) }
+    var historyResult by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.updatedAtMs,
+        chapter.contentVersion, historyAttempt) {
+        mutableStateOf<Result<Pair<List<com.huangguo.drama.comic.ComicBookStore.ComicSnapshotEntry>, Boolean>>?>(null)
+    }
+    LaunchedEffect(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.updatedAtMs, chapter.contentVersion, historyAttempt) {
+        historyResult = runCatchingCancellable {
+            withContext(Dispatchers.IO) { studioCallbacks.loadSnapshots(chapter.id) to studioCallbacks.canRedo(chapter.id) }
         }
     }
+    val history = historyResult?.getOrNull()
     var showAspectDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showAdvancedLayoutDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
 
@@ -523,9 +527,19 @@ fun ComicReaderScreen(
                                         showExportMenu = false
                                         publicationSelection = ComicPublicationSelection(listOf(chapter))
                                     })
-                                DropdownMenuItem(text = { Text("历史快照版本 (${history?.first?.size ?: "…"})") },
-                                    enabled = !isBusy && history != null,
-                                    onClick = { showExportMenu = false; showSnapshotsDialog = true })
+                                DropdownMenuItem(
+                                    text = {
+                                        if (historyResult?.isFailure == true) Text("历史读取失败，点击重试", color = HuangguoColors.ErrorInk)
+                                        else Text("历史快照版本 (${history?.first?.size ?: "…"})")
+                                    },
+                                    enabled = !isBusy && historyResult != null,
+                                    onClick = {
+                                        if (historyResult?.isFailure == true) historyAttempt++
+                                        else if (history != null) {
+                                            showExportMenu = false
+                                            showSnapshotsDialog = true
+                                        }
+                                    })
                                 DropdownMenuItem(text = { Text("统一切换本话分格画幅") },
                                     enabled = !isBusy && chapter.panels.isNotEmpty(),
                                     onClick = { showExportMenu = false; showAspectDialog = true })
@@ -964,10 +978,7 @@ fun ComicReaderScreen(
             ComicBibleSheet(
                 initialState = bibleState,
                 onDismiss = { showBibleSheet = false },
-                onSave = { updated ->
-                    studioCallbacks.onSaveComicBible(updated)
-                    showBibleSheet = false
-                },
+                onSave = studioCallbacks.onSaveComicBible,
                 onPickImageForTarget = studioCallbacks.onPickAssetImage
             )
         }

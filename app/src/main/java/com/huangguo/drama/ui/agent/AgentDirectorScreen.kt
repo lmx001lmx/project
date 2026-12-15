@@ -223,7 +223,7 @@ fun AgentDirectorScreen(
     isComicBusy: Boolean = false,
     comicStatusMessage: String = "",
     onCreateComicChapter: (chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit = { _, _, _ -> },
-    onCreateComicRequest: ((ComicCreationRequest) -> Unit)? = null,
+    onCreateComicRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
     onSelectComicChapter: (String) -> Unit = {},
     onToggleComicFormat: (ComicFormat) -> Unit = {},
     onSaveComicPanel: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
@@ -932,8 +932,8 @@ fun AgentDirectorScreen(
             },
             onConfirmRequest = if (onCreateComicRequest != null) {
                 { request ->
-                    showComicCreationDialog = false
                     onCreateComicRequest(request)
+                    showComicCreationDialog = false
                     activeSubPage = AgentSubPage.COMIC_READER
                 }
             } else {
@@ -948,10 +948,7 @@ fun AgentDirectorScreen(
             ComicBibleSheet(
                 initialState = bibleState,
                 onDismiss = { showComicBibleFromDirector = false },
-                onSave = { updated ->
-                    comicStudioCallbacks.onSaveComicBible(updated)
-                    showComicBibleFromDirector = false
-                },
+                onSave = comicStudioCallbacks.onSaveComicBible,
                 onPickImageForTarget = comicStudioCallbacks.onPickAssetImage
             )
         }

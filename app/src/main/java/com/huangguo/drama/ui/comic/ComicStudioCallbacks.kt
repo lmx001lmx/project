@@ -57,7 +57,7 @@ data class ComicStudioCallbacks(
     val onFixFidelityIssue: (issue: ComicFidelityIssue) -> Unit = {},
     val onRecheckFidelity: () -> Unit = {},
     val loadComicBible: () -> ComicBibleState? = { null },
-    val onSaveComicBible: (ComicBibleState) -> Unit = {},
+    val onSaveComicBible: suspend (ComicBibleState) -> ComicBibleState = { error("视觉设定暂不可用") },
     val onPickAssetImage: ((onPickedPath: (String) -> Unit) -> Unit)? = null,
     val onSubmitRegionInpaint: (panelId: String, maskPngFile: File, instruction: String, regionSummary: String) -> Unit = { _, _, _, _ -> },
     val onGeneratePanelCandidates: (panelId: String, count: Int) -> Unit = { _, _ -> },

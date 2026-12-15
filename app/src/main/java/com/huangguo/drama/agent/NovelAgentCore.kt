@@ -1785,7 +1785,8 @@ class NovelAgentCore(
                 capturedAuth = ComicBatchBudgetAuth(
                     operationCapCny = opCosts?.maxCostCny,
                     projectCapCny = opCosts?.projectCapCny,
-                    approvedByUser = approved
+                    // The policy or ledger may have changed while the confirmation was open.
+                    approvedByUser = approved && opCosts?.maxCostCny != null && opCosts.projectCapCny == null
                 )
                 AgentToolExecutionResult(true, label, "{}")
             }

@@ -219,8 +219,15 @@ class ComicBibleStore(private val rootFilesDir: File) {
         )
     }
 
+    internal fun saveEditedBible(state: ComicBibleState): ComicBibleState = lock.withLock {
+        val stored = archiveBible(state.projectId)
+        check((stored?.updatedAtMs ?: 0L) == state.updatedAtMs) { "视觉设定已变化，请重新打开并核对" }
+        saveBible(state)
+    }
+
     fun saveBible(state: ComicBibleState): ComicBibleState = lock.withLock {
-        val normalized = state.copy(updatedAtMs = System.currentTimeMillis())
+        check(state.updatedAtMs < Long.MAX_VALUE) { "视觉设定版本无效" }
+        val normalized = state.copy(updatedAtMs = maxOf(System.currentTimeMillis(), state.updatedAtMs + 1))
         val file = bibleFile(state.projectId)
         writeAtomically(file, json.encodeToString(ComicBibleState.serializer(), normalized))
         normalized

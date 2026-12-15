@@ -38,6 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +66,7 @@ import java.util.UUID
 fun ComicBibleSheet(
     initialState: ComicBibleState,
     onDismiss: () -> Unit,
-    onSave: (ComicBibleState) -> Unit,
+    onSave: suspend (ComicBibleState) -> ComicBibleState,
     onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
@@ -72,7 +74,9 @@ fun ComicBibleSheet(
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
     var newOutfitName by remember { mutableStateOf("") }
 
-    StudioBottomSheet(onDismiss = onDismiss) {
+    val scope = rememberCoroutineScope()
+    val submission = remember(initialState) { ComicFormSubmission() }
+    StudioBottomSheet(onDismiss = { if (!submission.busy) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -105,7 +109,7 @@ fun ComicBibleSheet(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, enabled = !submission.busy) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -376,6 +380,7 @@ fun ComicBibleSheet(
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                submission.error?.let { Text(it, color = HuangguoColors.ErrorInk, modifier = Modifier.padding(horizontal = 16.dp)) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -383,15 +388,24 @@ fun ComicBibleSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+                    TextButton(onClick = onDismiss, enabled = !submission.busy) { Text("取消", color = HuangguoColors.TextSecondary) }
                     Button(
-                        onClick = { onSave(state) },
+                        enabled = !submission.busy,
+                        onClick = {
+                            val draft = state
+                            scope.launch {
+                                submission.submit("保存视觉设定失败", { onSave(draft) }) { saved ->
+                                    if (state == draft) onDismiss()
+                                    else state = state.copy(updatedAtMs = saved.updatedAtMs)
+                                }
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" 保存视觉圣经", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(if (submission.busy) " 保存中…" else " 保存视觉圣经", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

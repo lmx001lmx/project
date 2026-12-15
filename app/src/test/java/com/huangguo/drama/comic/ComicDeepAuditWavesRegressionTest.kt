@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.media.moveFileAtomically
+import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,11 +101,23 @@ class ComicDeepAuditWavesRegressionTest {
         val updated = store.updateContinuity(initial, "林晚换穿青色长衫")
         assertEquals("林晚换穿青色长衫", updated.continuityNotes)
 
-        // Simulate crash with pending_tx.json present
+        // The last undo is already deleted when the first redo cannot be installed.
         val snapshotsDir = File(temp.root, "agent_comics/proj/ch1/snapshots")
-        assertTrue(snapshotsDir.isDirectory)
-        val undone = checkNotNull(store.undoChapter("proj", "ch1", updated))
+        val failing = ComicBookStore(temp.root) { src, dest ->
+            if (dest.name == "redo_stack.json") throw IOException("redo unavailable")
+            moveFileAtomically(src, dest)
+        }
+        assertTrue(runCatching { failing.undoChapter("proj", "ch1", updated) }.exceptionOrNull() is IOException)
+        val pending = File(snapshotsDir, "pending_tx.json")
+        assertTrue(pending.isFile)
+        assertFalse(File(snapshotsDir, "undo_stack.json").exists())
+        assertFalse(File(snapshotsDir, "redo_stack.json").exists())
+        val reopened = ComicBookStore(temp.root)
+        val undone = checkNotNull(reopened.loadChapter("proj", "ch1"))
         assertEquals("", undone.continuityNotes)
+        assertTrue(reopened.canRedo("proj", "ch1"))
+        assertFalse(reopened.canUndo("proj", "ch1"))
+        assertFalse(pending.exists())
 
         // Fidelity recheck with stale snapshot must fail, matching live source succeeds
         assertTrue(runCatching {
@@ -117,6 +131,105 @@ class ComicDeepAuditWavesRegressionTest {
         assertTrue(runCatching {
             store.undoChapter("proj", "ch1", checked)
         }.exceptionOrNull() is CorruptedComicHistoryException)
+    }
+
+    @Test
+    fun undoIsAllOldBeforeJournalOrAllNewAtEveryRecordBoundary() {
+        for (point in listOf("pending_tx.json", "undo_stack.json", "redo_stack.json", "chapter.json", "after_chapter")) {
+            val root = temp.newFolder(point)
+            val store = ComicBookStore(root)
+            val initial = store.saveChapter(ComicChapter("ch", "p", 1, "初章"))
+            val first = store.updateContinuity(initial, "一")
+            val second = store.updateContinuity(first, "二")
+            val failing = ComicBookStore(root) { src, dest ->
+                if (dest.name == point) throw IOException(point)
+                moveFileAtomically(src, dest)
+                if (point == "after_chapter" && dest.name == "chapter.json") throw IOException(point)
+            }
+            assertEquals(point, runCatching { failing.undoChapter("p", "ch", second) }.exceptionOrNull()?.message)
+            val pending = File(root, "agent_comics/p/ch/snapshots/pending_tx.json")
+            val committed = point != "pending_tx.json"
+            assertEquals(committed, pending.isFile)
+            val reopened = ComicBookStore(root)
+            // History may be queried before the chapter is opened.
+            assertEquals(committed, reopened.canRedo("p", "ch"))
+            assertFalse(pending.exists())
+            assertEquals(if (committed) 1 else 2, reopened.listSnapshots("p", "ch").size)
+            val live = checkNotNull(reopened.loadChapter("p", "ch"))
+            assertEquals(if (committed) "一" else "二", live.continuityNotes)
+            assertEquals(second.contentVersion + (if (committed) 1L else 0L), live.contentVersion)
+            val restored = if (committed) checkNotNull(reopened.redoChapter("p", "ch", live)) else live
+            assertEquals("二", restored.continuityNotes)
+            assertFalse(reopened.canRedo("p", "ch"))
+            assertEquals(2, reopened.listSnapshots("p", "ch").size)
+        }
+    }
+
+    @Test
+    fun legacyHistoryRecoversOnlyForTheOriginalChapterAndNeverRecreatesADeletedFile() {
+        val store = ComicBookStore(temp.root)
+        val original = store.saveChapter(ComicChapter("ch", "p", 1, "初章", createdAtMs = 10))
+        val failing = ComicBookStore(temp.root) { src, dest ->
+            if (dest.name == "chapter.json") throw IOException("full")
+            moveFileAtomically(src, dest)
+        }
+        assertEquals("full", runCatching { failing.updateContinuity(original, "新承接") }.exceptionOrNull()?.message)
+        val chapter = File(temp.root, "agent_comics/p/ch/chapter.json")
+        val pending = File(chapter.parentFile, "snapshots/pending_tx.json")
+        val record = kotlinx.serialization.json.Json.parseToJsonElement(pending.readText()) as kotlinx.serialization.json.JsonObject
+        assertTrue("previousChapterDigest" in record)
+        pending.writeText(kotlinx.serialization.json.JsonObject(record - "previousChapterDigest").toString())
+        val bytes = chapter.readBytes()
+        assertTrue(chapter.delete())
+        assertTrue(runCatching { store.loadChapter("p", "ch") }.exceptionOrNull() is CorruptedComicHistoryException)
+        assertFalse(chapter.exists())
+        chapter.writeText(kotlinx.serialization.json.Json.encodeToString(ComicChapter.serializer(), original.copy(createdAtMs = 11)))
+        assertTrue(runCatching { store.loadChapter("p", "ch") }.exceptionOrNull() is CorruptedComicHistoryException)
+        assertTrue(pending.isFile)
+        chapter.writeBytes(bytes)
+        assertEquals("新承接", ComicBookStore(temp.root).loadChapter("p", "ch")?.continuityNotes)
+        assertFalse(pending.exists())
+        assertEquals("", store.undoChapter("p", "ch")?.continuityNotes)
+    }
+
+    @Test
+    fun journalOwnsReplacementMediaAndCannotOverwriteAnotherEdition() {
+        val store = ComicBookStore(temp.root)
+        val old = writePng(store.panelImageFile("p", "ch", "p1"))
+        val new = writePng(File(temp.root, "picked.png"), Color.RED)
+        val chapter = store.saveChapter(ComicChapter("ch", "p", 1, "初章", panels = listOf(
+            ComicPanel("p1", 0, visualPrompt = "rain", status = ComicPanelStatus.READY, imagePath = old.path))))
+        val failing = ComicBookStore(temp.root) { src, dest ->
+            if (dest.name == "chapter.json") throw IOException("chapter full")
+            moveFileAtomically(src, dest)
+        }
+        assertEquals("chapter full", runCatching {
+            failing.replacePanelImageFromFile("p", "ch", "p1", new, chapter)
+        }.exceptionOrNull()?.message)
+        val pending = File(temp.root, "agent_comics/p/ch/snapshots/pending_tx.json")
+        val journal = pending.readBytes()
+        val reopened = ComicBookStore(temp.root)
+        val replaced = checkNotNull(reopened.loadChapter("p", "ch"))
+        val media = File(replaced.panels.single().imagePath)
+        assertNotEquals(old.path, media.path)
+        assertTrue(new.readBytes().contentEquals(media.readBytes()))
+        val undone = checkNotNull(reopened.undoChapter("p", "ch", replaced))
+        assertEquals(old.path, undone.panels.single().imagePath)
+        assertTrue(media.canonicalPath in reopened.allMediaPaths())
+        val redo = File(pending.parentFile, "redo_stack.json")
+        val originalRedo = redo.readBytes()
+        redo.writeText("{damaged")
+        assertTrue(runCatching { reopened.updateContinuity(undone, "新编辑") }.exceptionOrNull() is CorruptedComicHistoryException)
+        assertEquals("{damaged", redo.readText())
+        assertFalse(pending.exists())
+        redo.writeBytes(originalRedo)
+        pending.writeBytes(journal)
+        assertTrue(runCatching { reopened.loadChapter("p", "ch") }.exceptionOrNull() is CorruptedComicHistoryException)
+        assertTrue(pending.isFile)
+        assertTrue(redo.readBytes().contentEquals(originalRedo))
+        assertTrue(pending.delete())
+        assertEquals(undone, reopened.loadChapter("p", "ch"))
+        assertEquals(media.path, reopened.redoChapter("p", "ch", undone)?.panels?.single()?.imagePath)
     }
 
     @Test
@@ -134,11 +247,49 @@ class ComicDeepAuditWavesRegressionTest {
             )
         )
         val branch = store.branchEdition(orig)
-        val promoted = checkNotNull(store.setPrimaryEdition("proj", branch.id, branch))
-        assertTrue(promoted.isPrimaryEdition)
-        val reloaded = store.listChapters("proj")
-        assertEquals(1, reloaded.count { it.isPrimaryEdition })
-        assertEquals(branch.id, reloaded.single { it.isPrimaryEdition }.id)
+        val sub = store.saveChapter(orig.copy(id = "sub1", parentChapterNumber = 1, subEpisodeIndex = 1))
+        val root = File(temp.root, "agent_comics/proj")
+        val branchFile = File(root, "${branch.id}/chapter.json")
+        val failing = ComicBookStore(temp.root) { src, dest ->
+            if (dest == branchFile) throw IOException("promotion failed")
+            moveFileAtomically(src, dest)
+        }
+        assertEquals("promotion failed", runCatching {
+            failing.setPrimaryEdition("proj", branch.id, branch)
+        }.exceptionOrNull()?.message)
+        val intent = root.listFiles()!!.single { it.name.startsWith(".primary_") }
+        val originalIntent = intent.readBytes()
+        val originalBranch = branchFile.readBytes()
+        val demotedFile = File(root, "orig/chapter.json")
+        assertTrue(demotedFile.readText().contains("\"isPrimaryEdition\": false"))
+        val reopened = ComicBookStore(temp.root)
+        intent.writeText("{damaged")
+        assertTrue(runCatching { reopened.listChapters("proj") }.exceptionOrNull() is IOException)
+        assertTrue(intent.isFile)
+        intent.writeBytes(originalIntent)
+        branchFile.writeText("{unreadable")
+        assertTrue(runCatching { reopened.normalizePrimaryEditions("proj") }.exceptionOrNull() is IOException)
+        assertTrue(intent.isFile)
+        branchFile.writeBytes(originalBranch)
+        val reloaded = reopened.listChapters("proj")
+        assertFalse(intent.exists())
+        assertEquals(setOf(sub.id, branch.id), reloaded.filter { it.isPrimaryEdition }.map { it.id }.toSet())
+        assertEquals(sub, reopened.loadChapter("proj", sub.id))
+        assertEquals(0, reopened.normalizePrimaryEditions("proj"))
+
+        // Normalization with an explicit preference uses the same journal, including target deletion.
+        val failNormalize = ComicBookStore(temp.root) { src, dest ->
+            if (dest == demotedFile) throw IOException("normalization failed")
+            moveFileAtomically(src, dest)
+        }
+        assertEquals("normalization failed", runCatching {
+            failNormalize.normalizePrimaryEditions("proj", orig.id)
+        }.exceptionOrNull()?.message)
+        assertTrue(intent.isFile)
+        assertTrue(demotedFile.delete())
+        assertTrue(checkNotNull(reopened.loadChapter("proj", branch.id)).isPrimaryEdition)
+        assertFalse(intent.exists())
+        assertEquals(0, reopened.normalizePrimaryEditions("proj"))
     }
 
     @Test

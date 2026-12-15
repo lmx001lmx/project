@@ -341,6 +341,7 @@ class WorkerCheckpointStore(
         file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double,
         recorded: Double, approvedRoutes: String, liveRoutes: String,
         authOpCap: Double? = null, authProjCap: Double? = null,
+        approvedByUser: Boolean = false,
         loadChapter: ((String) -> ComicChapter?)? = null
     ): Pair<ComicBatchJobMetadata, Double> = synchronized(ComicBatchCoordinator) {
         lock.withLock {
@@ -358,7 +359,11 @@ class WorkerCheckpointStore(
             }) { "漫画队列断点已变化，请重新核对任务" }
             val routes = approvedRoutes.ifBlank { current?.comicRouteDigest.orEmpty() }
             val effectiveOpCap = authOpCap ?: current?.comicAuthOpCapCny
-            val effectiveProjCap = authProjCap ?: current?.comicAuthProjectCapCny
+            // A fresh, bounded approval may replace the old Agent threshold. Ordinary queue
+            // resumes still inherit it. Independent project/monthly hard stops remain in the ledger.
+            if (approvedByUser) require(authOpCap != null && authOpCap.isFinite() && authOpCap >= 0.0 &&
+                authProjCap == null && approvedRoutes.isNotBlank()) { "漫画单次审批缺少金额或计价信息" }
+            val effectiveProjCap = if (approvedByUser) null else authProjCap ?: current?.comicAuthProjectCapCny
             check((effectiveOpCap == null && effectiveProjCap == null) || routes.isNotBlank()) {
                 "漫画模型计价摘要缺失，请从漫画创建页重新确认费用"
             }
@@ -1233,6 +1238,7 @@ class BatchGenerationWorker(
         internal const val KEY_COMIC_ROUTE_DIGEST = "comic_route_digest"
         internal const val KEY_COMIC_AUTH_OP_CAP = "comic_auth_op_cap"
         internal const val KEY_COMIC_AUTH_PROJ_CAP = "comic_auth_proj_cap"
+        internal const val KEY_COMIC_USER_APPROVED = "comic_user_approved"
         const val KEY_BURN_SUBTITLES = "burn_subtitles"
         const val KEY_ASSEMBLY = "episode_assembly"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
@@ -3053,6 +3059,8 @@ class BatchGenerationWorker(
             ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单身份无效"))
 
         val approvedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
+        val approvedByUser = inputData.getBoolean(KEY_COMIC_USER_APPROVED, false)
+        if (approvedByUser) require(KEY_COMIC_AUTH_OP_CAP in inputData.keyValueMap) { "漫画单次审批缺少金额" }
         val authOpCap = if (KEY_COMIC_AUTH_OP_CAP in inputData.keyValueMap) {
             inputData.getDouble(KEY_COMIC_AUTH_OP_CAP, Double.NaN).also {
                 require(it.isFinite() && it >= 0.0) { "漫画批次授权操作上限无效" }
@@ -3062,7 +3070,7 @@ class BatchGenerationWorker(
             inputData.getDouble(KEY_COMIC_AUTH_PROJ_CAP, Double.NaN).also {
                 require(it.isFinite() && it >= 0.0) { "漫画批次授权项目上限无效" }
             }
-        } else owner?.comicAuthProjectCapCny
+        } else if (approvedByUser) null else owner?.comicAuthProjectCapCny
         val total = savedMeta.chapters.size
         val comicStore = app.comicBookStore
         val pipeline = app.comicGenerationPipeline
@@ -3090,7 +3098,7 @@ class BatchGenerationWorker(
         currentCoroutineContext().ensureActive()
         val (meta, carriedCost) = checkpointStore.admitComicWork(canonicalManifest, savedMeta, workName,
             inputData.getLong(KEY_RESUME_VERSION, -1L), effectiveBudget, recordedCost, approvedRoutes, liveRoutes,
-            authOpCap = authOpCap, authProjCap = authProjCap) { cid ->
+            authOpCap = authOpCap, authProjCap = authProjCap, approvedByUser = approvedByUser) { cid ->
             comicStore.loadChapter(projectId, cid)
         }
         val maxBudgetCny = meta.maxBudgetCny
@@ -3406,7 +3414,8 @@ data class BackgroundJobSpec(
     val comicAuthOpCapCny: Double? = null,
     val comicAuthProjectCapCny: Double? = null,
     // A legacy project-scoped work name must not change when its ledger receives a persistent ID.
-    val legacyComicLedgerId: String = ""
+    val legacyComicLedgerId: String = "",
+    val comicUserApproved: Boolean = false
 ) {
 
     internal val ledgerId: String get() = batchId.ifBlank { legacyComicLedgerId }
@@ -3453,6 +3462,7 @@ data class BackgroundJobSpec(
         add("$TAG_PREFIX_TARGET_SHOT_COUNT${targetShotCount.coerceAtLeast(1)}")
         if (comicManifestPath.isNotEmpty()) add("$TAG_PREFIX_COMIC_MANIFEST$comicManifestPath")
         if (comicRouteDigest.isNotBlank()) add("$TAG_PREFIX_COMIC_ROUTES$comicRouteDigest")
+        if (comicUserApproved) add(TAG_COMIC_USER_APPROVED)
         comicAuthOpCapCny?.takeIf { it.isFinite() && it >= 0.0 }?.let { add("$TAG_PREFIX_COMIC_AUTH_OP$it") }
         comicAuthProjectCapCny?.takeIf { it.isFinite() && it >= 0.0 }?.let { add("$TAG_PREFIX_COMIC_AUTH_PROJ$it") }
     }
@@ -3466,6 +3476,7 @@ data class BackgroundJobSpec(
         const val TAG_PREFIX_EPISODES_MANIFEST = "hg_episodes_manifest="
         const val TAG_PREFIX_COMIC_MANIFEST = "hg_comic_manifest="
         private const val TAG_PREFIX_COMIC_ROUTES = "hg_comic_routes="
+        private const val TAG_COMIC_USER_APPROVED = "hg_comic_user_approved"
         private const val TAG_PREFIX_COMIC_AUTH_OP = "hg_comic_auth_op="
         private const val TAG_PREFIX_COMIC_AUTH_PROJ = "hg_comic_auth_proj="
         private const val TAG_PREFIX_COMIC_LEDGER = "hg_comic_ledger="
@@ -3579,7 +3590,11 @@ data class BackgroundJobSpec(
             val rawAuthProjCap = value(TAG_PREFIX_COMIC_AUTH_PROJ)
             val comicAuthProjCap = if (rawAuthProjCap == null) null else rawAuthProjCap.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+            val userApproved = TAG_COMIC_USER_APPROVED in tags
+            if (userApproved && (resolvedMode != BatchGenerationWorker.MODE_BATCH_COMIC ||
+                    comicAuthOpCap == null || comicAuthProjCap != null || value(TAG_PREFIX_COMIC_ROUTES) == null)) return null
             return BackgroundJobSpec(
+                comicUserApproved = userApproved,
                 mode = resolvedMode,
                 batchId = value(TAG_PREFIX_BATCH).orEmpty(),
                 legacyComicLedgerId = legacyLedger,
@@ -3815,8 +3830,12 @@ object BatchGenerationScheduler {
         expectedBatchId: String? = null,
         routeDigest: String = "",
         authorizedOperationCapCny: Double? = null,
-        authorizedProjectCapCny: Double? = null
+        authorizedProjectCapCny: Double? = null,
+        approvedByUser: Boolean = false
     ): String {
+        if (approvedByUser) require(authorizedOperationCapCny != null && authorizedProjectCapCny == null && routeDigest.isNotBlank()) {
+            "漫画单次审批缺少金额或计价信息"
+        }
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
         authorizedOperationCapCny?.let { require(it.isFinite() && it >= 0.0) { "漫画授权操作预算无效" } }
@@ -3850,6 +3869,7 @@ object BatchGenerationScheduler {
             comicRouteDigest = routeDigest.ifBlank { checkpoint?.comicRouteDigest.orEmpty() },
             comicAuthOpCapCny = authorizedOperationCapCny,
             comicAuthProjectCapCny = authorizedProjectCapCny,
+            comicUserApproved = approvedByUser,
             comicManifestPath = canonicalManifest.absolutePath
         )
         // A comic manifest may have been paused in the background and then resumed in the
@@ -3927,6 +3947,7 @@ object BatchGenerationScheduler {
             Data.Builder().putAll(baseData).apply {
                 spec.comicAuthOpCapCny?.let { putDouble(BatchGenerationWorker.KEY_COMIC_AUTH_OP_CAP, it) }
                 spec.comicAuthProjectCapCny?.let { putDouble(BatchGenerationWorker.KEY_COMIC_AUTH_PROJ_CAP, it) }
+                if (spec.comicUserApproved) putBoolean(BatchGenerationWorker.KEY_COMIC_USER_APPROVED, true)
             }.build()
         }
         return data to manifestPath

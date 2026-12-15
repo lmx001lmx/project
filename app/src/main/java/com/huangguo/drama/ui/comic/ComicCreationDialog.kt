@@ -40,6 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import com.huangguo.drama.runCatchingCancellable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -162,13 +165,19 @@ fun ComicCreationDialog(
     onImportEditableBundle: (() -> Unit)? = null,
     onResumeIncompleteBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)? = null,
-    onConfirmRequest: ((ComicCreationRequest) -> Unit)? = null,
+    onConfirmRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
     chapterTextPreviewProvider: (Int) -> String = { "" },
     estimatedImageCostPerPanelCny: Double = 0.15,
     onOpenComicBible: (() -> Unit)? = null
 ) {
+    val scope = rememberCoroutineScope()
+    val submission = remember { ComicFormSubmission() }
+    var trashError by remember(projectTitle) { mutableStateOf<String?>(null) }
     val trash by produceState(emptyList<ComicTrashBatchInfo>(), projectTitle) {
-        value = withContext(Dispatchers.IO) { loadTrash() }
+        value = runCatchingCancellable { withContext(Dispatchers.IO) { loadTrash() } }.getOrElse {
+            trashError = "读取漫画回收站失败：${it.message.orEmpty()}"
+            emptyList()
+        }
     }
     val chapterOptions = remember(availableChapterNumbers) {
         availableChapterNumbers.distinct().sorted()
@@ -1104,6 +1113,9 @@ fun ComicCreationDialog(
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle, thickness = 1.dp)
 
+                (submission.error ?: trashError)?.let {
+                    Text(it, color = HuangguoColors.ErrorInk, modifier = Modifier.padding(horizontal = 16.dp))
+                }
                 // 底部确认生成操作条
                 Row(
                     modifier = Modifier
@@ -1144,12 +1156,14 @@ fun ComicCreationDialog(
                                 splitUltraLongChapters = splitUltraLongChapters
                             )
                             if (onConfirmRequest != null) {
-                                onConfirmRequest(request)
+                                scope.launch {
+                                    submission.submit("无法准备漫画任务", { onConfirmRequest(request) }, {})
+                                }
                             } else {
                                 request.chapterNumbers.firstOrNull()?.let { onConfirm(it, request.format, request.artStyle) }
                             }
                         },
-                        enabled = isConfirmEnabled,
+                        enabled = isConfirmEnabled && !submission.busy,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1161,7 +1175,7 @@ fun ComicCreationDialog(
                         contentPadding = PaddingValues(vertical = 11.dp)
                     ) {
                         Text(
-                            text = confirmButtonText,
+                            text = if (submission.busy) "正在准备漫画…" else confirmButtonText,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,

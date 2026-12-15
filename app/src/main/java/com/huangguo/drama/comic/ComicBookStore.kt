@@ -121,9 +121,12 @@ private class FidelityWorkingBubble(
  * - 先写 `.tmp` 并同步落盘，再原子替换目标文件，防止半写损坏。
  * - 使用 [ReentrantLock] 保证多线程读写与局部更新一致。
  */
-class ComicBookStore(
-    internal val rootFilesDir: File
+class ComicBookStore internal constructor(
+    internal val rootFilesDir: File,
+    private val replaceRecord: (File, File) -> Unit
 ) {
+    constructor(rootFilesDir: File) : this(rootFilesDir, ::moveFileAtomically)
+
     private val comicsRootDir: File = File(rootFilesDir, ROOT_DIR_NAME)
     private val lock = rootLocks.computeIfAbsent(comicsRootDir.canonicalPath) { ReentrantLock() }
     private val json: Json = Json {
@@ -291,7 +294,7 @@ class ComicBookStore(
             clearRedoAndWriteLocked(task.file, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), task = task)
             result
         } catch (error: Throwable) {
-            published.forEach { it.delete() }
+            discardUncommittedMedia(task.file, published)
             throw error
         }
     }
@@ -475,10 +478,14 @@ class ComicBookStore(
     internal fun scanChapters(projectId: String, onDamaged: (String, IOException) -> Unit): List<ComicChapter> = lock.withLock {
         recoverBundleInstallsLocked(projectId)
         reconcilePrimaryIntentsLocked(projectId)
+        scanChapterFilesLocked(projectId, onDamaged)
+    }
+
+    private fun scanChapterFilesLocked(projectId: String, onDamaged: (String, IOException) -> Unit): List<ComicChapter> {
         val projectDir = projectDir(projectId)
-        val children = projectDir.listFiles() ?: if (Files.notExists(projectDir.toPath())) return@withLock emptyList()
+        val children = projectDir.listFiles() ?: if (Files.notExists(projectDir.toPath())) return emptyList()
             else throw IOException("无法读取漫画目录：$projectId")
-        children
+        return children
             .asSequence()
             .filter { it.isDirectory }
             .mapNotNull { dir ->
@@ -1348,7 +1355,7 @@ class ComicBookStore(
         try {
             pushUndoAndWriteLocked(targetFile, existing, updated, "替换第 ${panelIndex + 1} 格图片")
         } catch (error: Throwable) {
-            destination.delete()
+            discardUncommittedMedia(targetFile, listOf(destination))
             throw error
         }
     }
@@ -1764,64 +1771,49 @@ class ComicBookStore(
         return safeChild(projectDir(projectId), ".primary_$digest.json")
     }
 
-    private fun applyPrimarySelectionLocked(projectId: String, groupKey: String, targetId: String): Pair<Int, ComicChapter?> {
-        val all = scanProjectChapterFilesLocked(projectId)
-        val group = all.filter { it.editionGroupKey() == groupKey }
-        if (group.isEmpty()) return 0 to null
-        val target = group.firstOrNull { it.id == targetId } ?: return 0 to null
-        var changed = 0
-        var updatedTarget: ComicChapter? = target
-        // Demote old primaries BEFORE promoting targetId so crash leaves <= 1 primary and intent finishes promotion.
-        for (peer in group) {
-            if (peer.id == targetId || !peer.isPrimaryEdition) continue
-            val file = chapterJsonFile(projectId, peer.id).canonicalFile
-            val current = readChapterLocked(file) ?: continue
-            if (current.isPrimaryEdition) {
-                writeChapterLocked(file, current.copy(isPrimaryEdition = false, updatedAtMs = nextUpdatedAtMs(current.updatedAtMs)))
-                changed++
-            }
-        }
-        val targetFile = chapterJsonFile(projectId, targetId).canonicalFile
-        val currentTarget = readChapterLocked(targetFile)
-        if (currentTarget != null && !currentTarget.isPrimaryEdition) {
-            updatedTarget = writeChapterLocked(
-                targetFile,
-                currentTarget.copy(isPrimaryEdition = true, updatedAtMs = nextUpdatedAtMs(currentTarget.updatedAtMs))
-            )
-            changed++
-        } else if (currentTarget != null) {
-            updatedTarget = currentTarget
-        }
-        return changed to updatedTarget
+    /** All peers come from one strict scan under the root lock. Never elect from a partial listing. */
+    private fun applyPrimarySelectionLocked(group: List<ComicChapter>, target: ComicChapter): Pair<Int, ComicChapter> {
+        fun setPrimary(chapter: ComicChapter, primary: Boolean) = writeChapterLocked(
+            chapterJsonFile(chapter.projectId, chapter.id),
+            chapter.copy(isPrimaryEdition = primary, updatedAtMs = nextUpdatedAtMs(chapter.updatedAtMs))
+        )
+        val peers = group.filter { it.id != target.id && it.isPrimaryEdition }
+        peers.forEach { setPrimary(it, false) }
+        return if (target.isPrimaryEdition) peers.size to target
+            else (peers.size + 1) to setPrimary(target, true)
     }
 
-    private fun scanProjectChapterFilesLocked(projectId: String): List<ComicChapter> {
-        val projectDir = projectDir(projectId)
-        val children = projectDir.listFiles() ?: return emptyList()
-        return children
-            .asSequence()
-            .filter { it.isDirectory && !it.name.startsWith(".") }
-            .mapNotNull { dir -> runCatching { readChapterLocked(File(dir, CHAPTER_FILE_NAME)) }.getOrNull() }
-            .sortedWith(comicReadingOrder)
-            .toList()
+    private fun electPrimaryLocked(group: List<ComicChapter>, target: ComicChapter): Pair<Int, ComicChapter> {
+        if (target.isPrimaryEdition && group.none { it.id != target.id && it.isPrimaryEdition }) return 0 to target
+        val intent = PrimaryElectionIntent(target.editionGroupKey(), target.id)
+        val file = primaryIntentFile(target.projectId, intent.groupKey)
+        writeFileAtomically(file, json.encodeToString(PrimaryElectionIntent.serializer(), intent), task = null)
+        val result = applyPrimarySelectionLocked(group, target)
+        Files.deleteIfExists(file.toPath())
+        return result
     }
 
     private fun reconcilePrimaryIntentsLocked(projectId: String) {
-        val dir = runCatching { projectDir(projectId) }.getOrNull() ?: return
-        if (!dir.isDirectory) return
-        val intents = dir.listFiles { f -> f.isFile && f.name.startsWith(".primary_") && f.name.endsWith(".json") }
-            .orEmpty()
-            .sortedBy { it.lastModified() }
+        val dir = projectDir(projectId)
+        if (Files.notExists(dir.toPath())) return
+        val intents = dir.listFiles { f -> f.name.startsWith(".primary_") && f.name.endsWith(".json") }
+            ?: throw IOException("无法读取漫画目录：$projectId")
+        if (intents.isEmpty()) return
+        val groups = scanChapterFilesLocked(projectId) { _, error -> throw error }.groupBy { it.editionGroupKey() }
         for (intentFile in intents) {
-            val intent = runCatching {
-                json.decodeFromString(PrimaryElectionIntent.serializer(), intentFile.readText(Charsets.UTF_8))
-            }.getOrNull()
-            if (intent != null && intent.primaryChapterId.isNotBlank()) {
-                applyPrimarySelectionLocked(projectId, intent.groupKey, intent.primaryChapterId)
+            val intent = try {
+                json.decodeFromString(PrimaryElectionIntent.serializer(), intentFile.readText(Charsets.UTF_8)).also {
+                    require(it.primaryChapterId.isNotBlank() && primaryIntentFile(projectId, it.groupKey) == intentFile)
+                }
+            } catch (err: IllegalArgumentException) {
+                throw IOException("主稿切换日志损坏，已保留：${intentFile.name}", err)
             }
-            check(Files.deleteIfExists(intentFile.toPath()) || !intentFile.exists()) {
-                "无法清理主版本切换日志：${intentFile.name}"
-            }
+            val group = groups[intent.groupKey].orEmpty()
+            // Only a strictly absent target can fall back to a surviving edition in the same slot.
+            val target = group.firstOrNull { it.id == intent.primaryChapterId }
+                ?: group.firstOrNull { it.isPrimaryEdition } ?: group.firstOrNull()
+            if (target != null) applyPrimarySelectionLocked(group, target)
+            Files.deleteIfExists(intentFile.toPath())
         }
     }
 
@@ -1831,28 +1823,15 @@ class ComicBookStore(
         chapterId: String,
         expectedChapter: ComicChapter? = null
     ): ComicChapter? = lock.withLock {
-        reconcilePrimaryIntentsLocked(projectId)
-        val targetFile = chapterJsonFile(projectId, chapterId)
-        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        validateSegment(chapterId, "chapterId")
+        val all = archiveChapters(projectId)
+        val existing = all.firstOrNull { it.id == chapterId } ?: return@withLock null
         check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
             "漫画版本已变化，请刷新后重试"
         }
         val groupKey = existing.editionGroupKey()
-        val intentFile = primaryIntentFile(projectId, groupKey)
-        writeFileAtomically(
-            intentFile,
-            json.encodeToString(PrimaryElectionIntent.serializer(), PrimaryElectionIntent(groupKey, existing.id)),
-            task = null
-        )
-        val (_, updatedTarget) = applyPrimarySelectionLocked(projectId, groupKey, existing.id)
-        check(Files.deleteIfExists(intentFile.toPath()) || !intentFile.exists()) {
-            "无法清理主版本切换日志：${intentFile.name}"
-        }
-        updatedTarget ?: visiblePrimarySnapshot(projectId, existing)
+        electPrimaryLocked(all.filter { it.editionGroupKey() == groupKey }, existing).second
     }
-
-    private fun visiblePrimarySnapshot(projectId: String, fallback: ComicChapter): ComicChapter =
-        readChapterLocked(chapterJsonFile(projectId, fallback.id)) ?: fallback
 
     /** 修改版本展示名（如「原版」「重制版」「导演剪辑版」）。 */
     fun updateEditionLabel(
@@ -1878,8 +1857,7 @@ class ComicBookStore(
 
     /** 整理全书每个版本组，确保唯一主稿；返回实际改动的章节数。 */
     fun normalizePrimaryEditions(projectId: String, preferredChapterId: String? = null): Int = lock.withLock {
-        reconcilePrimaryIntentsLocked(projectId)
-        val all = listChapters(projectId)
+        val all = archiveChapters(projectId)
         if (all.isEmpty()) return@withLock 0
         var changedCount = 0
         all.groupBy { it.editionGroupKey() }.values.forEach { rawGroup ->
@@ -1888,7 +1866,7 @@ class ComicBookStore(
             val target = preferredChapterId?.let { id -> group.firstOrNull { it.id == id } }
                 ?: existingPrimary.minWithOrNull(comicReadingOrder)
                 ?: group.first()
-            changedCount += applyPrimarySelectionLocked(projectId, target.editionGroupKey(), target.id).first
+            changedCount += electPrimaryLocked(group, target).first
         }
         changedCount
     }
@@ -2058,18 +2036,7 @@ class ComicBookStore(
                 fos.fd.sync()
             }
             if (task != null) checkOwner(task)
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!tmp.renameTo(target)) throw IOException("无法原子替换 ${target.path}")
-            } catch (_: UnsupportedOperationException) {
-                if (!tmp.renameTo(target)) throw IOException("无法原子替换 ${target.path}")
-            }
+            replaceRecord(tmp, target)
         } catch (error: Throwable) {
             runCatching { if (tmp.exists()) tmp.delete() }
             throw error
@@ -2922,7 +2889,8 @@ class ComicBookStore(
     private data class PendingHistoryTransaction(
         val chapter: ComicChapter,
         val undo: List<ComicChapterSnapshot>,
-        val redo: List<ComicChapterSnapshot>
+        val redo: List<ComicChapterSnapshot>,
+        val previousChapterDigest: String? = null
     )
 
     @kotlinx.serialization.Serializable
@@ -3011,16 +2979,41 @@ class ComicBookStore(
     private fun redoFile(dir: File): File = File(dir, "redo_stack.json")
     private fun pendingTxFile(dir: File): File = File(dir, "pending_tx.json")
 
+    private fun chapterDigest(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun ComicChapter.belongsTo(dir: File) = id == dir.name && projectId == dir.parentFile?.name
+
+    // Once the journal is durable, recovery owns the new files even if a later stack write fails.
+    private fun discardUncommittedMedia(target: File, files: List<File>) {
+        val journal = pendingTxFile(File(target.parentFile, "snapshots"))
+        if (Files.notExists(journal.toPath())) files.forEach { it.delete() }
+    }
+
     private fun recoverPendingTxIfAnyLocked(chapterDir: File) {
         val dir = File(chapterDir, "snapshots")
         val pendingFile = pendingTxFile(dir)
-        if (!pendingFile.isFile) return
+        if (Files.notExists(pendingFile.toPath())) return
+        val target = File(chapterDir, CHAPTER_FILE_NAME)
         val tx = try {
-            json.decodeFromString(PendingHistoryTransaction.serializer(), pendingFile.readText(Charsets.UTF_8))
+            val pending = json.decodeFromString(PendingHistoryTransaction.serializer(), pendingFile.readText(Charsets.UTF_8))
+            require(pending.chapter.belongsTo(chapterDir) &&
+                pending.undo.all { it.chapter.belongsTo(chapterDir) } && pending.redo.all { it.chapter.belongsTo(chapterDir) })
+            // Never replay an old journal over a different edition or resurrect a removed chapter.
+            val current = target.readBytes()
+            if (pending.previousChapterDigest == null || chapterDigest(current) != pending.previousChapterDigest) {
+                val live = json.decodeFromString(ComicChapter.serializer(), current.toString(Charsets.UTF_8))
+                // Legacy journals have no digest. Only accept an update to the same creation
+                // and a version that could follow the one still on disk.
+                require(live == pending.chapter || (pending.previousChapterDigest == null && live.belongsTo(chapterDir) &&
+                    live.createdAtMs == pending.chapter.createdAtMs &&
+                    pending.chapter.contentVersion in live.contentVersion..(live.contentVersion + 1)))
+            }
+            pending
         } catch (err: Exception) {
-            throw CorruptedComicHistoryException("漫画撤销/重做事务日志损坏：${pendingFile.path}", err)
+            throw CorruptedComicHistoryException("漫画撤销/重做事务日志损坏或版本不符：${pendingFile.path}", err)
         }
-        applyPendingTransactionLocked(File(chapterDir, CHAPTER_FILE_NAME), dir, tx, pendingFile)
+        applyPendingTransactionLocked(target, dir, tx, pendingFile)
     }
 
     private fun applyPendingTransactionLocked(
@@ -3038,13 +3031,14 @@ class ComicBookStore(
     }
 
     private fun readStackLocked(file: File): List<ComicChapterSnapshot> {
-        file.parentFile?.parentFile?.let { recoverPendingTxIfAnyLocked(it) }
-        if (!file.isFile) return emptyList()
+        val chapterDir = checkNotNull(file.parentFile?.parentFile)
+        recoverPendingTxIfAnyLocked(chapterDir)
+        if (Files.notExists(file.toPath())) return emptyList()
         return try {
             json.decodeFromString(
                 kotlinx.serialization.builtins.ListSerializer(ComicChapterSnapshot.serializer()),
                 file.readText(Charsets.UTF_8)
-            )
+            ).also { stack -> require(stack.all { it.chapter.belongsTo(chapterDir) }) }
         } catch (err: Exception) {
             throw CorruptedComicHistoryException("漫画撤销/重做历史损坏，已阻止覆盖或清理：${file.path}", err)
         }
@@ -3080,7 +3074,8 @@ class ComicBookStore(
         val tx = PendingHistoryTransaction(
             chapter = preparedChapter,
             undo = nextUndo.takeLast(MAX_SNAPSHOT_DEPTH),
-            redo = nextRedo.takeLast(MAX_SNAPSHOT_DEPTH)
+            redo = nextRedo.takeLast(MAX_SNAPSHOT_DEPTH),
+            previousChapterDigest = chapterDigest(targetFile.readBytes())
         )
         writeFileAtomically(pendingFile, json.encodeToString(PendingHistoryTransaction.serializer(), tx), task)
         applyPendingTransactionLocked(targetFile, dir, tx, pendingFile)
@@ -3098,6 +3093,7 @@ class ComicBookStore(
     ): ComicChapter {
         val dir = snapshotsDir(existing.projectId, existing.id)
         val undo = readStackLocked(undoFile(dir)).toMutableList()
+        readStackLocked(redoFile(dir)) // Never discard a damaged branch as if it were empty.
         undo += ComicChapterSnapshot(
             snapshotId = "snap_${UUID.randomUUID().toString().replace("-", "").take(8)}",
             label = label,
@@ -3116,9 +3112,10 @@ class ComicBookStore(
     ): ComicChapter {
         val dir = snapshotsDir(newChapter.projectId, newChapter.id)
         val redo = redoFile(dir)
-        if (!redo.exists() && !pendingTxFile(dir).exists()) {
+        if (Files.notExists(redo.toPath()) && Files.notExists(pendingTxFile(dir).toPath())) {
             return writeChapterLocked(targetFile, newChapter, invalidate = invalidate, task = task)
         }
+        readStackLocked(redo)
         val undo = readStackLocked(undoFile(dir))
         val prepared = prepareChapterWriteLocked(targetFile, newChapter, invalidate, publishing = false, task = task)
         return commitChapterTransactionLocked(targetFile, dir, prepared, undo, emptyList(), task)
@@ -3289,7 +3286,7 @@ class ComicBookStore(
             }
             savedChapter
         } catch (err: Throwable) {
-            published.forEach { it.delete() }
+            discardUncommittedMedia(task.file, published)
             throw err
         }
     }

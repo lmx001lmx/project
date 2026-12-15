@@ -93,8 +93,7 @@ import com.huangguo.drama.comic.ComicMotionConflict
 import com.huangguo.drama.comic.isUsable
 import com.huangguo.drama.comic.isProductionReady
 import com.huangguo.drama.comic.mergeEditorDraft
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import com.huangguo.drama.ui.comic.ComicReadingProgressWriter
 import com.huangguo.drama.comic.meetsQuality
 import com.huangguo.drama.comic.canInspectDrawing
 import com.huangguo.drama.comic.needsVisionReview
@@ -257,7 +256,7 @@ internal fun rememberAgentDirectorRoute(
     var comicBatchDeleteResult by remember(pid, sessionId) { mutableStateOf<ComicBatchDeleteResult?>(null) }
     var comicBatchRestoreResult by remember(pid, sessionId) { mutableStateOf<ComicBatchRestoreResult?>(null) }
     var comicBookRetryReport by remember(pid, sessionId) { mutableStateOf<ComicBookRetryReport?>(null) }
-    val progressLock = remember(pid, sessionId) { Mutex() }
+    val progressWriter = remember(pid, sessionId) { ComicReadingProgressWriter() }
     var comicStatusMessage by remember(pid, sessionId) { mutableStateOf("") }
     var comicReloadJob by remember(pid, sessionId) { mutableStateOf<Job?>(null) }
     var shareChapter by remember(pid, sessionId) { mutableStateOf<ComicChapter?>(null) }
@@ -295,16 +294,16 @@ internal fun rememberAgentDirectorRoute(
 
     fun reloadIncompleteComicBatches() {
         comicScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                val activePaths = runCatchingCancellable {
-                    BatchGenerationScheduler.activeComicManifestPaths(context, pid)
-                }.getOrElse { return@withContext emptyList<ComicIncompleteBatch>() }
-                runCatching { ComicBatchCoordinator.listIncompleteBatches(context.filesDir, pid, activePaths) }
-                    .getOrDefault(emptyList())
+            val loaded = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val activePaths = BatchGenerationScheduler.activeComicManifestPaths(context, pid)
+                    ComicBatchCoordinator.listIncompleteBatches(context.filesDir, pid, activePaths)
+                }
+            }.getOrElse { error ->
+                if (isCurrent()) comicStatusMessage = "未能刷新漫画断点：${error.message.orEmpty()}"
+                return@launch
             }
-            if (isCurrent()) {
-                incompleteComicBatches = loaded
-            }
+            if (isCurrent()) incompleteComicBatches = loaded
         }
     }
 
@@ -326,24 +325,29 @@ internal fun rememberAgentDirectorRoute(
         comicReloadJob?.cancel()
         comicReloadJob = comicScope.launch {
             val damaged = mutableListOf<String>()
-            val loadedSummaries = withContext(Dispatchers.IO) {
-                runCatching { store.listChapterSummaries(pid, comicRequiresVision) { id, _ -> damaged += id } }
-                    .getOrElse { damaged += "目录读取失败"; emptyList() }
+            val loadedSummaries = runCatchingCancellable {
+                withContext(Dispatchers.IO) { store.listChapterSummaries(pid, comicRequiresVision) { id, _ -> damaged += id } }
+            }.getOrElse {
+                if (isCurrent()) comicStatusMessage = "漫画目录读取失败：${it.message.orEmpty()}"
+                return@launch
             }
             if (!isCurrent()) return@launch
             if (damaged.isNotEmpty()) {
                 comicStatusMessage = "漫画读取异常：${damaged.take(3).joinToString()}。已保留原文件，请从备份恢复。"
             }
-            comicChapters = loadedSummaries
             val targetId = preferredChapterId
                 ?: activeComicChapter?.id?.takeIf { id -> loadedSummaries.any { it.id == id } }
                 ?: loadedSummaries.lastOrNull()?.id
             val loadedChapter = if (targetId != null) {
-                withContext(Dispatchers.IO) { runCatching { store.loadChapter(pid, targetId) }.getOrNull() }
+                runCatchingCancellable { withContext(Dispatchers.IO) { store.loadChapter(pid, targetId) } }.getOrElse {
+                    if (isCurrent()) comicStatusMessage = "漫画章节读取失败：${it.message.orEmpty()}"
+                    return@launch
+                }
             } else {
                 null
             }
             if (!isCurrent()) return@launch
+            comicChapters = loadedSummaries
             activeComicChapter = loadedChapter
             if (preferredChapterId != null && loadedChapter == null) comicStatusMessage = "该漫画话次已删除或不可用"
         }
@@ -744,7 +748,8 @@ internal fun rememberAgentDirectorRoute(
                             expectedBatchId = saved.batchId,
                             routeDigest = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot),
                             authorizedOperationCapCny = effectiveAuthOpCap,
-                            authorizedProjectCapCny = budgetAuth.projectCapCny
+                            authorizedProjectCapCny = budgetAuth.projectCapCny,
+                            approvedByUser = budgetAuth.approvedByUser
                         )
                         file
                     }
@@ -1319,18 +1324,18 @@ internal fun rememberAgentDirectorRoute(
             isComicBusy = isComicBusy,
             comicStatusMessage = comicStatusMessage,
             onCreateComicRequest = { request ->
-                val store = comicBookStore ?: return@AgentDirectorScreen
+                val store = checkNotNull(comicBookStore) { "漫画存储暂不可用" }
                 val custom = request.customText.isNotBlank()
                 val readingDirection = if (request.rightToLeft) ComicReadingDirection.RTL else ComicReadingDirection.LTR
-                comicScope.launch {
+                val meta = withContext(Dispatchers.IO) {
+                    val live = ComicCallBudget(repository, pid, ::isCurrent)
+                    live.verify()
+                    val existing = store.archiveChapters(pid)
                     val targets = if (custom) {
-                        val last = withContext(Dispatchers.IO) { store.listChapterSummaries(pid).maxOfOrNull { it.parentChapterNumber ?: it.chapterNumber } ?: 0 }
+                        val last = existing.maxOfOrNull { it.parentChapterNumber ?: it.chapterNumber } ?: 0
                         listOf(maxOf(last, episodes.filter { it.projectId == pid }.maxOfOrNull { it.episodeNumber } ?: 0) + 1)
                     } else request.chapterNumbers.distinct()
-                    if (targets.isEmpty()) {
-                        Toast.makeText(context, "请选择有正文的章节或填写自定义剧情", Toast.LENGTH_SHORT).show()
-                        return@launch
-                    }
+                    require(targets.isNotEmpty()) { "请选择有正文的章节或填写自定义剧情" }
                     val settings = ComicProductionSettings(
                         format = request.format,
                         artStyle = request.artStyle,
@@ -1344,30 +1349,22 @@ internal fun rememberAgentDirectorRoute(
                         maxBudgetCny = request.maxBudgetCny,
                         splitUltraLongChapters = request.splitUltraLongChapters
                     )
-                    val inputs = runCatchingCancellable {
-                        withContext(Dispatchers.IO) {
-                            val existing = store.archiveChapters(pid)
-                            val inputs = targets.sorted().flatMap { number ->
-                                val episode = if (custom) null else episodes.singleOrNull { it.projectId == pid && it.episodeNumber == number }
-                                val text = request.customText.trim().ifBlank { episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() } }
-                                require(text.isNotBlank()) { "第 $number 章没有正文或摘要，请填写自定义剧情" }
-                                val title = request.customTitle.trim().ifBlank { episode?.title.orEmpty().ifBlank { "第 $number 话" } }
-                                ComicScriptAdapter.splitChapterIntoEpisodes(number, title, text,
-                                    targetPanelsPerEpisode = settings.targetPanelCount,
-                                    splitUltraLongChapters = settings.splitUltraLongChapters).map { part ->
-                                    val matched = ComicBookPlanner.findExistingChapterForPart(part, existing, pid)
-                                    ComicBookPlanner.batchInput(part, matched, settings)
-                                }
-                            }
-                            store.saveProductionSettings(pid, settings)
-                            ComicBookPlanner.rememberProductionSettings(pid, settings)
-                            inputs
+                    val inputs = targets.sorted().flatMap { number ->
+                        val episode = if (custom) null else episodes.singleOrNull { it.projectId == pid && it.episodeNumber == number }
+                        val text = request.customText.trim().ifBlank { episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() } }
+                        require(text.isNotBlank()) { "第 $number 章没有正文或摘要，请填写自定义剧情" }
+                        val title = request.customTitle.trim().ifBlank { episode?.title.orEmpty().ifBlank { "第 $number 话" } }
+                        ComicScriptAdapter.splitChapterIntoEpisodes(number, title, text,
+                            targetPanelsPerEpisode = settings.targetPanelCount,
+                            splitUltraLongChapters = settings.splitUltraLongChapters).map { part ->
+                            val matched = ComicBookPlanner.findExistingChapterForPart(part, existing, pid)
+                            ComicBookPlanner.batchInput(part, matched, settings)
                         }
-                    }.getOrElse {
-                        Toast.makeText(context, "无法准备漫画任务：${it.message}", Toast.LENGTH_LONG).show()
-                        return@launch
                     }
-                    val meta = ComicBatchJobMetadata(
+                    live.verify()
+                    store.saveProductionSettings(pid, settings)
+                    ComicBookPlanner.rememberProductionSettings(pid, settings)
+                    ComicBatchJobMetadata(
                         projectId = pid,
                         projectTitle = activeProject?.title.orEmpty(),
                         format = request.format,
@@ -1382,18 +1379,13 @@ internal fun rememberAgentDirectorRoute(
                         aspectOverride = request.aspectOverride,
                         chapters = inputs
                     )
-                    if (request.runInBackground) {
-                        enqueueBackgroundComicBatch(meta)
-                    } else {
-                        launchForegroundComicBatch(meta)
-                    }
                 }
+                if (!isCurrent()) throw CancellationException("漫画工程已切换")
+                check(tasks[pid] == null) { "请等待当前漫画任务完成或取消" }
+                if (request.runInBackground) enqueueBackgroundComicBatch(meta) else launchForegroundComicBatch(meta)
             },
             onSelectComicChapter = { chapterId ->
-                if (tasks[pid] == null) {
-                    activeComicChapter = null
-                    reloadComicChapters(preferredChapterId = chapterId)
-                }
+                if (tasks[pid] == null) reloadComicChapters(preferredChapterId = chapterId)
             },
             onSaveComicPanel = { expected, draft ->
                 runCatchingCancellable {
@@ -1413,19 +1405,24 @@ internal fun rememberAgentDirectorRoute(
             },
             onComicReadingProgress = { chapterId, index ->
                 val chapter = activeComicChapter
-                if (isCurrent() && chapter?.id == chapterId && chapter.lastReadPageIndex != index) {
-                    activeComicChapter = chapter.copy(lastReadPageIndex = index)
+                if (isCurrent() && chapter?.id == chapterId) {
                     comicScope.launch {
-                        runCatchingCancellable {
-                            progressLock.withLock {
-                                if (activeComicChapter?.let { it.id == chapterId && it.lastReadPageIndex != index } == true) return@withLock
-                                withContext(Dispatchers.IO) {
-                                    comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
-                                }
+                        fun sameChapter() = isCurrent() && activeComicChapter?.let {
+                            it.id == chapter.id && it.createdAtMs == chapter.createdAtMs && it.contentVersion == chapter.contentVersion
+                        } == true
+                        progressWriter.save(chapter, write = {
+                            withContext(Dispatchers.IO) {
+                                if (!isCurrent()) throw CancellationException("漫画工程已切换")
+                                comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
                             }
-                        }.onFailure { err ->
-                            if (isCurrent()) comicStatusMessage = "保存阅读进度失败：${err.message.orEmpty()}"
-                        }
+                        }, onSaved = { saved ->
+                            if (sameChapter()) {
+                                activeComicChapter = activeComicChapter?.copy(lastReadPageIndex = saved.lastReadPageIndex)
+                                if (comicStatusMessage.startsWith("保存阅读进度失败")) comicStatusMessage = ""
+                            }
+                        }, onFailure = { err ->
+                            if (sameChapter()) comicStatusMessage = "保存阅读进度失败：${err.message.orEmpty()}"
+                        })
                     }
                 }
             },
@@ -2053,16 +2050,15 @@ internal fun rememberAgentDirectorRoute(
                     ComicBibleStore(store.rootFilesDir).loadOrSeedFromAssets(pid, characters, scenes)
                 },
                 onSaveComicBible = { state ->
-                    val store = comicBookStore ?: return@ComicStudioCallbacks
-                    comicScope.launch {
-                        runCatchingCancellable {
-                            withContext(Dispatchers.IO) { ComicBibleStore(store.rootFilesDir).saveBible(state) }
-                        }.onSuccess {
-                            Toast.makeText(context, "已保存角色与场景视觉圣经", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            Toast.makeText(context, "保存角色与场景视觉圣经失败：${err.message.orEmpty()}", Toast.LENGTH_LONG).show()
-                        }
+                    val store = checkNotNull(comicBookStore) { "漫画存储暂不可用" }
+                    check(state.projectId == pid) { "视觉设定与当前项目不匹配" }
+                    val saved = withContext(Dispatchers.IO) {
+                        ComicCallBudget(repository, pid, ::isCurrent).verify()
+                        ComicBibleStore(store.rootFilesDir).saveEditedBible(state)
                     }
+                    if (!isCurrent()) throw CancellationException("漫画工程已切换")
+                    Toast.makeText(context, "已保存角色与场景视觉圣经", Toast.LENGTH_SHORT).show()
+                    saved
                 },
                 onPickAssetImage = { callback ->
                     pendingAssetPickCallback = callback
