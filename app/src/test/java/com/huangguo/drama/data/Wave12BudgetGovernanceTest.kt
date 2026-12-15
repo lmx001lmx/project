@@ -210,6 +210,26 @@ class Wave12BudgetGovernanceTest {
     }
 
     @Test
+    fun pausedComicCannotSpendPastAgentProjectCapAfterOtherWorkUsesRemainingFunds() = runTest {
+        val (repo) = buildFixture("comic_approval_race")
+        repo.withModelCallBudget("p", 8.0, "SCRIPT", "mock") { Unit }
+        val queued = com.huangguo.drama.work.BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC,
+            projectId = "p", batchId = "a".repeat(32), comicAuthOpCapCny = 2.0, comicAuthProjectCapCny = 10.0,
+            comicManifestPath = "comic.json", comicRouteDigest = "b".repeat(64))
+        val store = WorkerCheckpointStore(File(repo.costLedgerFile.parentFile, "queue"), workerId = "test")
+        val resumed = checkNotNull(store.pauseComicOnTimeout(queued.workName, queued, -1L)).toJobSpec()
+        repo.withModelCallBudget("p", 2.0, "SCRIPT", "other") { Unit }
+        var sent = false
+        withContext(OperationCosts(resumed.batchId, resumed.comicAuthOpCapCny, resumed.comicAuthProjectCapCny) +
+            BatchCostLimit(resumed.batchId, 20.0)) {
+            val blocked = runCatching { repo.withModelCallBudget("p", 1.0, "IMAGE", "mock") { sent = true } }
+            assertTrue(blocked.exceptionOrNull() is BudgetExceededException)
+        }
+        assertFalse(sent)
+        assertEquals(10.0, repo.projectBudgetUsageCny("p"), 0.00001)
+    }
+
+    @Test
     fun agentRechecksProjectFundsWhenAPreviouslyPricedToolStarts() = runTest {
         val (repo) = buildFixture("approval_race")
         val priced = OperationCosts(maxCostCny = 1.0, projectCapCny = 1.0)

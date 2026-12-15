@@ -626,6 +626,43 @@ class Wave13CrashRecoveryAndLanPolicyTest {
         assertEquals(listOf(accepted.remoteTaskId), ledgerEntries().map { it.taskId })
     }
 
+    @Test
+    fun `accepted video survives failed Room binding and a settled ledger without a second submission`() = runTest {
+        val shot = seedShot()
+        val provider = saveProvider(VideoProviderType.SEEDANCE)
+        val submits = AtomicInteger()
+        val taskId = "accepted-before-room"
+        val adapter = StubVideoAdapter(submit = {
+            submits.incrementAndGet()
+            VideoTaskSubmission(taskId = taskId, pollEndpointHint = "${provider.baseUrl}/tasks/$taskId")
+        }, poll = { saved ->
+            assertEquals(taskId, saved.taskId)
+            VideoTaskStatusResult(taskId, RemoteTaskPhase.SUCCEEDED, videoUrl = "${provider.baseUrl}/clip.mp4")
+        })
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER reject_binding BEFORE INSERT ON storyboard_shots
+            WHEN NEW.remoteTaskId = '$taskId' BEGIN SELECT RAISE(ABORT, 'mock binding failure'); END""")
+        val client = mockClient { mockVideoBody() }
+        try {
+            assertTrue(coordinator(client, adapter).generateShot(shot.id).isFailure)
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_binding")
+        }
+        val dao = db.dramaDao()
+        val failed = checkNotNull(dao.getShot(shot.id))
+        assertTrue(failed.remoteTaskId.isBlank())
+        assertEquals(listOf(taskId), ledgerEntries().map { it.taskId })
+        dao.upsertShot(failed.copy(dialogue = "Edited after acceptance"))
+        assertTrue(coordinator(client, adapter).generateShot(shot.id).isFailure)
+        assertEquals(1, submits.get())
+        dao.upsertShot(failed)
+        val restored = coordinator(client, adapter).generateShot(shot.id).getOrThrow()
+        assertEquals(ShotStatus.COMPLETED, restored.status)
+        assertEquals(taskId, restored.remoteTaskId)
+        assertEquals(1, submits.get())
+        assertEquals(listOf(taskId), ledgerEntries().map { it.taskId })
+    }
+
     private suspend fun assertAcceptedTaskResumes(failedAt: ShotStatus) {
         val shot = seedShot()
         val submitCount = AtomicInteger()

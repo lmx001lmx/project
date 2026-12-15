@@ -389,7 +389,8 @@ class WorkerCheckpointStore(
         } else if (spec?.mode != BatchGenerationWorker.MODE_BATCH_COMIC || spec.workName != name) return@withLock null
         val base = current ?: checkNotNull(spec).let {
             WorkerCheckpoint(name, it.mode, projectId = it.projectId, maxBudgetCny = it.maxBudgetCny,
-                batchId = it.ledgerId, comicManifestPath = it.comicManifestPath, comicRouteDigest = it.comicRouteDigest)
+                batchId = it.ledgerId, comicManifestPath = it.comicManifestPath, comicRouteDigest = it.comicRouteDigest,
+                comicAuthOpCapCny = it.comicAuthOpCapCny, comicAuthProjectCapCny = it.comicAuthProjectCapCny)
         }
         writeUnlocked(base.copy(paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
             pauseRefillable = false, lastStage = "后台运行时间已用完，请打开应用从断点恢复"), current).second
@@ -3923,27 +3924,10 @@ object BatchGenerationScheduler {
             BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
             BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest
         ).let { baseData ->
-            val extra = buildList {
-                spec.comicAuthOpCapCny?.let { add(BatchGenerationWorker.KEY_COMIC_AUTH_OP_CAP to it) }
-                spec.comicAuthProjectCapCny?.let { add(BatchGenerationWorker.KEY_COMIC_AUTH_PROJ_CAP to it) }
-            }
-            if (extra.isEmpty()) baseData else workDataOf(
-                BatchGenerationWorker.KEY_WORK_NAME to workName,
-                BatchGenerationWorker.KEY_MODE to spec.mode,
-                BatchGenerationWorker.KEY_EPISODE_ID to spec.episodeId,
-                BatchGenerationWorker.KEY_PROJECT_ID to spec.projectId,
-                BatchGenerationWorker.KEY_EPISODE_IDS to if (manifestPath != null) "" else cleanedEpisodeIds.joinToString(","),
-                BatchGenerationWorker.KEY_EPISODE_IDS_MANIFEST to manifestPath.orEmpty(),
-                BatchGenerationWorker.KEY_BURN_SUBTITLES to spec.burnSubtitles,
-                BatchGenerationWorker.KEY_ASSEMBLY to spec.assembly?.let { Json.encodeToString(it) }.orEmpty(),
-                BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
-                BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
-                BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
-                BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits,
-                BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
-                BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest,
-                *extra.toTypedArray()
-            )
+            Data.Builder().putAll(baseData).apply {
+                spec.comicAuthOpCapCny?.let { putDouble(BatchGenerationWorker.KEY_COMIC_AUTH_OP_CAP, it) }
+                spec.comicAuthProjectCapCny?.let { putDouble(BatchGenerationWorker.KEY_COMIC_AUTH_PROJ_CAP, it) }
+            }.build()
         }
         return data to manifestPath
     }
@@ -4016,6 +4000,8 @@ object BatchGenerationScheduler {
                     targetShotCount = fallbackSpec.targetShotCount.coerceAtLeast(1),
                     comicManifestPath = fallbackSpec.comicManifestPath,
                     comicRouteDigest = fallbackSpec.comicRouteDigest,
+                    comicAuthOpCapCny = fallbackSpec.comicAuthOpCapCny,
+                    comicAuthProjectCapCny = fallbackSpec.comicAuthProjectCapCny,
                     batchId = fallbackSpec.ledgerId,
                     pauseReason = WorkerCheckpoint.PAUSE_REASON_MANUAL,
                     pauseRefillable = false

@@ -39,6 +39,24 @@ import java.util.concurrent.atomic.AtomicReference
 class Wave12BatchWorkerReliabilityTest {
 
     @Test
+    fun comicTimeoutBeforeAdmissionRetainsAgentLimitsAcrossRestart() {
+        val dir = Files.createTempDirectory("comic_timeout_auth").toFile()
+        try {
+            val queued = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = "book",
+                batchId = "a".repeat(32), comicManifestPath = File(dir, "book.json").path,
+                comicRouteDigest = "b".repeat(64), comicAuthOpCapCny = 2.0, comicAuthProjectCapCny = 10.0)
+            val worker = WorkerCheckpointStore(dir, workerId = "request")
+            checkNotNull(worker.pauseComicOnTimeout(queued.workName, queued, -1L))
+            val resumed = checkNotNull(WorkerCheckpointStore(dir).load(queued.workName)).toJobSpec()
+            assertEquals(queued.comicAuthOpCapCny, resumed.comicAuthOpCapCny)
+            assertEquals(queued.comicAuthProjectCapCny, resumed.comicAuthProjectCapCny)
+            assertEquals(queued.comicRouteDigest, resumed.comicRouteDigest)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectedComicRefillDoesNotPersistACapOrConsumeThePause() {
         val dir = Files.createTempDirectory("comic_refill").toFile()
         try {

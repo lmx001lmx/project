@@ -47,6 +47,7 @@ import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.work.BackgroundJobSpec
 import com.huangguo.drama.work.BatchGenerationWorker
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -269,6 +270,22 @@ class DataDeepAuditWavesRegressionTest {
         val installedBible = ComicBibleStore(installDir).archiveBible(imported.project.id)
         assertNotNull(installedBible)
         assertTrue(ComicExporter.isDecodableImage(File(installedBible!!.characters.single().frontPortraitPath)))
+    }
+
+    @Test
+    fun queueUsesProjectIdsForUnpublishedEpisodesAndReflectsRenamesAndDeletion() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val source = Episode("ep_a", "project_a", 1, "初见", "")
+        val other = source.copy(id = "ep_b", projectId = "project_b")
+        dao.upsertEpisodes(listOf(source.toEntity(), other.toEntity()))
+        assertEquals("第1集 初见", repo.queueEpisodeTitles.first()[source.id])
+        dao.upsertEpisode(source.copy(title = "重逢", episodeNumber = 2).toEntity())
+        val titles = repo.queueEpisodeTitles.first()
+        assertEquals("第2集 重逢", titles[source.id])
+        assertEquals("第1集 初见", titles[other.id])
+        dao.deleteEpisode(source.id)
+        assertNull(repo.queueEpisodeTitles.first()[source.id])
     }
 
     @Test
