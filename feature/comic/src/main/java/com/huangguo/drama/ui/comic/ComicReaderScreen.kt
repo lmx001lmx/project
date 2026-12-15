@@ -126,9 +126,17 @@ fun ComicReaderScreen(
     var publicationChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
     var insertChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
     var showOmnibus by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
+    var showReaderMenu by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
     var showDraftWorkbench by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    var pendingDraftChapterId by remember(chapter.projectId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(chapter.projectId, chapter.id, pendingDraftChapterId) {
+        if (pendingDraftChapterId == chapter.id) {
+            pendingDraftChapterId = null
+            showDraftWorkbench = true
+        }
+    }
     var showProof by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
     var showFidelityDialog by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
     var showBibleSheet by remember(chapter.projectId) { mutableStateOf(false) }
@@ -184,49 +192,16 @@ fun ComicReaderScreen(
                 onToggleFormat = onToggleFormat,
                 onToggleBookmark = onToggleBookmark,
                 onCancelBusy = onCancelBusy,
-                studioCallbacks = studioCallbacks,
                 isImmersive = isImmersive,
                 readyCount = readyCount,
                 isCurrentPageBookmarked = isCurrentPageBookmarked,
                 activePageIndex = activePageIndex,
-                hasUndo = !history?.first.isNullOrEmpty(),
-                hasRedo = history?.second == true
-            ) {
-                ComicReaderChapterMenu(
-                    chapter = chapter,
-                    isBusy = isBusy,
-                    onExportStrips = onExportStrips,
-                    onExportPdf = onExportPdf,
-                    onExportCbz = onExportCbz,
-                    isRightToLeft = isRightToLeft,
-                    onCreateNewChapter = onCreateNewChapter,
-                    onShareChapter = onShareChapter,
-                    onConvertToMotionComic = onConvertToMotionComic,
-                    onToggleReadingDirection = onToggleReadingDirection,
-                    onInspectChapterQuality = onInspectChapterQuality,
-                    hasChapters = chapters.isNotEmpty(),
-                    snapshotCount = history?.first?.size,
-                    historyFailed = historyResult?.isFailure == true,
-                    onRetryHistory = { historyAttempt++ }
-                ) { dialog ->
-                    when (dialog) {
-                        ReaderDialog.Cover -> publicationChapter = chapter
-                        ReaderDialog.Draft -> showDraftWorkbench = true
-                        ReaderDialog.Proof -> showProof = true
-                        ReaderDialog.Fidelity -> showFidelityDialog = true
-                        ReaderDialog.Works -> showWorksHub = true
-                        ReaderDialog.Bible -> showBibleSheet = true
-                        ReaderDialog.Publication -> publicationSelection = ComicPublicationSelection(listOf(chapter))
-                        ReaderDialog.Snapshots -> showSnapshotsDialog = true
-                        ReaderDialog.Aspect -> showAspectDialog = true
-                        ReaderDialog.Layout -> showAdvancedLayoutDialog = true
-                        ReaderDialog.Insert -> insertChapter = chapter
-                        ReaderDialog.Omnibus -> showOmnibus = true
-                        ReaderDialog.Rename -> showRenameDialog = true
-                        ReaderDialog.Delete -> showDeleteChapterConfirm = true
-                    }
-                }
-            }
+                onOpenStoryboard = { showDraftWorkbench = true },
+                onOpenWorks = { showWorksHub = true },
+                onOpenExport = { showReaderMenu = true },
+                onOpenMore = { showReaderMenu = true },
+                onRenderMissingPanels = onRenderMissingPanels
+            )
         }
     ) { innerPadding ->
         Box(
@@ -318,6 +293,52 @@ fun ComicReaderScreen(
                 }
             }
         }
+    }
+
+    if (showReaderMenu) {
+        ComicReaderChapterMenu(
+            chapter = chapter,
+            isBusy = isBusy,
+            readyCount = readyCount,
+            onRenderMissingPanels = onRenderMissingPanels,
+            onExportStrips = onExportStrips,
+            onExportPdf = onExportPdf,
+            onExportCbz = onExportCbz,
+            isRightToLeft = isRightToLeft,
+            onCreateNewChapter = onCreateNewChapter,
+            onShareChapter = onShareChapter,
+            onConvertToMotionComic = onConvertToMotionComic,
+            onToggleReadingDirection = onToggleReadingDirection,
+            onInspectChapterQuality = onInspectChapterQuality,
+            hasChapters = chapters.isNotEmpty(),
+            snapshotCount = history?.first?.size,
+            historyFailed = historyResult?.isFailure == true,
+            onRetryHistory = { historyAttempt++ },
+            hasUndo = !history?.first.isNullOrEmpty(),
+            hasRedo = history?.second == true,
+            onUndo = studioCallbacks.onUndo,
+            onRedo = studioCallbacks.onRedo,
+            onDismiss = { showReaderMenu = false },
+            onOpen = { dialog ->
+                showReaderMenu = false
+                when (dialog) {
+                    ReaderDialog.Cover -> publicationChapter = chapter
+                    ReaderDialog.Draft -> showDraftWorkbench = true
+                    ReaderDialog.Proof -> showProof = true
+                    ReaderDialog.Fidelity -> showFidelityDialog = true
+                    ReaderDialog.Works -> showWorksHub = true
+                    ReaderDialog.Bible -> showBibleSheet = true
+                    ReaderDialog.Publication -> publicationSelection = ComicPublicationSelection(listOf(chapter))
+                    ReaderDialog.Snapshots -> showSnapshotsDialog = true
+                    ReaderDialog.Aspect -> showAspectDialog = true
+                    ReaderDialog.Layout -> showAdvancedLayoutDialog = true
+                    ReaderDialog.Insert -> insertChapter = chapter
+                    ReaderDialog.Omnibus -> showOmnibus = true
+                    ReaderDialog.Rename -> showRenameDialog = true
+                    ReaderDialog.Delete -> showDeleteChapterConfirm = true
+                }
+            }
+        )
     }
 
     // 单格大图灯箱（支持双指缩放、双击缩放，并可一键进入「编辑此格」）
@@ -468,7 +489,12 @@ fun ComicReaderScreen(
             },
             onOpenDraftWorkbench = { cid ->
                 showWorksHub = false
-                if (cid == chapter.id) showDraftWorkbench = true else onSelectChapter(cid)
+                if (cid == chapter.id) {
+                    showDraftWorkbench = true
+                } else {
+                    pendingDraftChapterId = cid
+                    onSelectChapter(cid)
+                }
             },
             onOpenPublishCenter = { selected, allPrimaries ->
                 showWorksHub = false

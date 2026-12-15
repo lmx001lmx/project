@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.comic.ComicIncompleteBatch
 import com.huangguo.drama.comic.ComicTrashBatchInfo
+import com.huangguo.drama.ui.components.CompactAdvancedToggleRow
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
@@ -48,28 +49,62 @@ internal fun ComicCreationRecoverySection(
     onResumeIncompleteBatch: ((ComicIncompleteBatch, Boolean) -> Unit)?,
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)?
 ) {
-    if (onImportEditableBundle != null || onBackupEditableBundle != null) {
-        Column {
-            Row {
-                if (onImportEditableBundle != null) {
-                    TextButton(onClick = onImportEditableBundle) { Text("导入漫画工程包") }
-                }
-                if (onBackupEditableBundle != null) {
-                    TextButton(onClick = onBackupEditableBundle) { Text("备份漫画工程包") }
-                }
-            }
-            Text(".hgcomic.zip 备份已保存的制作偏好、视觉设定及全部稿件（含原文），不含本页未提交的修改。导入保留已有设置，同话次另存为分支，不会启动任务。",
-                fontSize = 12.sp, color = HuangguoColors.TextSecondary)
-        }
-    }
-    if (trash.isNotEmpty()) {
-        var expanded by remember { mutableStateOf(false) }
-        Column {
-            TextButton(onClick = { expanded = !expanded }) { Text("回收站 · ${trash.size} 批可恢复") }
-            if (expanded) trash.forEach { batch ->
-                TextButton(onClick = { onRestoreBatch(batch.batchId) }) {
-                    val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(batch.createdAtMs))
-                    Text("恢复 $date 删除的 ${batch.chapterIds.size} 话")
+    val hasBundleTools = onImportEditableBundle != null || onBackupEditableBundle != null
+    if (hasBundleTools || trash.isNotEmpty()) {
+        var toolsExpanded by remember { mutableStateOf(false) }
+        var trashExpanded by remember { mutableStateOf(false) }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactAdvancedToggleRow(
+                label = "工程包与回收站",
+                expanded = toolsExpanded,
+                onToggle = { toolsExpanded = !toolsExpanded },
+                badgeText = if (trash.isNotEmpty()) "回收站 ${trash.size} 批" else null
+            )
+            if (toolsExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (hasBundleTools) {
+                        Row {
+                            if (onImportEditableBundle != null) {
+                                TextButton(onClick = onImportEditableBundle) { Text("导入漫画工程包") }
+                            }
+                            if (onBackupEditableBundle != null) {
+                                TextButton(onClick = onBackupEditableBundle) { Text("备份漫画工程包") }
+                            }
+                        }
+                        Text(
+                            text = ".hgcomic.zip 备份已保存的制作偏好、视觉设定及全部稿件（含原文），不含本页未提交的修改。导入保留已有设置，同话次另存为分支，不会启动任务。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp,
+                            color = HuangguoColors.TextSecondary
+                        )
+                    }
+                    if (trash.isNotEmpty()) {
+                        TextButton(onClick = { trashExpanded = !trashExpanded }) {
+                            Text(
+                                if (trashExpanded) "收起回收站（${trash.size} 批可恢复）"
+                                else "回收站 · ${trash.size} 批可恢复"
+                            )
+                        }
+                        if (trashExpanded) {
+                            trash.forEach { batch ->
+                                TextButton(onClick = { onRestoreBatch(batch.batchId) }) {
+                                    val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(batch.createdAtMs))
+                                    Text("恢复 $date 删除的 ${batch.chapterIds.size} 话")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -188,14 +223,15 @@ internal fun ComicCreationSourceSection(
     customText: String,
     onCustomTextChange: (String) -> Unit
 ) {
+    val allChaptersSelected = chapterOptions.isNotEmpty() && chapterOptions.all { it in selectedChapters }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeading(
             step = "1",
             title = "剧情来源",
             hint = if (sourceMode == ComicSourceMode.EXISTING_CHAPTERS) {
-                "已选 ${sortedSelectedChapters.size}/${chapterOptions.size} 章"
+                if (sortedSelectedChapters.isEmpty()) "请选择章节" else "可多选批量生成"
             } else {
-                "支持直接粘贴小说段落"
+                "粘贴或输入剧情，正文必填"
             }
         )
 
@@ -238,34 +274,57 @@ internal fun ComicCreationSourceSection(
         }
 
         if (sourceMode == ComicSourceMode.EXISTING_CHAPTERS) {
-            if (chapterOptions.size > 1) {
+            if (chapterOptions.isEmpty()) {
+                Text(
+                    text = "暂无可选章节，请切换到「粘贴自定义剧情」直接输入剧情。",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "点击章节可单选或多选批量生成",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp
-                    )
-                    val allSelected = selectedChapters.size == chapterOptions.size
-                    Text(
-                        text = if (allSelected) "仅选首章" else "全选全部",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                onSelectedChaptersChange(if (allSelected) {
-                                    setOf(chapterOptions.first())
-                                } else {
-                                    chapterOptions.toSet()
-                                })
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (sortedSelectedChapters.isEmpty()) "尚未选择章节" else "已选 ${sortedSelectedChapters.size}/${chapterOptions.size} 章",
+                            color = if (sortedSelectedChapters.isEmpty()) HuangguoColors.WarningInk else HuangguoColors.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (sortedSelectedChapters.isEmpty()) {
+                                "点选下方章节，可多选批量生成"
+                            } else {
+                                formatChapterSelection(sortedSelectedChapters)
+                            },
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (chapterOptions.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QuickActionChip(
+                                label = if (allChaptersSelected) "已全选" else "全选",
+                                enabled = !allChaptersSelected,
+                                onClick = { onSelectedChaptersChange(chapterOptions.toSet()) }
+                            )
+                            QuickActionChip(
+                                label = "清空",
+                                enabled = sortedSelectedChapters.isNotEmpty(),
+                                onClick = { onSelectedChaptersChange(emptySet()) }
+                            )
+                        }
+                    }
                 }
             }
             LazyRow(
@@ -284,11 +343,7 @@ internal fun ComicCreationSourceSection(
                             )
                             .clickable {
                                 onSelectedChaptersChange(if (selected) {
-                                    if (selectedChapters.size > 1) {
-                                        selectedChapters - chapterNum
-                                    } else {
-                                        selectedChapters
-                                    }
+                                    selectedChapters - chapterNum
                                 } else {
                                     selectedChapters + chapterNum
                                 })
@@ -297,7 +352,7 @@ internal fun ComicCreationSourceSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (selected && selectedChapters.size > 1) {
+                        if (selected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
@@ -323,6 +378,8 @@ internal fun ComicCreationSourceSection(
                 focusedTextColor = HuangguoColors.TextPrimary,
                 unfocusedTextColor = HuangguoColors.TextPrimary,
                 cursorColor = HuangguoColors.MangoGold,
+                focusedLabelColor = HuangguoColors.MangoGold,
+                unfocusedLabelColor = HuangguoColors.TextMuted,
                 focusedPlaceholderColor = HuangguoColors.TextMuted,
                 unfocusedPlaceholderColor = HuangguoColors.TextMuted
             )
@@ -333,9 +390,15 @@ internal fun ComicCreationSourceSection(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = textFieldColors,
+                label = {
+                    Text(
+                        text = "标题（选填）",
+                        fontSize = 12.5.sp
+                    )
+                },
                 placeholder = {
                     Text(
-                        text = "自定义标题（选填，例如：雨夜决战）",
+                        text = "例如：雨夜决战",
                         fontSize = 13.sp
                     )
                 }
@@ -344,17 +407,81 @@ internal fun ComicCreationSourceSection(
                 value = customText,
                 onValueChange = { onCustomTextChange(it) },
                 modifier = Modifier.fillMaxWidth(),
-                minLines = 4,
-                maxLines = 7,
+                minLines = 5,
+                maxLines = 8,
                 shape = RoundedCornerShape(14.dp),
                 colors = textFieldColors,
+                label = {
+                    Text(
+                        text = "剧情正文（必填）",
+                        fontSize = 12.5.sp
+                    )
+                },
                 placeholder = {
                     Text(
-                        text = "在此粘贴小说正文、场景片段或对话脚本...",
-                        fontSize = 13.sp
+                        text = "直接粘贴小说正文、场景片段或对话脚本，也可手动输入。\n例如：雨夜，旧码头。林夏握紧火把，听见身后传来脚步声……",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
                     )
                 }
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "提示：写明人物、场景与冲突，分镜会更准确；建议 200 字以上。",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "已输入 ${customText.trim().length} 字",
+                    color = if (customText.isBlank()) HuangguoColors.TextMuted else HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
+    }
+}
+
+private fun formatChapterSelection(chapters: List<Int>): String {
+    if (chapters.isEmpty()) return ""
+    val contiguous = chapters.zipWithNext().all { (a, b) -> b == a + 1 }
+    return when {
+        chapters.size == 1 -> "第 ${chapters.first()} 章"
+        contiguous -> "第 ${chapters.first()}–${chapters.last()} 章"
+        chapters.size <= 4 -> "第 ${chapters.joinToString("、")} 章"
+        else -> "第 ${chapters.take(3).joinToString("、")} 等章"
+    }
+}
+
+@Composable
+private fun QuickActionChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (enabled) HuangguoColors.SurfaceCard else HuangguoColors.SandContainer)
+            .border(
+                width = 1.dp,
+                color = if (enabled) HuangguoColors.BorderSubtle else Color.Transparent,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

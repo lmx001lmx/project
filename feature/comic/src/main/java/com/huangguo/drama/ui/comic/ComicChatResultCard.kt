@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.comic
 
-import com.huangguo.drama.comic.ComicQualityGate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,14 +21,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +55,8 @@ import java.io.File
 
 /**
  * 暖纸书卷风格的对话流「漫画产物内联预览卡片」。
+ *
+ * 先呈现当前进度与下一步主操作，导出/分享/转动态漫等次级操作默认收起。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,6 +79,11 @@ fun ComicChatResultCard(
             baseTitle
         }
     }
+    val metaLine = remember(model.formatLabel, model.artStyleLabel) {
+        listOf(model.formatLabel.trim(), model.artStyleLabel.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+    }
     val previews = remember(model.previewImagePaths) {
         model.previewImagePaths
             .map { it.trim() }
@@ -76,16 +91,15 @@ fun ComicChatResultCard(
             .distinct()
             .take(MAX_PREVIEW_IMAGES)
     }
-    val isAllReady = model.panelCount > 0 && model.readyPanelCount >= model.panelCount &&
-        model.qualityPassed != false && model.failedPanelCount == 0 && model.pendingReviewCount == 0
+    val presentation = remember(model) { buildComicChatResultPresentation(model) }
+    val exportSummary = remember(model) { buildComicChatResultExportSummary(model) }
+    var exportsExpanded by rememberSaveable(model.chapterId, model.isOmnibus) { mutableStateOf(false) }
+
     val canOpenReader = model.chapterId.isNotBlank()
-    val showShareButton = onShareComic != null && model.shareablePaths.isNotEmpty()
-    val showMotionComicButton = onConvertToMotionComic != null
-    val secondaryActionCount = listOf(
-        onExportPdf != null,
-        showShareButton,
-        showMotionComicButton
-    ).count { it }
+    val showExportPdfAction = !model.isOmnibus && onExportPdf != null
+    val showShareAction = onShareComic != null && model.shareablePaths.isNotEmpty()
+    val showMotionComicAction = !model.isOmnibus && onConvertToMotionComic != null
+    val hasExportActions = showExportPdfAction || showShareAction || showMotionComicAction
 
     Column(
         modifier = modifier
@@ -96,8 +110,8 @@ fun ComicChatResultCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 顶部：漫画标题 + 形态/画风暖沙胶囊 + 就绪进度 + 质检状态
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // 顶部：漫画标题 + 形态/画风一行辅助信息，避免状态胶囊堆叠
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = displayTitle,
                 color = HuangguoColors.TextPrimary,
@@ -106,96 +120,22 @@ fun ComicChatResultCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (model.formatLabel.isNotBlank()) {
-                    ComicMetaCapsule(
-                        text = model.formatLabel,
-                        backgroundColor = HuangguoColors.SandContainer,
-                        contentColor = HuangguoColors.TextSecondary
-                    )
-                }
-                if (model.artStyleLabel.isNotBlank()) {
-                    ComicMetaCapsule(
-                        text = model.artStyleLabel,
-                        backgroundColor = HuangguoColors.AccentSoftBg,
-                        contentColor = HuangguoColors.MangoGold
-                    )
-                }
-                if (model.panelCount > 0) {
-                    ComicMetaCapsule(
-                        text = "${model.readyPanelCount}/${model.panelCount} 格就绪",
-                        backgroundColor = if (isAllReady) {
-                            HuangguoColors.SuccessSoftBg
-                        } else {
-                            HuangguoColors.InsetSurface
-                        },
-                        contentColor = if (isAllReady) {
-                            HuangguoColors.EmeraldDone
-                        } else {
-                            HuangguoColors.TextMuted
-                        },
-                        showCheckIcon = isAllReady
-                    )
-                }
-                if (model.pendingReviewCount > 0) {
-                    ComicMetaCapsule(text = "已留底图，待补检 ${model.pendingReviewCount} 格",
-                        backgroundColor = HuangguoColors.WarningSoftBg, contentColor = HuangguoColors.WarningInk)
-                }
-                if (model.qualityScore != null) {
-                    val isQualityPassed = model.qualityPassed == true && model.qualityScore >= ComicQualityGate.DEFAULT_PASS_THRESHOLD &&
-                        model.failedPanelCount == 0 && model.pendingReviewCount == 0 &&
-                        model.localOnlyCount == 0 && model.visionErrorCount == 0 && model.uncheckedCount == 0
-                    val qualityText = if (isQualityPassed && model.retainedVisualCount > 0) {
-                        "沿用视觉评分 ${model.qualityScore}分"
-                    } else if (isQualityPassed) {
-                        "视觉通过 ${model.qualityScore}分 ✓"
-                    } else if (model.visionErrorCount > 0) {
-                        "待视觉复核 ${model.visionErrorCount}格"
-                    } else if (model.uncheckedCount > 0) {
-                        "未完成质检 ${model.uncheckedCount}格"
-                    } else if (model.localOnlyCount > 0 && model.failedPanelCount == 0) {
-                        "仅本地检查 ${model.localOnlyCount}格"
-                    } else if (model.failedPanelCount > 0) {
-                        "质检待修 ${model.failedPanelCount}格"
-                    } else {
-                        "质检 ${model.qualityScore}分"
-                    }
-                    ComicMetaCapsule(
-                        text = qualityText,
-                        backgroundColor = if (isQualityPassed) {
-                            HuangguoColors.SuccessSoftBg
-                        } else {
-                            HuangguoColors.WarningSoftBg
-                        },
-                        contentColor = if (isQualityPassed) {
-                            HuangguoColors.EmeraldDone
-                        } else {
-                            HuangguoColors.WarningInk
-                        }
-                    )
-                }
-                if (model.exportedPdfPath.isNotBlank()) {
-                    ComicMetaCapsule(
-                        text = "PDF 已生成",
-                        backgroundColor = HuangguoColors.SuccessSoftBg,
-                        contentColor = HuangguoColors.EmeraldDone,
-                        showCheckIcon = true
-                    )
-                }
-                if (model.exportedCbzPath.isNotBlank()) {
-                    ComicMetaCapsule(
-                        text = "CBZ 已生成",
-                        backgroundColor = HuangguoColors.SuccessSoftBg,
-                        contentColor = HuangguoColors.EmeraldDone,
-                        showCheckIcon = true
-                    )
-                }
+            if (metaLine.isNotBlank()) {
+                Text(
+                    text = metaLine,
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
+
+        // 一眼可见的当前进度、下一步与主操作
+        ComicStatusHero(
+            presentation = presentation,
+            onPrimaryClick = { onOpenReader(model.chapterId) }
+        )
 
         // 中间：最多 4 张横向圆角缩略图，点击直达对应分格
         if (previews.isNotEmpty()) {
@@ -229,93 +169,200 @@ fun ComicChatResultCard(
                         )
                     }
                 }
-                // 当不足 4 张且超过 1 张时保持均衡视觉比例，单张或 2-3 张均自然铺展
             }
         }
 
-        // 底部：陶土棕主按钮「打开阅读器」+ 可选次按钮「导出 PDF」「分享」「转动态漫」
-        if (model.isOmnibus) {
-            Text("${model.omnibusChapterIds.size} 话 · ${model.pageCount} 页", color = HuangguoColors.TextSecondary)
-            if (showShareButton) {
-                ComicSecondaryActionButton(text = "分享合集 PDF / CBZ", enabled = true,
-                    onClick = { onShareComic?.invoke("", model.shareablePaths) })
-            }
-        } else if (secondaryActionCount <= 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // 底部：次级导出操作默认收起，减少主操作区按钮堆叠
+        if (hasExportActions) {
+            val exportShape = RoundedCornerShape(12.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(exportShape)
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, exportShape)
             ) {
-                OpenReaderPrimaryButton(
-                    enabled = canOpenReader,
-                    onClick = { onOpenReader(model.chapterId) },
-                    modifier = Modifier.weight(1f)
-                )
-                if (onExportPdf != null) {
-                    ComicSecondaryActionButton(
-                        text = "导出 PDF",
-                        enabled = canOpenReader,
-                        onClick = { onExportPdf(model.chapterId) }
-                    )
-                }
-                if (showShareButton) {
-                    ComicSecondaryActionButton(
-                        text = "分享",
-                        enabled = model.shareablePaths.isNotEmpty(),
-                        onClick = { onShareComic?.invoke(model.chapterId, model.shareablePaths) }
-                    )
-                }
-                if (showMotionComicButton) {
-                    ComicSecondaryActionButton(
-                        text = "转动态漫",
-                        enabled = canOpenReader,
-                        highlighted = true,
-                        onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
-                    )
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OpenReaderPrimaryButton(
-                    enabled = canOpenReader,
-                    onClick = { onOpenReader(model.chapterId) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { exportsExpanded = !exportsExpanded }
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (onExportPdf != null) {
-                        ComicSecondaryActionButton(
-                            text = "导出 PDF",
-                            enabled = canOpenReader,
-                            onClick = { onExportPdf(model.chapterId) }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = if (model.isOmnibus) "导出与分享" else "导出与更多",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val subtitle = exportSummary.ifBlank {
+                            if (model.isOmnibus) "按需分享合集" else "按需导出 PDF、分享或转动态漫"
+                        }
+                        Text(
+                            text = subtitle,
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (showShareButton) {
-                        ComicSecondaryActionButton(
-                            text = "分享",
-                            enabled = model.shareablePaths.isNotEmpty(),
-                            onClick = { onShareComic?.invoke(model.chapterId, model.shareablePaths) }
-                        )
-                    }
-                    if (showMotionComicButton) {
-                        ComicSecondaryActionButton(
-                            text = "转动态漫",
-                            enabled = canOpenReader,
-                            highlighted = true,
-                            onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
-                        )
+                    Text(
+                        text = if (exportsExpanded) "收起" else "展开",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                    Icon(
+                        imageVector = if (exportsExpanded) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = if (exportsExpanded) "收起导出操作" else "展开导出操作",
+                        tint = HuangguoColors.TextMuted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                if (exportsExpanded) {
+                    HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (showExportPdfAction) {
+                            ComicSecondaryActionButton(
+                                text = "导出 PDF",
+                                enabled = canOpenReader,
+                                onClick = { onExportPdf?.invoke(model.chapterId) }
+                            )
+                        }
+                        if (showShareAction) {
+                            ComicSecondaryActionButton(
+                                text = if (model.isOmnibus) "分享合集 PDF / CBZ" else "分享",
+                                enabled = model.shareablePaths.isNotEmpty(),
+                                onClick = {
+                                    onShareComic?.invoke(
+                                        if (model.isOmnibus) "" else model.chapterId,
+                                        model.shareablePaths
+                                    )
+                                }
+                            )
+                        }
+                        if (showMotionComicAction) {
+                            ComicSecondaryActionButton(
+                                text = "转动态漫",
+                                enabled = canOpenReader,
+                                onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
+                            )
+                        }
                     }
                 }
             }
+        } else if (exportSummary.isNotBlank()) {
+            Text(
+                text = exportSummary,
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun OpenReaderPrimaryButton(
+private fun ComicStatusHero(
+    presentation: ComicChatResultPresentation,
+    onPrimaryClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val heroBackground = when (presentation.stage) {
+        ComicChatResultStage.Ready -> HuangguoColors.SuccessSoftBg
+        ComicChatResultStage.NeedsReview -> HuangguoColors.WarningSoftBg
+        ComicChatResultStage.InProgress -> HuangguoColors.InsetSurface
+    }
+    val accentColor = when (presentation.stage) {
+        ComicChatResultStage.Ready -> HuangguoColors.EmeraldDone
+        ComicChatResultStage.NeedsReview -> HuangguoColors.WarningInk
+        ComicChatResultStage.InProgress -> HuangguoColors.MangoGold
+    }
+    val statusIcon = when (presentation.stage) {
+        ComicChatResultStage.Ready -> Icons.Rounded.CheckCircle
+        ComicChatResultStage.NeedsReview -> Icons.Rounded.Warning
+        ComicChatResultStage.InProgress -> Icons.Rounded.Edit
+    }
+    val heroShape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(heroShape)
+            .background(heroBackground)
+            .border(1.dp, HuangguoColors.BorderSubtle, heroShape)
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = presentation.statusLabel,
+                color = accentColor,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                text = presentation.progressLabel,
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Text(
+            text = presentation.nextStepLabel,
+            color = HuangguoColors.TextPrimary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium
+        )
+        if (presentation.qualityNote.isNotBlank()) {
+            Text(
+                text = presentation.qualityNote,
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+        }
+        if (presentation.showPrimaryAction) {
+            ComicPrimaryActionButton(
+                text = presentation.primaryActionLabel,
+                enabled = presentation.primaryEnabled,
+                onClick = onPrimaryClick,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComicPrimaryActionButton(
+    text: String,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -334,10 +381,10 @@ private fun OpenReaderPrimaryButton(
         modifier = modifier
     ) {
         Text(
-            text = "打开阅读器",
+            text = text,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.width(4.dp))
@@ -353,32 +400,16 @@ private fun OpenReaderPrimaryButton(
 private fun ComicSecondaryActionButton(
     text: String,
     enabled: Boolean,
-    onClick: () -> Unit,
-    highlighted: Boolean = false
+    onClick: () -> Unit
 ) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlighted) {
-                HuangguoColors.MangoGold.copy(alpha = 0.28f)
-            } else {
-                HuangguoColors.BorderSubtle
-            }
-        ),
+        border = BorderStroke(width = 1.dp, color = HuangguoColors.BorderSubtle),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (highlighted) {
-                HuangguoColors.AccentSoftBg
-            } else {
-                HuangguoColors.SurfaceCard
-            },
-            contentColor = if (highlighted) {
-                HuangguoColors.MangoGold
-            } else {
-                HuangguoColors.TextPrimary
-            },
+            containerColor = HuangguoColors.SurfaceCard,
+            contentColor = HuangguoColors.TextPrimary,
             disabledContentColor = HuangguoColors.TextMuted
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
@@ -388,40 +419,6 @@ private fun ComicSecondaryActionButton(
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun ComicMetaCapsule(
-    text: String,
-    backgroundColor: Color,
-    contentColor: Color,
-    showCheckIcon: Boolean = false
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(backgroundColor)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        if (showCheckIcon) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(11.dp)
-            )
-        }
-        Text(
-            text = text,
-            color = contentColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
         )
     }
 }

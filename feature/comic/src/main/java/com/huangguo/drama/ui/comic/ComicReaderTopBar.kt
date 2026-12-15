@@ -11,8 +11,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +46,7 @@ import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.ui.theme.HuangguoColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ComicReaderTopBar(
     chapter: ComicChapter,
@@ -53,15 +58,36 @@ internal fun ComicReaderTopBar(
     onToggleFormat: (ComicFormat) -> Unit,
     onToggleBookmark: (pageIndex: Int) -> Unit,
     onCancelBusy: () -> Unit,
-    studioCallbacks: ComicStudioCallbacks,
     isImmersive: Boolean,
     readyCount: Int?,
     isCurrentPageBookmarked: Boolean,
     activePageIndex: Int,
-    hasUndo: Boolean,
-    hasRedo: Boolean,
-    menu: @Composable () -> Unit
+    onOpenStoryboard: () -> Unit,
+    onOpenWorks: () -> Unit,
+    onOpenExport: () -> Unit,
+    onOpenMore: () -> Unit,
+    onRenderMissingPanels: () -> Unit
 ) {
+    val panelCount = chapter.panels.size
+    val missingCount = readyCount?.let { (panelCount - it).coerceAtLeast(0) }
+    val readyComplete = readyCount != null && panelCount > 0 && readyCount >= panelCount
+    val readyLabel = when {
+        readyCount == null -> "检查分格中"
+        panelCount == 0 -> "暂无分格"
+        readyComplete -> "全部就绪 $readyCount/$panelCount"
+        else -> "就绪 $readyCount/$panelCount 格"
+    }
+    val readyBackground = when {
+        readyComplete -> HuangguoColors.SuccessSoftBg
+        readyCount == null || panelCount == 0 -> HuangguoColors.SandContainer
+        else -> HuangguoColors.AccentSoftBg
+    }
+    val readyColor = when {
+        readyComplete -> HuangguoColors.EmeraldDone
+        readyCount == null || panelCount == 0 -> HuangguoColors.TextMuted
+        else -> HuangguoColors.MangoGold
+    }
+
     AnimatedVisibility(
         visible = !isImmersive,
         enter = slideInVertically { -it } + fadeIn(),
@@ -76,7 +102,7 @@ internal fun ComicReaderTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -104,7 +130,7 @@ internal fun ComicReaderTopBar(
                     )
                 }
 
-                // 中间：章节标题与画风标签
+                // 中间：章节标题、画风与就绪进度
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -119,7 +145,7 @@ internal fun ComicReaderTopBar(
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -135,12 +161,20 @@ internal fun ComicReaderTopBar(
                                 maxLines = 1
                             )
                         }
-                        Text(
-                            text = if (readyCount == null) "检查分格中" else "$readyCount/${chapter.panels.size} 格就绪",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(readyBackground)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = readyLabel,
+                                color = readyColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
@@ -170,33 +204,74 @@ internal fun ComicReaderTopBar(
                     )
                 }
 
-                // 右侧：撤销 / 重做（如有历史快照）与条漫/页漫切换
-                if (hasUndo || hasRedo) {
-                    if (hasUndo) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(HuangguoColors.SandContainer)
-                                .clickable(enabled = !isBusy) { studioCallbacks.onUndo() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text("撤销", fontSize = 11.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (hasRedo) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(HuangguoColors.SandContainer)
-                                .clickable(enabled = !isBusy) { studioCallbacks.onRedo() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text("重做", fontSize = 11.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                // 作品入口：直达作品架（全书计划、质检、版本与发布）
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.SandContainer)
+                        .clickable(onClick = onOpenWorks)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "作品架",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
 
-                // 右侧：条漫/页漫切换胶囊
+                // 更多：打开分类章节中心（阅读 / 分镜 / 编辑 / 作品 / 导出）
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.SandContainer)
+                        .clickable(onClick = onOpenMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "更多管理与设置",
+                        tint = HuangguoColors.TextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // 工作流快捷条：分镜预审、继续出图、导出与阅读形态切换
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                maxItemsInEachRow = 4
+            ) {
+                ReaderActionPill(
+                    label = "分镜预审",
+                    enabled = !isBusy && panelCount > 0,
+                    filled = false,
+                    onClick = onOpenStoryboard
+                )
+                if (missingCount != null && missingCount > 0) {
+                    ReaderActionPill(
+                        label = "继续出图 $missingCount 格",
+                        enabled = !isBusy,
+                        filled = true,
+                        onClick = onRenderMissingPanels
+                    )
+                }
+                ReaderActionPill(
+                    label = "导出",
+                    enabled = true,
+                    filled = false,
+                    secondary = true,
+                    onClick = onOpenExport
+                )
+                Spacer(modifier = Modifier.weight(1f))
+
+                // 条漫/页漫切换胶囊
                 val nextFormat = if (chapter.format == ComicFormat.WEBTOON_STRIP) {
                     ComicFormat.MANGA_PAGE
                 } else {
@@ -217,8 +292,6 @@ internal fun ComicReaderTopBar(
                         fontWeight = FontWeight.Bold
                     )
                 }
-
-                menu()
             }
 
             // 状态进度条（含「取消生成」按钮）
@@ -267,46 +340,58 @@ internal fun ComicReaderTopBar(
                 }
             }
 
-            // 多话横向切换条
+            // 多话横向切换条（话次入口）
             if (chapters.size > 1) {
-                LazyRow(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(chapters, key = { it.id }) { item ->
-                        val selected = item.id == chapter.id
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                                    shape = RoundedCornerShape(999.dp)
-                                )
-                                .clickable { if (!selected) onSelectChapter(item.id) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = "第${item.chapterNumber}话",
-                                color = if (selected) Color.White else HuangguoColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (item.title.isNotBlank()) {
+                    Text(
+                        text = "话次",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp)
+                    )
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(chapters, key = { it.id }) { item ->
+                            val selected = item.id == chapter.id
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { if (!selected) onSelectChapter(item.id) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
                                 Text(
-                                    text = item.title,
-                                    color = if (selected) Color.White.copy(alpha = 0.88f) else HuangguoColors.TextMuted,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 110.dp)
+                                    text = "第${item.chapterNumber}话",
+                                    color = if (selected) Color.White else HuangguoColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                if (item.title.isNotBlank()) {
+                                    Text(
+                                        text = item.title,
+                                        color = if (selected) Color.White.copy(alpha = 0.88f) else HuangguoColors.TextMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 110.dp)
+                                    )
+                                }
                             }
                         }
                     }

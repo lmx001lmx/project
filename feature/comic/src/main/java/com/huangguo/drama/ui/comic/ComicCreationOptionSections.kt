@@ -6,6 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -25,7 +32,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +48,7 @@ import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicEpisodeSplitPart
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicPanelAspect
+import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.Locale
 
@@ -248,88 +259,164 @@ internal fun ComicCreationCharactersSection(
     onSelectedCharacterSetChange: (Set<String>) -> Unit
 ) {
     if (characterOptions.isNotEmpty()) {
+        var expanded by remember { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionHeading(
-                step = "5",
-                title = "出场参考角色锁脸",
-                hint = "已锁 ${selectedCharacterSet.size}/${characterOptions.size} 位角色"
-            )
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "勾选需要注入形象参考的角色",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.5.sp
-                )
-                val allCharsSelected = selectedCharacterSet.size == characterOptions.size
-                Text(
-                    text = if (allCharsSelected) "全部取消" else "全选角色",
-                    color = HuangguoColors.MangoGold,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable {
-                            onSelectedCharacterSetChange(if (allCharsSelected) {
-                                emptySet()
-                            } else {
-                                characterOptions.toSet()
-                            })
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-            LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(characterOptions, key = { it }) { name ->
-                    val selected = name in selectedCharacterSet
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .clickable {
-                                onSelectedCharacterSetChange(if (selected) {
-                                    selectedCharacterSet - name
-                                } else {
-                                    selectedCharacterSet + name
-                                })
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = HuangguoColors.MangoGold,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = name,
-                            color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.SandContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "5",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = "出场参考角色锁脸",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "已锁 ${selectedCharacterSet.size}/${characterOptions.size} 位 · 默认收起，按需展开",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起角色锁脸" else "展开角色锁脸",
+                    tint = HuangguoColors.MangoGold,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    CharacterLockControls(
+                        characterOptions = characterOptions,
+                        selectedCharacterSet = selectedCharacterSet,
+                        onSelectedCharacterSetChange = onSelectedCharacterSetChange
+                    )
                 }
             }
         }
     }
 }
 
+@Composable
+private fun CharacterLockControls(
+    characterOptions: List<String>,
+    selectedCharacterSet: Set<String>,
+    onSelectedCharacterSetChange: (Set<String>) -> Unit,
+    showTitle: Boolean = false
+) {
+    val allSelected = characterOptions.isNotEmpty() && characterOptions.all { it in selectedCharacterSet }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (showTitle) {
+                    "出场参考角色锁脸 · 已锁 ${selectedCharacterSet.size}/${characterOptions.size}"
+                } else {
+                    "勾选需要注入形象参考的角色"
+                },
+                color = if (showTitle) HuangguoColors.TextSecondary else HuangguoColors.TextMuted,
+                fontSize = 11.5.sp,
+                fontWeight = if (showTitle) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f)
+            )
+            QuickActionText(
+                label = "全选",
+                enabled = !allSelected,
+                onClick = { onSelectedCharacterSetChange(characterOptions.toSet()) }
+            )
+            QuickActionText(
+                label = "清空",
+                enabled = selectedCharacterSet.isNotEmpty(),
+                onClick = { onSelectedCharacterSetChange(emptySet()) }
+            )
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(characterOptions, key = { it }) { name ->
+                val selected = name in selectedCharacterSet
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
+                        .border(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable {
+                            onSelectedCharacterSetChange(if (selected) {
+                                selectedCharacterSet - name
+                            } else {
+                                selectedCharacterSet + name
+                            })
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = HuangguoColors.MangoGold,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = name,
+                        color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ComicCreationQualityAndAdvancedSection(
     qualityGateStep: String,
@@ -350,260 +437,459 @@ internal fun ComicCreationQualityAndAdvancedSection(
     estimatedCreationCostCny: Double,
     estimatedImageCostPerPanelCny: Double,
     runInBackground: Boolean,
-    onRunInBackgroundChange: (Boolean) -> Unit
+    onRunInBackgroundChange: (Boolean) -> Unit,
+    characterOptions: List<String> = emptyList(),
+    selectedCharacterSet: Set<String> = emptySet(),
+    onSelectedCharacterSetChange: (Set<String>) -> Unit = {},
+    splitUltraLongChapters: Boolean = true,
+    onSplitUltraLongChaptersChange: ((Boolean) -> Unit)? = null,
+    showGenerationControls: Boolean = true
 ) {
+    if (!onConfirmRequestPresent) return
+
+    val estimatedCostText = when {
+        missingText -> "正文不全，暂不估价"
+        draftOnly -> "0 生图费（仅文字分镜）"
+        estimatedImageCostPerPanelCny <= 0.0 -> "绘图单价待核价"
+        else -> "约 ¥${String.format(Locale.US, "%.2f", estimatedCreationCostCny)}"
+    }
+    val adjustedCount = listOf(
+        enableQualityGate,
+        runInBackground,
+        maxBudgetCny > 0.0,
+        seedInput.isNotBlank(),
+        aspectOverride != ComicPanelAspect.WIDE_16_9,
+        !splitUltraLongChapters,
+        characterOptions.isNotEmpty() && selectedCharacterSet.size != characterOptions.size
+    ).count { it }
+    val splitToggle = onSplitUltraLongChaptersChange
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showGenerationControls) {
         SectionHeading(
             step = qualityGateStep,
-            title = "画质质检",
-            hint = if (enableQualityGate) "已开启自动门禁" else "快速直出模式"
+            title = "生成方式",
+            hint = if (draftOnly) "先审分镜 · 暂不出图" else "直接生成漫画"
         )
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (enableQualityGate) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
-                .border(
-                    width = if (enableQualityGate) 1.5.dp else 1.dp,
-                    color = if (enableQualityGate) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                    shape = RoundedCornerShape(16.dp)
-                )
-                .clickable { onEnableQualityGateChange(!enableQualityGate) }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "AI 画质门禁自动质检",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "配置视觉模型后检查人物、构图和乱码，按建议返修一次。未配置时仅检查本地图片。",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.5.sp
-                )
-            }
-            Switch(
-                checked = enableQualityGate,
-                onCheckedChange = { onEnableQualityGateChange(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = HuangguoColors.MangoGold,
-                    uncheckedThumbColor = HuangguoColors.TextMuted,
-                    uncheckedTrackColor = HuangguoColors.SandContainer,
-                    uncheckedBorderColor = HuangguoColors.BorderSubtle
-                )
+            GenerationModeOption(
+                title = "先审分镜",
+                badge = "0 生图费",
+                description = "只编排文字分镜与对白，不调用绘图模型",
+                selected = draftOnly,
+                onClick = { onDraftOnlyChange(true) },
+                modifier = Modifier.weight(1f)
+            )
+            GenerationModeOption(
+                title = "直接出图",
+                badge = "立即生图",
+                description = "按分镜直接调用绘图模型生成画面",
+                selected = !draftOnly,
+                onClick = { onDraftOnlyChange(false) },
+                modifier = Modifier.weight(1f)
             )
         }
 
-        if (onConfirmRequestPresent) {
-            // 超长章无损拆分提示与先审分镜开关、默认画幅、固定 Seed 与预算上限
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.InsetSurface)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "预计绘图成本",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = estimatedCostText,
+                    color = if (missingText) HuangguoColors.WarningInk else HuangguoColors.MangoGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = if (draftOnly) {
+                    "先审分镜不调用绘图模型，0 生图费；AI 改编/编剧模型费用另计。下一步：审阅分镜后按需选格出图。"
+                } else {
+                    "确认后直接生图，以上仅为绘图预估；AI 改编/编剧模型费用另计。下一步：完成后阅读与导出。"
+                },
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+        }
+
+        DirectorDisclosureCard(
+            title = "高级设置",
+            summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 预算 · 执行位置",
+            badgeText = if (adjustedCount > 0) "已调整 $adjustedCount 项" else null,
+            initiallyExpanded = false
+        ) {
+            if (characterOptions.isNotEmpty()) {
+                CharacterLockControls(
+                    characterOptions = characterOptions,
+                    selectedCharacterSet = selectedCharacterSet,
+                    onSelectedCharacterSetChange = onSelectedCharacterSetChange,
+                    showTitle = true
+                )
+                AdvancedDivider()
+            }
+
+            AdvancedSwitchRow(
+                title = "AI 画质门禁自动质检",
+                description = "开启后检查人物、构图与乱码，并按建议返修一次；未配置视觉模型时仅检查本地图片。关闭则快速直出。",
+                checked = enableQualityGate,
+                onCheckedChange = onEnableQualityGateChange
+            )
+
+            AdvancedDivider()
+
+            if (splitToggle != null) {
+                AdvancedSwitchRow(
+                    title = "超长章节自动无损拆分",
+                    description = "开启后超长章节自动拆为多话连载，保持剧情零截断；关闭后不再拆分。",
+                    checked = splitUltraLongChapters,
+                    onCheckedChange = splitToggle
+                )
+            } else {
+                AdvancedSubsection(title = "超长章节拆分") {
+                    Text(
+                        text = if (splitPreviewParts.isEmpty()) "当前无需拆分" else "将自动无损拆分，零截断",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
             if (splitPreviewParts.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(HuangguoColors.WarningSoftBg)
-                        .border(1.dp, HuangguoColors.DecisionStroke, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .border(1.dp, HuangguoColors.DecisionStroke, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "检测到超长章节，将自动无损拆分为 ${splitPreviewParts.size} 话连载（零截断）",
                         color = HuangguoColors.MangoGold,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = splitPreviewParts.take(4).joinToString("；") { "${it.displayLabel}(${it.estimatedPanels}格)" },
                         color = HuangguoColors.TextSecondary,
-                        fontSize = 11.5.sp
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("默认画幅：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                listOf(
-                    ComicPanelAspect.WIDE_16_9 to "16:9默认",
-                    ComicPanelAspect.ULTRAWIDE_21_9 to "21:9宽幕",
-                    ComicPanelAspect.TALL_9_16 to "9:16竖屏",
-                    null to "智能混合"
-                ).forEach { (aspect, label) ->
-                    val active = aspectOverride == aspect
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                            .clickable { onAspectOverrideChange(aspect) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) Color.White else HuangguoColors.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
+            AdvancedDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = seedInput,
-                    onValueChange = { onSeedInputChange(it.filter { ch -> ch.isDigit() }) },
-                    label = { Text("固定 Seed（可选）") },
-                    placeholder = { Text("如 420888") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = HuangguoColors.MangoGold,
-                        unfocusedBorderColor = HuangguoColors.BorderSubtle
-                    )
-                )
-                if (onOpenComicBible != null) {
-                    TextButton(onClick = onOpenComicBible) {
-                        Text("视觉圣经设置", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            // 预算熔断上限（仅后台或批量时常用）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("预算熔断：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                listOf(0.0 to "不限", 2.0 to "¥2", 5.0 to "¥5", 10.0 to "¥10").forEach { (cap, label) ->
-                    val active = maxBudgetCny == cap
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                            .clickable { onMaxBudgetCnyChange(cap) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) Color.White else HuangguoColors.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = when {
-                        missingText -> "正文不全，暂不估价"
-                        draftOnly -> "仅改编，编剧费用另计"
-                        estimatedImageCostPerPanelCny <= 0 -> "请配置绘图模型"
-                        else -> "绘图约¥${String.format(Locale.US, "%.2f", estimatedCreationCostCny)}"
-                    },
-                    color = HuangguoColors.MangoGold,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (draftOnly) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
-                    .border(
-                        width = if (draftOnly) 1.5.dp else 1.dp,
-                        color = if (draftOnly) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .clickable { onDraftOnlyChange(!draftOnly) }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "先审分镜再出图（草稿模式 · 0 生图费）",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "先编排文字分镜与对白，确认无误后再勾选需要绘制的分格。",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.5.sp
-                    )
-                }
-                Switch(
-                    checked = draftOnly,
-                    onCheckedChange = { onDraftOnlyChange(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = HuangguoColors.MangoGold
-                    )
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (runInBackground) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
-                    .border(
-                        width = if (runInBackground) 1.5.dp else 1.dp,
-                        color = if (runInBackground) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .clickable { onRunInBackgroundChange(!runInBackground) }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+            AdvancedSubsection(title = "默认画幅") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "后台持续生成（支持切出/断点续跑）",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
+                    listOf(
+                        ComicPanelAspect.WIDE_16_9 to "16:9默认",
+                        ComicPanelAspect.ULTRAWIDE_21_9 to "21:9宽幕",
+                        ComicPanelAspect.TALL_9_16 to "9:16竖屏",
+                        null to "智能混合"
+                    ).forEach { (aspect, label) ->
+                        SmallChoiceChip(
+                            label = label,
+                            selected = aspectOverride == aspect,
+                            onClick = { onAspectOverrideChange(aspect) }
+                        )
+                    }
+                }
+            }
+
+            AdvancedDivider()
+
+            AdvancedSubsection(
+                title = "固定 Seed（可选）",
+                helperText = "用于复现相同画面；留空则随机。"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = seedInput,
+                        onValueChange = { onSeedInputChange(it.filter { ch -> ch.isDigit() }) },
+                        label = { Text("Seed 数值", fontSize = 12.sp) },
+                        placeholder = { Text("如 420888", fontSize = 12.5.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HuangguoColors.MangoGold,
+                            unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                            focusedLabelColor = HuangguoColors.MangoGold,
+                            unfocusedLabelColor = HuangguoColors.TextMuted
+                        )
                     )
-                    Text(
-                        text = "使用 WorkManager 在后台逐章生图与排版，支持断点恢复与任务队列管理。",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.5.sp
+                    if (onOpenComicBible != null) {
+                        TextButton(
+                            onClick = onOpenComicBible,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "视觉圣经设置",
+                                color = HuangguoColors.MangoGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            AdvancedDivider()
+
+            AdvancedSubsection(
+                title = "预算熔断上限",
+                helperText = "达到上限会自动暂停并保留已完成章节，审批后可继续或续跑。"
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0.0 to "不限", 2.0 to "¥2", 5.0 to "¥5", 10.0 to "¥10").forEach { (cap, label) ->
+                        SmallChoiceChip(
+                            label = label,
+                            selected = maxBudgetCny == cap,
+                            onClick = { onMaxBudgetCnyChange(cap) }
+                        )
+                    }
+                }
+            }
+
+            AdvancedDivider()
+
+            AdvancedSubsection(
+                title = "执行位置",
+                helperText = "后台只是队列执行位置，支持切出与断点续跑；可与先审分镜或直接出图任意搭配，互不排斥。"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DirectionOptionPill(
+                        label = "前台执行",
+                        selected = !runInBackground,
+                        onClick = { onRunInBackgroundChange(false) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DirectionOptionPill(
+                        label = "后台队列",
+                        selected = runInBackground,
+                        onClick = { onRunInBackgroundChange(true) },
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Switch(
-                    checked = runInBackground,
-                    onCheckedChange = { onRunInBackgroundChange(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = HuangguoColors.MangoGold,
-                        uncheckedThumbColor = HuangguoColors.TextMuted,
-                        uncheckedTrackColor = HuangguoColors.SandContainer,
-                        uncheckedBorderColor = HuangguoColors.BorderSubtle
-                    )
-                )
             }
         }
     }
+}
+
+@Composable
+private fun GenerationModeOption(
+    title: String,
+    badge: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "已选中",
+                    tint = HuangguoColors.MangoGold,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        Text(
+            text = badge,
+            color = if (selected) HuangguoColors.MangoGold else HuangguoColors.MangoAmber,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = description,
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.sp,
+            lineHeight = 14.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun AdvancedSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                color = HuangguoColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = description,
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = HuangguoColors.MangoGold,
+                uncheckedThumbColor = HuangguoColors.TextMuted,
+                uncheckedTrackColor = HuangguoColors.SandContainer,
+                uncheckedBorderColor = HuangguoColors.BorderSubtle
+            )
+        )
+    }
+}
+
+@Composable
+private fun AdvancedSubsection(
+    title: String,
+    helperText: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            color = HuangguoColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        content()
+        if (!helperText.isNullOrBlank()) {
+            Text(
+                text = helperText,
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmallChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+            .border(
+                width = 1.dp,
+                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else HuangguoColors.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun AdvancedDivider() {
+    HorizontalDivider(color = HuangguoColors.BorderSubtle, thickness = 1.dp)
+}
+
+@Composable
+private fun QuickActionText(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Text(
+        text = label,
+        color = if (enabled) HuangguoColors.MangoGold else HuangguoColors.TextMuted.copy(alpha = 0.55f),
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
 }

@@ -237,6 +237,30 @@ fun AgentDirectorScreen(
 
     val completedEpisodes = validExports.filter { it.projectId == activeProject?.id }
     val latestExport = completedEpisodes.maxByOrNull { it.exportedAt }
+    val availableComicChapterNumbers = remember(episodes, sessionState.projectId) {
+        episodes.filter {
+            it.projectId == sessionState.projectId &&
+                (it.sourceNovelText.isNotBlank() || it.synopsis.isNotBlank())
+        }.map { it.episodeNumber }.distinct().sorted()
+    }
+    val activeComic = activeComicChapter
+    val hasComicSourceText = activeProject != null && availableComicChapterNumbers.isNotEmpty()
+    val comicWorkCount = maxOf(comicChapters.size, if (activeComic != null) 1 else 0)
+    val hasComicWorks = comicWorkCount > 0
+    val comicTargetSummary = remember(comicChapters) {
+        comicChapters.minWithOrNull(compareBy<ComicChapterSummary>({ it.chapterNumber }, { it.updatedAtMs }))
+    }
+    val comicEntrySubtitle = when {
+        activeComic != null -> {
+            val label = activeComic.title.ifBlank { "第 ${activeComic.chapterNumber} 话" }
+            "当前：$label · 继续阅读 / 出图 / 导出"
+        }
+        comicTargetSummary != null -> {
+            val label = comicTargetSummary.title.ifBlank { "第 ${comicTargetSummary.chapterNumber} 话" }
+            "点击打开：$label · 选章节 → 审分镜 → 出图 → 导出"
+        }
+        else -> "暂无作品 · 选章节 → 审分镜 → 出图 → 导出"
+    }
     fun deliver(episode: Episode, action: (String) -> Unit) {
         scope.launch {
             if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
@@ -261,6 +285,26 @@ fun AgentDirectorScreen(
             AgentSubPage.COMIC_READER -> AgentSubPage.NONE
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
             AgentSubPage.NONE -> AgentSubPage.NONE
+        }
+    }
+    val openComicEntry: () -> Unit = {
+        focusManager.clearFocus()
+        when {
+            activeComicChapter != null -> {
+                initialComicTarget = null
+                activeSubPage = AgentSubPage.COMIC_READER
+            }
+            comicChapters.isEmpty() -> {
+                showComicCreationDialog = true
+            }
+            else -> {
+                initialComicTarget = null
+                if (!isComicBusy) {
+                    val targetId = comicTargetSummary?.id ?: comicChapters.first().id
+                    onSelectComicChapter(targetId)
+                }
+                activeSubPage = AgentSubPage.COMIC_READER
+            }
         }
     }
     BackHandler(enabled = activeSubPage != AgentSubPage.NONE, onBack = closeSubPage)
@@ -333,7 +377,17 @@ fun AgentDirectorScreen(
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         )
 
-                        // 3. 轻量横向工具条（新对话 / 审批开关 / 队列 / 进度 / 长片）
+                        // 3. 漫画主入口：独立卡片，不与审批/技能等普通工具胶囊混同
+                        AgentComicEntryCard(
+                            hasWorks = hasComicWorks,
+                            workCount = comicWorkCount,
+                            subtitle = comicEntrySubtitle,
+                            isBusy = isComicBusy,
+                            onOpenWorks = openComicEntry,
+                            onCreateNew = { showComicCreationDialog = true }
+                        )
+
+                        // 4. 轻量横向工具条（新对话 / 审批开关 / 队列 / 进度 / 长片）
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -372,16 +426,6 @@ fun AgentDirectorScreen(
                                 }
                                 onUpdateApprovalPolicy(next)
                             }
-                            WarmPaperSandChip(
-                                label = if (comicChapters.isNotEmpty()) "漫画(${comicChapters.size})" else "漫画",
-                                accentText = isComicBusy
-                            ) {
-                                if (activeComicChapter != null) {
-                                    activeSubPage = AgentSubPage.COMIC_READER
-                                } else {
-                                    showComicCreationDialog = true
-                                }
-                            }
                             WarmPaperSandChip(label = "技能") {
                                 activeSubPage = AgentSubPage.SKILLS
                             }
@@ -411,7 +455,7 @@ fun AgentDirectorScreen(
                             }
                         }
 
-                        // 4. 暖纸实时任务进度卡（仅在运行或导入时展示）
+                        // 5. 暖纸实时任务进度卡（仅在运行或导入时展示）
                         if (sessionState.isRunning || isImportingNovel) {
                             WarmPaperLiveRunCard(
                                 title = if (isImportingNovel) {
@@ -426,7 +470,7 @@ fun AgentDirectorScreen(
                             )
                         }
 
-                        // 5. 成品快捷播放 / 导出栏（有成片时自动浮现，对齐 NativeChatActivity 导出栏）
+                        // 6. 成品快捷播放 / 导出栏（有成片时自动浮现，对齐 NativeChatActivity 导出栏）
                         if (latestExport != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -508,16 +552,35 @@ fun AgentDirectorScreen(
             ) { innerPadding ->
                 val pendingApproval = sessionState.pendingApproval
                 if (sessionState.messages.isEmpty() && pendingApproval == null) {
-                    AgentEmptyWelcomeHero(
-                        readySlotCount = readySlotCount,
-                        isDirectorReady = isDirectorReady,
-                        onImportNovelFile = onImportNovelFile,
-                        onQuickPrompt = { text -> onSendMessage(text) {} },
-                        onOpenModelSettings = openModelSettings,
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                    )
+                    ) {
+                        AgentWelcomeComicGuide(
+                            hasProject = activeProject != null,
+                            availableChapterCount = if (hasComicSourceText) availableComicChapterNumbers.size else 0,
+                            comicWorkCount = comicWorkCount,
+                            isImportingNovel = isImportingNovel,
+                            onImportNovelFile = onImportNovelFile,
+                            onCreateComic = { showComicCreationDialog = true },
+                            onOpenWorks = openComicEntry
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            AgentEmptyWelcomeHero(
+                                readySlotCount = readySlotCount,
+                                isDirectorReady = isDirectorReady,
+                                onImportNovelFile = onImportNovelFile,
+                                onQuickPrompt = { text -> onSendMessage(text) {} },
+                                onOpenModelSettings = openModelSettings,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                 } else {
                     val listState = rememberLazyListState()
                     val totalItems = sessionState.messages.size + if (pendingApproval != null) 1 else 0
@@ -728,101 +791,38 @@ fun AgentDirectorScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(HuangguoColors.ObsidianBg)
-                        .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "← 返回",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(HuangguoColors.SurfaceCard)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(999.dp))
-                                .clickable(onClick = closeSubPage)
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            if (isComicBusy) {
-                                CircularProgressIndicator(
-                                    color = HuangguoColors.MangoGold,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Text(
-                                text = comicStatusMessage.ifBlank { "当前项目暂无漫画章节" },
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center
-                            )
-                            if (isComicBusy) {
-                                TextButton(onClick = onCancelComicBusy) { Text("取消漫画任务") }
-                            } else {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (incompleteComicBatches.isNotEmpty() && onResumeIncompleteComicBatch != null) {
-                                        val latestBatch = incompleteComicBatches.first()
-                                        OutlinedButton(
-                                            onClick = { onResumeIncompleteComicBatch(latestBatch, false) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(1.dp, HuangguoColors.MangoGold)
-                                        ) {
-                                            Text(
-                                                text = "继续未完成任务 (${latestBatch.completedChapters}/${latestBatch.totalChapters} 话)",
-                                                color = HuangguoColors.MangoGold,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                    Button(
-                                        onClick = { showComicCreationDialog = true },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = HuangguoColors.MangoGold,
-                                            contentColor = Color.White
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text("新建漫画章节")
-                                    }
-                                }
-                            }
+                AgentComicEmptyPage(
+                    comicChapters = comicChapters,
+                    isComicBusy = isComicBusy,
+                    statusMessage = comicStatusMessage,
+                    incompleteComicBatches = incompleteComicBatches,
+                    onBack = closeSubPage,
+                    onCancelBusy = onCancelComicBusy,
+                    onSelectChapter = { chapterId ->
+                        if (isComicBusy) {
+                            Toast.makeText(context, "请等待当前漫画任务结束后切换话次", Toast.LENGTH_SHORT).show()
+                        } else {
+                            initialComicTarget = null
+                            onSelectComicChapter(chapterId)
+                        }
+                    },
+                    onCreateNew = { showComicCreationDialog = true },
+                    onResumeBatch = onResumeIncompleteComicBatch?.let { resume ->
+                        { batch ->
+                            initialComicTarget = null
+                            resume(batch, false)
                         }
                     }
-                }
+                )
             }
         }
     }
 
     if (showComicCreationDialog) key(sessionState.sessionId, sessionState.projectId, activeProject?.id) {
-        val availableNumbers = remember(episodes, sessionState.projectId) {
-            episodes.filter { it.projectId == sessionState.projectId && (it.sourceNovelText.isNotBlank() || it.synopsis.isNotBlank()) }
-                .map { it.episodeNumber }.distinct().sorted()
-        }
         ComicCreationDialog(
             projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle }
                 ?: sessionState.projectTitle.ifBlank { "当前小说" },
-            availableChapterNumbers = availableNumbers,
+            availableChapterNumbers = availableComicChapterNumbers,
             availableCharacterNames = remember(characters, sessionState.projectId) {
                 characters.filter { it.projectId == sessionState.projectId }.map { it.name }.filter { it.isNotBlank() }
             },
@@ -959,8 +959,8 @@ fun AgentDirectorScreen(
                     onCreateNewNovelChat()
                 }
                 WarmPaperOptionItem(
-                    title = "生成小说漫画（条漫 / 页漫）",
-                    subtitle = "将小说章节改编为多格漫画，支持矢量气泡编辑与 PDF / CBZ 导出"
+                    title = "制作小说漫画（条漫 / 页漫）",
+                    subtitle = "选章节 → 审分镜 → 出图 → 导出，支持气泡校对与 PDF / CBZ 保存"
                 ) {
                     showPlusMenuDialog = false
                     showComicCreationDialog = true
@@ -984,5 +984,435 @@ fun AgentDirectorScreen(
                 TextButton(onClick = { showPlusMenuDialog = false }, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
             }
         }
+    }
+}
+
+@Composable
+private fun AgentComicEntryCard(
+    hasWorks: Boolean,
+    workCount: Int,
+    subtitle: String,
+    isBusy: Boolean,
+    onOpenWorks: () -> Unit,
+    onCreateNew: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(HuangguoColors.AccentSoftBg)
+            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpenWorks)
+            .padding(start = 10.dp, top = 9.dp, bottom = 9.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "漫",
+                color = HuangguoColors.MangoGold,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (hasWorks) "我的漫画" else "制作漫画",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                if (hasWorks) {
+                    Text(
+                        text = "已有 $workCount 话",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                if (isBusy) {
+                    Text(
+                        text = "进行中",
+                        color = HuangguoColors.WarningInk,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(HuangguoColors.WarningSoftBg)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (hasWorks) {
+            Text(
+                text = "制作漫画",
+                color = HuangguoColors.MangoGold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                    .clickable(onClick = onCreateNew)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+        } else {
+            Text(
+                text = "新建 ›",
+                color = HuangguoColors.MangoGold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgentWelcomeComicGuide(
+    hasProject: Boolean,
+    availableChapterCount: Int,
+    comicWorkCount: Int,
+    isImportingNovel: Boolean,
+    onImportNovelFile: () -> Unit,
+    onCreateComic: () -> Unit,
+    onOpenWorks: () -> Unit
+) {
+    val hasSourceText = availableChapterCount > 0
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(HuangguoColors.AccentSoftBg)
+            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "导入小说后制作漫画",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (comicWorkCount > 0) {
+                Text(
+                    text = "我的漫画 · $comicWorkCount 话",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .clickable(onClick = onOpenWorks)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Text(
+            text = when {
+                isImportingNovel -> "正在解析并导入小说，完成后即可选择章节制作漫画"
+                hasSourceText -> "已识别 $availableChapterCount 章可用正文，可选章节与画风开始制作"
+                !hasProject -> "先导入 TXT / EPUB / DOCX / MD 小说，自动拆分章节后再制作漫画"
+                else -> "当前项目缺少可用正文，先导入或补全小说章节后再制作漫画"
+            },
+            color = HuangguoColors.TextSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Text(
+            text = "选章节 → 审分镜 → 出图 → 导出",
+            color = HuangguoColors.MangoGold,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasSourceText) {
+                Button(
+                    onClick = onCreateComic,
+                    enabled = !isImportingNovel,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.MangoGold,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = "制作漫画",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                TextButton(
+                    onClick = onImportNovelFile,
+                    enabled = !isImportingNovel
+                ) {
+                    Text(
+                        text = "导入/更换小说",
+                        color = if (isImportingNovel) HuangguoColors.TextMuted else HuangguoColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onImportNovelFile,
+                    enabled = !isImportingNovel,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.MangoGold,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = if (isImportingNovel) "导入中…" else "导入小说",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentComicEmptyPage(
+    comicChapters: List<ComicChapterSummary>,
+    isComicBusy: Boolean,
+    statusMessage: String,
+    incompleteComicBatches: List<ComicIncompleteBatch>,
+    onBack: () -> Unit,
+    onCancelBusy: () -> Unit,
+    onSelectChapter: (String) -> Unit,
+    onCreateNew: () -> Unit,
+    onResumeBatch: ((ComicIncompleteBatch) -> Unit)?
+) {
+    val sortedChapters = remember(comicChapters) {
+        comicChapters.sortedWith(compareBy<ComicChapterSummary>({ it.chapterNumber }, { it.updatedAtMs }))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(HuangguoColors.ObsidianBg)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "← 返回",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+            Text(
+                text = "漫画",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isComicBusy) {
+                CircularProgressIndicator(
+                    color = HuangguoColors.MangoGold,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Text(
+                text = statusMessage.ifBlank {
+                    when {
+                        isComicBusy -> "漫画任务进行中…"
+                        sortedChapters.isEmpty() -> "当前项目暂无漫画章节"
+                        else -> "选择已有漫画话次继续"
+                    }
+                },
+                color = HuangguoColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
+            )
+            if (isComicBusy) {
+                TextButton(onClick = onCancelBusy) { Text("取消漫画任务") }
+            }
+            if (sortedChapters.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "已有作品（${sortedChapters.size} 话）",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    sortedChapters.forEach { summary ->
+                        AgentExistingComicRow(
+                            summary = summary,
+                            onClick = { onSelectChapter(summary.id) }
+                        )
+                    }
+                }
+            }
+            if (!isComicBusy) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    onResumeBatch?.takeIf { incompleteComicBatches.isNotEmpty() }?.let { resume ->
+                        Text(
+                            text = "未完成任务 / 断点续作",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        incompleteComicBatches.forEach { batch ->
+                            OutlinedButton(
+                                onClick = { resume(batch) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, HuangguoColors.MangoGold)
+                            ) {
+                                Text(
+                                    text = "继续未完成任务 (${batch.completedChapters}/${batch.totalChapters} 话)",
+                                    color = HuangguoColors.MangoGold,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onCreateNew,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HuangguoColors.MangoGold,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("新建漫画章节")
+                    }
+                    Text(
+                        text = "旧任务、回收站与工程包备份可在创建页顶部「恢复/备份」中处理",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            Text(
+                text = "选章节 → 审分镜 → 出图 → 导出",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgentExistingComicRow(
+    summary: ComicChapterSummary,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = summary.title.ifBlank { "第 ${summary.chapterNumber} 话" },
+                color = HuangguoColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "第 ${summary.chapterNumber} 话 · ${summary.format.label} · ${summary.artStyle.label} · 已出图 ${summary.readyPanelCount}/${summary.panelCount} 格",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = "打开 ›",
+            color = HuangguoColors.MangoGold,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
     }
 }

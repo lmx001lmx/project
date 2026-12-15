@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,19 +17,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,25 +54,60 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import com.huangguo.drama.comic.ComicChapter
-import com.huangguo.drama.comic.ComicSourceMap
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicSourceMap
+import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.launch
 import java.util.Locale
 
+private val storyboardAspectChoices = listOf(
+    ComicPanelAspect.WIDE_16_9,
+    ComicPanelAspect.ULTRAWIDE_21_9,
+    ComicPanelAspect.TALL_9_16,
+    ComicPanelAspect.PORTRAIT_3_4
+)
+
+private data class StoryboardPanelStatus(
+    val label: String,
+    val ink: Color,
+    val background: Color
+)
+
+/** Synchronous tap gate so a fast double-tap cannot submit the same draft twice. */
+private class StoryboardSaveGate {
+    var claimed: Boolean = false
+}
+
+private fun storyboardPanelStatus(panel: ComicPanel): StoryboardPanelStatus = when {
+    panel.needsRedraw -> StoryboardPanelStatus("已改", HuangguoColors.WarningInk, HuangguoColors.WarningSoftBg)
+    panel.status == ComicPanelStatus.READY ->
+        StoryboardPanelStatus("已出图", HuangguoColors.EmeraldDone, HuangguoColors.SuccessSoftBg)
+    panel.status == ComicPanelStatus.FAILED ->
+        StoryboardPanelStatus("失败", HuangguoColors.CrimsonHot, HuangguoColors.ErrorSoftBg)
+    panel.status == ComicPanelStatus.RENDERING ->
+        StoryboardPanelStatus("绘制中", HuangguoColors.MangoGold, HuangguoColors.AccentSoftBg)
+    else -> StoryboardPanelStatus("待画", HuangguoColors.TextSecondary, HuangguoColors.SandContainer)
+}
+
 /**
- * 预审查分镜草稿工作台（Stage 1 Feature 01）：
- * 允许用户在批量出图前逐格审核与调整画面描述、景别、画幅、拆分或合并分格，
- * 支持按勾选分格精准局部渲染或先单格试画，并在底部实时估算渲染预算。
+ * 出图前分镜预审工作台（Stage 1 Feature 01）：
+ * 先逐格核对画面描述与对白，默认勾选待画与已改分格；常用动作（改写、单格试画）直接可达，
+ * 拆分/合并/移动/原文对照等高级操作收进每格“更多”，底部固定显示已选数量、预估成本与出图主按钮。
+ * 支持按勾选分格精准局部渲染或先单格试画，保持预算审批与断点恢复由宿主路由继续处理。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComicStoryboardDraftSheet(
     chapter: ComicChapter,
@@ -91,13 +132,21 @@ fun ComicStoryboardDraftSheet(
             }
         }
     }
+    val modifiedCount = orderedPanels.count { it.needsRedraw }
+    val readyCount = orderedPanels.count { !it.needsRedraw && it.status == ComicPanelStatus.READY }
+    val pendingCount = orderedPanels.count { !it.needsRedraw && it.status != ComicPanelStatus.READY }
+
     var editingPanel by remember(chapter.id, chapter.createdAtMs) { mutableStateOf<ComicPanel?>(null) }
-    var saveError by remember(editingPanel) { mutableStateOf<String?>(null) }
+    // Keyed by the edited panel so a retry keeps the failure visible, while cancel/reopen clears it.
+    val submission = remember(chapter.id, chapter.createdAtMs, editingPanel?.id) { ComicFormSubmission() }
+    val saveGate = remember(chapter.id, chapter.createdAtMs, editingPanel?.id) { StoryboardSaveGate() }
+    val saving = submission.busy
+    val saveError = submission.error
     var promptDraft by remember { mutableStateOf("") }
     var aspectDraft by remember { mutableStateOf(ComicPanelAspect.WIDE_16_9) }
     var cameraDraft by remember { mutableStateOf("") }
-    var savingInline by remember { mutableStateOf(false) }
     fun startEditing(panel: ComicPanel) {
+        if (editingPanel != null || submission.busy) return
         editingPanel = panel
         promptDraft = panel.visualPrompt
         aspectDraft = panel.aspect
@@ -132,8 +181,10 @@ fun ComicStoryboardDraftSheet(
 
     val selectedCount = orderedPanels.count { selectedIds[it.id] == true }
     val estCost = (selectedCount * estimatedCostPerPanelCny).coerceAtLeast(0.0)
+    val costText = String.format(Locale.US, "%.2f", estCost)
+    val actionsLocked = editingPanel != null || saving
 
-    StudioBottomSheet(onDismiss = onDismiss) {
+    StudioBottomSheet(onDismiss = { if (!saving) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,12 +198,12 @@ fun ComicStoryboardDraftSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                        .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -165,16 +216,19 @@ fun ComicStoryboardDraftSheet(
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "分镜预审工作台",
+                                    text = "出图前检查",
                                     color = HuangguoColors.MangoGold,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
-                                text = "先调分镜再出图",
+                                text = "分镜预审 · 默认勾选待画/已改",
+                                modifier = Modifier.weight(1f),
                                 color = HuangguoColors.TextMuted,
-                                fontSize = 11.5.sp
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
@@ -185,23 +239,46 @@ fun ComicStoryboardDraftSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            StoryboardCountChip(
+                                label = "已改",
+                                count = modifiedCount,
+                                ink = HuangguoColors.WarningInk,
+                                background = HuangguoColors.WarningSoftBg
+                            )
+                            StoryboardCountChip(
+                                label = "待画",
+                                count = pendingCount,
+                                ink = HuangguoColors.TextPrimary,
+                                background = HuangguoColors.SandContainer
+                            )
+                            StoryboardCountChip(
+                                label = "已出图",
+                                count = readyCount,
+                                ink = HuangguoColors.EmeraldDone,
+                                background = HuangguoColors.SuccessSoftBg
+                            )
+                        }
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, enabled = !saving) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
-                            tint = HuangguoColors.TextSecondary
+                            tint = if (saving) HuangguoColors.TextMuted.copy(alpha = 0.4f) else HuangguoColors.TextSecondary
                         )
                     }
                 }
 
-                // 快捷选择条
-                Row(
+                // 快捷选择条（窄屏自动换行，避免横向挤压）
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     TextButton(
                         onClick = {
@@ -225,13 +302,6 @@ fun ComicStoryboardDraftSheet(
                     ) {
                         Text("清空", fontSize = 12.sp, color = HuangguoColors.TextMuted)
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "预估 ¥${String.format(Locale.US, "%.2f", estCost)}",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
@@ -240,23 +310,16 @@ fun ComicStoryboardDraftSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(orderedPanels, key = { _, p -> p.id }) { idx, panel ->
                         val isSelected = selectedIds[panel.id] == true
                         val expected = editingPanel?.takeIf { it.id == panel.id }
-                        val statusColor = when {
-                            panel.needsRedraw -> HuangguoColors.MangoGold
-                            panel.status == ComicPanelStatus.READY -> HuangguoColors.EmeraldDone
-                            panel.status == ComicPanelStatus.FAILED -> HuangguoColors.CrimsonHot
-                            else -> HuangguoColors.TextMuted
-                        }
-                        val statusLabel = when {
-                            panel.needsRedraw -> "提示词已改"
-                            panel.status == ComicPanelStatus.READY -> "已出图"
-                            panel.status == ComicPanelStatus.FAILED -> "失败"
-                            else -> "待绘制"
+                        val status = storyboardPanelStatus(panel)
+                        var moreOpen by remember(panel.id) { mutableStateOf(false) }
+                        val sourceRange = panel.sourceRange?.takeIf {
+                            it.excerpt(chapter.sourceNovelText).isNotBlank()
                         }
 
                         Column(
@@ -275,14 +338,17 @@ fun ComicStoryboardDraftSheet(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Checkbox(
                                     checked = isSelected,
                                     onCheckedChange = { selectedIds[panel.id] = it },
                                     colors = CheckboxDefaults.colors(checkedColor = HuangguoColors.MangoGold)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -295,204 +361,338 @@ fun ComicStoryboardDraftSheet(
                                         )
                                         Text(
                                             text = "${panel.aspect.ratioLabel} · ${panel.cameraAngle.ifBlank { "中景" }}",
+                                            modifier = Modifier.weight(1f),
                                             color = HuangguoColors.TextSecondary,
                                             fontSize = 11.5.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Text(
-                                        text = statusLabel,
-                                        color = statusColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
                                 }
-                                IconButton(
-                                    onClick = { onMovePanelUp(panel.id) },
-                                    enabled = editingPanel == null && idx > 0,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                                        contentDescription = "上移",
-                                        tint = if (idx > 0) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onMovePanelDown(panel.id) },
-                                    enabled = editingPanel == null && idx < orderedPanels.lastIndex,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "下移",
-                                        tint = if (idx < orderedPanels.lastIndex) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                StoryboardStatusPill(
+                                    label = status.label,
+                                    ink = status.ink,
+                                    background = status.background
+                                )
                             }
 
-                            panel.sourceRange?.let { range ->
-                                if (range.excerpt(chapter.sourceNovelText).isNotBlank()) {
-                                    TextButton(onClick = { sourcePanel = panel }, enabled = editingPanel == null) {
-                                        Text("原文 ${range.start + 1}–${range.endExclusive} 字 · ${if (range.matchedText) "对照" else "估算"}与局部改编")
-                                    }
-                                }
-                            }
                             if (expected == null) {
-                                Text(
-                                    text = panel.visualPrompt,
-                                    color = HuangguoColors.TextPrimary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.5.sp,
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(HuangguoColors.InsetSurface)
-                                        .clickable(enabled = editingPanel == null) { startEditing(panel) }
-                                        .padding(10.dp)
-                                )
+                                        .clickable(enabled = !actionsLocked) { startEditing(panel) }
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "画面描述",
+                                            modifier = Modifier.weight(1f),
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (!actionsLocked) {
+                                            Text(
+                                                text = "点按编辑",
+                                                color = HuangguoColors.MangoGold,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = panel.visualPrompt.ifBlank { "（未填写画面描述）" },
+                                        color = if (panel.visualPrompt.isBlank()) HuangguoColors.TextMuted else HuangguoColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             } else {
                                 OutlinedTextField(
                                     value = promptDraft,
                                     onValueChange = { promptDraft = it },
                                     label = { Text("画面分镜描述") },
-                                    minLines = 2,
-                                    maxLines = 5,
+                                    enabled = !saving,
+                                    minLines = 3,
+                                    maxLines = 6,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = HuangguoColors.MangoGold,
-                                        unfocusedBorderColor = HuangguoColors.BorderSubtle
+                                        unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                                        disabledBorderColor = HuangguoColors.BorderSubtle,
+                                        focusedLabelColor = HuangguoColors.MangoGold
                                     )
                                 )
                                 OutlinedTextField(
                                     value = cameraDraft,
                                     onValueChange = { cameraDraft = it },
                                     label = { Text("景别与视角") },
+                                    enabled = !saving,
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = HuangguoColors.MangoGold,
-                                        unfocusedBorderColor = HuangguoColors.BorderSubtle
+                                        unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                                        disabledBorderColor = HuangguoColors.BorderSubtle,
+                                        focusedLabelColor = HuangguoColors.MangoGold
                                     )
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        ComicPanelAspect.WIDE_16_9,
-                                        ComicPanelAspect.ULTRAWIDE_21_9,
-                                        ComicPanelAspect.TALL_9_16,
-                                        ComicPanelAspect.PORTRAIT_3_4
-                                    ).forEach { aspect ->
-                                        val active = aspectDraft == aspect
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                                                .clickable { aspectDraft = aspect }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = aspect.ratioLabel,
-                                                color = if (active) Color.White else HuangguoColors.TextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "画幅比例",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        storyboardAspectChoices.forEach { aspect ->
+                                            val active = aspectDraft == aspect
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                                                    .clickable(enabled = !saving) { aspectDraft = aspect }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = aspect.ratioLabel,
+                                                    color = if (active) Color.White else HuangguoColors.TextPrimary,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
                                     }
-                                    Spacer(modifier = Modifier.weight(1f))
-                                    TextButton(
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
                                         onClick = { editingPanel = null },
-                                        enabled = !savingInline
+                                        enabled = !saving,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
-                                        Text("取消", fontSize = 12.sp)
+                                        Text(
+                                            text = "取消",
+                                            fontSize = 12.5.sp,
+                                            color = if (saving) HuangguoColors.TextMuted else HuangguoColors.TextSecondary,
+                                            maxLines = 1
+                                        )
                                     }
                                     Button(
                                         onClick = {
-                                            if (savingInline) return@Button
+                                            if (saving || saveGate.claimed) return@Button
+                                            saveGate.claimed = true
                                             val draft = expected.copy(
                                                 visualPrompt = promptDraft.trim().ifBlank { expected.visualPrompt },
                                                 cameraAngle = cameraDraft.trim().ifBlank { expected.cameraAngle },
                                                 aspect = aspectDraft
                                             )
-                                            savingInline = true
                                             scope.launch {
                                                 try {
-                                                    val res = onSavePanelDraft(expected, draft)
-                                                    if (res.isSuccess) editingPanel = null
-                                                    else saveError = res.exceptionOrNull()?.message ?: "保存失败，请重新打开分格"
+                                                    submission.submit(
+                                                        label = "保存分镜",
+                                                        action = { onSavePanelDraft(expected, draft).getOrThrow() },
+                                                        onSuccess = { editingPanel = null }
+                                                    )
                                                 } finally {
-                                                    savingInline = false
+                                                    saveGate.claimed = false
                                                 }
                                             }
                                         },
-                                        enabled = !savingInline,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
+                                        enabled = !saving,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
-                                        Text(if (savingInline) "保存中…" else "保存", fontSize = 12.sp, color = Color.White)
+                                        Text(
+                                            text = when {
+                                                saving -> "保存中…"
+                                                saveError != null -> "重试保存"
+                                                else -> "保存修改"
+                                            },
+                                            fontSize = 12.5.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
 
                             if (panel.bubbles.isNotEmpty()) {
-                                Text(
-                                    text = "对白（${panel.bubbles.size}）：" +
-                                        panel.bubbles.joinToString(" / ") { b ->
-                                            val sp = b.speaker.trim().takeIf { it.isNotEmpty() }?.let { "$it：" }.orEmpty()
-                                            "$sp${b.text}"
-                                        },
-                                    color = HuangguoColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                StoryboardBubbleSection(bubbles = panel.bubbles)
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                TextButton(
-                                    onClick = { startEditing(panel) },
-                                    enabled = editingPanel == null,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            if (expected == null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("改写分镜", fontSize = 11.5.sp, color = HuangguoColors.TextPrimary)
-                                }
-                                TextButton(
-                                    onClick = { onSplitPanel(panel.id) },
-                                    enabled = editingPanel == null,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text("拆成两格", fontSize = 11.5.sp, color = HuangguoColors.SkyProcessing)
-                                }
-                                if (idx < orderedPanels.lastIndex) {
-                                    TextButton(
-                                        onClick = { onMergeWithNextPanel(panel.id, orderedPanels[idx + 1].id) },
-                                        enabled = editingPanel == null,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    OutlinedButton(
+                                        onClick = { startEditing(panel) },
+                                        enabled = !actionsLocked,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 7.dp)
                                     ) {
-                                        Text("与下格合并", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                        Text(
+                                            text = "改写分镜",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (actionsLocked) HuangguoColors.TextMuted else HuangguoColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                                OutlinedButton(
-                                    onClick = { onTestRenderSinglePanel(panel.id) },
-                                    enabled = editingPanel == null,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        text = if (panel.status == ComicPanelStatus.READY) "重绘此格" else "单格试画",
-                                        fontSize = 11.5.sp,
-                                        color = HuangguoColors.MangoGold,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    OutlinedButton(
+                                        onClick = { onTestRenderSinglePanel(panel.id) },
+                                        enabled = !actionsLocked,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (actionsLocked) {
+                                                HuangguoColors.BorderSubtle
+                                            } else {
+                                                HuangguoColors.MangoGold.copy(alpha = 0.65f)
+                                            }
+                                        ),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = HuangguoColors.MangoGold),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = if (panel.status == ComicPanelStatus.READY) "重绘此格" else "单格试画",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (actionsLocked) HuangguoColors.TextMuted else HuangguoColors.MangoGold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        OutlinedButton(
+                                            onClick = { moreOpen = true },
+                                            enabled = !actionsLocked,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 7.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = null,
+                                                tint = if (actionsLocked) HuangguoColors.TextMuted else HuangguoColors.TextSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "更多",
+                                                fontSize = 12.sp,
+                                                color = if (actionsLocked) HuangguoColors.TextMuted else HuangguoColors.TextSecondary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = moreOpen && !actionsLocked,
+                                            onDismissRequest = { moreOpen = false },
+                                            containerColor = HuangguoColors.SurfaceCard
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("上移", fontSize = 13.sp, color = HuangguoColors.TextPrimary) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                        contentDescription = null,
+                                                        tint = if (idx > 0) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = idx > 0 && !actionsLocked,
+                                                onClick = {
+                                                    moreOpen = false
+                                                    onMovePanelUp(panel.id)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("下移", fontSize = 13.sp, color = HuangguoColors.TextPrimary) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = null,
+                                                        tint = if (idx < orderedPanels.lastIndex) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = idx < orderedPanels.lastIndex && !actionsLocked,
+                                                onClick = {
+                                                    moreOpen = false
+                                                    onMovePanelDown(panel.id)
+                                                }
+                                            )
+                                            HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                                            DropdownMenuItem(
+                                                text = { Text("拆成两格", fontSize = 13.sp, color = HuangguoColors.SkyProcessing) },
+                                                enabled = !actionsLocked,
+                                                onClick = {
+                                                    moreOpen = false
+                                                    onSplitPanel(panel.id)
+                                                }
+                                            )
+                                            if (idx < orderedPanels.lastIndex) {
+                                                DropdownMenuItem(
+                                                    text = { Text("与下格合并", fontSize = 13.sp, color = HuangguoColors.TextPrimary) },
+                                                    enabled = !actionsLocked,
+                                                    onClick = {
+                                                        moreOpen = false
+                                                        onMergeWithNextPanel(panel.id, orderedPanels[idx + 1].id)
+                                                    }
+                                                )
+                                            }
+                                            sourceRange?.let { range ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                            Text(
+                                                                text = "原文对照与局部改编",
+                                                                fontSize = 13.sp,
+                                                                color = HuangguoColors.MangoGold,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                            Text(
+                                                                text = "第 ${range.start + 1}–${range.endExclusive} 字 · ${if (range.matchedText) "已匹配" else "估算范围"}",
+                                                                fontSize = 11.sp,
+                                                                color = HuangguoColors.TextMuted
+                                                            )
+                                                        }
+                                                    },
+                                                    enabled = !actionsLocked,
+                                                    onClick = {
+                                                        moreOpen = false
+                                                        sourcePanel = panel
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -500,49 +700,92 @@ fun ComicStoryboardDraftSheet(
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
+
                 editingPanel?.let { target ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(saveError ?: "请先保存或取消第 ${target.panelIndex + 1} 格的修改，再出图。",
-                            modifier = Modifier.weight(1f), fontSize = 12.sp,
-                            color = if (saveError == null) HuangguoColors.TextMuted else HuangguoColors.CrimsonHot)
-                        TextButton(onClick = { editingPanel = null }, enabled = !savingInline) { Text("取消编辑") }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (saveError == null) Color.Transparent else HuangguoColors.ErrorSoftBg)
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = saveError
+                                ?: "请先保存或取消第 ${target.panelIndex + 1} 格的修改，再出图。",
+                            modifier = Modifier.weight(1f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = if (saveError == null) HuangguoColors.TextMuted else HuangguoColors.CrimsonHot,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = { editingPanel = null },
+                            enabled = !saving,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "取消编辑",
+                                fontSize = 12.sp,
+                                color = if (saving) HuangguoColors.TextMuted else HuangguoColors.TextSecondary
+                            )
+                        }
                     }
                 }
-                Row(
+
+                // 固定底部操作区：已选格数、预估成本与唯一主按钮
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("关闭", color = HuangguoColors.TextSecondary)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "已选 $selectedCount 格",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "预估生图成本 ¥$costText",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Button(
                         onClick = {
                             val chosen = orderedPanels.filter { selectedIds[it.id] == true }.map { it.id }.toSet()
-                            if (chosen.isNotEmpty()) {
+                            if (chosen.isNotEmpty() && editingPanel == null && !saving) {
                                 onRenderSelectedPanels(chosen)
                             }
                         },
-                        enabled = selectedCount > 0 && editingPanel == null,
-                        modifier = Modifier.weight(1f),
+                        enabled = selectedCount > 0 && editingPanel == null && !saving,
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HuangguoColors.MangoGold,
                             contentColor = Color.White,
-                            disabledContainerColor = HuangguoColors.SandContainer
+                            disabledContainerColor = HuangguoColors.SandContainer,
+                            disabledContentColor = HuangguoColors.TextMuted
                         ),
-                        contentPadding = PaddingValues(vertical = 11.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = " 渲染已勾选 $selectedCount 格（预估 ¥${String.format(Locale.US, "%.2f", estCost)}）",
-                            fontSize = 13.sp,
+                            text = "为选中的 $selectedCount 格出图",
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -550,6 +793,98 @@ fun ComicStoryboardDraftSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StoryboardCountChip(
+    label: String,
+    count: Int,
+    ink: Color,
+    background: Color
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(background)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            color = ink.copy(alpha = 0.82f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = count.toString(),
+            color = ink,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun StoryboardStatusPill(
+    label: String,
+    ink: Color,
+    background: Color
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(background)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = ink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun StoryboardBubbleSection(bubbles: List<ComicSpeechBubble>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(HuangguoColors.InsetSurface)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "对白 · ${bubbles.size} 句",
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        bubbles.forEach { bubble ->
+            val speaker = bubble.speaker.trim()
+            val line = bubble.text.trim()
+            Text(
+                text = buildAnnotatedString {
+                    if (speaker.isNotEmpty()) {
+                        withStyle(SpanStyle(color = HuangguoColors.TextPrimary, fontWeight = FontWeight.SemiBold)) {
+                            append(speaker)
+                            append("：")
+                        }
+                    }
+                    append(line.ifEmpty { "（空）" })
+                },
+                color = HuangguoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
