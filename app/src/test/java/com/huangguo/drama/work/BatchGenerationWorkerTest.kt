@@ -280,13 +280,24 @@ class BatchGenerationWorkerTest {
     }
 
     @Test
-    fun `battery policy retries below twenty percent unless charging and tolerates unknown telemetry`() {
-        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(level = 19, scale = 100, charging = false))
+    fun `battery telemetry never retries or blocks generation`() {
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 19, scale = 100, charging = false))
         assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 20, scale = 100, charging = false))
         assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 5, scale = 100, charging = true))
         assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = -1, scale = 100, charging = false))
         assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 50, scale = 0, charging = false))
-        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(level = 1, scale = 10, charging = false))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 1, scale = 10, charging = false))
+        assertTrue(
+            BatchGenerationWorker.hasSafeBatteryForGeneration(
+                context,
+                BackgroundWorkPolicy(
+                    network = BackgroundNetworkPolicy.UNMETERED_ONLY,
+                    requireCharging = true,
+                    requireBatteryNotLow = true,
+                    minBatteryPercent = 95
+                )
+            )
+        )
     }
 
     @Test

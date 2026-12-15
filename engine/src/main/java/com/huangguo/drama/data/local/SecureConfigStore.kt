@@ -534,15 +534,16 @@ class SecureConfigStore(
 
     suspend fun getMaxVideoConcurrency(): Int = maxVideoConcurrencyFlow.first()
 
+    /** Legacy device restrictions are normalized away and never returned to scheduling callers. */
     suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy = backgroundWorkPolicyFlow.first()
 
+    /** Clears obsolete restriction keys; retained for source compatibility with older integrations. */
     suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
-        val safe = policy.sanitized()
         appContext.modelConfigDataStore.edit { prefs ->
-            prefs[backgroundNetworkPolicyKey] = safe.network.id
-            prefs[backgroundRequireChargingKey] = safe.requireCharging
-            prefs[backgroundRequireBatteryNotLowKey] = safe.requireBatteryNotLow
-            prefs[backgroundMinBatteryPercentKey] = safe.minBatteryPercent
+            prefs.remove(backgroundNetworkPolicyKey)
+            prefs.remove(backgroundRequireChargingKey)
+            prefs.remove(backgroundRequireBatteryNotLowKey)
+            prefs.remove(backgroundMinBatteryPercentKey)
         }
     }
 
@@ -657,7 +658,7 @@ class SecureConfigStore(
             )))
             val agent = Json.decodeFromString<AgentConfigBackup>(agentFields.toString())
             val budget = decodeBudget(fields.getValue("costGovernanceConfig").toString())
-            val background = requireNotNull(bundle.backgroundWorkPolicy).toDomain().sanitized()
+            requireNotNull(bundle.backgroundWorkPolicy).toDomain()
             require(bundle.videoConfigs.map { it.providerType }.toSet() == VideoProviderType.entries.toSet() &&
                 bundle.videoConfigs.size == VideoProviderType.entries.size &&
                 bundle.videoConfigs.any { it.providerType.id == bundle.activeDefaultProviderId } &&
@@ -680,10 +681,11 @@ class SecureConfigStore(
                     prefs.remove(budgetRecoveryRequired)
                     prefs[activeProviderIdKey] = bundle.activeDefaultProviderId
                     prefs[maxVideoConcurrencyKey] = bundle.maxVideoConcurrency
-                    prefs[backgroundNetworkPolicyKey] = background.network.id
-                    prefs[backgroundRequireChargingKey] = background.requireCharging
-                    prefs[backgroundRequireBatteryNotLowKey] = background.requireBatteryNotLow
-                    prefs[backgroundMinBatteryPercentKey] = background.minBatteryPercent
+                    // Decode legacy backups, but do not restore obsolete device restrictions.
+                    prefs.remove(backgroundNetworkPolicyKey)
+                    prefs.remove(backgroundRequireChargingKey)
+                    prefs.remove(backgroundRequireBatteryNotLowKey)
+                    prefs.remove(backgroundMinBatteryPercentKey)
                 }
             }
             Result.success(EncryptedRestoreReport(encrypted.size + 4, true))
@@ -883,11 +885,12 @@ class SecureConfigStore(
                 }
 
                 bundle.backgroundWorkPolicy?.let { imported ->
-                    val safe = imported.toDomain().sanitized()
-                    prefs[backgroundNetworkPolicyKey] = safe.network.id
-                    prefs[backgroundRequireChargingKey] = safe.requireCharging
-                    prefs[backgroundRequireBatteryNotLowKey] = safe.requireBatteryNotLow
-                    prefs[backgroundMinBatteryPercentKey] = safe.minBatteryPercent
+                    // Accept old export fields, then remove their now-unsupported restrictions.
+                    imported.toDomain()
+                    prefs.remove(backgroundNetworkPolicyKey)
+                    prefs.remove(backgroundRequireChargingKey)
+                    prefs.remove(backgroundRequireBatteryNotLowKey)
+                    prefs.remove(backgroundMinBatteryPercentKey)
                     updatedCount++
                 }
 

@@ -15,7 +15,6 @@ data class QueueTaskItem(
     val isRunning: Boolean,
     val workMode: String = "",
     val waitingReason: String = "",
-    val canRunNow: Boolean = false,
     val workName: String = "",
     val errorMessage: String = "",
     val errorCategory: String = "",

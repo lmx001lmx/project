@@ -47,7 +47,6 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.media.DeviceCodecDiagnostics
 import com.huangguo.drama.media.DeviceCodecReport
 import com.huangguo.drama.ui.theme.HuangguoColors
-import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,8 +94,6 @@ fun ModelHubAndProfileScreen(
     onApplyProfilePreset: (suspend (ProductionProfilePreset) -> Result<String>)? = null,
     onExportSanitizedConfig: (suspend () -> String)? = null,
     onImportConfigJson: (suspend (String) -> Result<Int>)? = null,
-    backgroundWorkPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-    onSaveBackgroundWorkPolicy: (suspend (BackgroundWorkPolicy) -> Unit)? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
     ledgerRepository: DramaRepository? = null,
     onRefreshLedger: (suspend () -> ActualCostLedgerSummary)? = null,
@@ -397,8 +394,6 @@ fun ModelHubAndProfileScreen(
                     onClearCrashLog = onClearCrashLog,
                     onProbeLipSyncConnectivity = onProbeLipSyncConnectivity,
                     modelCallStats = modelCallStats,
-                    backgroundWorkPolicy = backgroundWorkPolicy,
-                    onSaveBackgroundWorkPolicy = onSaveBackgroundWorkPolicy,
                     ledgerSummary = ledgerSummary,
                     ledgerRepository = ledgerRepository,
                     onRefreshLedger = onRefreshLedger,

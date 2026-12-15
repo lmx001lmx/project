@@ -74,7 +74,6 @@ fun GenerationQueueScreen(
     onGoToWorkbench: () -> Unit,
     onPruneCompletedWork: (() -> Unit)? = null,
     onCancelAllWork: (() -> Unit)? = null,
-    onRunNowTask: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRetryAllFailed: (() -> Unit)? = null,
     onExportCostLedgerCsv: (suspend () -> String)? = null,
@@ -546,7 +545,6 @@ fun GenerationQueueScreen(
             items(filteredTasks, key = { "task_${it.id}" }) { task ->
                 QueueActiveTaskCard(
                     task = task,
-                    onRunNowTask = onRunNowTask,
                     onPauseActiveBatch = onPauseActiveBatch,
                     onCancelTask = onCancelTask,
                     onRetryTask = onRetryTask

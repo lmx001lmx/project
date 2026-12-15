@@ -58,7 +58,7 @@ fun QueueRoute(
             backgroundNotice = when {
                 tasks.isEmpty() -> "未找到可重新入队的任务"
                 count < tasks.size -> "已重新入队 $count 个任务，${tasks.size - count} 个未入队。${failure.orEmpty()}"
-                else -> "已重新入队 $count 个任务，网络限制仍然生效"
+                else -> "已重新入队 $count 个任务"
             }
         }
     }
@@ -107,9 +107,6 @@ fun QueueRoute(
                 val outCsv = File(context.filesDir, "exports/cost_ledger_${System.currentTimeMillis()}.csv")
                 repository.exportActualCostLedgerCsv(ledgerFile, outCsv).absolutePath
             }
-        },
-        onRunNowTask = { taskId ->
-            requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.ENQUEUED })
         },
         onRetryTask = { taskId ->
             requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.FAILED })

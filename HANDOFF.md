@@ -91,7 +91,7 @@ com/huangguo/drama/
 ├── domain/                               # 小说多格式解析 (TXT/EPUB/DOCX/MD/HTML)、忠实度核对、预算估算与领域模型
 ├── data/                                 # DramaRepository、Room v5 (DramaDatabase.kt)、加密配置、跨设备 ZIP v2 备份、实际成本账本、审片批注/快照/连续性/生命周期侧车与 7 大视频适配器
 ├── media/                                # Media3 多轨混剪、动态闪避、LUFS/真峰值限幅、SHA-256 渲染缓存、Audio-First 切镜、智能重构图、FCPXML/剪映/PDF/发行包导出
-└── work/                                 # WorkManager Android 14/15 前台保活后台连制与电量/网络/预算保护策略
+└── work/                                 # WorkManager Android 14/15 前台保活后台连制、存储空间与预算保护（无网络/充电/电量门槛）
 ```
 
 ## 3. 数据库版本与硬性约束 (`DramaDatabase`, `version = 5`)

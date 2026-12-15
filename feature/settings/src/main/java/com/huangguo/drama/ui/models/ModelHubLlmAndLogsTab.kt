@@ -19,7 +19,6 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.work.BackgroundWorkPolicy
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -49,8 +48,6 @@ internal fun LlmAndLogsTab(
     onClearCrashLog: (() -> Unit)? = null,
     onProbeLipSyncConnectivity: (suspend (LipSyncModelConfig) -> Result<String>)? = null,
     modelCallStats: ModelCallStats? = null,
-    backgroundWorkPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-    onSaveBackgroundWorkPolicy: (suspend (BackgroundWorkPolicy) -> Unit)? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
     ledgerRepository: DramaRepository? = null,
     onRefreshLedger: (suspend () -> ActualCostLedgerSummary)? = null,
@@ -107,14 +104,6 @@ internal fun LlmAndLogsTab(
                 onRefresh = onRefreshLedger,
                 onExportCsv = onExportLedgerCsv,
                 onClear = onClearLedger,
-                onNotice = onNotice
-            )
-        }
-
-        item(key = "background_policy_card") {
-            BackgroundWorkPolicyCard(
-                policy = backgroundWorkPolicy,
-                onSave = onSaveBackgroundWorkPolicy,
                 onNotice = onNotice
             )
         }

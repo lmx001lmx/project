@@ -54,6 +54,7 @@ import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.JianyingDraftExporter
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -418,6 +419,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                         if (e is CancellationException) throw e
                         Log.e(TAG, "Failed to purge expired trashed projects", e)
                     }
+                runCatchingCancellable { BatchGenerationScheduler.relaxQueuedWorkConstraints(this@HuangguoApp) }
+                    .onFailure { Log.e(TAG, "Failed to relax queued work constraints", it) }
             }
         }
     }

@@ -79,7 +79,6 @@ internal fun queueTaskProgressColor(task: QueueTaskItem): Color = when {
 @Composable
 internal fun QueueActiveTaskCard(
     task: QueueTaskItem,
-    onRunNowTask: ((String) -> Unit)?,
     onPauseActiveBatch: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: ((String) -> Unit)?
@@ -201,21 +200,6 @@ internal fun QueueActiveTaskCard(
             if (task.isRunning) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    if (task.canRunNow && onRunNowTask != null) {
-                        Text(
-                            text = "忽略充电限制立即运行",
-                            color = HuangguoColors.MangoGold,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(HuangguoColors.AccentSoftBg)
-                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                .clickable { onRunNowTask(task.id) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                    }
                     Text(
                         text = "暂停并保存断点",
                         color = HuangguoColors.WarningInk,

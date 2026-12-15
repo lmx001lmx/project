@@ -4,17 +4,16 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.os.BatteryManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkInfo
@@ -850,7 +849,6 @@ class BatchGenerationWorker(
 
     private suspend fun runGeneration(): Result {
         val startedAtMs = System.currentTimeMillis()
-        val ignorePowerLimits = inputData.getBoolean(KEY_IGNORE_POWER_LIMITS, false)
 
         val mode = resolveWorkMode(inputData.getString(KEY_MODE))
             ?: return Result.failure(
@@ -871,7 +869,7 @@ class BatchGenerationWorker(
             )
 
         // An episode-only payload has no project tag. Check the actual owner before
-        // consuming a resume token, yielding for power constraints or starting work.
+        // consuming a resume token or starting work.
         val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()
         val rawProjectId = inputData.getString(KEY_PROJECT_ID)?.trim().orEmpty()
         val trashedOwner = try {
@@ -889,10 +887,6 @@ class BatchGenerationWorker(
         trashedOwner?.let { owner ->
             return Result.failure(workDataOf(KEY_PROJECT_ID to owner, KEY_EPISODE_ID to rawEpisodeId,
                 KEY_ERROR_MESSAGE to "项目已移入回收站，请恢复后手动继续生产"))
-        }
-        val policy = loadWorkPolicySafely { repository.getBackgroundWorkPolicy() }
-        if (!ignorePowerLimits && !hasSafeBatteryForGeneration(applicationContext, policy)) {
-            return Result.retry()
         }
 
         val checkpointStore = WorkerCheckpointStore(applicationContext, id.toString())
@@ -1246,7 +1240,6 @@ class BatchGenerationWorker(
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
         const val KEY_TARGET_SHOT_COUNT = "target_shot_count"
-        const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
         const val NOTIFICATION_CHANNEL_ID = "novel_ai_production_channel"
         const val KEY_PROGRESS_PERCENT = "progress_percent"
         const val KEY_EXPORTED_PATH = "exported_path"
@@ -1328,32 +1321,18 @@ class BatchGenerationWorker(
             else -> "AI短剧后台制片中"
         }
 
+        /** Legacy battery helpers remain callable but never delay or retry production work. */
         internal fun hasSafeBatteryForGeneration(
             context: Context,
             policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
-        ): Boolean {
-            val intent = runCatching {
-                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            }.getOrNull() ?: return true
-            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            if (level < 0 || scale <= 0) return true
-            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                status == BatteryManager.BATTERY_STATUS_FULL ||
-                intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-            return isBatteryLevelSafe(level, scale, charging, policy)
-        }
+        ): Boolean = true
 
         fun isBatteryLevelSafe(
             level: Int,
             scale: Int,
             charging: Boolean,
             policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
-        ): Boolean {
-            if (level < 0 || scale <= 0) return true
-            return policy.sanitized().isBatteryLevelSafe(level, scale, charging)
-        }
+        ): Boolean = true
 
         fun resolveWorkMode(rawMode: String?): String? {
             val normalized = rawMode?.trim().orEmpty()
@@ -3403,8 +3382,8 @@ class BatchGenerationWorker(
 /**
  * 后台制片任务的完整入队参数。
  *
- * 参数同时以 tag 形式写入 WorkRequest，使得「忽略充电限制立即运行」可以在进程重启后
- * 仍然无损地重建同一个任务（WorkInfo 不暴露 inputData）。
+ * 参数同时以 tag 形式写入 WorkRequest，使进程重启后仍能无损重建任务
+ * （WorkInfo 不暴露 inputData）。旧版本的充电旁路标签不参与恢复或调度。
  */
 data class BackgroundJobSpec(
     val mode: String,
@@ -3894,14 +3873,13 @@ object BatchGenerationScheduler {
     }
 
     /**
-     * 以统一约束策略入队后台任务；[ignorePowerLimits] 为 true 时仅放开充电与电量约束，
-     * 网络策略仍然生效。
+     * Builds unconstrained production work; [ignorePowerLimits] is a legacy no-op.
      */
     fun resolveConstraintsForSpec(
         spec: BackgroundJobSpec,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
         ignorePowerLimits: Boolean = false
-    ): androidx.work.Constraints {
+    ): Constraints {
         val safePolicy = policy.sanitized()
         return if (spec.mode == BatchGenerationWorker.MODE_MERGE_LONG_FILM) {
             safePolicy.toLocalOnlyConstraints(ignorePowerLimits)
@@ -3948,7 +3926,6 @@ object BatchGenerationScheduler {
             BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
             BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
             BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
-            BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits,
             BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
             BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest
         ).let { baseData ->
@@ -4200,7 +4177,6 @@ object BatchGenerationScheduler {
             builder.addTag("$TAG_COMIC_RESUME_VERSION${checkpoint.updatedAtMs}")
         }
         queuedSpec.copy(episodeIds = normalizedSelection(spec.episodeIds)).toTags(manifestPath).forEach(builder::addTag)
-        if (ignorePowerLimits) builder.addTag(TAG_IGNORE_POWER_LIMITS)
         val request = builder.build()
         if (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
             // The caller could have left the session while waiting for scheduling or ledger I/O.
@@ -4238,7 +4214,47 @@ object BatchGenerationScheduler {
         }
     }
 
-    /** 立即运行可替换排队请求，重试失败任务沿用原电量约束且不得替换其他任务。 */
+    /** Rebuilds only queued legacy requests; running and finished work is never restarted. */
+    suspend fun relaxQueuedWorkConstraints(context: Context): Int = withContext(Dispatchers.IO) {
+        scheduling.withLock {
+            val manager = WorkManager.getInstance(context)
+            manager.getWorkInfosByTag(TAG_GENERATION_WORK).get()
+                .filter { info ->
+                    val constraints = info.constraints
+                    info.state == WorkInfo.State.ENQUEUED && (
+                        constraints.requiredNetworkType != NetworkType.NOT_REQUIRED ||
+                            constraints.requiresCharging() ||
+                            constraints.requiresBatteryNotLow() ||
+                            constraints.requiresDeviceIdle()
+                        )
+                }
+                .count { info ->
+                    val spec = BackgroundJobSpec.fromTags(info.tags) ?: return@count false
+                    val checkpoint = WorkerCheckpointStore(context).load(spec.workName)
+                    val version = info.tags.singleOrNull { it.startsWith(TAG_COMIC_RESUME_VERSION) }
+                        ?.removePrefix(TAG_COMIC_RESUME_VERSION)?.toLongOrNull()
+                    val pending = checkpoint?.takeIf {
+                        spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC && it.updatedAtMs == version
+                    }
+                    val validOwnership = pending != null ||
+                        (version == null && (checkpoint == null || checkpoint.requestId.isEmpty())) ||
+                        checkpoint?.requestId == info.id.toString()
+                    if (!validOwnership) return@count false
+                    runCatchingCancellable {
+                        enqueueAndAwait(
+                            context = context,
+                            spec = spec,
+                            policy = BackgroundWorkPolicy.SAFE_DEFAULT,
+                            ignorePowerLimits = false,
+                            existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+                            resumeFrom = pending
+                        )
+                    }.isSuccess
+                }
+        }
+    }
+
+    /** Requeues work without network, charging or battery constraints. */
     suspend fun requeue(
         context: Context,
         task: WorkInfo,
@@ -4261,7 +4277,7 @@ object BatchGenerationScheduler {
                 checkpoint?.requestId == latest.id.toString()) {
                 "该任务已有更新的执行记录，请从最新断点恢复"
             }
-            enqueueAndAwait(context, spec, policy, runNow || TAG_IGNORE_POWER_LIMITS in latest.tags,
+            enqueueAndAwait(context, spec, policy, ignorePowerLimits = false,
                 if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending)
         }
     }
@@ -4328,5 +4344,4 @@ object BatchGenerationScheduler {
     }
 
     const val TAG_GENERATION_WORK = "hg_generation_work"
-    const val TAG_IGNORE_POWER_LIMITS = "hg_ignore_power_limits"
 }

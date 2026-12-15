@@ -40,7 +40,6 @@ import com.huangguo.drama.media.ExportDeliveryHelper
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
 import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
-import com.huangguo.drama.work.BackgroundWorkPolicy
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -82,7 +81,6 @@ internal fun ModelHubRoute(
     videoConfigs: List<VideoModelConfig>,
     activeProviderId: String,
     taskLogs: List<TaskLogEntry>,
-    backgroundPolicy: BackgroundWorkPolicy,
     preflightProject: DramaProject?,
     onBack: (() -> Unit)?
 ) {
@@ -244,10 +242,6 @@ internal fun ModelHubRoute(
         },
         onImportConfigJson = { jsonText ->
             repository.importEngineConfigJson(jsonText)
-        },
-        backgroundWorkPolicy = backgroundPolicy,
-        onSaveBackgroundWorkPolicy = { policy ->
-            repository.saveBackgroundWorkPolicy(policy)
         },
         ledgerSummary = ledgerSummary,
         onRefreshLedger = { repository.summarizeActualCostLedger() },

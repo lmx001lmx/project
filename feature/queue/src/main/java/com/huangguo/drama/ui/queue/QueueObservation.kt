@@ -2,11 +2,9 @@ package com.huangguo.drama.ui.queue
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -16,8 +14,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.workbench.loadCurrentWorkerCheckpointUiItems
-import com.huangguo.drama.work.BackgroundDeviceProbe
-import com.huangguo.drama.work.BackgroundDeviceState
 import com.huangguo.drama.work.BackgroundJobSpec
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
@@ -25,7 +21,6 @@ import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.QueueWaitingReasonResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,9 +43,7 @@ internal fun resolveWorkNameFromWorkInfo(info: WorkInfo): String =
 
 private fun WorkInfo.toQueueTaskItem(
     episodeTitleById: Map<String, String> = emptyMap(),
-    projectTitleById: Map<String, String> = emptyMap(),
-    policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-    deviceState: BackgroundDeviceState = BackgroundDeviceState.UNKNOWN
+    projectTitleById: Map<String, String> = emptyMap()
 ): QueueTaskItem {
     val jobSpec = BackgroundJobSpec.fromTags(tags)
     val workName = resolveWorkNameFromWorkInfo(this)
@@ -116,15 +109,11 @@ private fun WorkInfo.toQueueTaskItem(
     val isRunning = state == WorkInfo.State.RUNNING ||
         state == WorkInfo.State.ENQUEUED ||
         state == WorkInfo.State.BLOCKED
-    val ignoresPowerLimits = tags.contains(BatchGenerationScheduler.TAG_IGNORE_POWER_LIMITS)
     val waitingReason = if (state == WorkInfo.State.ENQUEUED) {
-        QueueWaitingReasonResolver.resolvePrimaryReason(policy, deviceState, ignoresPowerLimits)
+        QueueWaitingReasonResolver.REASON_SYSTEM_SCHEDULING
     } else {
         ""
     }
-    val canRunNow = state == WorkInfo.State.ENQUEUED &&
-        !ignoresPowerLimits &&
-        QueueWaitingReasonResolver.canRunNowByIgnoringPowerLimits(policy, deviceState)
     val stateLabel = when (state) {
         WorkInfo.State.ENQUEUED -> "排队等待中"
         WorkInfo.State.RUNNING -> if (stage.isNotBlank()) "执行中 · $stage" else "执行中"
@@ -161,7 +150,6 @@ private fun WorkInfo.toQueueTaskItem(
         isRunning = isRunning,
         workMode = resolvedMode,
         waitingReason = waitingReason,
-        canRunNow = canRunNow,
         workName = workName,
         errorMessage = errorMessage,
         lipSyncWarning = outputData.getString(BatchGenerationWorker.KEY_LIP_SYNC_WARNING).orEmpty(),
@@ -233,15 +221,6 @@ fun rememberQueueState(
     scope: CoroutineScope
 ): QueueState {
     val context = LocalContext.current
-    var backgroundDeviceState by remember { mutableStateOf(BackgroundDeviceState.UNKNOWN) }
-
-    LaunchedEffect(context) {
-        while (true) {
-            backgroundDeviceState = runCatchingCancellable { BackgroundDeviceProbe.read(context) }
-                .getOrDefault(BackgroundDeviceState.UNKNOWN)
-            delay(5_000L)
-        }
-    }
 
     val batchWorkInfos by remember(context) {
         runCatchingCancellable {
@@ -254,7 +233,7 @@ fun rememberQueueState(
     val projectTitleById = remember(projects) {
         projects.associate { it.id to it.title }
     }
-    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById, backgroundPolicy, backgroundDeviceState) {
+    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById) {
         batchWorkInfos
             .sortedBy { info ->
                 when (info.state) {
@@ -267,9 +246,7 @@ fun rememberQueueState(
             .map {
                 it.toQueueTaskItem(
                     episodeTitleById = episodeTitleById,
-                    projectTitleById = projectTitleById,
-                    policy = backgroundPolicy,
-                    deviceState = backgroundDeviceState
+                    projectTitleById = projectTitleById
                 )
             }
     }

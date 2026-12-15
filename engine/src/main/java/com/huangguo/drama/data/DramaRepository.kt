@@ -2122,8 +2122,7 @@ class DramaRepository(
     /**
      * 派发「全书后台多章连制」任务。
      *
-     * 统一走 [BatchGenerationScheduler]，以便与单章后台任务共用同一套后台约束策略
-     * （网络 / 充电 / 电量）以及「忽略充电限制立即运行」能力。
+     * 统一走 [BatchGenerationScheduler]，与单章后台任务共用无网络、充电和电量门槛的调度。
      *
      * @return WorkManager 唯一任务名。
      */
@@ -2985,7 +2984,7 @@ class DramaRepository(
         )
     }
 
-    // region 后台约束策略
+    // region 旧后台策略（仅为配置兼容保留，不参与调度）
 
     suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy =
         runSuspendCatching { configStore.getBackgroundWorkPolicy() }

@@ -233,7 +233,12 @@ class Wave7SecurityAndWorkerTest {
         assertEquals("sk-deepseek-migration-333", store.getLlmConfig().apiKey)
         assertEquals(originalAudioHost, store.getAudioHostConfig())
         assertEquals(originalCostGov, store.getCostGovernanceConfig())
-        assertEquals(originalBgPolicy, store.getBackgroundWorkPolicy())
+        // Old .hgcfg files still decode, but their device restrictions never return.
+        assertEquals(BackgroundWorkPolicy.SAFE_DEFAULT, store.getBackgroundWorkPolicy())
+        val restoredBgPolicy = store.getBackgroundWorkPolicy()
+        assertEquals(BackgroundNetworkPolicy.NOT_REQUIRED, restoredBgPolicy.network)
+        assertFalse(restoredBgPolicy.requireCharging)
+        assertFalse(restoredBgPolicy.requireBatteryNotLow)
     }
 
     @Test

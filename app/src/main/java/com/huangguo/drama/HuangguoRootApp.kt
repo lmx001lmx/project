@@ -305,7 +305,7 @@ fun HuangguoRootApp(
                 }
                 composable(enginesRoute) {
                     ModelHubRoute(
-                        repository, scope, modelInputs, videoConfigs, activeProviderId, taskLogs, backgroundPolicy,
+                        repository, scope, modelInputs, videoConfigs, activeProviderId, taskLogs,
                         preflightProject = projects.firstOrNull {
                             it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
                         },
