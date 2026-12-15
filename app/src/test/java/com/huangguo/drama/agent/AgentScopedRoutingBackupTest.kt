@@ -116,19 +116,22 @@ class AgentScopedRoutingBackupTest {
             assertEquals(12000, body.int("max_completion_tokens"))
             assertFalse("temperature" in body || "max_tokens" in body)
             assertTrue(runCatching { generator.scriptRequestBody(original) {} }.isFailure)
-            slots.upsertProfile(
-                profile.copy(modelName = "antigravity-bridge/gemini-4-hydrogen"),
-                apiKey = null
-            )
-            val custom = config.getLlmConfig()
-            val customBody = Json.parseToJsonElement(generator.scriptRequestBody(custom) {}).jsonObject
+        }
+        slots.upsertProfile(
+            profile.copy(modelName = "antigravity-bridge/gemini-4-hydrogen"),
+            apiKey = null
+        )
+        slots.withExecutionConfig(config) {
+            val customBody = Json.parseToJsonElement(generator.scriptRequestBody(config.getLlmConfig()) {}).jsonObject
             assertEquals("high", customBody.str("reasoning_effort"))
             assertEquals(12000, customBody.int("max_tokens"))
             assertTrue("temperature" in customBody && "max_completion_tokens" !in customBody)
-            slots.upsertProfile(
-                profile.copy(modelName = "antigravity-bridge/gemini-4-hydrogen", maxTokens = 0),
-                apiKey = null
-            )
+        }
+        slots.upsertProfile(
+            profile.copy(modelName = "antigravity-bridge/gemini-4-hydrogen", maxTokens = 0),
+            apiKey = null
+        )
+        slots.withExecutionConfig(config) {
             val unlimitedBody = Json.parseToJsonElement(generator.scriptRequestBody(config.getLlmConfig()) {}).jsonObject
             assertTrue("max_tokens" !in unlimitedBody && "max_completion_tokens" !in unlimitedBody)
             assertEquals("high", unlimitedBody.str("reasoning_effort"))

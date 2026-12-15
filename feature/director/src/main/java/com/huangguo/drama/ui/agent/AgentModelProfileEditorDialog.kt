@@ -181,6 +181,7 @@ internal fun AgentModelProfileEditorDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
+                .testTag("agentModelProfileEditorDialog")
                 .imePadding()
                 .navigationBarsPadding()
                 .heightIn(max = 720.dp),

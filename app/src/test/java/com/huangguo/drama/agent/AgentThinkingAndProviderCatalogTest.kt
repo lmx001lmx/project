@@ -107,7 +107,11 @@ class AgentThinkingAndProviderCatalogTest {
         assertNotNull("普通兼容协议的其余参数不应被模型名猜测改变", enabledPayload["temperature"])
         assertNotNull(enabledPayload["max_tokens"])
 
-        val unlimitedProfile = profile.copy(maxTokens = 0, thinkingEnabled = true)
+        val unlimitedProfile = profile.copy(
+            maxTokens = 0,
+            thinkingEnabled = true,
+            thinkingEffort = AgentThinkingEffort.HIGH
+        )
         val unlimitedPayload = client.buildChatPayload(unlimitedProfile, sampleMessages, emptyList())
         assertNull(unlimitedPayload["max_tokens"])
         assertNull(unlimitedPayload["max_completion_tokens"])

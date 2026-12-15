@@ -3,15 +3,15 @@ package com.huangguo.drama.ui.agent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -69,10 +69,9 @@ class AgentThinkingControlsUiTest {
         }
 
         openDirectorEditor()
-        compose.onNodeWithText("思考模式（Thinking）").assertIsDisplayed()
-        compose.onNode(isToggleable()).assertIsOff().performClick()
-        compose.onNodeWithText("High").performClick()
-        compose.onNodeWithText("保存配置").performClick()
+        compose.onNode(editorToggle).assertIsOff().performClick()
+        compose.onNode(editorText("High")).performClick()
+        compose.onNode(editorText("保存配置")).performClick()
 
         compose.waitUntil(timeoutMillis = 5_000) { savedProfile != null }
         assertEquals(true, savedProfile?.thinkingEnabled)
@@ -102,16 +101,16 @@ class AgentThinkingControlsUiTest {
         }
 
         openDirectorEditor()
-        compose.onNodeWithText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）").performScrollTo().performClick()
-        compose.onNodeWithTag("agentMaxTokensInput").performScrollTo().assertTextEquals("8192").performTextClearance()
-        compose.onNodeWithText("保存配置").performClick()
+        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assertTextEquals("8192").performTextClearance()
+        compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 1 }
         assertEquals(0, savedProfiles.single().maxTokens)
 
         openDirectorEditor()
-        compose.onNodeWithText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）").performScrollTo().performClick()
-        compose.onNodeWithTag("agentMaxTokensInput").performScrollTo().assertTextEquals("").performTextInput("1000000")
-        compose.onNodeWithText("保存配置").performClick()
+        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assertTextEquals("").performTextInput("1000000")
+        compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 2 }
         assertEquals(1_000_000, savedProfiles.last().maxTokens)
     }
@@ -144,10 +143,13 @@ class AgentThinkingControlsUiTest {
         assignments = mapOf(AgentModelSlot.DIRECTOR to profile.id)
     )
 
+    private fun editorText(text: String) = hasText(text) and hasAnyAncestor(hasTestTag("agentModelProfileEditorDialog"))
+
+    private val editorToggle = isToggleable() and hasAnyAncestor(hasTestTag("agentModelProfileEditorDialog"))
+
     private fun openDirectorEditor() {
         compose.onNodeWithContentDescription("编辑当前模型").performClick()
-        compose.onNodeWithText("思考模式（Thinking）").assertIsDisplayed()
-        compose.onNode(isToggleable()).fetchSemanticsNode().config[SemanticsProperties.ToggleableState]
-            .let { assertEquals(ToggleableState.Off, it) }
+        compose.onNode(editorText("思考模式（Thinking）")).assertIsDisplayed()
+        compose.onNode(editorToggle).assertIsOff()
     }
 }
