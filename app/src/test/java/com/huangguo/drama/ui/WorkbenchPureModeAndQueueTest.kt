@@ -498,7 +498,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("从小说自动提取人物与场景").performClick()
         composeRule.waitForIdle()
         assertEquals(project.id, extractedStoryBibleProjectId)
-        composeRule.onNodeWithText("本次提取 3 个角色、2 个场景。仍有未覆盖章节时可继续提取").assertIsDisplayed()
+        composeRule.onNodeWithText("新增 3 个待确认角色、2 个场景。请对照原著核对姓名。").assertIsDisplayed()
 
         // 3. 合成发布 Tab：验证 16:9 内嵌审片播放器、多章合片导出长视频与清理临时缓存
         composeRule.onNodeWithText("合成发布").performClick()

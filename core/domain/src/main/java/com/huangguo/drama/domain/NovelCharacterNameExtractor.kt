@@ -51,9 +51,13 @@ object NovelCharacterNameExtractor {
         val confirmed = mutableSetOf<String>()
         val subjects = mutableSetOf<String>()
         val mentions = linkedSetOf<Mention>()
+        val speakerOffsets = mutableSetOf<Int>()
         fun collect(pattern: Regex, evidence: MutableSet<String>? = null) {
             for (match in pattern.findAll(novelText)) {
                 val group = match.groups[1] ?: continue
+                // “林青说道：” is a speech clause even if the subject (e.g. “之前”) is rejected.
+                if (pattern === speaker) speakerOffsets += group.range.first
+                if (pattern === caption && group.range.first in speakerOffsets) continue
                 if (isNarrativeFragment(group.value)) continue
                 evidence?.add(group.value)
                 mentions += Mention(group.value, group.range.first)

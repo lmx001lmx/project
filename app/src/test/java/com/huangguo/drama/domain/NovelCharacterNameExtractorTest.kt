@@ -81,6 +81,12 @@ class NovelCharacterNameExtractorTest {
     }
 
     @Test
+    fun `a speech verb cannot become part of a caption name`() {
+        val text = "林青说道：“稍等。”韩智宇说：“好。”谢无咎：「走吧。」之前说道：“不行。”"
+        assertEquals(listOf("林青", "韩智宇", "谢无咎"), NovelCharacterNameExtractor.findMentions(text).map { it.name })
+    }
+
+    @Test
     fun `mention order is stable and repeated speakers remain distinct`() {
         val text = "林清音说道：「先走。」顾明轩问道：「去哪？」林清音答道：「码头。」"
 
