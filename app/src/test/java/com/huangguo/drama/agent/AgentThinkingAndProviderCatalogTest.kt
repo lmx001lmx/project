@@ -68,7 +68,57 @@ class AgentThinkingAndProviderCatalogTest {
         val decoded = json.decodeFromString<AgentModelProfile>(legacyJson)
         assertFalse(decoded.thinkingEnabled)
         assertEquals(AgentThinkingEffort.MEDIUM, decoded.thinkingEffort)
-        assertFalse(decoded.supportsThinkingConfig)
+        assertTrue(decoded.supportsThinkingConfig)
+        AgentProviderKind.entries.forEach { kind ->
+            assertTrue(
+                "思考控件不得按服务商或模型 ID 白名单隐藏：$kind",
+                decoded.copy(providerKind = kind, modelName = "arbitrary/model-${kind.name}").supportsThinkingConfig
+            )
+        }
+    }
+
+    @Test
+    fun customOpenAiCompatibleModel_exposesOptInThinkingWithoutEnablingIt() {
+        val client = NovelAgentClient(httpClient = OkHttpClient())
+        val profile = AgentModelProfile(
+            id = "p_custom_gateway",
+            name = "自定义中转",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://gateway.example.com/v1",
+            modelName = "antigravity-bridge/gemini-4-hydrogen",
+            apiKeyAlias = "key_gateway_test"
+        )
+
+        assertTrue(profile.supportsThinkingConfig)
+        assertFalse(profile.thinkingEnabled)
+        assertFalse(profile.usesReasoningChatProtocol)
+
+        val disabledPayload = client.buildChatPayload(profile, sampleMessages, emptyList())
+        assertNull(disabledPayload["reasoning_effort"])
+        assertNotNull(disabledPayload["temperature"])
+        assertNotNull(disabledPayload["max_tokens"])
+
+        val enabledPayload = client.buildChatPayload(
+            profile.copy(thinkingEnabled = true, thinkingEffort = AgentThinkingEffort.HIGH),
+            sampleMessages,
+            emptyList()
+        )
+        assertEquals("high", enabledPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertNotNull("普通兼容协议的其余参数不应被模型名猜测改变", enabledPayload["temperature"])
+        assertNotNull(enabledPayload["max_tokens"])
+
+        val unlimitedProfile = profile.copy(maxTokens = 0, thinkingEnabled = true)
+        val unlimitedPayload = client.buildChatPayload(unlimitedProfile, sampleMessages, emptyList())
+        assertNull(unlimitedPayload["max_tokens"])
+        assertNull(unlimitedPayload["max_completion_tokens"])
+        assertEquals("high", unlimitedPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+
+        val largePayload = client.buildChatPayload(
+            profile.copy(maxTokens = 1_000_000),
+            sampleMessages,
+            emptyList()
+        )
+        assertEquals(1_000_000, largePayload["max_tokens"]?.jsonPrimitive?.intOrNull)
     }
 
     @Test
@@ -92,6 +142,14 @@ class AgentThinkingAndProviderCatalogTest {
         assertNull(disabledPayload["temperature"])
         assertNull(disabledPayload["max_tokens"])
         assertNotNull(disabledPayload["max_completion_tokens"])
+        val unlimitedPayload = client.buildChatPayload(
+            disabledProfile.copy(maxTokens = 0, thinkingEnabled = true),
+            sampleMessages,
+            emptyList()
+        )
+        assertNull(unlimitedPayload["max_tokens"])
+        assertNull(unlimitedPayload["max_completion_tokens"])
+        assertEquals("high", unlimitedPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
 
         val officialMax = disabledProfile.copy(
             id = "p_official_max",
@@ -101,14 +159,14 @@ class AgentThinkingAndProviderCatalogTest {
         )
         val officialMaxPayload = client.buildChatPayload(officialMax, sampleMessages, emptyList())
         assertEquals("max", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
-        assertTrue((officialMaxPayload["max_completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 16384)
+        assertEquals(8192, officialMaxPayload["max_completion_tokens"]?.jsonPrimitive?.intOrNull)
 
         for (model in listOf("gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "unknown-gateway-model")) {
             val regular = client.buildChatPayload(officialMax.copy(modelName = model), sampleMessages, emptyList())
             assertNotNull(regular["temperature"])
             assertNotNull(regular["max_tokens"])
             assertNull(regular["max_completion_tokens"])
-            assertNull(regular["reasoning_effort"])
+            assertEquals("max", regular["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
         }
         for (model in listOf("o4-mini", "o3", "gpt-5-mini", "openai/gpt-5")) {
             val reasoning = client.buildChatPayload(officialMax.copy(modelName = model), sampleMessages, emptyList())
@@ -140,7 +198,7 @@ class AgentThinkingAndProviderCatalogTest {
     }
 
     @Test
-    fun anthropicChatPayload_extendedThinking_omitsTemperatureAndRaisesMaxTokens() {
+    fun anthropicChatPayload_extendedThinking_omitsTemperatureWithoutOverridingMaxTokens() {
         val client = NovelAgentClient(httpClient = OkHttpClient())
 
         val offProfile = AgentModelProfile(
@@ -171,11 +229,21 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals("enabled", thinkingObj?.get("type")?.jsonPrimitive?.contentOrNull)
             assertEquals(effort.budgetTokens, thinkingObj?.get("budget_tokens")?.jsonPrimitive?.intOrNull)
             assertNull("Temperature must be omitted when Anthropic thinking is enabled", onPayload["temperature"])
-            val resolvedMaxTokens = onPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-            assertTrue(
-                "Expected max_tokens >= budget + 2048 for $effort, got $resolvedMaxTokens",
-                resolvedMaxTokens >= effort.budgetTokens + 2048
+            assertEquals("思考档位不应覆盖用户输出预算：$effort", 4096, onPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
+        }
+        val unsetPayload = client.buildChatPayload(offProfile.copy(maxTokens = 0), sampleMessages, emptyList())
+        assertEquals("Anthropic 协议要求 max_tokens，留空时使用协议默认值", 4096, unsetPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
+
+        AgentThinkingEffort.entries.forEach { effort ->
+            val payload = client.buildChatPayload(
+                offProfile.copy(maxTokens = 0, thinkingEnabled = true, thinkingEffort = effort),
+                sampleMessages,
+                emptyList()
             )
+            val budget = payload["thinking"]?.jsonObject?.get("budget_tokens")?.jsonPrimitive?.intOrNull
+            val maxTokens = payload["max_tokens"]?.jsonPrimitive?.intOrNull
+            assertNotNull(maxTokens)
+            assertTrue("留空时 Anthropic 自动值必须满足协议：$effort", maxTokens!! > budget!!)
         }
     }
 
@@ -202,12 +270,18 @@ class AgentThinkingAndProviderCatalogTest {
                 sampleMessages,
                 emptyList()
             )
-            assertTrue(onPayload["generationConfig"]!!.jsonObject["maxOutputTokens"]!!.jsonPrimitive.intOrNull!! >= effort.budgetTokens + 2048)
+            assertEquals(8192, onPayload["generationConfig"]!!.jsonObject["maxOutputTokens"]!!.jsonPrimitive.intOrNull)
             val thinkingConfig = onPayload["generationConfig"]?.jsonObject?.get("thinkingConfig")?.jsonObject
             assertNotNull("Expected thinkingConfig for $effort", thinkingConfig)
             assertEquals(true, thinkingConfig?.get("includeThoughts")?.jsonPrimitive?.booleanOrNull)
             assertEquals(effort.budgetTokens, thinkingConfig?.get("thinkingBudget")?.jsonPrimitive?.intOrNull)
         }
+        val unsetPayload = client.buildChatPayload(
+            baseProfile.copy(maxTokens = 0, thinkingEnabled = true),
+            sampleMessages,
+            emptyList()
+        )
+        assertNull(unsetPayload["generationConfig"]?.jsonObject?.get("maxOutputTokens"))
     }
 
     @Test

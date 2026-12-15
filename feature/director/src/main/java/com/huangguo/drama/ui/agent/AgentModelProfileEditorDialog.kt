@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -108,7 +109,9 @@ internal fun AgentModelProfileEditorDialog(
     var rpmLimitText by remember { mutableStateOf((seed?.rpmLimit ?: 30).toString()) }
     var timeoutSecText by remember { mutableStateOf((seed?.timeoutSec ?: 120).toString()) }
     var temperatureText by remember { mutableStateOf((seed?.temperature ?: 0.2).toString()) }
-    var maxTokensText by remember { mutableStateOf((seed?.maxTokens ?: 8192).toString()) }
+    var maxTokensText by remember {
+        mutableStateOf((seed?.maxTokens ?: 8192).takeIf { it > 0 }?.toString().orEmpty())
+    }
     var showAdvanced by remember { mutableStateOf(false) }
     var providerMenuExpanded by remember { mutableStateOf(false) }
 
@@ -131,9 +134,6 @@ internal fun AgentModelProfileEditorDialog(
     }
 
     val requiresApiKey = providerKind != AgentProviderKind.LOCAL_BUILTIN
-    val supportsThinking = (providerKind == AgentProviderKind.OPENAI_COMPATIBLE && AgentProviderCatalog.isReasoningChatModel(modelName)) ||
-        providerKind == AgentProviderKind.GEMINI ||
-        providerKind == AgentProviderKind.ANTHROPIC
 
     val trimmedBaseUrl = baseUrl.trim()
     val isBaseUrlInvalid = requiresApiKey && trimmedBaseUrl.isNotBlank() &&
@@ -148,7 +148,8 @@ internal fun AgentModelProfileEditorDialog(
     val parsedTemp = temperatureText.trim().toDoubleOrNull()
     val isTempOutOfRange = parsedTemp == null || parsedTemp !in 0.0..2.0
     val parsedMaxTokens = maxTokensText.trim().toIntOrNull()
-    val isMaxTokensOutOfRange = parsedMaxTokens == null || parsedMaxTokens !in 256..131072
+    val isMaxTokensOutOfRange = maxTokensText.isNotBlank() &&
+        (parsedMaxTokens == null || parsedMaxTokens <= 0)
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -491,18 +492,16 @@ internal fun AgentModelProfileEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Thinking Mode switch + five-level effort selector
-                    if (supportsThinking) {
-                        ThinkingModeControlPanel(
-                            enabled = thinkingEnabled,
-                            effort = thinkingEffort,
-                            onToggleEnabled = { thinkingEnabled = it },
-                            onSelectEffort = {
-                                thinkingEnabled = true
-                                thinkingEffort = it
-                            }
-                        )
-                    }
+                    // No model-ID allowlist: the upstream service validates this opt-in setting.
+                    ThinkingModeControlPanel(
+                        enabled = thinkingEnabled,
+                        effort = thinkingEffort,
+                        onToggleEnabled = { thinkingEnabled = it },
+                        onSelectEffort = {
+                            thinkingEnabled = true
+                            thinkingEffort = it
+                        }
+                    )
 
                     // Collapsible Advanced Tuning
                     Row(
@@ -584,12 +583,23 @@ internal fun AgentModelProfileEditorDialog(
                             OutlinedTextField(
                                 value = maxTokensText,
                                 onValueChange = { maxTokensText = it },
-                                label = { Text("Max Tokens (256-131072)") },
+                                label = { Text("Max Tokens（留空不主动限制）") },
                                 singleLine = true,
                                 isError = isMaxTokensOutOfRange,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth()
+                                supportingText = {
+                                    Text(
+                                        if (providerKind == AgentProviderKind.ANTHROPIC) {
+                                            "Anthropic 协议要求预算，留空将自动补最小合法值"
+                                        } else {
+                                            "可填任意正整数；留空不发送输出上限"
+                                        }
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("agentMaxTokensInput")
                             )
                         }
                     }
@@ -625,9 +635,9 @@ internal fun AgentModelProfileEditorDialog(
                                 rpmLimit = (parsedRpm ?: 30).coerceIn(1, 600),
                                 timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
-                                maxTokens = (parsedMaxTokens ?: 8192).coerceIn(256, 131072),
+                                maxTokens = parsedMaxTokens?.takeIf { it > 0 } ?: 0,
                                 voiceProvider = voiceProvider.takeIf { providerKind == AgentProviderKind.CLOUD_TTS },
-                                thinkingEnabled = supportsThinking && thinkingEnabled,
+                                thinkingEnabled = thinkingEnabled,
                                 thinkingEffort = thinkingEffort
                             )
                             val keyToSave = when {

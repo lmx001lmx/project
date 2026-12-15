@@ -134,12 +134,18 @@ data class AgentModelProfile(
 
     val usesReasoningChatProtocol: Boolean
         get() = providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
+            // Request field compatibility only; this never gates thinking support or opt-in.
             AgentProviderCatalog.isReasoningChatModel(modelName)
 
+    /**
+     * Whether the UI may expose opt-in thinking controls.
+     *
+     * Thinking is opt-in for every model ID and provider. OpenAI-compatible requests send
+     * `reasoning_effort` only after explicit opt-in. The upstream service decides whether the
+     * selected model accepts these parameters; a model-name allowlist cannot determine that.
+     */
     val supportsThinkingConfig: Boolean
-        get() = usesReasoningChatProtocol ||
-            providerKind == AgentProviderKind.GEMINI ||
-            providerKind == AgentProviderKind.ANTHROPIC
+        get() = true
 }
 
 @Serializable

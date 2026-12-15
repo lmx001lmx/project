@@ -10,7 +10,7 @@
 
 ### 1. 对话式 Agent 总脑（工具、技能、检查与多模型编排）
 - **多协议总脑引擎 (`NovelAgentCore` + `NovelAgentClient`)**：原生支持 **OpenAI Chat Completions**、**Anthropic `/v1/messages`**、**Gemini `:generateContent`** 三套 Function Calling 协议，并统一调度 **总脑 (`DIRECTOR`) / 编剧 (`SCRIPT`) / 生图 (`IMAGE`) / 视频 (`VIDEO`) / 配音 (`VOICE`) / 视觉质检 (`VISION`)** 六大槽位模型。支持 Vision 图片安全缩放、连续 4 次失败自动熔断、`tool_call_id` 去重、协程取消透传与按人审策略自动暂停（默认仅在「角色定妆照确认」与「预算触达上限」暂停，其余环节全自动推进）。
-- **五档思考模式**：兼容的思考模型可在模型编辑页或场景分配页开启 Thinking，并选择 **Low / Medium / High / XHigh / Max**；档位随模型配置持久化，分别映射到 OpenAI 兼容接口的 `reasoning_effort` 以及 Gemini / Anthropic 的思考预算。
+- **五档思考模式与可留空输出预算**：任何模型 ID 均可在模型编辑页或总控导演卡片手动开启 Thinking，并选择 **Low / Medium / High / XHigh / Max**，不再用名称白名单限制控件或参数；档位随模型配置持久化，分别映射到 OpenAI 兼容接口的 `reasoning_effort` 以及 Gemini / Anthropic 的思考预算。Max Tokens 支持任意正整数，留空时 OpenAI / Gemini 不发送输出上限，Anthropic 按其协议要求自动补默认预算；明确填写的值不会被思考档位抬高。
 - **持久化技能库 (`AgentSkillStore`)**：支持 Markdown + YAML frontmatter 格式的 `SKILL.md` 原子持久化与路径穿越防护，内置 4 套影视导演技能（`novel-to-cinema-pipeline`、`character-consistency-audit`、`cinematic-storyboard-polish`、`episode-quality-gate`），自动将启用技能目录注入总脑系统提示词；可在「技能管理」页实时启停、编辑、新建或重置内置技能。
 - **生产前预检与章节质检 (`AgentQualityInspector` + `NovelAgentSkillAndCheckTools`)**：向总脑暴露 6 个一等工具——`list_skills`、`load_skill`、`save_skill`、`preflight_check_production`（检查各槽位模型、密钥与预算上限）、`inspect_episode_quality`（逐镜校验首帧/视频本地文件完整性、失败镜与 `readyToAssemble` 门禁）、`regenerate_shot_media`（按需单镜重生成首帧/视频/配音）。
 - **上下文自动压缩与会话持久化 (`AgentContextCompactor` + `AgentSessionStore`)**：基于 token / 字符预算自动折叠历史轮次，保留最近消息与完整 `tool_call / tool_result` 配对，支持顶部快捷手动压缩；会话文件采用 `.tmp` 原子替换与损坏 JSON 自动隔离，抽屉支持全文检索、按时间分组（今天 / 昨天 / 7 天内 / 更早）与多选批量删除。

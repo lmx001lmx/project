@@ -38,7 +38,7 @@
 - `HuangguoRootApp` 在 `:app` 中管理导航和跨页面状态。导演任务、文件选择器、书架进行中的操作与队列观察保留在根界面作用域内。各页面通过回调请求导航。
 - 功能模块间只有两条单向依赖，分别是导演调用漫画界面、工作台调用播放和时间线控件。共享组件放入 `:core:design`。队列和书架共用的 `DestructiveActionDialog` 在设计库中，断点读写桥接 `QueueCheckpoints.kt` 在队列模块中，两者均保留 `ui.workbench` 包名。
 - `ProjectStudioSessionState` 管理工作台本地交互，`AssembleFinishingUiState` 保存成片配置。应用层 `StudioEpisodeState` 按项目持有剧集选择和分析版本，切集时清空旧分析结果。
-- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。兼容思考模型的档位统一为 `Low / Medium / High / XHigh / Max`，随模型配置持久化；OpenAI 兼容协议使用 `reasoning_effort`，Gemini / Anthropic 使用各档对应的思考预算。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
+- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。所有模型 ID 均可手动开启思考，档位统一为 `Low / Medium / High / XHigh / Max` 并随模型配置持久化；OpenAI 兼容协议使用 `reasoning_effort`，Gemini / Anthropic 使用各档对应的思考预算，不再按模型名称隐藏控件或拦截思考参数。Max Tokens 可留空：OpenAI / Gemini 不发送输出上限；Anthropic 因协议强制要求 `max_tokens`，自动补满足思考预算的最小默认值；任何显式填写的正整数均原样发送，不被思考档位覆盖。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
 - Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
 - 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
 - 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint 和未混淆 Release 打包；Release 默认关闭 R8 与资源压缩，因此不再执行 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。

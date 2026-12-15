@@ -90,7 +90,10 @@ internal fun ThinkingModeControlPanel(
                 onCheckedChange = onToggleEnabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = HuangguoColors.MangoGold
+                    checkedTrackColor = HuangguoColors.MangoGold,
+                    uncheckedThumbColor = HuangguoColors.SurfaceCard,
+                    uncheckedTrackColor = HuangguoColors.BorderSubtle,
+                    uncheckedBorderColor = HuangguoColors.TextMuted
                 )
             )
         }

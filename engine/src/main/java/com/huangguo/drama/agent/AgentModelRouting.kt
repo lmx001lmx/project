@@ -31,13 +31,11 @@ internal class AgentExecutionConfig(
 internal fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelProfile) {
     val reasoning = profile.usesReasoningChatProtocol
     if (!reasoning) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-    if (reasoning && profile.thinkingEnabled) {
+    if (profile.thinkingEnabled) {
         put("reasoning_effort", profile.thinkingEffort.wireValue)
     }
     if (profile.maxTokens > 0) {
-        val limit = if (reasoning && profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX)
-            maxOf(profile.maxTokens, 16384) else profile.maxTokens
-        put(if (reasoning) "max_completion_tokens" else "max_tokens", limit)
+        put(if (reasoning) "max_completion_tokens" else "max_tokens", profile.maxTokens)
     }
 }
 

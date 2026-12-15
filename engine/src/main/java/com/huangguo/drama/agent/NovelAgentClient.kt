@@ -381,21 +381,27 @@ class NovelAgentClient(
             }
         }
 
-        val configuredMaxTokens = if (profile.maxTokens > 0) profile.maxTokens else DEFAULT_ANTHROPIC_MAX_TOKENS
+        val configuredMaxTokens = if (profile.maxTokens > 0) {
+            profile.maxTokens
+        } else if (profile.thinkingEnabled) {
+            // Anthropic requires max_tokens and budget_tokens < max_tokens. Only fill the
+            // protocol minimum when the user left it unset; never override an explicit value.
+            maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, profile.thinkingEffort.budgetTokens + 1)
+        } else {
+            DEFAULT_ANTHROPIC_MAX_TOKENS
+        }
         return buildJsonObject {
             put("model", profile.modelName.trim())
+            put("max_tokens", configuredMaxTokens)
             if (profile.thinkingEnabled) {
-                val budgetTokens = profile.thinkingEffort.budgetTokens
-                put("max_tokens", maxOf(configuredMaxTokens, budgetTokens + 2048))
                 put(
                     "thinking",
                     buildJsonObject {
                         put("type", "enabled")
-                        put("budget_tokens", budgetTokens)
+                        put("budget_tokens", profile.thinkingEffort.budgetTokens)
                     }
                 )
             } else {
-                put("max_tokens", configuredMaxTokens)
                 put("temperature", profile.temperature.coerceIn(0.0, 1.0))
             }
             if (systemPrompt.isNotEmpty()) {
@@ -589,9 +595,7 @@ class NovelAgentClient(
                 "generationConfig",
                 buildJsonObject {
                     put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-                    if (profile.thinkingEnabled) {
-                        put("maxOutputTokens", maxOf(profile.maxTokens, profile.thinkingEffort.budgetTokens + 2048))
-                    } else if (profile.maxTokens > 0) {
+                    if (profile.maxTokens > 0) {
                         put("maxOutputTokens", profile.maxTokens)
                     }
                     if (profile.thinkingEnabled) {
