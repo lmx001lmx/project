@@ -3,10 +3,11 @@ package com.huangguo.drama.ui.agent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -102,14 +103,14 @@ class AgentThinkingControlsUiTest {
 
         openDirectorEditor()
         compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
-        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assertTextEquals("8192").performTextClearance()
+        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assert(hasText("8192") and hasSetTextAction()).performTextClearance()
         compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 1 }
         assertEquals(0, savedProfiles.single().maxTokens)
 
         openDirectorEditor()
         compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
-        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assertTextEquals("").performTextInput("1000000")
+        compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assert(hasText("") and hasSetTextAction()).performTextInput("1000000")
         compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 2 }
         assertEquals(1_000_000, savedProfiles.last().maxTokens)
