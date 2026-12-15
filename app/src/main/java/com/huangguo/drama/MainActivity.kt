@@ -519,9 +519,7 @@ fun HuangguoRootApp(
         }.getOrElse { flowOf(emptyList()) }
     }.collectAsState(initial = emptyList())
 
-    val episodeTitleById = remember(allEpisodes) {
-        allEpisodes.associate { it.id to "第${it.episodeNumber}集 ${it.title}" }
-    }
+    val episodeTitleById by repository.queueEpisodeTitles.collectAsState(initial = emptyMap())
     val projectTitleById = remember(projects) {
         projects.associate { it.id to it.title }
     }

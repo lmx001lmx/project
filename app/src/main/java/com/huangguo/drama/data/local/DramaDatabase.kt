@@ -208,6 +208,8 @@ data class WatchHistoryEntity(
     val watchedAt: Long
 )
 
+data class QueueEpisodeTitleRow(val id: String, val episodeNumber: Int, val title: String)
+
 data class EpisodeShotProgressRow(
     val episodeId: String,
     val totalShots: Int,
@@ -437,6 +439,9 @@ interface DramaDao {
             "FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC"
     )
     fun observeEpisodeSummaries(projectId: String): Flow<List<EpisodeSummaryRow>>
+
+    @Query("SELECT id, episodeNumber, title FROM episodes")
+    fun observeQueueEpisodeTitles(): Flow<List<QueueEpisodeTitleRow>>
 
     @Query(
         "SELECT id, projectId, episodeNumber, title, synopsis, hookEnding, " +

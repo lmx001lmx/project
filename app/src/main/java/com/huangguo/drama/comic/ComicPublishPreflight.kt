@@ -39,7 +39,8 @@ data class ComicPlannedSubEpisode(
     val existingChapterTitle: String = "",
     val existingCreatedAtMs: Long? = null,
     val existingContentVersion: Long? = null,
-    val sourceFingerprint: String = ""
+    val sourceFingerprint: String = "",
+    val completedBranchIds: List<String> = emptyList()
 )
 
 @Serializable
@@ -190,7 +191,7 @@ object ComicBookPlanner {
             enableQualityGate = template.enableQualityGate,
             selectedCharacterNames = template.selectedCharacterNames,
             seed = template.seed,
-            aspectOverride = template.defaultAspect,
+            aspectOverride = template.defaultAspect.takeUnless { template.mixedAspectRequested },
             maxBudgetCny = (budgetOverride ?: defaults.maxBudgetCny).coerceAtLeast(0.0)
         )
     }
@@ -219,18 +220,27 @@ object ComicBookPlanner {
         existingChapters: List<ComicChapter>,
         projectId: String? = null
     ): ComicChapter? {
-        val parent = part.parentChapterNumber
+        return pickExisting(matchingEditions(part, existingChapters, projectId).filter { it.isPrimaryEdition })
+    }
+
+    private fun matchingEditions(
+        part: ComicEpisodeSplitPart, chapters: List<ComicChapter>, projectId: String?
+    ): List<ComicChapter> {
         val split = part.subEpisodeTotal > 1
         val source = normalizeSourceText(part.text)
-        if (source.isEmpty()) return null
-        return pickExisting(existingChapters.filter { chapter ->
-            (projectId == null || chapter.projectId == projectId) && chapter.isPrimaryEdition &&
-                (chapter.parentChapterNumber ?: chapter.chapterNumber) == parent &&
+        if (source.isEmpty()) return emptyList()
+        return chapters.filter { chapter ->
+            (projectId == null || chapter.projectId == projectId) &&
+                (chapter.parentChapterNumber ?: chapter.chapterNumber) == part.parentChapterNumber &&
                 chapter.subEpisodeIndex == part.subEpisodeIndex.takeIf { split } &&
                 chapter.subEpisodeTotal == part.subEpisodeTotal.takeIf { split } &&
                 normalizeSourceText(chapter.sourceNovelText) == source
-        })
+        }
     }
+
+    // ComicMotionBridge appends a provenance line to generated episodes. A supplied novel takes precedence.
+    private fun Episode.isMotionDerivative(): Boolean = sourceNovelText.isBlank() &&
+        synopsis.trimEnd().substringAfterLast('\n').let { it.startsWith("[sourceComicChapterId=") && it.endsWith(']') }
 
     private fun partsForEpisode(
         episode: Episode,
@@ -270,8 +280,10 @@ object ComicBookPlanner {
             chapter.selectedCharacterNames?.map { it.trim().lowercase(Locale.ROOT) }?.filter { it.isNotEmpty() }?.toSet() ==
             settings.selectedCharacterNames?.map { it.trim().lowercase(Locale.ROOT) }?.filter { it.isNotEmpty() }?.toSet() &&
             chapter.seed == settings.seed &&
-            (chapter.requestedPanelCount == null || chapter.requestedPanelCount == settings.targetPanelCount) &&
-            chapter.defaultAspect == (settings.aspectOverride ?: ComicPanelAspect.WIDE_16_9)
+            ((!chapter.productionRequestRecorded && chapter.requestedPanelCount == null) ||
+                chapter.requestedPanelCount == settings.targetPanelCount) &&
+            chapter.mixedAspectRequested == (settings.aspectOverride == null) &&
+            (chapter.mixedAspectRequested || chapter.defaultAspect == settings.aspectOverride)
 
     internal fun isExistingReusable(chapter: ComicChapter?, settings: ComicProductionSettings): Boolean =
         chapter != null && !chapter.truncated && chapter.panels.isNotEmpty() &&
@@ -304,7 +316,8 @@ object ComicBookPlanner {
         val readyPanels: Int,
         val pendingPanels: Int,
         val complete: Boolean,
-        val reusable: Boolean
+        val reusable: Boolean,
+        val completedBranchIds: List<String> = emptyList()
     )
 
     private fun evaluatePart(
@@ -314,7 +327,8 @@ object ComicBookPlanner {
         settings: ComicProductionSettings,
         requireVision: Boolean
     ): PartEvaluation {
-        val matched = findExistingChapterForPart(part, scopedExisting, projectId)
+        val editions = matchingEditions(part, scopedExisting, projectId)
+        val matched = pickExisting(editions.filter { it.isPrimaryEdition })
         val panels = matched?.panels.orEmpty()
         val totalExisting = panels.size
         val reusable = isExistingReusable(matched, settings)
@@ -325,6 +339,15 @@ object ComicBookPlanner {
             it.needsRedraw || !it.hasReadableImage() || it.qualityStatus == ComicQualityStatus.VISION_FAILED
         } else part.estimatedPanels
         val complete = reusable && pending.isEmpty()
+        if (!complete) {
+            // A finished branch covers production only. Choosing a primary remains a separate user action.
+            val branches = editions.filter { edition ->
+                !edition.isPrimaryEdition && isExistingReusable(edition, settings) &&
+                    edition.panels.all { isPlannedPanelComplete(it, settings, requireVision) }
+            }.map { it.id }.sorted()
+            if (branches.isNotEmpty()) return PartEvaluation(null, 0, 0, 0, complete = true,
+                reusable = false, completedBranchIds = branches)
+        }
         return PartEvaluation(
             matched = matched,
             totalExisting = totalExisting,
@@ -345,7 +368,7 @@ object ComicBookPlanner {
         maxBudgetCny: Double = 0.0,
         requireVision: Boolean = false
     ): ComicBookProductionPlan {
-        val sortedEps = episodes.filter { it.projectId == projectId }.sortedBy { it.episodeNumber }
+        val sortedEps = episodes.filter { it.projectId == projectId && !it.isMotionDerivative() }.sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)
         val safeCostPerPanel = costPerPanelCny.coerceAtLeast(0.0)
@@ -370,7 +393,8 @@ object ComicBookPlanner {
                     estimatedPanels = if (isBlankPart) 0 else part.estimatedPanels,
                     pendingPanels = pendingPanels,
                     estimatedCostCny = estCost,
-                    alreadyComicized = evaluation.complete || isBlankPart,
+                    alreadyComicized = evaluation.complete,
+                    completedBranchIds = evaluation.completedBranchIds,
                     readyPanels = evaluation.readyPanels,
                     totalExistingPanels = evaluation.totalExisting,
                     existingChapterId = if (evaluation.reusable) matched?.id.orEmpty() else "",
@@ -391,12 +415,12 @@ object ComicBookPlanner {
                 alreadyComicized = done,
                 readyPanels = subPlans.sumOf { it.readyPanels },
                 totalExistingPanels = subPlans.sumOf { it.totalExistingPanels },
-                pendingSubEpisodes = subPlans.count { !it.alreadyComicized },
+                pendingSubEpisodes = subPlans.count { it.charCount > 0 && !it.alreadyComicized },
                 subEpisodes = subPlans
             )
         }
 
-        val pendingItems = items.filterNot { it.alreadyComicized }
+        val pendingItems = items.filter { it.pendingSubEpisodes > 0 }
         val suggestedBatches = buildList {
             if (pendingItems.isNotEmpty()) {
                 val previewGroup = pendingItems.take(3)
@@ -443,7 +467,7 @@ object ComicBookPlanner {
             }
         }
 
-        val allSubEpisodes = items.flatMap { it.subEpisodes }
+        val allSubEpisodes = items.flatMap { it.subEpisodes }.filter { it.charCount > 0 }
         return ComicBookProductionPlan(
             projectId = projectId,
             totalBookEpisodes = allSubEpisodes.size,
@@ -474,7 +498,7 @@ object ComicBookPlanner {
         val requested = chapterNumbers.toSet()
         if (requested.isEmpty()) return emptyList()
         val sortedEps = episodes
-            .filter { it.projectId == projectId && it.episodeNumber in requested }
+            .filter { it.projectId == projectId && it.episodeNumber in requested && !it.isMotionDerivative() }
             .sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)

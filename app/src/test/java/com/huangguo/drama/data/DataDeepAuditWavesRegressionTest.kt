@@ -16,6 +16,7 @@ import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.agent.NovelToolExecutor
 import com.huangguo.drama.agent.ToolExecutionContext
 import com.huangguo.drama.comic.ComicBibleState
+import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicCharacterBibleEntry
 import com.huangguo.drama.comic.ComicExporter
@@ -241,7 +242,7 @@ class DataDeepAuditWavesRegressionTest {
         val project = DramaProject(
             id = "proj_old",
             title = "圣经迁移测试",
-            genre = DramaGenre.XIANXIA,
+            genre = DramaGenre.XIANXIA_FANTASY,
             logline = "测试视觉圣经导入"
         )
         val zipFile = File(temp.root, "portable_bible.zip")

@@ -279,6 +279,61 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun planSkipsCompletedBranchesAndMotionDerivativesWithoutChangingThePrimary() {
+        val ep = Episode("one", "project", 1, "初雪", "山中初雪")
+        val derived = ep.copy(id = "motion", episodeNumber = 2, synopsis = "动态漫\n[sourceComicChapterId=one]")
+        val settings = ComicProductionSettings()
+        val panel = ComicPanel("panel", 0, visualPrompt = "雪", status = ComicPanelStatus.READY,
+            imagePath = writePng(File(temp.root, "snow.png")).absolutePath)
+        val main = ComicChapter("a", "project", 1, ep.title, sourceNovelText = ep.synopsis,
+            artStyle = ComicArtStyle.MANHWA_PAINTED, panels = listOf(panel))
+        val branch = main.copy(id = "b", isPrimaryEdition = false, artStyle = settings.artStyle)
+        val library = listOf(main, branch, branch.copy(id = "c"))
+        val plan = ComicBookPlanner.buildBookProductionPlan("project", listOf(ep, derived), library, productionSettings = settings)
+        val part = plan.items.single().subEpisodes.single()
+        assertEquals(listOf("b", "c"), part.completedBranchIds)
+        assertTrue(part.existingChapterId.isEmpty())
+        assertEquals(0, plan.pendingEpisodes)
+        assertTrue(ComicBookPlanner.buildPendingBatchInputs("project", listOf(ep, derived), library, listOf(1, 2), settings).isEmpty())
+        assertTrue(main.isPrimaryEdition)
+        assertFalse(branch.isPrimaryEdition)
+    }
+
+    @Test
+    fun recordedAutomaticAndMixedRequestsDoNotMatchFixedProduction() {
+        val settings = ComicProductionSettings(targetPanelCount = 12)
+        val legacy = ComicChapter("legacy", "p", 1, "初雪", artStyle = settings.artStyle,
+            panels = listOf(ComicPanel("p", 0, visualPrompt = "山")))
+        val auto = legacy.copy(productionRequestRecorded = true)
+        assertTrue(ComicBookPlanner.isExistingReusable(legacy, settings))
+        assertFalse(ComicBookPlanner.isExistingReusable(auto, settings))
+        val fixed = auto.copy(requestedPanelCount = 12)
+        val mixed = fixed.copy(mixedAspectRequested = true)
+        assertTrue(ComicBookPlanner.isExistingReusable(fixed, settings))
+        assertFalse(ComicBookPlanner.isExistingReusable(mixed, settings))
+        assertFalse(ComicBookPlanner.isExistingReusable(fixed, settings.copy(aspectOverride = null)))
+        assertTrue(ComicBookPlanner.isExistingReusable(mixed, settings.copy(aspectOverride = null)))
+    }
+
+    @Test
+    fun replacementConfirmationRejectsStaleRevisionsAndNeverGrantsAPassingScore() {
+        val store = ComicBookStore(temp.root)
+        val original = writePng(File(store.chapterMediaDir("p", "ch"), "original.png"))
+        val panel = ComicPanel("panel", 0, visualPrompt = "雨", status = ComicPanelStatus.READY,
+            imagePath = original.absolutePath, needsRedraw = true)
+        val initial = store.saveChapter(ComicChapter("ch", "p", 1, "初雨", panels = listOf(panel)))
+        val changed = checkNotNull(store.replacePanelImageFromFile("p", "ch", "panel",
+            writePng(File(temp.root, "new.png")), initial))
+        assertFalse(changed.panels.single().canInspectDrawing())
+        val restored = checkNotNull(store.revertPanelRevision("p", "ch", "panel", original.absolutePath, changed))
+        assertTrue(runCatching { store.confirmReplacement(changed, "panel") }.isFailure)
+        val confirmed = store.confirmReplacement(restored, "panel").panels.single()
+        assertTrue(confirmed.canInspectDrawing())
+        assertEquals(ComicQualityStatus.NOT_CHECKED, confirmed.qualityStatus)
+        assertFalse(confirmed.isProductionReady(true, true))
+    }
+
+    @Test
     fun motionBridgePreflightQualityReportPlannerAndShareFilenamesRespectAllGuards() {
         val store = ComicBookStore(temp.root)
         val img = writePng(store.panelImageFile("proj", "ch1", "p1"))
@@ -319,7 +374,10 @@ class ComicDeepAuditWavesRegressionTest {
         val epBlank = Episode("e_blank", "proj", 1, "空白集", "", sourceNovelText = "")
         val plan = ComicBookPlanner.buildBookProductionPlan("proj", listOf(epBlank), emptyList())
         assertEquals(0, plan.totalEstimatedPanels)
-        assertTrue(plan.items.single().alreadyComicized)
+        assertFalse(plan.items.single().alreadyComicized)
+        assertEquals(0, plan.pendingEpisodes)
+        assertEquals(0, plan.coveredEpisodes)
+        assertTrue(plan.suggestedBatches.isEmpty())
 
         // Report flags unreadable image even when quality gate is ON
         val missingImgChapter = cleanChapter.copy(

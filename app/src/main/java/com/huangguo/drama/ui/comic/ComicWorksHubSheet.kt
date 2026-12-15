@@ -478,6 +478,12 @@ fun ComicWorksHubSheet(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val branchCount = item.subEpisodes.sumOf { it.completedBranchIds.size }
+                                            if (branchCount > 0) {
+                                                TextButton(onClick = { showEditionManager = true }, enabled = !isBusy) {
+                                                    Text("已有 $branchCount 份匹配分支，免重复生产 · 选择主稿")
+                                                }
+                                            }
                                             Text(
                                                 text = "${item.charCount} 字 · 预计 ${item.estimatedPanels} 格 · 约 ¥${String.format(Locale.US, "%.2f", item.estimatedCostCny)}",
                                                 color = HuangguoColors.TextMuted,
@@ -485,7 +491,11 @@ fun ComicWorksHubSheet(
                                             )
                                         }
                                         Text(
-                                            text = if (item.alreadyComicized) "已完成" else "待产 ${item.subEpisodesCount} 话",
+                                            text = when {
+                                                item.charCount == 0 -> "待补正文"
+                                                item.alreadyComicized -> "已完成"
+                                                else -> "待产 ${item.pendingSubEpisodes} / 共 ${item.subEpisodesCount} 话"
+                                            },
                                             color = if (item.alreadyComicized) HuangguoColors.EmeraldDone else HuangguoColors.MangoGold,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold

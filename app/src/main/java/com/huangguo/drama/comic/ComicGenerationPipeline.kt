@@ -455,6 +455,8 @@ class ComicGenerationPipeline(
                 authorName = task.initial?.authorName.orEmpty(),
                 includeCoverPage = task.initial?.includeCoverPage ?: false,
                 defaultAspect = resolvedAspect,
+                productionRequestRecorded = true,
+                mixedAspectRequested = aspectOverride == null,
                 requestedPanelCount = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36),
                 fidelityReport = ComicScriptAdapter.evaluateDialogueCoverage(chapterText, merged),
                 processedChars = if (truncated) chunks.sumOf { it.length } else chapterText.length,
@@ -545,10 +547,9 @@ class ComicGenerationPipeline(
         } else {
             val chunks = ComicScriptAdapter.completeChunks(input.text)
             reportStage("正在编排第 ${input.chapterNumber} 话漫画分镜…")
-            val continuity = if (input.subEpisodeIndex != null || previousContinuity.isBlank()) {
-                resolvePreviousChapterContinuity(comicStore, projectId, input.parentChapterNumber ?: input.chapterNumber,
-                    input.subEpisodeIndex).ifBlank { previousContinuity }
-            } else previousContinuity
+            // The previous queued item may be several chapters behind the last completed slot.
+            val continuity = resolvePreviousChapterContinuity(comicStore, projectId,
+                input.parentChapterNumber ?: input.chapterNumber, input.subEpisodeIndex).ifBlank { previousContinuity }
             val scriptBillable = billableScript(scriptSlot?.first, scriptSlot?.second.orEmpty())
             val scriptCost = if (scriptBillable) {
                 chunks.sumOf { part ->

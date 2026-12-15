@@ -50,6 +50,7 @@ data class ComicStudioCallbacks(
     val onUndo: () -> Unit = {},
     val onRedo: () -> Unit = {},
     val onRestoreSnapshot: (snapshotId: String) -> Unit = {},
+    val onConfirmReplacement: (ComicChapter, String) -> Unit = { _, _ -> },
     val onRenderSelectedPanels: (panelIds: Set<String>) -> Unit = {},
     val onSplitPanel: (panelId: String) -> Unit = {},
     val onMergeAdjacentPanels: (firstPanelId: String, secondPanelId: String) -> Unit = { _, _ -> },

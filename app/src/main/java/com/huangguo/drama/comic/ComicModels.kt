@@ -242,12 +242,18 @@ data class ComicPanel(
     val failureReason: String = "",
     val needsRedraw: Boolean = false,
     val candidates: List<ComicPanelCandidate> = emptyList(),
-    val sourceRange: ComicSourceRange? = null
-)
+    val sourceRange: ComicSourceRange? = null,
+    val replacementRevision: Int? = null
+) {
+    val canConfirmReplacement: Boolean get() = needsRedraw && replacementRevision == revision &&
+        status == ComicPanelStatus.READY && imagePath.isNotBlank() && !isPlaceholder &&
+        qualityStatus == ComicQualityStatus.NOT_CHECKED
+}
 
 /** An earlier drawing or score cannot certify a changed drawing brief. Bubble edits are independent. */
 internal fun ComicPanel.invalidateDrawing(): ComicPanel = copy(
     candidates = emptyList(), renderedPath = "", needsRedraw = needsRedraw || imagePath.isNotBlank(),
+    replacementRevision = null,
     qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED, originalScore = null,
     recheckResult = null, repairPrompt = ""
 )
@@ -327,7 +333,10 @@ data class ComicChapter(
     // Original production target. Manual splits and merges do not change it.
     val requestedPanelCount: Int? = null,
     // Written atomically with the content, so a crash before the next batch checkpoint is recoverable.
-    val lastProductionBatchId: String = ""
+    val lastProductionBatchId: String = "",
+    // Legacy chapters have no request record. A recorded null count means automatic layout.
+    val productionRequestRecorded: Boolean = false,
+    val mixedAspectRequested: Boolean = false
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 
@@ -536,5 +545,7 @@ internal data class ComicOmnibusManifest(
     val sources: List<ComicOmnibusSource>,
     val pageCount: Int,
     val fileNames: List<String>,
-    val frontMatterPageCount: Int = 0
+    val frontMatterPageCount: Int = 0,
+    val allPrimaries: Boolean = false,
+    val primarySources: List<ComicPublishSourceChapter> = emptyList()
 )

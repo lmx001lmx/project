@@ -882,6 +882,7 @@ fun ComicReaderScreen(
             onDismiss = { editingPanelId = null },
             onSave = onSavePanel,
             onReview = { onInspectChapterQuality(false, editingPanel.id) },
+            onConfirmReplacement = { studioCallbacks.onConfirmReplacement(chapter, editingPanel.id) },
             onRegenerate = { promptOverride ->
                 onRegeneratePanel(editingPanel.id, promptOverride)
                 editingPanelId = null
@@ -2898,7 +2899,8 @@ fun ComicPanelEditorDialog(
     verticalTextDefault: Boolean = false,
     onOpenInpaintOrCandidates: ((panelId: String, initialTab: Int) -> Unit)? = null,
     onApplyBubbleStyleToChapter: ((bubble: ComicSpeechBubble) -> Unit)? = null,
-    onReview: (() -> Unit)? = null
+    onReview: (() -> Unit)? = null,
+    onConfirmReplacement: (() -> Unit)? = null
 ) {
     val expected = remember(panel.id) { panel }
     val scope = rememberCoroutineScope()
@@ -3040,7 +3042,14 @@ fun ComicPanelEditorDialog(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (panel.qualityStatus != ComicQualityStatus.NOT_CHECKED || panel.failureReason.isNotBlank()) {
+                    if (panel.canConfirmReplacement && onConfirmReplacement != null) {
+                        Text("请核对替换图与已保存的画面描述。确认后可单独送检。", color = HuangguoColors.WarningInk)
+                        TextButton(onClick = onConfirmReplacement, enabled = !isBusy && !saving && !drawingChanged) {
+                            Text("确认这张替换图符合描述，转为待检")
+                        }
+                    }
+                    if (panel.qualityStatus != ComicQualityStatus.NOT_CHECKED || panel.failureReason.isNotBlank() ||
+                        (panel.status == ComicPanelStatus.READY && !panel.needsRedraw && panel.imagePath.isNotBlank())) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

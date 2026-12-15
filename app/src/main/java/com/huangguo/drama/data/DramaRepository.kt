@@ -421,6 +421,10 @@ class DramaRepository(
     fun observeEpisodeShots(episodeId: String): Flow<List<StoryboardShot>> =
         dao.observeEpisodeShots(episodeId).map { list -> list.map { it.toDomain() } }
 
+    val queueEpisodeTitles = dao.observeQueueEpisodeTitles().map { rows ->
+        rows.associate { it.id to "第${it.episodeNumber}集 ${it.title}" }
+    }
+
     fun observeProjectEpisodeProgress(projectId: String): Flow<Map<String, EpisodeShotProgressRow>> =
         dao.observeProjectEpisodeProgress(projectId).map { rows -> rows.associateBy { it.episodeId } }
 

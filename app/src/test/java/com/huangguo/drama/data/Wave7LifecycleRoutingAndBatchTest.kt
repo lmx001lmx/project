@@ -491,7 +491,7 @@ class Wave7LifecycleRoutingAndBatchTest {
         val project = DramaProject(
             id = "proj_guard_01",
             title = "风控测试工程",
-            genre = DramaGenre.MODERN_URBAN,
+            genre = DramaGenre.NOVEL_GENERAL,
             logline = "校验侧车损坏拦截"
         )
         val episode = Episode(

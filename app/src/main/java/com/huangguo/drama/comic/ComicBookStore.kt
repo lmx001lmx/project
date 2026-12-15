@@ -362,7 +362,9 @@ class ComicBookStore(
                 },
                 pageCount = chapters.sumOf { it.renderedImagePaths().size },
                 fileNames = published.map { it.name },
-                frontMatterPageCount = frontMatterPageCount.coerceAtLeast(0)
+                frontMatterPageCount = frontMatterPageCount.coerceAtLeast(0),
+                allPrimaries = wholeBook?.allPrimaries == true,
+                primarySources = if (wholeBook?.allPrimaries == true) ComicPublishManifest.sourceSnapshots(chapters) else emptyList()
             )
             writeFileAtomically(manifestFile, json.encodeToString(ComicOmnibusManifest.serializer(), manifest), task = null)
             job?.ensureActive()
@@ -386,6 +388,13 @@ class ComicBookStore(
         val manifest = json.decodeFromString(ComicOmnibusManifest.serializer(), manifestFile.readText())
         if (manifest.projectId != project.name || source.name !in manifest.fileNames || manifest.sources.isEmpty() ||
             manifest.sources.map { it.chapterId }.distinct().size != manifest.sources.size || manifest.pageCount <= 0) return@withLock null
+        if (manifest.allPrimaries) {
+            val current = archiveChapters(project.name).groupBy { it.editionGroupKey() }.values.map { versions ->
+                versions.singleOrNull { it.isPrimaryEdition } ?: return@withLock null
+            }
+            if (ComicPublishManifest.sourceSnapshots(current) != manifest.primarySources ||
+                manifest.primarySources.map { it.chapterId } != manifest.sources.map { it.chapterId }) return@withLock null
+        }
         var pages = 0
         for (expected in manifest.sources) {
             val live = loadChapter(project.name, expected.chapterId) ?: return@withLock null
@@ -1205,6 +1214,7 @@ class ComicBookStore(
         updatedPanels[panelIndex] = currentPanel.copy(
             revision = currentPanel.revision + 1,
             imagePath = trimmedTarget,
+            replacementRevision = (currentPanel.revision + 1).takeIf { currentPanel.needsRedraw },
             renderedPath = "",
             status = ComicPanelStatus.READY,
             errorMessage = "",
@@ -1225,6 +1235,18 @@ class ComicBookStore(
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
         pushUndoAndWriteLocked(targetFile, existing, updated, "切换第 ${panelIndex + 1} 格历史版本")
+    }
+
+    internal fun confirmReplacement(expected: ComicChapter, panelId: String): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画已删除" }
+        check(matchesExpectedChapter(live, expected)) { "漫画已变化，请重新核对替换图" }
+        val panel = live.panels.single { it.id == panelId }
+        check(panel.canConfirmReplacement && panel.hasReadableImage()) { "替换图无效，请重新选择" }
+        val panels = live.panels.map {
+            if (it.id == panelId) it.copy(needsRedraw = false, replacementRevision = null) else it
+        }
+        pushUndoAndWriteLocked(file, live, live.copy(panels = panels), "确认第 ${panel.panelIndex + 1} 格替换图", invalidate = true)
     }
 
     fun replacePanelImageFromFile(
@@ -1290,6 +1312,7 @@ class ComicBookStore(
         val updatedPanels = existing.panels.toMutableList()
         updatedPanels[panelIndex] = currentPanel.copy(
             revision = nextRev,
+            replacementRevision = nextRev.takeIf { currentPanel.needsRedraw },
             imagePath = destination.absolutePath,
             renderedPath = "",
             status = ComicPanelStatus.READY,

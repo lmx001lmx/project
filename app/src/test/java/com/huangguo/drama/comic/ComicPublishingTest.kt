@@ -357,6 +357,28 @@ class ComicPublishingTest {
         assertTrue(runCatching { manual.resolve(library()) }.isFailure)
     }
 
+    @Test fun delayedOmnibusDeliveryRechecksOnlyWholeBookMembership() = runTest {
+        val store = ComicBookStore(temp.root)
+        chapter(store, "one", 1)
+        chapter(store, "two", 2)
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("Unexpected image request") })
+        val executor = NovelAgentComicToolExecutor(null, null, store, pipeline)
+        val context = ToolExecutionContext(sessionId = "s", projectId = "project", approvalPolicy = AgentApprovalPolicy(), spentCny = 0.0)
+        suspend fun export(selection: String): File {
+            val result = executor.execute("export_comic_omnibus",
+                """{$selection,"title":"选集","export_pdf":false,"export_cbz":true}""", context)
+            assertTrue(result.summary, result.ok)
+            return File(result.artifactPaths.single())
+        }
+        val book = export(""""primary_only":true""")
+        val manual = export(""""chapter_ids":["one","two"]""")
+        assertTrue(store.currentOmnibusPageCount(book) != null)
+        chapter(store, "three", 3)
+        val reopened = ComicBookStore(temp.root)
+        assertNull(reopened.currentOmnibusPageCount(book))
+        assertTrue(reopened.currentOmnibusPageCount(manual) != null)
+    }
+
     @Test fun omnibusToolExportsInRequestedOrderAndRefusesStaleOrUnlistedArtifacts() = runTest {
         val store = ComicBookStore(temp.root)
         val first = chapter(store, "one", 1)

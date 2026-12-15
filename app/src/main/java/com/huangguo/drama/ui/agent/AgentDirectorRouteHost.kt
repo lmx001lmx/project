@@ -1909,6 +1909,17 @@ internal fun rememberAgentDirectorRoute(
                         }
                     }
                 },
+                onConfirmReplacement = { expected, panelId ->
+                    val store = comicBookStore ?: return@ComicStudioCallbacks
+                    if (expected.projectId != pid || activeComicChapter?.id != expected.id) return@ComicStudioCallbacks
+                    launchComicTask("确认替换图") {
+                        activeComicChapter = withContext(Dispatchers.IO) {
+                            store.confirmReplacement(expected, panelId)
+                        }
+                        refreshComicSummaries(store)
+                        Toast.makeText(context, "已确认底图，可仅补检此格，无需重绘", Toast.LENGTH_LONG).show()
+                    }
+                },
                 onRestoreSnapshot = { snapId ->
                     val store = comicBookStore ?: return@ComicStudioCallbacks
                     val current = activeComicChapter ?: return@ComicStudioCallbacks
