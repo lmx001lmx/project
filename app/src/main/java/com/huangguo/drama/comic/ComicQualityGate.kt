@@ -77,6 +77,11 @@ class ComicQualityGate(
 ) {
     private val effectivePassThreshold: Int = passThreshold.coerceIn(0, 100)
 
+    internal fun reviewDigest(panel: ComicPanel, style: ComicArtStyle, vision: AgentModelProfile?, key: String): String =
+        comicRequestDigest(effectivePassThreshold.toString(), buildExpectedDescription(panel, style),
+            vision?.providerKind?.name, vision?.baseUrl, vision?.modelName, vision?.maxTokens?.toString(),
+            (llmBackend != null && vision != null && (!vision.requiresApiKey || key.isNotBlank())).toString())
+
     internal fun accepts(panel: ComicPanel, vision: AgentModelProfile?): Boolean =
         panel.hasPassingScore(vision != null, effectivePassThreshold)
 

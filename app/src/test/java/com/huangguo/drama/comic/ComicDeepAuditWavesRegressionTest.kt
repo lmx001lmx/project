@@ -589,11 +589,70 @@ class ComicDeepAuditWavesRegressionTest {
         }).generatePanelCandidates("p", "ch", "panel", candidateCount = 3, baseSeed = 1L)
         assertTrue(runCatching { draw() }.isFailure)
         assertTrue(checkNotNull(store.loadChapter("p", "ch")).panels.single().candidates.isEmpty())
+        val dir = store.candidateResumeDir("p", "ch", "panel")
+        val manifest = dir.resolve("manifest.json")
+        val saved = manifest.readText()
+        manifest.writeText("{")
+        assertTrue(runCatching { draw() }.exceptionOrNull() is ComicCheckpointException)
+        assertEquals("{", manifest.readText())
+        assertTrue(manifest.delete())
+        assertTrue(runCatching { draw() }.exceptionOrNull() is ComicCheckpointException)
+        manifest.writeText(saved)
+        val first = dir.listFiles()!!.first { it.extension == "png" }
+        val bytes = first.readBytes()
+        val orphan = first.copyTo(dir.resolve(first.nameWithoutExtension + "_interrupted.png"))
+        assertTrue(runCatching { draw() }.exceptionOrNull() is ComicCheckpointException)
+        assertTrue(orphan.delete())
+        writePng(first, Color.RED)
+        assertTrue(runCatching { draw() }.exceptionOrNull() is ComicCheckpointException)
+        assertEquals(saved, manifest.readText())
+        assertEquals(3, calls)
+        first.writeBytes(bytes)
         val candidates = draw().panels.single().candidates
         assertEquals(4, calls)
         assertEquals(3, candidates.size)
         assertTrue(candidates.all { ComicExporter.isDecodableImage(File(it.imagePath)) })
         assertFalse(store.candidateResumeDir("p", "ch", "panel").exists())
+    }
+
+    @Test
+    fun interruptedCandidatesMatchActualCameraAndReferenceBytesRatherThanFileMetadata() = runTest {
+        for (change in listOf("camera", "reference", "timestamp")) {
+            val root = temp.newFolder(change)
+            val store = ComicBookStore(root)
+            val ref = File(root, "rain.png")
+            // Choose two real PNGs of equal length without assuming a particular encoder.
+            val bySize = mutableMapOf<Int, ByteArray>()
+            val replacement = (0..255).firstNotNullOf { red ->
+                val bytes = writePng(ref, Color.rgb(red, 40, 90)).readBytes()
+                bySize.put(bytes.size, bytes)
+            }
+            val panel = ComicPanel("panel", 0, visualPrompt = "雨", sceneName = "街道")
+            store.saveChapter(ComicChapter("ch", "p", 1, "初雨", panels = listOf(panel)))
+            val angles = mutableListOf<String>()
+            suspend fun draw() = ComicGenerationPipeline(ComicBookStore(root), panelImageGenerator = { draft, _, refs, out ->
+                angles += draft.cameraAngle
+                assertEquals(listOf(ref.path), refs)
+                if (angles.size == 2) error("第二张中断")
+                Result.success(writePng(out))
+            }).generatePanelCandidates("p", "ch", "panel", candidateCount = 2, baseSeed = 1L,
+                sceneReferenceMap = mapOf("街道" to ref.path))
+            assertTrue(runCatching { draw() }.isFailure)
+            val stamp = ref.lastModified()
+            when (change) {
+                "camera" -> store.updatePanel("p", "ch", "panel") { it.copy(cameraAngle = "俯拍") }
+                "reference" -> {
+                    assertEquals(ref.length(), replacement.size.toLong())
+                    assertFalse(ref.readBytes().contentEquals(replacement))
+                    ref.writeBytes(replacement)
+                    assertTrue(ref.setLastModified(stamp))
+                }
+                "timestamp" -> assertTrue(ref.setLastModified(stamp - 60_000))
+            }
+            assertEquals(2, draw().panels.single().candidates.size)
+            assertEquals(change, if (change == "timestamp") 3 else 4, angles.size)
+            if (change == "camera") assertEquals(listOf("俯拍", "俯拍"), angles.takeLast(2))
+        }
     }
 
     @Test

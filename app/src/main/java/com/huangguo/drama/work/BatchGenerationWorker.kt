@@ -27,6 +27,7 @@ import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicCheckpointException
 import com.huangguo.drama.comic.comicRouteDigest
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.normalizeComicBatchId
@@ -136,6 +137,7 @@ data class WorkerCheckpoint(
         const val PAUSE_REASON_TIMEOUT = "timeout"
         const val PAUSE_REASON_BATCH_BUDGET = "batch_budget"
         const val PAUSE_REASON_HARD_BUDGET = "hard_budget"
+        const val PAUSE_REASON_COMIC_CHECKPOINT = "comic_checkpoint"
     }
 
     fun requiresBudgetRefill(): Boolean {
@@ -3269,7 +3271,8 @@ class BatchGenerationWorker(
                             }
                             resultChapter.id
                         }
-                    } catch (budgetErr: BudgetExceededException) {
+                    } catch (stop: IllegalStateException) {
+                        if (stop !is BudgetExceededException && stop !is ComicCheckpointException) throw stop
                         accumulatedCostCny = try {
                             readCumulativeCostCny()
                         } catch (ce: CancellationException) {
@@ -3279,10 +3282,13 @@ class BatchGenerationWorker(
                         }
                         val doneNow = coordinator.progress.value.completedChapters
                         val pausedPct = ((doneNow.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 99)
-                        val msg = budgetErr.message?.takeIf { it.isNotBlank() } ?: "已触达漫画预算上限，已保存断点"
-                        // A batch-cap pause can resume after raising the batch cap. Project/monthly/single-request
-                        // hard stops and project lifecycle guards cannot be cleared by a higher batch budget.
-                        val refillable = batchLimit.paused
+                        val msg = stop.message?.takeIf { it.isNotBlank() } ?: "漫画批次已暂停，已保存断点"
+                        val refillable = stop is BudgetExceededException && batchLimit.paused
+                        val reason = when {
+                            stop is ComicCheckpointException -> WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT
+                            refillable -> WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET
+                            else -> WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET
+                        }
                         checkpointStore.update(workName) { current ->
                             val base = current ?: WorkerCheckpoint(
                                 workName = workName,
@@ -3296,8 +3302,7 @@ class BatchGenerationWorker(
                                 progressPercent = pausedPct,
                                 lastStage = if (base.paused) base.lastStage else msg,
                                 paused = true,
-                                pauseReason = if (base.paused) base.pauseReason else if (refillable) WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET
-                                    else WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET,
+                                pauseReason = if (base.paused) base.pauseReason else reason,
                                 pauseRefillable = if (base.paused) base.pauseRefillable else refillable,
                                 maxBudgetCny = maxBudgetCny,
                                 accumulatedCostCny = accumulatedCostCny,

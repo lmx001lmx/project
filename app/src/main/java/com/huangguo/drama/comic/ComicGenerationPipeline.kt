@@ -37,9 +37,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.MessageDigest
 import java.util.Locale
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
@@ -133,7 +131,8 @@ data class ComicRenderOptions(
 )
 
 internal fun Throwable.rethrowComicStop() {
-    if (this is BudgetExceededException || this is CancellationException || this is ComicResumeConflict || this is Error) throw this
+    if (this is BudgetExceededException || this is CancellationException || this is ComicResumeConflict ||
+        this is ComicCheckpointException || this is Error) throw this
 }
 
 /**
@@ -280,24 +279,6 @@ class ComicGenerationPipeline(
      * 优先调用 [llmBackend]；当无后端、无可用模型配置、缺少必填 Key，或 LLM 调用/解析异常时，
      * 优雅降级到 [ComicScriptAdapter.buildFallbackComicChapter]。
      */
-    @Serializable
-    private data class AdaptResumeCheckpoint(
-        val requestDigest: String,
-        val chunkCount: Int,
-        val completedParts: Map<Int, ComicChapter> = emptyMap()
-    )
-
-    @Serializable
-    private data class CandidateResumeCheckpoint(
-        val requestDigest: String,
-        val rootSeed: Long,
-        val completed: Map<Int, ComicPanelCandidate> = emptyMap()
-    )
-
-    private fun sha256Hex(raw: String): String =
-        MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-
     suspend fun adaptChapter(
         projectId: String,
         chapterId: String,
@@ -332,65 +313,56 @@ class ComicGenerationPipeline(
             val effectiveChars = filterCharactersForComic(characters, selectedCharacterNames)
             val baseContinuity = previousChapterContext.trim()
                 .ifBlank { resolvePreviousChapterContinuity(comicStore, projectId, parentChapterNumber ?: chapterNumber, subEpisodeIndex) }
-            val chunks = if (llmBackend != null && billableScript(llmProfile, apiKey)) {
+            val paidScript = llmBackend != null && billableScript(llmProfile, apiKey)
+            val chunks = if (paidScript) {
                 ComicScriptAdapter.completeChunks(chapterText)
             } else ComicScriptAdapter.splitLongChapterText(chapterText).ifEmpty { listOf("") }
             val chunkRanges = ComicSourceMap.locateParts(chapterText, chunks)
             val total = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36) ?: if (chunks.size > 1) 16 else null
-            val resumeFile = runCatching { comicStore.adaptationResumeFile(projectId, chapterId) }.getOrNull()
-            val requestDigest = sha256Hex(
-                listOf(
-                    projectId,
-                    chapterId,
-                    chapterTitle,
-                    chapterText,
-                    artStyle.name,
-                    format.name,
-                    readingDirection.name,
-                    (total ?: 0).toString(),
-                    aspectOverride?.name.orEmpty(),
-                    selectedCharacterNames.orEmpty().joinToString(","),
-                    Json.encodeToString(effectiveChars.map {
-                        listOf(it.id, it.name, it.roleTag, it.appearancePrompt, it.wardrobePrompt, it.outfitState)
-                    }),
-                    Json.encodeToString(scenes.map { listOf(it.id, it.name, it.environmentPrompt, it.lightingStyle) }),
-                    baseContinuity,
-                    llmProfile?.baseUrl.orEmpty(),
-                    llmProfile?.modelName.orEmpty(),
-                    billableScript(llmProfile, apiKey).toString(),
-                    chunks.size.toString()
-                ).joinToString("\u0000")
+            val counts = chunks.indices.map { index ->
+                total?.let { it / chunks.size + if (index < it % chunks.size) 1 else 0 }
+            }
+            val resumeFile = if (paidScript) {
+                withComicCheckpoint("漫画改编") { comicStore.adaptationResumeFile(projectId, chapterId) }
+            } else null
+            val requestDigest = comicRequestDigest(
+                projectId, chapterId, chapterNumber.toString(), chapterTitle, chapterText, sourceCharRangeLabel,
+                parentChapterNumber?.toString(), subEpisodeIndex?.toString(), subEpisodeTotal?.toString(),
+                artStyle.name, format.name, readingDirection.name, aspectOverride?.name, Json.encodeToString(counts),
+                Json.encodeToString(selectedCharacterNames), baseContinuity, llmProfile?.providerKind?.name,
+                llmProfile?.baseUrl, llmProfile?.modelName, llmProfile?.temperature?.toString(),
+                llmProfile?.maxTokens?.toString(), llmProfile?.thinkingEnabled?.toString(), llmProfile?.thinkingEffort?.name
             )
             val savedParts = withContext(Dispatchers.IO) {
-                resumeFile?.takeIf { it.isFile }?.let { file ->
-                    runCatching {
-                        Json.decodeFromString<AdaptResumeCheckpoint>(file.readText())
-                    }.getOrNull()?.takeIf {
-                        it.requestDigest == requestDigest && it.chunkCount == chunks.size
-                    }?.completedParts?.toMutableMap()
-                } ?: mutableMapOf()
+                withComicCheckpoint("漫画改编") {
+                    resumeFile?.loadAdaptationParts(requestDigest, projectId, chapterId, counts) ?: mutableMapOf()
+                }
             }
             val parts = mutableListOf<ComicChapter>()
             for ((index, text) in chunks.withIndex()) {
                 currentCoroutineContext().ensureActive()
+                val count = counts[index]
+                val chunkContinuity = if (index == 0) baseContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(parts.lastOrNull())
+                val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
+                    emptyList()
+                } else ComicScriptAdapter.buildComicScriptMessages(chapterTitle, text, artStyle,
+                    format, effectiveChars, scenes, targetPanelCount = count, chunkAllocation = true,
+                    previousChapterContext = chunkContinuity)
+                // A previous chunk may have fallen back locally and now yield different continuity.
+                val promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray())
                 val cachedPart = savedParts[index]
-                if (cachedPart != null) {
-                    parts += cachedPart
+                if (cachedPart != null && cachedPart.promptDigest == promptDigest) {
+                    parts += cachedPart.chapter
                     continue
                 }
-                val count = total?.let { it / chunks.size + if (index < it % chunks.size) 1 else 0 }
-                val chunkContinuity = if (index == 0) baseContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(parts.lastOrNull())
                 val chunkRange = chunkRanges[index]
                 val original = chunkRange?.excerpt(chapterText) ?: text
                 fun offline() = ComicScriptAdapter.buildFallbackComicChapter(projectId, chapterId, chapterTitle,
                     original, format, artStyle, effectiveChars, scenes, chapterNumber, count ?: 6, count ?: 12,
                     readingDirection = readingDirection, previousChapterContext = chunkContinuity)
-                val modelPart = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
+                val modelPart = if (llmBackend == null || llmProfile == null || messages.isEmpty()) {
                     null
                 } else try {
-                    val messages = ComicScriptAdapter.buildComicScriptMessages(chapterTitle, text, artStyle,
-                        format, effectiveChars, scenes, targetPanelCount = count, chunkAllocation = true,
-                        previousChapterContext = chunkContinuity)
                     val turn = if (llmProfile.requiresApiKey || isRemoteHttpUrl(llmProfile.baseUrl.trim())) remoteCall(projectId, chapterId, "SCRIPT",
                         llmProfile.modelName, estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length })) {
                         llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
@@ -410,18 +382,14 @@ class ComicGenerationPipeline(
                         range.copy(start = range.start + offset, endExclusive = range.endExclusive + offset))
                 })
                 parts += mappedPart
-                if (modelPart != null && billableScript(llmProfile, apiKey) && resumeFile != null) {
-                    savedParts[index] = mappedPart
+                if (modelPart != null && resumeFile != null) {
+                    savedParts[index] = PaidComicPart(promptDigest, mappedPart)
                     withContext(NonCancellable + Dispatchers.IO) {
-                        val bytes = Json.encodeToString(
-                            AdaptResumeCheckpoint(
-                                requestDigest = requestDigest,
-                                chunkCount = chunks.size,
-                                completedParts = savedParts.toMap()
-                            )
-                        ).toByteArray(Charsets.UTF_8)
-                        comicStore.withCheckpointOwner(task) {
-                            ComicExporter.writeFileAtomically(resumeFile) { it.write(bytes) }
+                        withComicCheckpoint("漫画改编") {
+                            val record = AdaptResumeCheckpoint(requestDigest, chunks.size, savedParts.toMap())
+                            comicStore.withCheckpointOwner(task) {
+                                resumeFile.writePaidCheckpoint(Json.encodeToString(record))
+                            }
                         }
                     }
                 }
@@ -752,91 +720,63 @@ class ComicGenerationPipeline(
             val uploads = ReferenceUploadSession(referenceImageUploader)
             val effectivePrompt = promptOverride?.trim()?.ifBlank { null } ?: original.visualPrompt
             val explicitRootSeed = resolveEffectiveSeed(baseSeed, original, chapter, bible, fallbackToNow = false)
-            val resumeDir = comicStore.candidateResumeDir(projectId, chapterId, panelId)
+            val resumeDir = withComicCheckpoint("漫画候选图") { comicStore.candidateResumeDir(projectId, chapterId, panelId) }
             val resumeManifestFile = File(resumeDir, "manifest.json")
-            val resolvedRefLocalPaths = resolveReferencePaths(
-                original.copy(visualPrompt = effectivePrompt),
-                characterPortraitMap,
-                sceneReferenceMap,
-                bible,
-                chapter.selectedCharacterNames
+            val template = applyAppearanceAnchors(original.copy(visualPrompt = effectivePrompt),
+                characterAppearanceAnchors, bible, chapter.selectedCharacterNames)
+            val references = resolveReferencePaths(template, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
+            val referenceDigests = withContext(Dispatchers.IO) {
+                references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+            }
+            val candRequestDigest = comicRequestDigest(
+                projectId, chapterId, panelId, chapter.createdAtMs.toString(), original.revision.toString(),
+                count.toString(), explicitRootSeed?.toString(), chapter.artStyle.name, template.aspect.name,
+                chapter.artStyle.compilePanelPrompt(template), Json.encodeToString(referenceDigests),
+                config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size
             )
-            val candRequestDigest = sha256Hex(
-                listOf(
-                    projectId,
-                    chapterId,
-                    panelId,
-                    chapter.createdAtMs.toString(),
-                    original.revision.toString(),
-                    effectivePrompt,
-                    count.toString(),
-                    explicitRootSeed?.toString().orEmpty(),
-                    chapter.artStyle.name,
-                    original.aspect.name,
-                    (bible?.updatedAtMs ?: 0L).toString(),
-                    characterAppearanceAnchors.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" },
-                    chapter.selectedCharacterNames.orEmpty().joinToString(","),
-                    resolvedRefLocalPaths.joinToString(",") { path ->
-                        val f = File(path)
-                        "$path:${f.length()}:${f.lastModified()}"
-                    },
-                    config?.providerType?.id.orEmpty(),
-                    config?.modelName.orEmpty(),
-                    config?.baseUrl.orEmpty(),
-                    config?.size.orEmpty(),
-                    (qualityGate != null).toString(),
-                    qualityLlmProfile?.baseUrl.orEmpty(),
-                    qualityLlmProfile?.modelName.orEmpty()
-                ).joinToString("\u0000")
-            )
+            val reviewDigest = qualityGate?.reviewDigest(template, chapter.artStyle, qualityLlmProfile, qualityApiKey)
+                ?: "disabled"
             val priorCheckpoint = withContext(Dispatchers.IO) {
-                resumeManifestFile.takeIf { it.isFile }?.let { file ->
-                    runCatching { Json.decodeFromString<CandidateResumeCheckpoint>(file.readText()) }.getOrNull()
-                        ?.takeIf { it.requestDigest == candRequestDigest }
-                }
+                withComicCheckpoint("漫画候选图") { resumeManifestFile.loadCandidateCheckpoint(candRequestDigest, count) }
             }
             val rootSeed = priorCheckpoint?.rootSeed ?: explicitRootSeed ?: System.currentTimeMillis()
-            val savedByIndex = priorCheckpoint?.completed?.filter { (idx, cand) ->
-                val img = File(cand.imagePath)
-                idx in 0 until count &&
-                    img.canonicalFile.parentFile == resumeDir.canonicalFile &&
-                    img.isFile &&
-                    ComicExporter.isDecodableImage(img)
-            }?.toMutableMap() ?: mutableMapOf()
+            // Changing the reviewer invalidates scores, not the separately paid images.
+            val savedByIndex = priorCheckpoint?.completed.orEmpty().mapValues { (_, entry) ->
+                if (priorCheckpoint?.reviewDigest == reviewDigest) entry else entry.copy(candidate = entry.candidate.copy(
+                    qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED,
+                    summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"))
+            }.toMutableMap()
             val results = mutableListOf<ComicPanelCandidate>()
             suspend fun checkpoint(index: Int, candidate: ComicPanelCandidate, source: File? = null) =
                 withContext(NonCancellable + Dispatchers.IO) {
-                    savedByIndex[index] = candidate
-                    val manifest = CandidateResumeCheckpoint(candRequestDigest, rootSeed, savedByIndex.toMap())
-                    val bytes = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
-                    comicStore.withCheckpointOwner(task) {
-                        if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
-                            source.inputStream().use { it.copyTo(sink) }
+                    withComicCheckpoint("漫画候选图") {
+                        val digest = source?.let { ComicPublishManifest.sha256Hex(it) } ?: savedByIndex.getValue(index).imageDigest
+                        savedByIndex[index] = PaidCandidate(candidate, digest)
+                        val manifest = CandidateResumeCheckpoint(candRequestDigest, reviewDigest, rootSeed, savedByIndex.toMap())
+                        comicStore.withCheckpointOwner(task) {
+                            if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
+                                source.inputStream().use { it.copyTo(sink) }
+                            }
+                            resumeManifestFile.writePaidCheckpoint(Json.encodeToString(manifest))
                         }
-                        ComicExporter.writeFileAtomically(resumeManifestFile) { it.write(bytes) }
                     }
                 }
             for (i in 0 until count) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
-                val cachedCand = savedByIndex[i]
+                val cachedCand = savedByIndex[i]?.candidate
                 if (cachedCand != null && (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
                     results += cachedCand
                     continue
                 }
                 val candSeed = rootSeed + (i + 1) * 97L
-                val draftPanel = applyAppearanceAnchors(
-                    original.copy(visualPrompt = effectivePrompt, seed = candSeed),
-                    characterAppearanceAnchors,
-                    bible,
-                    chapter.selectedCharacterNames
-                )
+                val draftPanel = template.copy(seed = candSeed)
                 val candidate = cachedCand ?: run {
                     val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}"
-                    val target = File(dir, "cand_$id.png")
-                    val refs = uploads.resolveAll(
-                        resolveReferencePaths(draftPanel, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
-                    ) { comicStore.verifyPanel(task, original) }
+                    val target = File(dir, "cand_${candRequestDigest}_$id.png")
+                    val refs = uploads.resolveAll(references, expectedDigests = referenceDigests) {
+                        comicStore.verifyPanel(task, original)
+                    }
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
                         ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
                     val generated = remoteCall(
@@ -1737,12 +1677,13 @@ class ComicGenerationPipeline(
         private val uploadedUrlCache = ConcurrentHashMap<String, String>()
         private val pathLocks = ConcurrentHashMap<String, Mutex>()
 
-        suspend fun resolveAll(rawPaths: List<String>, verifyTarget: () -> Unit = {}): List<String> {
+        suspend fun resolveAll(rawPaths: List<String>, expectedDigests: List<String>? = null,
+                               verifyTarget: () -> Unit = {}): List<String> {
             if (rawPaths.isEmpty()) return emptyList()
             val result = LinkedHashSet<String>()
-            for (raw in rawPaths) {
+            for ((index, raw) in rawPaths.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val resolved = resolveSingle(raw, verifyTarget)
+                val resolved = resolveSingle(raw, expectedDigests?.get(index), verifyTarget)
                 if (resolved.isNotEmpty()) {
                     result += resolved
                 }
@@ -1750,20 +1691,20 @@ class ComicGenerationPipeline(
             return result.toList()
         }
 
-        private suspend fun resolveSingle(rawPath: String, verifyTarget: () -> Unit): String {
+        private suspend fun resolveSingle(rawPath: String, expectedDigest: String?, verifyTarget: () -> Unit): String {
             val trimmed = rawPath.trim()
             if (trimmed.isEmpty()) return ""
-            if (isRemoteHttpUrl(trimmed) || uploader == null) {
-                return trimmed
-            }
+            if (isRemoteHttpUrl(trimmed) || (uploader == null && expectedDigest == null)) return trimmed
 
             val file = File(trimmed)
             if (!file.exists() || !file.isFile || file.length() <= 0L) {
                 throw IOException("参考图不存在：${file.name}")
             }
-
+            val digest = withContext(Dispatchers.IO) { ComicPublishManifest.sha256Hex(file) }
+            check(expectedDigest == null || expectedDigest == digest) { "候选参考图已变更，请重新确认" }
+            if (uploader == null) return trimmed
             val pathKey = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-            val contentKey = "$pathKey#${sha256FileHex(file)}"
+            val contentKey = "$pathKey#$digest"
             uploadedUrlCache[contentKey]?.let { return it }
 
             val fileMutex = pathLocks.computeIfAbsent(pathKey) { Mutex() }
@@ -1780,19 +1721,6 @@ class ComicGenerationPipeline(
                     throw IOException("参考图上传失败：${file.name}，请检查图床配置")
                 }
             }
-        }
-
-        private fun sha256FileHex(file: File): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    md.update(buf, 0, read)
-                }
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
         }
     }
 

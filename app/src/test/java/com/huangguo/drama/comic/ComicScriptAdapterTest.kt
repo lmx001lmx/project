@@ -594,11 +594,52 @@ class ComicScriptAdapterTest {
         assertTrue(runCatching { adapt() }.exceptionOrNull() is CancellationException)
         val file = ComicBookStore(tempFolder.root).adaptationResumeFile("p", "ch")
         assertTrue(file.isFile)
+        val original = file.readText()
+        assertTrue(original.contains("分段1"))
+        for (broken in listOf("{", original.replace("分段1", "分段9"))) {
+            file.writeText(broken)
+            assertTrue(runCatching { adapt() }.exceptionOrNull() is ComicCheckpointException)
+            assertEquals(2, calls)
+            assertEquals(broken, file.readText())
+        }
+        file.writeText(original)
         val chapter = adapt()
         assertEquals(3, calls)
         assertEquals("分段1", chapter.panels.first().visualPrompt)
         assertEquals("分段3", chapter.panels[2].visualPrompt)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun changedContinuityAfterLocalFallbackInvalidatesOnlyDependentPaidChunks() = runTest {
+        val text = "雨".repeat(12_000) + "雪".repeat(12_000) + "风起。"
+        val profile = AgentModelProfile("p", "Mock", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", "mock", "mock")
+        val prompts = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult {
+                prompts += messages.last().content.orEmpty()
+                val n = prompts.size
+                if (n == 1) error("第一段改用本地分格")
+                if (n == 3 || n == 6) throw CancellationException("第三段中断")
+                return AgentLlmTurnResult(content = """{"panels":[{"visual_prompt":"分段$n"},{"visual_prompt":"收尾$n"}]}""")
+            }
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected review")
+        }
+        suspend fun adapt() = ComicGenerationPipeline(ComicBookStore(tempFolder.root), llmBackend = backend,
+            panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") }).adaptChapter(
+            "p", "ch", "风雪", text, llmProfile = profile, apiKey = "mock", targetPanelCount = 6)
+        repeat(2) { assertTrue(runCatching { adapt() }.exceptionOrNull() is CancellationException) }
+        assertEquals(6, prompts.size)
+        assertFalse(prompts[1].contains("收尾4"))
+        assertTrue(prompts[4].contains("收尾4"))
+        val chapter = adapt()
+        assertEquals(7, prompts.size)
+        assertTrue(prompts.last().contains("收尾5"))
+        assertEquals(listOf("分段4", "收尾4", "分段5", "收尾5", "分段7", "收尾7"),
+            chapter.panels.map { it.visualPrompt })
     }
 
     @Test

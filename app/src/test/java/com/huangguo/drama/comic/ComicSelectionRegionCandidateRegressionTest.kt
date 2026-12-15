@@ -553,20 +553,23 @@ class ComicSelectionRegionCandidateRegressionTest {
                 messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected script request")
             override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
                 imageFile: File, expectedDescription: String): VisionInspectionResult {
-                if (++reviews == 1) throw kotlinx.coroutines.CancellationException("interrupted inspection")
-                return VisionInspectionResult(true, 95, "ok")
+                if (++reviews == 1 || reviews == 3) throw kotlinx.coroutines.CancellationException("interrupted inspection")
+                return VisionInspectionResult(true, if (profile.modelName == "original") 74 else 95, "ok")
             }
         }
-        suspend fun generate() = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, out ->
+        suspend fun generate(model: String = "original") = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, out ->
             draws++
             Result.success(writeRegressionPng(out, 48, 32) { _, _ -> REGRESSION_BLUE })
         }).generatePanelCandidates("p", "ch", "first", candidateCount = 2, qualityGate = ComicQualityGate(backend),
-            qualityLlmProfile = regressionVisionProfile(), qualityApiKey = "fake")
+            qualityLlmProfile = regressionVisionProfile().copy(modelName = model), qualityApiKey = "fake")
         assertTrue(runCatching { generate() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertEquals(1, draws)
-        val result = generate().panels.single().candidates
+        assertTrue(runCatching { generate() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertEquals(2, draws)
         assertEquals(3, reviews)
+        val result = generate("replacement-reviewer").panels.single().candidates
+        assertEquals(2, draws)
+        assertEquals(5, reviews)
         assertEquals(2, result.size)
         assertTrue(result.all { it.qualityStatus == ComicQualityStatus.VISION_PASSED && it.qualityScore == 95 })
     }
