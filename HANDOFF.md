@@ -41,7 +41,7 @@
 - `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。兼容思考模型的档位统一为 `Low / Medium / High / XHigh / Max`，随模型配置持久化；OpenAI 兼容协议使用 `reasoning_effort`，Gemini / Anthropic 使用各档对应的思考预算。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
 - Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
 - 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
-- 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint、Release R8 和 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。
+- 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint 和未混淆 Release 打包；Release 默认关闭 R8 与资源压缩，因此不再执行 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。
 
 ### 按 Kotlin 包查找关键实现
 
@@ -110,7 +110,7 @@ com/huangguo/drama/
    * 涉及 `Dispatchers.Main` 的 `runTest` 须配对 `Dispatchers.setMain(UnconfinedTestDispatcher())` / `Dispatchers.resetMain()`。
    * 严禁在 Material 3 `AlertDialog` 中嵌套 `verticalScroll` + `OutlinedTextField`。
    * 对话主界面通过叠加子页保留 `LazyListState` 滚动位置，切回对话时不丢失浏览进度。
-5. **Release R8 混淆与签名门禁**：`app/build.gradle.kts` 在 `release` 开启 `isMinifyEnabled = true` 与 `isShrinkResources = true`，支持环境变量正式签名（缺省回退 `app/debug.keystore`）；`app/proguard-rules.pro` 覆盖 `kotlinx.serialization`、Room、Media3、OkHttp/Okio 与 WorkManager Worker。
+5. **Release 构建与签名门禁**：`app/build.gradle.kts` 在 `release` 关闭 `isMinifyEnabled` 与 `isShrinkResources`，不再执行 R8 混淆、代码裁剪或资源压缩，以缩短构建时间；仍通过 `assembleRelease` 验证打包，并支持环境变量正式签名（缺省回退 `app/debug.keystore`）。历史 `app/proguard-rules.pro` 保留，重新启用 R8 前必须恢复其 mapping 校验。
 
 ## 5. 最新 CI 验收记录
 

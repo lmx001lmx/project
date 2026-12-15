@@ -43,12 +43,12 @@
 
 - **Android 支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
 - **构建环境**：JDK 17、Gradle 8.9
-- **Release 正式签名环境变量（可选）**：`RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`（未提供时自动回退至 `app/debug.keystore`，已启用 R8 混淆与资源压缩）。
+- **Release 正式签名环境变量（可选）**：`RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`（未提供时自动回退至 `app/debug.keystore`）。Release 默认关闭 R8 混淆、代码裁剪与资源压缩，以缩短构建时间。
 - **常用命令**：
   ```bash
   ./gradlew testDebugUnitTest   # 运行全部单元测试与 Compose UI 测试
   ./gradlew assembleDebug       # 构建 Debug APK
-  ./gradlew lintDebug assembleRelease # 运行 Lint 与 R8 混淆瘦身 Release 构建
+  ./gradlew lintDebug assembleRelease # 运行 Lint 与未混淆 Release 构建
   ```
 
 ## 模块结构
