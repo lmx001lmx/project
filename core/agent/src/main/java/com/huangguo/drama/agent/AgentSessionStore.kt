@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong
 @OptIn(ExperimentalSerializationApi::class)
 class AgentSessionStore(
     private val filesDir: File,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -71,13 +73,13 @@ class AgentSessionStore(
     suspend fun listSessions(): List<AgentSessionSummary> = listSessionSummaries()
 
     suspend fun listSessionSummaries(query: String = ""): List<AgentSessionSummary> = ioMutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             listSessionSummariesLocked(query.trim())
         }
     }
 
     suspend fun loadSession(sessionId: String): AgentSessionState? = ioMutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             readSessionLocked(sessionId)
         }
     }
@@ -86,7 +88,7 @@ class AgentSessionStore(
         val id = state.sessionId.trim()
         require(id.isNotEmpty()) { "无效的会话 ID" }
         ioMutex.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 sessionsDir.mkdirs()
                 val file = sessionFileFor(id)
                 // 旧版可能将 sess.1 存到 sess_1.json。先迁移旧文件，绝不覆盖别的会话。
@@ -112,7 +114,7 @@ class AgentSessionStore(
     suspend fun deleteSession(sessionId: String): Boolean = deleteSessions(listOf(sessionId)).isNotEmpty()
 
     suspend fun deleteSessions(sessionIds: Collection<String>): Set<String> = ioMutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             if (sessionIds.isEmpty()) return@withContext emptySet()
             val deletedIds = LinkedHashSet<String>()
             val candidateAttachments = LinkedHashSet<String>()
@@ -138,7 +140,7 @@ class AgentSessionStore(
         val cleanProjectId = projectId.trim()
         if (cleanProjectId.isEmpty()) return null
         return ioMutex.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 val match = listSessionSummariesLocked().firstOrNull { it.projectId == cleanProjectId }
                     ?: return@withContext null
                 readSessionLocked(match.sessionId)
@@ -155,7 +157,7 @@ class AgentSessionStore(
         novelText: String,
         book: com.huangguo.drama.domain.ParsedNovelBook? = null
     ): File = ioMutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             attachmentsDir.mkdirs()
             val safeSession = sessionFileFor(sessionId.trim().ifEmpty { "session" }).nameWithoutExtension.take(72)
             val safeTitle = sanitizeSessionId(title.take(32)).ifEmpty { "novel" }
@@ -173,7 +175,7 @@ class AgentSessionStore(
     }
 
     suspend fun discardUnreferencedAttachment(path: String) = ioMutex.withLock {
-        withContext(Dispatchers.IO) { cleanupUnreferencedPrivateAttachmentsLocked(setOf(path)) }
+        withContext(ioDispatcher) { cleanupUnreferencedPrivateAttachmentsLocked(setOf(path)) }
     }
 
     private fun listSessionSummariesLocked(query: String = ""): List<AgentSessionSummary> {

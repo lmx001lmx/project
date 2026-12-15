@@ -725,7 +725,8 @@ class NovelAgentCoreStateMachineTest {
     fun sendsDuringSessionLoadingNeverReachTheNextChatOrReplaceItsApproval() = runTest {
         for (coldStart in listOf(false, true)) {
             val dir = tempFolder.newFolder()
-            val store = AgentSessionStore(dir)
+            val storeIo = StandardTestDispatcher(testScheduler)
+            val store = AgentSessionStore(dir, ioDispatcher = storeIo)
             val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认")
             val target = AgentSessionState("session_b", "book_b", "乙", pendingApproval = request)
             store.saveSession(target)
