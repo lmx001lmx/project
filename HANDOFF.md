@@ -1,6 +1,6 @@
 # 小说 AI 影视工作台 — 项目交接文档 (Handoff)
 
-> 更新时间：2026-12-16 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · **最近已验证全绿的交付基线**：提交 `37f2bdded57a4ee2b5d50530fada7e4716840d39` / GitHub Actions CI [#201](https://github.com/lmx001lmx/project/actions/runs/49604919251)（`1,688` 条测试全量通过、0 失败 / 0 忽略，`lintDebug` & `assembleRelease` R8 与 mapping 校验全绿，Debug APK 与测试/Lint 报告均已上传，Room `DramaDatabase.kt` 严格保持 `version = 5` 零改动）。按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
+> 2026-12-16 · [项目主分支](https://github.com/lmx001lmx/project/tree/main) · **最近通过验收的代码**为 [`dfb4f4a`](https://github.com/lmx001lmx/project/commit/dfb4f4a7e08e8187891db2ddf76490fd3a6f1025)。[GitHub Actions #207](https://github.com/lmx001lmx/project/actions/runs/49625820711) 的 1,695 项测试全部通过，Lint 无错误，Debug 与关闭 R8 的 Release 均打包成功。工程保留 15 个模块和 Room `version = 5`。双语字幕 LLM 自动翻译仍排除在范围外。
 
 ## 1. 项目概览
 
@@ -9,7 +9,7 @@
 * **默认审批策略 (`AgentApprovalPolicy`)**：默认仅在两处暂停等待人工确认——（1）角色定妆照生成完成后（`pauseAfterCharacterPortraits = true`）；（2）成本触发预算上限时（`pauseOnBudgetLimit = true`）；其余环节全自动推进（`pauseAfterChapterStoryboard = false`）。
 * **Package / Application ID**：`com.huangguo.drama`
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
-* **代码规模**：`384` 个主源码 `.kt` 文件、`217` 个单元测试 / Compose UI 测试文件（共 `1,674` 条 `@Test` 用例）。
+* **代码规模** 共 609 个 Kotlin 文件，其中 388 个位于主源码目录，221 个位于单元测试与 Compose UI 测试目录。
 
 ## 2. 核心目录与模块架构
 
@@ -38,7 +38,9 @@
 - `HuangguoRootApp` 在 `:app` 中管理导航和跨页面状态。导演任务、文件选择器、书架进行中的操作与队列观察保留在根界面作用域内。各页面通过回调请求导航。
 - 功能模块间只有两条单向依赖，分别是导演调用漫画界面、工作台调用播放和时间线控件。共享组件放入 `:core:design`。队列和书架共用的 `DestructiveActionDialog` 在设计库中，断点读写桥接 `QueueCheckpoints.kt` 在队列模块中，两者均保留 `ui.workbench` 包名。
 - `ProjectStudioSessionState` 管理工作台本地交互，`AssembleFinishingUiState` 保存成片配置。应用层 `StudioEpisodeState` 按项目持有剧集选择和分析版本，切集时清空旧分析结果。
-- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。所有模型 ID 均可手动开启思考，档位统一为 `Low / Medium / High / XHigh / Max` 并随模型配置持久化；OpenAI 兼容协议使用 `reasoning_effort`，Gemini / Anthropic 使用各档对应的思考预算，不再按模型名称隐藏控件或拦截思考参数。Max Tokens 可留空：OpenAI / Gemini 不发送输出上限；Anthropic 因协议强制要求 `max_tokens`，自动补满足思考预算的最小默认值；任何显式填写的正整数均原样发送，不被思考档位覆盖。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
+- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。所有模型 ID 均可手动开启思考，档位 `Low / Medium / High / XHigh / Max` 随模型配置持久化。新建配置和厂商预设默认关闭思考。OpenAI 兼容协议使用 `reasoning_effort`，Gemini 和 Anthropic 使用对应的思考预算。模型名只影响 OpenAI 输出字段与温度兼容处理。
+- 模型编辑页将留空的 Max Tokens 保存为 `0`，重开时显示空白。对话、编剧和视觉质检使用相同的输出规则。OpenAI 兼容接口和 Gemini 在留空时省略输出上限，Anthropic 必填 `max_tokens`，取 `max(4096, thinkingBudget + 1)`，未启用思考时使用 `4096`。显式填写的正整数按现有 `Int` 类型保存并原样发送。上游可能拒绝不支持的档位或过小的输出预算。
+- 漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`。漫画候选图的评分断点包含已启用的思考档位，切换档位可复用已绘制的候选图并重新评分。
 - Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
 - 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
 - 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint 和未混淆 Release 打包；Release 默认关闭 R8 与资源压缩，因此不再执行 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。
@@ -114,7 +116,13 @@ com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
-* **漫画完整生产路径、后台无设备限制与小说角色识别修复（当前全绿基线）**：
+* **全模型思考、可选输出预算及关闭 Release R8（当前代码基线）**
+  * [Android CI & APK Build #207](https://github.com/lmx001lmx/project/actions/runs/49625820711) 在 `dfb4f4a7e08e8187891db2ddf76490fd3a6f1025` 上通过，任务耗时 10 分 34 秒。包含 Release 配置 `02418d7`、模型设置 `9d5026a`、回归测试修正及厂商预设与视觉质检修复 `dfb4f4a`。
+  * [测试报告](https://github.com/lmx001lmx/project/actions/runs/49625820711/artifacts/16919878800) 记录 1,695 项通过、0 失败、0 忽略。覆盖自定义模型 `antigravity-bridge/gemini-4-hydrogen` 的编辑器与导演卡片、编剧执行快照、留空回显、显式大值、厂商预设及三种视觉协议。请求测试使用本地模拟响应或仅构造请求体。
+  * [Lint 报告](https://github.com/lmx001lmx/project/actions/runs/49625820711/artifacts/16922140558) 记录 0 Error、0 Fatal、43 Warning、4 Information。`lintDebug`、`lintVitalRelease`、`validateSigningDebug`、`validateSigningRelease`、`assembleDebug` 和 `assembleRelease` 均通过。日志包含 `dexBuilderRelease` 和 `mergeDexRelease`，未执行 `minifyReleaseWithR8`、资源裁剪或 mapping 校验。
+  * [Debug APK](https://github.com/lmx001lmx/project/actions/runs/49625820711/artifacts/16919978874) 版本 `1.1.207 (307)`，文件大小 24,913,880 字节，含 16 个 DEX。解压后的 `app-debug.apk` SHA-256 为 `21d858b804582b385348c5256f38e90e296856e8451c27e0963c675ecebbe486`。当前工作流使用默认调试签名验证 Release 打包，仅上传 Debug APK 和两份报告。
+
+* **漫画完整生产路径、后台无设备限制与小说角色识别修复（历史基线，曾启用 R8）**：
   * **提交哈希**：`37f2bdded57a4ee2b5d50530fada7e4716840d39`（2026-12-16），包含漫画 UX `37a575a`、漫画测试兼容修正 `0632aca`、角色识别修复 `6a6c4e0` 及长动作描述说话人回归修正。
   * **CI Run**：[Android CI & APK Build #201 / #49604919251](https://github.com/lmx001lmx/project/actions/runs/49604919251) — `success`，最终 head SHA 与上述提交一致。
   * **全量测试**：`1,688 / 1,688` 通过，0 失败、0 忽略；包含漫画分镜草稿/选格出图/作品发布、后台无网络充电电量限制、截图中动作场景伪角色拦截、真实说话人识别与待确认音色回归。与旧基线不同的 9 个后台测试名均为旧设备约束行为的新行为替换，并新增 2 个排队迁移测试，没有删除既有覆盖来规避失败。
