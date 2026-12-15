@@ -20,4 +20,17 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HuangguoDramaStudio"
-include(":app")
+include(
+    ":app",
+    ":core:model",
+    ":core:domain",
+    ":core:database",
+    ":core:media",
+    ":core:agent",
+    ":core:comic",
+    ":core:design",
+    ":engine",
+    ":feature:director",
+    ":feature:studio",
+    ":feature:settings"
+)

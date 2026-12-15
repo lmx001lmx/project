@@ -50,6 +50,10 @@
   ./gradlew lintDebug assembleRelease # 运行 Lint 与 R8 混淆瘦身 Release 构建
   ```
 
+## 模块结构
+
+工程由 `:app`、三个 `:feature` 界面模块、`:engine` 和七个 `:core` 库组成。导航和打包由 `:app` 负责，导演与漫画、工作台与队列、模型设置分别位于 `feature/director`、`feature/studio`、`feature/settings`。数据库迁移与历史 schema 位于 `core/database`。完整依赖表和文件位置见 [模块架构](HANDOFF.md#2-核心目录与模块架构)。
+
 ## 云端 CI 编译与 APK 获取
 
 仓库已配置 GitHub Actions 工作流 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml)。每次推送到 `main` 分支后，云端自动执行全部单元测试 (`testDebugUnitTest`)、`lintDebug`、`assembleRelease` 并打包 `app-debug.apk` 上传至 Actions Artifact (`huangguo-drama-debug-apk`)。

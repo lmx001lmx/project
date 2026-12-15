@@ -13,11 +13,40 @@
 
 ## 2. 核心目录与模块架构
 
+工程包含 12 个 Gradle 模块。查找文件时先按下表确定模块目录，再进入 `src/main/java/com/huangguo/drama/`。例如，`AgentSessionStore.kt` 位于 `core/agent`，调用它的 `NovelAgentCore.kt` 位于 `engine`。两者保留原有 `com.huangguo.drama.agent` 包名。
+
+| 模块 | 职责 | 直接依赖的项目模块 |
+| --- | --- | --- |
+| `:core:model` | 领域模型、共享配置、归档上限、局域网策略和协程取消处理 | 无 |
+| `:core:domain` | 小说解析、忠实度、成本账本分析、搜索和分镜分析 | model |
+| `:core:database` | Room、迁移、种子数据与 Keystore | model |
+| `:core:agent` | 模型档位、会话、技能、上下文压缩、分镜审批与可注入后端接口 | model、domain |
+| `:core:media` | 音视频混剪、字幕、水印、时间线与导出 | model、database |
+| `:core:comic` | 漫画改编、书库、画页、质检、批次断点、发行与分享 | model、agent、media |
+| `:core:design` | 暖纸主题、图标和共用 Compose 组件 | model |
+| `:engine` | 应用依赖装配、仓库、模型服务、Agent 执行、漫画生成、导入与后台任务 | 除 design 外的 6 个 core 模块 |
+| `:feature:director` | 导演对话、模型路由、漫画创作与阅读 | engine 和 7 个 core 模块 |
+| `:feature:studio` | 项目工作台、剪辑、播放器与生成队列 | engine、model、domain、database、media、design |
+| `:feature:settings` | 模型配置、成本治理、诊断和存储管理 | engine、model、domain、database、media、design |
+| `:app` | `MainActivity`、`StudioRouteHost`、应用资源、签名、打包与跨模块回归测试 | 全部库模块 |
+
+### 改动规则
+
+- 新功能页面通过 `:app` 的导航回调接入。三个功能模块互相独立。需要共享的 Compose 组件放入 `:core:design`。
+- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
+- Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
+- 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
+- 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint、Release R8 和 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。
+
+### 按 Kotlin 包查找关键实现
+
+以下是跨模块的逻辑包索引，仅列代表性文件。
+
 ```text
-app/src/main/java/com/huangguo/drama/
+com/huangguo/drama/
 ├── HuangguoApp.kt                        # 全局应用、手动依赖注入容器（含 AgentSkillStore / QualityBackend / ShotMediaRegenerator / NovelAgentCore 接线）、Coil 内存上限与滚动脱敏崩溃日志
 ├── MainActivity.kt                       # 对话式 Agent 总脑主入口 (AgentDirectorRouteHost) + 工作台/队列/模型配置叠加导航、外部文件直达与渲染期屏幕常亮
-├── agent/                                # 【核心】对话式 Agent 总脑引擎（10 个文件）
+├── agent/                                # 【核心】对话式 Agent 总脑引擎
 │   ├── AgentModels.kt                    # 对话消息、工具调用记录、6 大模型槽位 (DIRECTOR/SCRIPT/IMAGE/VIDEO/VOICE/VISION)、模型档位、审批策略与会话状态模型
 │   ├── NovelAgentCore.kt                 # 总脑 ReAct 状态机（含运行代际与互斥锁防竞态、短文本防覆写附件、审批态清理、连续 4 次失败熔断、tool_call_id 去重、技能目录注入、上下文压缩与队列消息计数）
 │   ├── NovelAgentClient.kt               # 多协议 Function Calling 客户端（原生 OpenAI / Anthropic /v1/messages / Gemini :generateContent）、Vision 图片安全缩放与协程取消透传
@@ -30,7 +59,7 @@ app/src/main/java/com/huangguo/drama/
 │   └── AgentSessionStore.kt              # 多会话持久化存储（.tmp 原子替换、损坏 JSON 自动隔离为 .corrupt、批量删除与私有附件级联清理、会话摘要列表）
 ├── ui/
 │   ├── theme/Theme.kt                    # 方案 C「暖纸书卷」完整色彩与排版系统
-│   ├── agent/                            # 【核心】暖纸书卷对话式前端（8 个文件）
+│   ├── agent/                            # 【核心】暖纸书卷对话式前端
 │   │   ├── AgentDirectorRouteHost.kt     # 总脑对话路由宿主（会话/技能/模型/工作台/队列/设置状态桥接与回调接线）
 │   │   ├── AgentDirectorScreen.kt        # 8 段式暖纸对话主界面（顶栏、模型状态条、技能/监控/压缩工具条、实时执行卡、成片快捷条、暖杏气泡、工具卡、悬浮回底、28dp 胶囊输入与叠加子页保留列表滚动状态）
 │   │   ├── AgentDrawerAndBibleSheets.kt  # 侧边会话抽屉（全文检索、今天/昨天/7天内/更早分组、多选批删、快捷清理、底部入口）与全书设定圣经面板

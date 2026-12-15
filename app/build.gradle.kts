@@ -6,14 +6,15 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
 }
 
 android {
     namespace = "com.huangguo.drama"
     compileSdk = 35
 
-    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+    val dramaApplicationId: String by rootProject.extra
+    val dramaVersionName: String by rootProject.extra
+    val dramaVersionCode: Int by rootProject.extra
     val ciStrictRelease = System.getenv("CI_STRICT_RELEASE")?.trim() == "true"
 
     val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE")?.trim().orEmpty()
@@ -36,11 +37,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.huangguo.drama"
+        applicationId = dramaApplicationId
         minSdk = 26
         targetSdk = 35
-        versionCode = 100 + ciRunNumber
-        versionName = "1.1.$ciRunNumber"
+        versionCode = dramaVersionCode
+        versionName = dramaVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -98,10 +99,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -110,6 +107,7 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = true
+        checkDependencies = true
         warningsAsErrors = false
         htmlReport = true
         xmlReport = true
@@ -150,11 +148,19 @@ android {
     }
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
 dependencies {
+    implementation(project(":core:model"))
+    implementation(project(":core:domain"))
+    implementation(project(":core:database"))
+    implementation(project(":core:media"))
+    implementation(project(":core:design"))
+    implementation(project(":core:agent"))
+    implementation(project(":core:comic"))
+    implementation(project(":engine"))
+    implementation(project(":feature:director"))
+    implementation(project(":feature:studio"))
+    implementation(project(":feature:settings"))
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -177,7 +183,6 @@ dependencies {
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
-    ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
 

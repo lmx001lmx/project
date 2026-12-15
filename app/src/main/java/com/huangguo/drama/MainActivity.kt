@@ -270,16 +270,6 @@ internal fun resolvePendingExternalUriAfterConsumed(
     consumedUri: Uri
 ): Uri? = if (currentPendingUri == consumedUri) null else currentPendingUri
 
-internal inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
-    return try {
-        Result.success(block())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        Result.failure(e)
-    }
-}
-
 internal fun shouldRequestNotificationPermission(
     sdkInt: Int,
     isAlreadyGranted: Boolean,
