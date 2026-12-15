@@ -134,6 +134,20 @@ object VoiceAutoCastingEngine {
             }
 
             val existingVoiceId = character.voiceId.trim()
+            if (character.roleTag.trim() == "待确认") {
+                updatedCharacters.add(character)
+                decisions.add(
+                    VoiceCastingDecision(
+                        characterId = character.id,
+                        characterName = character.name,
+                        assignedVoiceId = existingVoiceId,
+                        assignedSpeed = 1.0f,
+                        reason = "角色身份与音色待确认，已跳过自动分角",
+                        skipped = true
+                    )
+                )
+                return@forEach
+            }
             val isExplicitNonDefault = existingVoiceId.isNotBlank() &&
                 existingVoiceId !in DEFAULT_FALLBACK_VOICE_IDS
             if (!overwriteExisting && isExplicitNonDefault && existingVoiceId !in usedVoiceIds) {

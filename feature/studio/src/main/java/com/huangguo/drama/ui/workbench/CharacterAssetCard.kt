@@ -149,7 +149,11 @@ internal fun CharacterAssetCard(
                 )
             }
             Text("外貌锚点：${char.appearancePrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-            Text("服饰造型：${char.wardrobePrompt} · 音色ID：${char.voiceId}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+            Text(
+                text = "服饰造型：${char.wardrobePrompt} · ${if (char.voiceId.isBlank()) "音色待确认" else "音色ID：${char.voiceId}"}",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp
+            )
             Text(
                 text = "本集着装/状态：${char.outfitState.ifBlank { "默认造型" }}",
                 color = HuangguoColors.WarningInk,

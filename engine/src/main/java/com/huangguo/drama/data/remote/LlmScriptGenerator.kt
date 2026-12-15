@@ -3,6 +3,7 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.DialogueCheck
 import com.huangguo.drama.domain.DialogueStatus
 import com.huangguo.drama.domain.NovelFidelityChecker
+import com.huangguo.drama.domain.NovelCharacterNameExtractor
 
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.estimateModelRequestCny
@@ -2644,13 +2645,8 @@ class LlmScriptGenerator(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-        val speakerRegex = Regex("([\\u4e00-\\u9fa5]{2,4}?)(?:冷笑|笑道|问道|说道|道|喊道|沉声|低声|怒道|轻声|咬牙|皱眉|抬头|转身)")
-        val detectedNames = speakerRegex.findAll(sampledNovelText)
-            .map { it.groupValues[1] }
-            .filterNot { it in LOCAL_BIBLE_STOPWORDS }
-            .distinct()
+        val detectedNames = NovelCharacterNameExtractor.findNames(sampledNovelText)
             .take(5)
-            .toList()
         val characterLine = if (detectedNames.isNotEmpty()) {
             detectedNames.joinToString("、")
         } else {

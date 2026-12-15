@@ -8,6 +8,7 @@ import com.huangguo.drama.data.remote.PromptCompiler
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ParsedNovelBook
@@ -1820,38 +1821,22 @@ internal fun DramaRepository.extractOfflineCharactersFromNovel(
     projectId: String,
     novelText: String
 ): List<CharacterAsset> {
-    val stopWords = setOf(
-        "自己", "他们", "她们", "我们", "你们", "众人", "有人", "无人", "对方", "声音",
-        "目光", "时候", "突然", "忽然", "随后", "接着", "然而", "但是", "不过", "只是",
-        "已经", "没有", "不是", "这个", "那个", "这里", "那里", "此时", "此刻", "片刻",
-        "半晌", "良久", "终于", "竟然", "果然", "仿佛", "似乎", "开始", "继续", "连忙",
-        "急忙", "缓缓", "轻轻", "深深", "静静", "默默", "心中", "心里", "眼前", "面前",
-        "四周", "周围", "里面", "外面", "门口", "窗外", "屋里", "大厅", "房间", "一声",
-        "一句", "一下", "一边", "一面", "一时", "众人", "大家", "所有", "一切", "什么",
-        "怎么", "为何", "因为", "所以", "虽然", "如果", "若是", "只是", "却是", "倒是"
-    )
-    // Consume the speech verb so the next match cannot treat “说道：” as another speaker.
-    val pattern = Regex(
-        "([\u4e00-\u9fa5]{2,4}?)(?:说道|问道|冷笑|笑道|开口|叹道|低声|转身|抬头|皱眉|沉默|看着|望向|推开|走进|走出|起身|坐下|点头|摇头|喊道|喝道|轻声|沉声|道：|说：|问：|：\\s*[「“\"])"
-    )
-    val counts = linkedMapOf<String, Int>()
-    pattern.findAll(novelText).forEach { match ->
-        val candidate = match.groupValues[1].trim()
-        if (candidate.length in 2..4 && candidate !in stopWords) {
-            counts[candidate] = (counts[candidate] ?: 0) + 1
-        }
-    }
-    return counts.entries
-        .sortedByDescending { it.value }
+    return NovelCharacterNameExtractor.findMentions(novelText)
+        .groupingBy { it.name }
+        .eachCount()
+        .entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
         .take(6)
-        .mapIndexed { idx, (name, _) ->
+        .map { (name, _) ->
             CharacterAsset(
                 id = "char_${UUID.randomUUID().toString().take(8)}",
                 projectId = projectId,
                 name = name,
-                roleTag = if (idx == 0) "主角" else "原著人物",
+                roleTag = "待确认",
                 appearancePrompt = "原著真人写实人物形象（$name），自然神态与真实肤质",
-                wardrobePrompt = "契合原著时代与身份的写实服装"
+                wardrobePrompt = "契合原著时代与身份的写实服装",
+                voiceStyle = "",
+                voiceId = ""
             )
         }
 }

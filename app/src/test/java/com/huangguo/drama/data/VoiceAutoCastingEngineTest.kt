@@ -147,6 +147,24 @@ class VoiceAutoCastingEngineTest {
     }
 
     @Test
+    fun `unconfirmed characters keep their voice unset during automatic casting`() {
+        val unconfirmed = character(
+            id = "c_unconfirmed",
+            name = "林清音",
+            roleTag = "待确认",
+            voiceStyle = "",
+            voiceId = ""
+        )
+
+        val result = VoiceAutoCastingEngine.autoCastCharacters(listOf(unconfirmed), overwriteExisting = true)
+
+        assertEquals(0, result.assignedCount)
+        assertEquals(1, result.skippedCount)
+        assertEquals("", result.updatedCharacters.single().voiceId)
+        assertTrue(result.decisions.single().reason.contains("待确认"))
+    }
+
+    @Test
     fun `overwriteExisting false preserves unique explicit voiceId and reassigns duplicate`() {
         val explicitHeroine = character(
             id = "c1",

@@ -278,6 +278,7 @@ internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(
     val updatedCharacters = mutableListOf<CharacterAsset>()
     for (character in characters) {
         val existingVoice = character.voiceId.trim()
+        if (character.roleTag.trim() == "待确认") continue
         if (!overwriteExisting && existingVoice.isNotEmpty() && existingVoice != narratorVoice) {
             continue
         }

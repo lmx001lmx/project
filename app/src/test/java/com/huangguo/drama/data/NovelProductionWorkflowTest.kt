@@ -283,7 +283,11 @@ class NovelProductionWorkflowTest {
 
         val allChars = db.dramaDao().getCharacters(project.id).map { it.toDomain() }
         assertEquals(1, allChars.count { it.name == "沈砚舟" })
-        assertTrue(allChars.any { it.name == "林清音" || it.name == "顾明轩" })
+        assertTrue(allChars.map { it.name }.containsAll(listOf("林清音", "顾明轩")))
+        val extractedChars = allChars.filterNot { it.id == "char_existing_syz" }
+        assertEquals(2, extractedChars.size)
+        assertTrue(extractedChars.all { it.roleTag == "待确认" })
+        assertTrue(extractedChars.all { it.voiceId.isEmpty() && it.voiceStyle.isEmpty() })
 
         val allScenes = db.dramaDao().getScenes(project.id).map { it.toDomain() }
         assertTrue(allScenes.any { it.name.contains("书房") || it.name.contains("宴会厅") || it.name.contains("码头") })

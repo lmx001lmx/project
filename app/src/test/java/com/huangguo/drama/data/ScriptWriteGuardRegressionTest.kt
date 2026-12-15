@@ -87,6 +87,24 @@ class ScriptWriteGuardRegressionTest {
     }
 
     @Test
+    fun offlineBibleRejectsScreenshotActionAndScenePseudoCharacters() = runTest {
+        repo.dao.upsertProject(project.toEntity())
+        val text = """
+            单膝跪地说道：「我不会走。」周围并坐问道：「怎么办？」铺的边缘：「只是场景。」
+            林清音抬头看着来人，轻声说道：「你终于回来了。」
+            顾明轩冷笑一声，转身望向窗外，开口问道：「旧账怎么算？」
+        """.trimIndent()
+        repo.dao.upsertEpisode(chapter.copy(sourceNovelText = text).toEntity())
+
+        repo.extractStoryBibleFromNovel(project.id).getOrThrow()
+
+        val characters = repo.dao.getCharacters(project.id)
+        assertEquals(setOf("林清音", "顾明轩"), characters.map { it.name }.toSet())
+        assertTrue(characters.none { it.name in setOf("单膝跪地", "周围并坐", "铺的边缘") })
+        assertTrue(characters.all { it.roleTag == "待确认" && it.voiceId.isEmpty() })
+    }
+
+    @Test
     fun unevenSplitPreservesSourceAndHistoryWithoutLeakingTheEnding() = runTest {
         repo.dao.upsertProject(project.toEntity())
         val text = "  雨中相遇，伞下告白。\r\n\r\n  幕后真凶终于露面。  "
