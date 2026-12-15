@@ -150,13 +150,13 @@ internal fun ToolDetailAssetRow(
     }
 }
 
-private data class ToolStatusBadgeStyle(
+internal data class ToolStatusBadgeStyle(
     val label: String,
     val bgColor: Color,
     val textColor: Color
 )
 
-private data class ToolAssetEntry(
+internal data class ToolAssetEntry(
     val path: String,
     val isVideo: Boolean,
     val kindLabel: String

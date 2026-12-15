@@ -575,6 +575,7 @@ internal fun AssembleAndPublishTab(
                     loadingBgm = loadingBgm,
                     isGeneratingBgm = isGeneratingBgm,
                     onGeneratingBgmChange = { isGeneratingBgm = it },
+                    onSelectedBgmFileChange = { selectedBgmFile = it },
                     assemblyRequestPending = assemblyRequest != null,
                     scope = scope,
                     latestEpisodeId = latestEpisodeId,

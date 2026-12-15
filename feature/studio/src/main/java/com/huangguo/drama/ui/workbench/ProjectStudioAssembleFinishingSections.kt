@@ -45,6 +45,7 @@ internal fun AssembleAppearanceCard(
     loadingBgm: Boolean,
     isGeneratingBgm: Boolean,
     onGeneratingBgmChange: (Boolean) -> Unit,
+    onSelectedBgmFileChange: (File?) -> Unit,
     assemblyRequestPending: Boolean,
     scope: CoroutineScope,
     latestEpisodeId: String?,
@@ -132,10 +133,10 @@ internal fun AssembleAppearanceCard(
             bgmVolume = bgmVolume,
             isCopyingBgm = isCopyingBgm || loadingBgm || assemblyRequestPending,
             isGeneratingBgm = isGeneratingBgm,
-            onGeneratingBgmChange = { isGeneratingBgm = it },
+            onGeneratingBgmChange = onGeneratingBgmChange,
             onBgmSelected = { file, preset ->
                 if (currentEp.id == latestEpisodeId) {
-                    selectedBgmFile = file
+                    onSelectedBgmFileChange(file)
                     onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = preset))
                 }
             },
