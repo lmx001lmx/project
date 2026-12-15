@@ -365,6 +365,16 @@ class AgentThinkingAndProviderCatalogTest {
     }
 
     @Test
+    fun providerPresets_requireExplicitThinkingOptIn() {
+        for (preset in AgentProviderCatalog.PRESETS) {
+            val profile = AgentProviderCatalog.buildTemplateProfileFromPreset(preset)
+            assertFalse(preset.id, preset.defaultThinkingEnabled)
+            assertFalse(preset.id, profile.thinkingEnabled)
+            assertEquals(preset.id, 8192, profile.maxTokens)
+        }
+    }
+
+    @Test
     fun providerCatalog_groupsConnectionsAndBuildsSiblingProfile() {
         assertTrue(AgentProviderCatalog.PRESETS.size >= 8)
         assertEquals(

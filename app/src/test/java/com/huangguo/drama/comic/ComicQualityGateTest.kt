@@ -5,6 +5,7 @@ import com.huangguo.drama.agent.AgentLlmMessage
 import com.huangguo.drama.agent.AgentLlmTurnResult
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.AgentToolSpec
 import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.CancellationException
@@ -99,6 +100,19 @@ class ComicQualityGateTest {
         status = ComicPanelStatus.READY,
         imagePath = imagePath
     )
+
+    @Test
+    fun reviewDigest_tracksOnlyActiveThinkingSettingsAndOutputLimit() {
+        val gate = ComicQualityGate(FakeAgentLlmBackend { _, _, _, _ -> error("No inspection expected") })
+        val panel = samplePanel()
+        fun digest(profile: AgentModelProfile) = gate.reviewDigest(panel, ComicArtStyle.MANHWA_PAINTED, profile, "test-key")
+        val off = testVisionProfile()
+        val on = off.copy(thinkingEnabled = true)
+        assertEquals(digest(off), digest(off.copy(thinkingEffort = AgentThinkingEffort.HIGH)))
+        assertTrue(digest(off) != digest(on))
+        assertTrue(digest(on) != digest(on.copy(thinkingEffort = AgentThinkingEffort.HIGH)))
+        assertTrue(digest(on) != digest(on.copy(maxTokens = 0)))
+    }
 
     @Test
     fun localHardCheck_rejectsBlankPathMissingFileAndTinyCorruptFileWithoutCallingBackend() = runBlocking {

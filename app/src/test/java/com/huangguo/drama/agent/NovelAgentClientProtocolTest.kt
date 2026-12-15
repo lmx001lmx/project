@@ -712,6 +712,59 @@ class NovelAgentClientProtocolTest {
     }
 
     @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun visionInspection_honorsOptInThinkingAndExplicitOrUnsetLimits() = runBlocking {
+        val image = File(tempFolder.root, "review.png")
+        com.huangguo.drama.comic.writeComicTestPng(image)
+        val client = NovelAgentClient(maxRetries = 0)
+        val verdict = JsonPrimitive("""{"passed":true,"score":95,"summary":"ok","issues":[]}""")
+        val server = MockWebServer()
+        server.start()
+        try {
+            val models = listOf(
+                AgentProviderKind.OPENAI_COMPATIBLE to "antigravity-bridge/gemini-4-hydrogen",
+                AgentProviderKind.OPENAI_COMPATIBLE to "gpt-5",
+                AgentProviderKind.ANTHROPIC to "claude-sonnet-4-5",
+                AgentProviderKind.GEMINI to "gemini-2.5-flash"
+            )
+            for ((kind, model) in models) {
+                val reply = when (kind) {
+                    AgentProviderKind.ANTHROPIC -> """{"stop_reason":"end_turn","content":[{"type":"text","text":$verdict}]}"""
+                    AgentProviderKind.GEMINI -> """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":$verdict}]}}]}"""
+                    else -> """{"choices":[{"finish_reason":"stop","message":{"content":$verdict}}]}"""
+                }
+                for ((limit, enabled) in listOf(128 to false, 0 to true, 1_000_000 to true)) {
+                    val profile = AgentModelProfile(
+                        "review", "Vision", kind, server.url("/").toString(), model, "k",
+                        maxTokens = limit, thinkingEnabled = enabled, thinkingEffort = AgentThinkingEffort.HIGH
+                    )
+                    server.enqueue(MockResponse().setBody(reply))
+                    assertTrue(client.inspectImage(profile, "test-key", image.absolutePath, "画面质检").passed)
+                    val request = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                    val payload = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    val chat = client.buildChatPayload(profile.copy(temperature = 0.1), emptyList(), emptyList())
+                    val contentKey = if (kind == AgentProviderKind.GEMINI) "contents" else "messages"
+                    assertEquals("$model limit=$limit", chat - contentKey, payload - contentKey)
+                    val options = payload["generationConfig"]?.jsonObject ?: payload
+                    val tokenField = when {
+                        kind == AgentProviderKind.GEMINI -> "maxOutputTokens"
+                        model == "gpt-5" -> "max_completion_tokens"
+                        else -> "max_tokens"
+                    }
+                    val expected = when {
+                        limit > 0 -> limit
+                        kind == AgentProviderKind.ANTHROPIC -> maxOf(4096, profile.thinkingEffort.budgetTokens + 1)
+                        else -> null
+                    }
+                    assertEquals(expected, options.int(tokenField))
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun cancellation_abortsInFlightHttpRequestPromptly() = runBlocking {
         val server = MockWebServer()
         server.start()

@@ -1006,7 +1006,10 @@ class RepositoryNovelToolExecutor(
         val profile = visionPair.first
         val estimate = estimateModelRequestCny(expectedDesc.length)
         return runBudgeted(
-            projectId, operationScope(projectId, imagePath, expectedDesc, profile.baseUrl, profile.modelName),
+            projectId, operationScope(
+                projectId, imagePath, expectedDesc, profile.providerKind.name, profile.baseUrl, profile.modelName,
+                profile.maxTokens.toString(), if (profile.thinkingEnabled) profile.thinkingEffort.wireValue else "off"
+            ),
             TOOL_INSPECT_VISUAL_CONSISTENCY, "视觉质检", estimate, context
         ) {
             context.onStatusUpdate("正在调用视觉质检模型审核画面一致性...")

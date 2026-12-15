@@ -56,8 +56,6 @@ object AgentProviderCatalog {
             defaultBaseUrl = "https://api.openai.com/v1",
             recommendedModel = "gpt-5",
             suggestedModels = listOf("gpt-5", "gpt-4.1", "o4-mini", "gpt-4o"),
-            defaultThinkingEnabled = true,
-            defaultThinkingEffort = AgentThinkingEffort.MEDIUM,
             hint = "官方接口，支持 reasoning_effort 思考档位与原生工具调用"
         ),
         AgentProviderPreset(
@@ -68,8 +66,6 @@ object AgentProviderCatalog {
             defaultBaseUrl = "https://api.anthropic.com/v1",
             recommendedModel = "claude-sonnet-4-5",
             suggestedModels = listOf("claude-sonnet-4-5", "claude-opus-4-1", "claude-3-7-sonnet-latest"),
-            defaultThinkingEnabled = true,
-            defaultThinkingEffort = AgentThinkingEffort.MEDIUM,
             hint = "支持 Extended Thinking 思考预算与高质量长篇编排"
         ),
         AgentProviderPreset(
@@ -80,8 +76,6 @@ object AgentProviderCatalog {
             defaultBaseUrl = "https://generativelanguage.googleapis.com",
             recommendedModel = "gemini-2.5-pro",
             suggestedModels = listOf("gemini-2.5-pro", "gemini-2.5-flash"),
-            defaultThinkingEnabled = true,
-            defaultThinkingEffort = AgentThinkingEffort.MEDIUM,
             hint = "原生多模态总脑与视觉质检，支持 thinkingConfig 思考预算"
         ),
         AgentProviderPreset(

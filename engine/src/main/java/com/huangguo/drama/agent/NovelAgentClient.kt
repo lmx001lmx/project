@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -44,7 +45,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -381,29 +381,9 @@ class NovelAgentClient(
             }
         }
 
-        val configuredMaxTokens = if (profile.maxTokens > 0) {
-            profile.maxTokens
-        } else if (profile.thinkingEnabled) {
-            // Anthropic requires max_tokens and budget_tokens < max_tokens. Only fill the
-            // protocol minimum when the user left it unset; never override an explicit value.
-            maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, profile.thinkingEffort.budgetTokens + 1)
-        } else {
-            DEFAULT_ANTHROPIC_MAX_TOKENS
-        }
         return buildJsonObject {
             put("model", profile.modelName.trim())
-            put("max_tokens", configuredMaxTokens)
-            if (profile.thinkingEnabled) {
-                put(
-                    "thinking",
-                    buildJsonObject {
-                        put("type", "enabled")
-                        put("budget_tokens", profile.thinkingEffort.budgetTokens)
-                    }
-                )
-            } else {
-                put("temperature", profile.temperature.coerceIn(0.0, 1.0))
-            }
+            putAnthropicGenerationOptions(profile)
             if (systemPrompt.isNotEmpty()) {
                 put("system", systemPrompt)
             }
@@ -591,25 +571,36 @@ class NovelAgentClient(
                     }
                 )
             }
-            put(
-                "generationConfig",
-                buildJsonObject {
-                    put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-                    if (profile.maxTokens > 0) {
-                        put("maxOutputTokens", profile.maxTokens)
-                    }
-                    if (profile.thinkingEnabled) {
-                        put(
-                            "thinkingConfig",
-                            buildJsonObject {
-                                put("includeThoughts", true)
-                                put("thinkingBudget", profile.thinkingEffort.budgetTokens)
-                            }
-                        )
-                    }
-                }
-            )
+            putGeminiGenerationOptions(profile)
         }
+    }
+
+    private fun JsonObjectBuilder.putAnthropicGenerationOptions(profile: AgentModelProfile) {
+        val budget = profile.thinkingEffort.budgetTokens.takeIf { profile.thinkingEnabled }
+        // Anthropic requires max_tokens > budget_tokens. Only supply a fallback for an unset limit.
+        val limit = profile.maxTokens.takeIf { it > 0 } ?: maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, (budget ?: 0) + 1)
+        put("max_tokens", limit)
+        if (budget != null) {
+            put("thinking", buildJsonObject {
+                put("type", "enabled")
+                put("budget_tokens", budget)
+            })
+        } else {
+            put("temperature", profile.temperature.coerceIn(0.0, 1.0))
+        }
+    }
+
+    private fun JsonObjectBuilder.putGeminiGenerationOptions(profile: AgentModelProfile) {
+        put("generationConfig", buildJsonObject {
+            put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+            if (profile.maxTokens > 0) put("maxOutputTokens", profile.maxTokens)
+            if (profile.thinkingEnabled) {
+                put("thinkingConfig", buildJsonObject {
+                    put("includeThoughts", true)
+                    put("thinkingBudget", profile.thinkingEffort.budgetTokens)
+                })
+            }
+        })
     }
 
     private fun buildVisionPayload(
@@ -618,12 +609,12 @@ class NovelAgentClient(
         remoteImageUrl: String?,
         encodedLocalImage: EncodedVisionImage?
     ): JsonObject {
-        val visionMaxTokens = min(profile.maxTokens.coerceAtLeast(512), 2048)
+        // Keep the low inspection temperature while honoring the same model controls as chat.
+        val options = profile.copy(temperature = 0.1)
         return when (profile.providerKind) {
             AgentProviderKind.ANTHROPIC -> buildJsonObject {
                 put("model", profile.modelName.trim())
-                put("temperature", 0.1)
-                put("max_tokens", visionMaxTokens)
+                putAnthropicGenerationOptions(options)
                 put(
                     "messages",
                     buildJsonArray {
@@ -708,20 +699,13 @@ class NovelAgentClient(
                         )
                     }
                 )
-                put(
-                    "generationConfig",
-                    buildJsonObject {
-                        put("temperature", 0.1)
-                        put("maxOutputTokens", visionMaxTokens)
-                    }
-                )
+                putGeminiGenerationOptions(options)
             }
             else -> {
                 val imageUrlForPayload = encodedLocalImage?.toDataUrl() ?: remoteImageUrl.orEmpty()
                 buildJsonObject {
                     put("model", profile.modelName.trim())
-                    if (!profile.usesReasoningChatProtocol) put("temperature", 0.1)
-                    put(if (profile.usesReasoningChatProtocol) "max_completion_tokens" else "max_tokens", visionMaxTokens)
+                    putOpenAiGenerationOptions(options)
                     put(
                         "messages",
                         buildJsonArray {
