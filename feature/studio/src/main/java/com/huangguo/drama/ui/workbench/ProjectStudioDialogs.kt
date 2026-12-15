@@ -1,15 +1,14 @@
 package com.huangguo.drama.ui.workbench
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,20 +20,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -62,34 +60,9 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-
-@Composable
-internal fun DestructiveActionDialog(
-    title: String,
-    message: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-    confirmLabel: String = "确认删除",
-    dismissLabel: String = "取消"
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        title = { Text(title, color = HuangguoColors.TextPrimary) },
-        text = { Text(message, color = HuangguoColors.TextSecondary) },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(dismissLabel, color = HuangguoColors.TextSecondary) }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirmLabel, color = HuangguoColors.CrimsonHot) }
-        }
-    )
-}
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun StudioDeleteButton(
@@ -360,9 +333,10 @@ internal fun VideoSequencePreviewDialog(
                 .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (preview.renderedVideoPath != null) {
+            val renderedVideoPath = preview.renderedVideoPath
+            if (renderedVideoPath != null) {
                 InlineCinemaPreviewPlayer(
-                    videoPath = preview.renderedVideoPath,
+                    videoPath = renderedVideoPath,
                     film = preview.film,
                     aspectRatio = aspectRatio,
                     title = "成片审片台",

@@ -1,0 +1,178 @@
+package com.huangguo.drama.ui.agent
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.ui.theme.HuangguoColors
+
+@Composable
+internal fun AgentComposerBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    isRunning: Boolean,
+    isImportingNovel: Boolean,
+    hasProject: Boolean,
+    hasCompletedEpisodes: Boolean,
+    onOpenPlusMenu: () -> Unit,
+    onImportNovelFile: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
+    onSend: () -> Unit,
+    onPauseRun: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(HuangguoColors.ObsidianBg)
+            .windowInsetsPadding(WindowInsets.ime)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 暖沙快捷指令胶囊行（对齐 NativeChatActivity quickScroll）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WarmPaperSandChip(label = "导入小说") {
+                if (!isImportingNovel) onImportNovelFile()
+            }
+            if (hasProject) {
+                WarmPaperSandChip(label = "角色定妆") {
+                    onQuickPrompt("请检查当前小说主要角色并生成真人定妆照供我确认")
+                }
+                WarmPaperSandChip(label = "生成第1集") {
+                    onQuickPrompt("请按项目实际画幅和影视标准改编并生成第 1 集完整成片")
+                }
+                WarmPaperSandChip(label = "继续出片") {
+                    onQuickPrompt("请继续推进当前小说尚未完成的下一集制作并汇报进度")
+                }
+                if (hasCompletedEpisodes) {
+                    WarmPaperSandChip(label = "合成长片") {
+                        onQuickPrompt("请把当前小说所有已完成章节按顺序合成一部完整长片 MP4")
+                    }
+                }
+            } else {
+                WarmPaperSandChip(label = "试做样片") {
+                    onQuickPrompt("帮我创作一段 60 秒赛博修仙雨夜对决短剧，按项目实际画幅和影视标准出片")
+                }
+                WarmPaperSandChip(label = "古风悬疑") {
+                    onQuickPrompt("帮我创作一段 60 秒唐代长安雨夜探案短片，先建角色定妆照给我确认")
+                }
+            }
+        }
+
+        // 28dp 全圆角纸白悬浮胶囊输入框（对齐 NativeChatActivity composer）
+        val hasDraft = text.isNotBlank()
+        val showStop = isRunning && !hasDraft
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(28.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // 左侧 40dp 圆形暖沙 "+" 按钮
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(HuangguoColors.SandContainer)
+                    .clickable(enabled = !isImportingNovel, onClick = onOpenPlusMenu),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Normal
+                )
+            }
+
+            // 中间透明多行输入框
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = "输入需求，或点 + 导入 TXT / EPUB 小说…",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    maxLines = 4,
+                    textStyle = TextStyle(
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp
+                    ),
+                    cursorBrush = SolidColor(HuangguoColors.MangoGold),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 右侧 40dp 圆形发送 (↑) / 停止 (■) 按钮
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            showStop -> HuangguoColors.CrimsonHot
+                            hasDraft -> HuangguoColors.MangoGold
+                            else -> HuangguoColors.SandContainer
+                        }
+                    )
+                    .clickable(enabled = showStop || hasDraft) {
+                        if (showStop) onPauseRun() else onSend()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (showStop) "■" else "↑",
+                    color = if (showStop || hasDraft) Color.White else HuangguoColors.TextMuted,
+                    fontSize = if (showStop) 14.sp else 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}

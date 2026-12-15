@@ -1,12 +1,8 @@
 package com.huangguo.drama.ui.workbench
 
-import com.huangguo.drama.data.withScriptBilling
-import com.huangguo.drama.data.remote.SingleShotAiRewriter
-
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotAudioImportKind
@@ -22,29 +18,28 @@ import com.huangguo.drama.data.importCustomAudioForShot
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.data.reframeEpisodeVideo
+import com.huangguo.drama.data.remote.ShotRewriteContext
+import com.huangguo.drama.data.remote.ShotRewriteProposal
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.data.renderEpisode
 import com.huangguo.drama.data.reorderStoryboardShot
 import com.huangguo.drama.data.rollbackLipSyncToOriginal
 import com.huangguo.drama.data.splitStoryboardShot
-import com.huangguo.drama.data.remote.ShotRewriteContext
-import com.huangguo.drama.data.remote.ShotRewriteProposal
+import com.huangguo.drama.data.withScriptBilling
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
-import com.huangguo.drama.ui.queue.toBatchCheckpointUiItem
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
-import com.huangguo.drama.work.BatchGenerationWorker
-import com.huangguo.drama.work.WorkerCheckpointStore
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * 构建 Wave-8 工作室动作桥接包。
@@ -168,32 +163,6 @@ fun buildStudioWave8Actions(
         }
     }
 )
-
-/**
- * 读取本地 WorkManager 断点记录并映射为队列 UI 展示模型。
- */
-fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> {
-    val store = WorkerCheckpointStore(context)
-    return runCatching {
-        store.listAll().map { cp ->
-            cp.toBatchCheckpointUiItem(cp.lastStage)
-        }
-    }.getOrElse { emptyList() }
-}
-
-/** A paused comic can have accrued additional charges while continuing in the foreground. */
-suspend fun loadCurrentWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> =
-    WorkerCheckpointStore(context).listAll().map { cp ->
-        val item = cp.toBatchCheckpointUiItem(cp.lastStage)
-        if (cp.mode != BatchGenerationWorker.MODE_BATCH_COMIC || !cp.paused) item
-        else item.copy(accumulatedCostCny = BatchGenerationScheduler.latestCumulativeSpendCny(context, cp))
-    }
-
-/**
- * 删除指定后台任务的本地断点记录。
- */
-suspend fun discardWorkerCheckpoint(context: Context, workName: String) =
-    BatchGenerationScheduler.discardCheckpoint(context, workName)
 
 /**
  * 统一承载 Wave-8 工作室三大弹窗：全剧全局搜索、单镜 AI 精修、单项目级模型路由覆写。

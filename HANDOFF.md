@@ -13,7 +13,7 @@
 
 ## 2. 核心目录与模块架构
 
-工程包含 12 个 Gradle 模块。查找文件时先按下表确定模块目录，再进入 `src/main/java/com/huangguo/drama/`。例如，`AgentSessionStore.kt` 位于 `core/agent`，调用它的 `NovelAgentCore.kt` 位于 `engine`。两者保留原有 `com.huangguo.drama.agent` 包名。
+工程包含 15 个 Gradle 模块。查找文件时先按下表确定模块目录，再进入 `src/main/java/com/huangguo/drama/`。例如，`AgentSessionStore.kt` 位于 `core/agent`，调用它的 `NovelAgentCore.kt` 位于 `engine`。两者保留原有 `com.huangguo.drama.agent` 包名。
 
 | 模块 | 职责 | 直接依赖的项目模块 |
 | --- | --- | --- |
@@ -25,14 +25,19 @@
 | `:core:comic` | 漫画改编、书库、画页、质检、批次断点、发行与分享 | model、agent、media |
 | `:core:design` | 暖纸主题、图标和共用 Compose 组件 | model |
 | `:engine` | 应用依赖装配、仓库、模型服务、Agent 执行、漫画生成、导入与后台任务 | 除 design 外的 6 个 core 模块 |
-| `:feature:director` | 导演对话、模型路由、漫画创作与阅读 | engine 和 7 个 core 模块 |
-| `:feature:studio` | 项目工作台、剪辑、播放器与生成队列 | engine、model、domain、database、media、design |
+| `:feature:comic` | 漫画创作、书库、阅读、编辑与发行界面 | engine、model、core:comic、design |
+| `:feature:director` | 导演会话、审批、技能、模型路由与漫画入口 | feature:comic、engine 和 7 个 core 模块 |
+| `:feature:playback` | 预览播放、音轨、时间线编辑与交互控件 | engine、model、media、design |
+| `:feature:studio` | 书架、项目工作台、剧本、素材、分镜、成片与导出 | feature:playback、engine、model、domain、database、media、design |
+| `:feature:queue` | 后台生成队列、任务状态条与断点展示 | engine、model、design |
 | `:feature:settings` | 模型配置、成本治理、诊断和存储管理 | engine、model、domain、database、media、design |
 | `:app` | `MainActivity`、`StudioRouteHost`、应用资源、签名、打包与跨模块回归测试 | 全部库模块 |
 
 ### 改动规则
 
-- 新功能页面通过 `:app` 的导航回调接入。三个功能模块互相独立。需要共享的 Compose 组件放入 `:core:design`。
+- `HuangguoRootApp` 在 `:app` 中管理导航和跨页面状态。导演任务、文件选择器、书架进行中的操作与队列观察保留在根界面作用域内。各页面通过回调请求导航。
+- 功能模块间只有两条单向依赖，分别是导演调用漫画界面、工作台调用播放和时间线控件。共享组件放入 `:core:design`。队列和书架共用的 `DestructiveActionDialog` 在设计库中，断点读写桥接 `QueueCheckpoints.kt` 在队列模块中，两者均保留 `ui.workbench` 包名。
+- `ProjectStudioSessionState` 管理工作台本地交互，`AssembleFinishingUiState` 保存成片配置。应用层 `StudioEpisodeState` 按项目持有剧集选择和分析版本，切集时清空旧分析结果。
 - `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
 - Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
 - 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
@@ -45,7 +50,16 @@
 ```text
 com/huangguo/drama/
 ├── HuangguoApp.kt                        # 全局应用、手动依赖注入容器（含 AgentSkillStore / QualityBackend / ShotMediaRegenerator / NovelAgentCore 接线）、Coil 内存上限与滚动脱敏崩溃日志
-├── MainActivity.kt                       # 对话式 Agent 总脑主入口 (AgentDirectorRouteHost) + 工作台/队列/模型配置叠加导航、外部文件直达与渲染期屏幕常亮
+├── MainActivity.kt                       # Activity 生命周期、通知权限、外部文件 Intent 与渲染期屏幕常亮
+├── HuangguoRootApp.kt                    # 根界面、导演任务作用域与 NavHost
+├── AppNavigation.kt                      # 标签、路由、底部导航与通知条
+├── ExternalImportRoute.kt                # 文件选择、导入确认与导演会话目标校验
+├── ProjectLibraryRoute.kt                # 项目创建、回收站、恢复与标签管理
+├── ModelHubRoute.kt                      # 模型配置、预检、备份与诊断接线
+├── StudioRouteHost.kt                    # 工作台路由与仓库接线，编辑与制作回调分别位于 StudioEditingActions 和 StudioProductionActions
+├── StudioEpisodeState.kt                 # 当前剧集、撤销刷新与异步分析结果的有效期
+├── StudioProjectStatus.kt                # 项目成本、预检、镜头锁与资源状态
+├── ProducerDashboardState.kt             # 制片人总览的加载与跳转
 ├── agent/                                # 【核心】对话式 Agent 总脑引擎
 │   ├── AgentModels.kt                    # 对话消息、工具调用记录、6 大模型槽位 (DIRECTOR/SCRIPT/IMAGE/VIDEO/VOICE/VISION)、模型档位、审批策略与会话状态模型
 │   ├── NovelAgentCore.kt                 # 总脑 ReAct 状态机（含运行代际与互斥锁防竞态、短文本防覆写附件、审批态清理、连续 4 次失败熔断、tool_call_id 去重、技能目录注入、上下文压缩与队列消息计数）
@@ -62,14 +76,16 @@ com/huangguo/drama/
 │   ├── agent/                            # 【核心】暖纸书卷对话式前端
 │   │   ├── AgentDirectorRouteHost.kt     # 总脑对话路由宿主（会话/技能/模型/工作台/队列/设置状态桥接与回调接线）
 │   │   ├── AgentDirectorScreen.kt        # 8 段式暖纸对话主界面（顶栏、模型状态条、技能/监控/压缩工具条、实时执行卡、成片快捷条、暖杏气泡、工具卡、悬浮回底、28dp 胶囊输入与叠加子页保留列表滚动状态）
-│   │   ├── AgentDrawerAndBibleSheets.kt  # 侧边会话抽屉（全文检索、今天/昨天/7天内/更早分组、多选批删、快捷清理、底部入口）与全书设定圣经面板
+│   │   ├── AgentBookshelfDrawer.kt       # 侧边会话抽屉、全文检索、时间分组与批量管理
+│   │   ├── AgentNovelBibleSheet.kt       # 全书设定圣经面板
 │   │   ├── AgentSkillsScreen.kt          # 技能管理页（内置/自定义分区、启停开关、编辑/新建含 imePadding()、重置内置与删除自定义）
 │   │   ├── AgentPipelineStatusSheet.kt   # 7 阶段流水线监控弹窗（工具并发状态条、预算进度、一键质检与暂停控制）
 │   │   ├── AgentToolDetailDialog.kt      # 工具调用详情弹窗（完整入参/结果/耗时/成本/产物列表、复制与视频直播）
 │   │   ├── AgentSettingsHubScreen.kt     # 统一设置中枢（模型路由、技能管理含启用计数、审批与预算策略、工作台与运维入口）
 │   │   └── AgentModelSettingsScreen.kt   # 双 Tab「场景分配 | 模型库」6 槽位模型配置页
-│   ├── components/                       # 通用组件与矢量图标
-│   ├── queue/GenerationQueueScreen.kt    # 全局后台生成队列（清理已完成、全部取消与任务监控）
+│   ├── comic/                            # 漫画书库、创作、画页阅读与编辑
+│   ├── components/                       # 通用组件、海报、弹幕与矢量图标
+│   ├── queue/                            # QueueObservation 观察 WorkManager，QueueRoute 连接队列操作与断点，GenerationQueueScreen 渲染列表
 │   ├── models/ModelHubAndProfileScreen.kt# 6 引擎连通性实测、熔断健康面板、生产档位、并发限流、加密 .hgcfg 换机、诊断包与存储管理
 │   └── workbench/                        # 专业导演工作台（项目书架、分镜工作室、内嵌审片播放器、四轨时间轴、Wave-3/Wave-8 扩展面板）
 ├── domain/                               # 小说多格式解析 (TXT/EPUB/DOCX/MD/HTML)、忠实度核对、预算估算与领域模型
@@ -116,7 +132,7 @@ com/huangguo/drama/
 ### 里程碑 A — 方案 C「暖纸书卷」前端架构重构（CI `#48961558743` 绿灯）
 * **视觉体系升级 (`ui/theme/Theme.kt`)**：切换为暖纸书卷体系（`#FBF8F3` 画布、`#FFFFFF`/`#E8E1D5` 卡片、`#C05A3B` 陶土主色、`#F6E4D4` 暖杏气泡、`#EFE7DA` 沙色芯片、`#231F1B` 暖墨正文、`#2E7D6B` 青瓷成功、`#B83B2E` 绯红错误）。
 * **对话主界面重构 (`AgentDirectorScreen.kt` + `AgentDirectorRouteHost.kt` + `MainActivity.kt`)**：落地 8 段式原生对话布局（顶栏、可点模型状态条、横向沙色工具条、实时执行卡、成片快捷播放/导出行、暖杏气泡、悬浮回底按钮、快捷提示芯片 + 28dp 白色胶囊输入栏），叠加子页导航保留 `LazyListState`，修复 `isSubmittingApproval` 状态卡死并接通队列/模型库快捷跳转。
-* **会话抽屉与设置中枢 (`AgentDrawerAndBibleSheets.kt` + `AgentSettingsHubScreen.kt`)**：抽屉补齐实时搜索、按时间分组（今天 / 昨天 / 7 天内 / 更早）、多选批量删除、一键清理与 `file://` URL 解码修复；新增统一设置中枢 `AgentSettingsHubScreen`。
+* **会话抽屉与设置中枢 (`AgentBookshelfDrawer.kt` + `AgentSettingsHubScreen.kt`)**：抽屉补齐实时搜索、按时间分组（今天 / 昨天 / 7 天内 / 更早）、多选批量删除、一键清理与 `file://` URL 解码修复；新增统一设置中枢 `AgentSettingsHubScreen`。
 
 ### 里程碑 B — 对话式 Agent 总脑 10 轨并行交付与全量集成（CI `#48965106765` 绿灯）
 1. **持久化技能库 (`AgentSkillStore.kt` + `AgentSkillStoreTest.kt`, 8 tests)**：支持 YAML frontmatter `SKILL.md` 读写、原子替换、路径穿越拦截、4 套内置影视导演技能与启用技能目录提示词生成。

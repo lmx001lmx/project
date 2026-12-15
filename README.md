@@ -52,7 +52,7 @@
 
 ## 模块结构
 
-工程由 `:app`、三个 `:feature` 界面模块、`:engine` 和七个 `:core` 库组成。导航和打包由 `:app` 负责，导演与漫画、工作台与队列、模型设置分别位于 `feature/director`、`feature/studio`、`feature/settings`。数据库迁移与历史 schema 位于 `core/database`。完整依赖表和文件位置见 [模块架构](HANDOFF.md#2-核心目录与模块架构)。
+工程由 `:app`、六个 `:feature` 界面模块、`:engine` 和七个 `:core` 库组成。`:app` 负责应用入口、导航和打包，`:core:design` 提供暖纸主题与公共组件。导演对话、漫画、工作台、播放与时间线、队列和模型设置分别位于 `feature/director`、`feature/comic`、`feature/studio`、`feature/playback`、`feature/queue` 和 `feature/settings`。数据库迁移与历史 schema 位于 `core/database`。完整依赖表和文件位置见 [模块架构](HANDOFF.md#2-核心目录与模块架构)。
 
 ## 云端 CI 编译与 APK 获取
 

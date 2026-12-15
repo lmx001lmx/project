@@ -1,0 +1,321 @@
+package com.huangguo.drama
+
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.data.CorruptedProjectLifecycleException
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.data.isProjectTrashed
+import com.huangguo.drama.data.projectLifecycleStore
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.PublishPlatformPreset
+import com.huangguo.drama.ui.agent.AgentModelRoutingRoute
+import com.huangguo.drama.ui.agent.ModelCenterScreen
+import com.huangguo.drama.ui.agent.rememberAgentDirectorRoute
+import com.huangguo.drama.ui.queue.BackgroundTaskStrip
+import com.huangguo.drama.ui.queue.QueueRoute
+import com.huangguo.drama.ui.queue.rememberQueueState
+import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.work.BackgroundWorkPolicy
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+@Composable
+fun HuangguoRootApp(
+    repository: DramaRepository,
+    onSpeakDialogue: (String) -> Unit,
+    pendingExternalUri: Uri? = null,
+    onExternalUriConsumed: (Uri) -> Unit = {},
+    onRenderingActiveChanged: (Boolean) -> Unit = {},
+    agentCore: NovelAgentCore? = null,
+    agentClient: NovelAgentClient? = null,
+    comicBookStore: ComicBookStore? = null,
+    comicGenerationPipeline: ComicGenerationPipeline? = null,
+    agentModelSlotStore: AgentModelSlotStore? = null,
+    agentSkillStore: AgentSkillStore? = null,
+    onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
+) {
+    val navController = rememberNavController()
+    val scope = rememberCoroutineScope()
+
+    val projects by repository.projectsFlow.collectAsState(initial = emptyList())
+    val projectShotProgress by repository.observeAllProjectShotProgress().collectAsState(initial = emptyMap())
+    val allEpisodes by repository.allTheaterEpisodesFlow.collectAsState(initial = emptyList())
+    val videoConfigs by repository.videoConfigsFlow.collectAsState(initial = emptyList())
+    val context = LocalContext.current
+    val library = remember(repository) { ProjectLibraryState() }
+    var lifecycleRecords by library.records
+    val notices = remember { mutableStateOf<String?>(null) }
+    var backgroundNotice by notices
+    LaunchedEffect(repository, context) {
+        runCatchingCancellable {
+            withContext(Dispatchers.IO) { repository.projectLifecycleStore(context.filesDir).loadAll() }
+        }.onSuccess { loaded ->
+            if (lifecycleRecords == null) lifecycleRecords = loaded
+        }.onFailure { err ->
+            backgroundNotice = err.message ?: "项目生命周期文件已损坏，已阻止生产与覆盖写入"
+        }
+    }
+    val modelInputs = collectModelHubInputs(repository)
+    val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
+    val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
+    val backgroundPolicy by repository.backgroundWorkPolicyFlow
+        .collectAsState(initial = BackgroundWorkPolicy.SAFE_DEFAULT)
+    val queue = rememberQueueState(repository, projects, backgroundPolicy, notices, scope)
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val agentEnabled = agentCore != null && agentModelSlotStore != null
+    val tabs = remember(agentEnabled) { mainTabs(agentEnabled) }
+    val enginesRoute = if (agentEnabled) ROUTE_ENGINES else TopTab.MODELS.route
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val activeTasks = remember(queue.tasks) { queue.tasks.filter { it.isRunning } }
+    val showBottomBar = !keyboardOpen && currentRoute != TopTab.DIRECTOR.route && tabs.any { it.route == currentRoute }
+    val showStudioProgress = !keyboardOpen && currentRoute == "studio/{projectId}" && activeTasks.isNotEmpty()
+    val externalImportBanner = remember { mutableStateOf<String?>(null) }
+    var modelProjectId by rememberSaveable { mutableStateOf("") }
+    val cleanupPending by repository.pendingDeletionCleanup.collectAsState()
+    LaunchedEffect(cleanupPending) {
+        if (cleanupPending) backgroundNotice = "删除已完成，部分文件待下次启动重试清理"
+    }
+    val projectProgressMap by repository.observeAllProjectEpisodeProgress().collectAsState(initial = emptyMap())
+    var selectedPublishPlatform by remember { mutableStateOf(PublishPlatformPreset.BILIBILI_1080P) }
+    var templateRefreshTick by remember { mutableIntStateOf(0) }
+    var availableStyleTemplates by remember {
+        mutableStateOf(
+            ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+        )
+    }
+    LaunchedEffect(context, templateRefreshTick) {
+        availableStyleTemplates = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                (ProjectTemplateManager.builtInTemplates() +
+                    ProjectTemplateManager.listSavedTemplates(File(context.filesDir, "templates")))
+                    .distinctBy { it.templateId }
+                    .map { it.templateId to it.name }
+            }.getOrElse {
+                ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+            }
+        }
+    }
+
+    val importNovel = rememberNovelImporter(
+        repository, pendingExternalUri, onExternalUriConsumed, agentCore, agentEnabled,
+        activeProviderId, currentRoute, navController, scope, externalImportBanner
+    )
+
+    fun navigateTopTab(route: String) {
+        if (route == currentRoute) return
+        // A queue opened over Studio belongs to that project, not to the saved workbench tab.
+        val saveTab = navController.previousBackStackEntry?.destination?.route != "studio/{projectId}"
+        if (route == navController.graph.findStartDestination().route) {
+            navController.popBackStack(route, inclusive = false, saveState = saveTab)
+            return
+        }
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = saveTab }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    @Composable
+    fun MainNavigation(route: String?) {
+        Column {
+            if (route != TopTab.QUEUE.route && activeTasks.isNotEmpty()) {
+                BackgroundTaskStrip(activeTasks, onPause = { queue.pauseBatch(it) }, onQueue = { navigateTopTab(TopTab.QUEUE.route) })
+            }
+            HuangguoBottomBar(tabs, route, activeTasks.size) { navigateTopTab(it.route) }
+        }
+    }
+
+    // Jobs belong to the app screen. Only the director UI enters and leaves the navigation stack.
+    val directorRoute = if (agentCore != null && agentModelSlotStore != null) {
+        rememberAgentDirectorRoute(
+            repository = repository,
+            agentCore = agentCore,
+            agentClient = agentClient,
+            comicBookStore = comicBookStore,
+            comicGenerationPipeline = comicGenerationPipeline,
+            modelSlotStore = agentModelSlotStore,
+            skillStore = agentSkillStore,
+            projects = lifecycleRecords?.let { records ->
+                projects.filterNot { records[it.id]?.isTrashed == true }
+            }.orEmpty(),
+            onImportNovelFile = importNovel,
+            onOpenLegacyStudio = { activeProjectId ->
+                if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
+                else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
+            },
+            onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
+            onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
+            bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
+        )
+    } else null
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = HuangguoColors.ObsidianBg,
+            bottomBar = {
+                if (showBottomBar) MainNavigation(currentRoute)
+                else if (showStudioProgress) {
+                    Box(Modifier.navigationBarsPadding()) {
+                        BackgroundTaskStrip(activeTasks, onPause = { queue.pauseBatch(it) }, onQueue = {
+                            navController.navigate(TopTab.QUEUE.route) { launchSingleTop = true }
+                        })
+                    }
+                }
+            }
+        ) { innerPadding ->
+            val bottom = if (showBottomBar || showStudioProgress) innerPadding.calculateBottomPadding() else 0.dp
+            NavHost(
+                navController = navController,
+                startDestination = tabs.first().route,
+                modifier = Modifier.fillMaxSize().padding(bottom = bottom)
+                    .consumeWindowInsets(androidx.compose.foundation.layout.PaddingValues(bottom = bottom))
+            ) {
+                if (directorRoute != null) {
+                    composable(TopTab.DIRECTOR.route) { directorRoute() }
+                }
+                composable(TopTab.WORKBENCH.route) {
+                    ProjectLibraryRoute(
+                        repository, scope, projects, videoConfigs, activeProviderId, availableStyleTemplates,
+                        projectProgressMap, projectShotProgress, library, notices,
+                        onOpenProject = { navController.navigate(buildStudioRoute(it)) },
+                        onGoToModelHub = { navController.navigate(enginesRoute) }
+                    )
+                }
+                composable(TopTab.QUEUE.route) {
+                    QueueRoute(
+                        repository, queue, projects, taskLogs,
+                        onBackToStudio = if (navController.previousBackStackEntry?.destination?.route == "studio/{projectId}") {
+                            { navController.popBackStack(); Unit }
+                        } else null,
+                        onOpenProject = { projectId ->
+                            if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
+                        },
+                        onGoToModelHub = { navController.navigate(enginesRoute) },
+                        onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
+                    )
+                }
+                composable(
+                    route = "studio/{projectId}",
+                    arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+                ) { entry ->
+                    val studioId = entry.arguments?.getString("projectId").orEmpty()
+                    var admitted by remember(studioId, lifecycleRecords?.get(studioId)) { mutableStateOf(false) }
+                    LaunchedEffect(studioId, lifecycleRecords?.get(studioId)) {
+                        val result = runCatchingCancellable {
+                            !repository.isProjectTrashed(studioId) && repository.observeProject(studioId).first() != null
+                        }
+                        admitted = result.getOrDefault(false)
+                        if (!admitted) {
+                            val err = result.exceptionOrNull()
+                            backgroundNotice = if (err is CorruptedProjectLifecycleException) {
+                                err.message ?: "项目生命周期文件已损坏，已阻止进入工作台"
+                            } else {
+                                "项目不可用，请先从回收站恢复"
+                            }
+                            navController.popBackStack()
+                        }
+                    }
+                    if (!admitted) return@composable
+                    var theaterEpisode by rememberSaveable(studioId) { mutableStateOf<String?>(null) }
+                    theaterEpisode?.let { sourceId ->
+                        com.huangguo.drama.ui.workbench.ProjectTheaterDialog(
+                            episodes = allEpisodes.filter { it.dramaId == "user_drama_$studioId" }.sortedBy { it.episodeNumber },
+                            initialId = "te_user_$sourceId",
+                            aspectRatio = projects.firstOrNull { it.id == studioId }?.aspectRatio ?: "16:9",
+                            onDismiss = { theaterEpisode = null }
+                        )
+                    }
+                    StudioRouteContent(
+                        projectId = studioId,
+                        repository = repository,
+                        context = context,
+                        scope = scope,
+                        videoConfigs = videoConfigs,
+                        backgroundPolicy = backgroundPolicy,
+                        undoRedoManager = repository.undoRedoManager,
+                        availableStyleTemplates = availableStyleTemplates,
+                        selectedPublishPlatform = selectedPublishPlatform,
+                        onSelectPublishPlatform = { selectedPublishPlatform = it },
+                        onTemplateRefresh = { templateRefreshTick++ },
+                        onBack = { navController.popBackStack() },
+                        onSpeakDialogue = onSpeakDialogue,
+                        onPreviewNarratorVoice = onPreviewNarratorVoice,
+                        onGoToModelHub = { modelProjectId = studioId; navController.navigate(enginesRoute) },
+                        onOpenTheater = { theaterEpisode = it },
+                        onRenderingActiveChanged = onRenderingActiveChanged
+                    )
+                }
+
+                if (agentCore != null && agentModelSlotStore != null) {
+                    composable(TopTab.MODELS.route) {
+                        val registry by agentModelSlotStore.registryState.collectAsState()
+                        val aliases by agentModelSlotStore.configuredKeyAliasesState.collectAsState()
+                        ModelCenterScreen(
+                            registry = registry,
+                            aliases = aliases,
+                            onSetup = agentModelSlotStore::setupDirector,
+                            onDirector = { navigateTopTab(TopTab.DIRECTOR.route) },
+                            onRoles = { navController.navigate(ROUTE_ROLES) },
+                            onWorkbench = { navController.navigate(enginesRoute) }
+                        )
+                    }
+                    composable(ROUTE_ROLES) {
+                        AgentModelRoutingRoute(agentModelSlotStore, agentClient) { navController.popBackStack() }
+                    }
+                }
+                composable(enginesRoute) {
+                    ModelHubRoute(
+                        repository, scope, modelInputs, videoConfigs, activeProviderId, taskLogs, backgroundPolicy,
+                        preflightProject = projects.firstOrNull {
+                            it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
+                        },
+                        onBack = if (agentEnabled) ({ navController.popBackStack(); Unit }) else null
+                    )
+                }
+            }
+        }
+
+        AppNotice(externalImportBanner.value, HuangguoColors.MangoGold) { externalImportBanner.value = null }
+        AppNotice(backgroundNotice, HuangguoColors.SkyProcessing) { backgroundNotice = null }
+    }
+}

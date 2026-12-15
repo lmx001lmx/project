@@ -30,6 +30,9 @@ include(
     ":core:comic",
     ":core:design",
     ":engine",
+    ":feature:comic",
+    ":feature:playback",
+    ":feature:queue",
     ":feature:director",
     ":feature:studio",
     ":feature:settings"

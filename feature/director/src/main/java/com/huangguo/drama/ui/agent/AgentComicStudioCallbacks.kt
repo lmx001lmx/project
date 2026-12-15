@@ -1,0 +1,78 @@
+package com.huangguo.drama.ui.agent
+
+import com.huangguo.drama.comic.ComicImportConflictPolicy
+import com.huangguo.drama.ui.comic.ComicStudioCallbacks
+
+/** 将漫画三阶段工作台的回调装配到当前会话的运行时方法上。 */
+internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks = ComicStudioCallbacks(
+    onImportEditableBundle = if (comicBookStore == null || tasks[pid] != null) null else ({
+        startBundleImport(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION, null)
+    }),
+    onBackupEditableBundle = if (comicBookStore == null || tasks[pid] != null) null else ({
+        backupComicProject(activeProject?.title.orEmpty())
+    }),
+    onImportEditableBundleWithPolicy = if (comicBookStore == null) null else ({ policy, onResult ->
+        startBundleImport(policy, onResult)
+    }),
+    estimatedCostPerPanelCny = comicImagePrice,
+    chapterTextProvider = { chapterNum ->
+        episodes.singleOrNull { it.projectId == pid && it.episodeNumber == chapterNum }
+            ?.let { it.sourceNovelText.ifBlank { it.synopsis } }
+            .orEmpty()
+    },
+    onRevisePanelSource = { expected, panelId, source -> revisePanelSource(expected, panelId, source) },
+    canUndo = { cid -> comicBookStore?.canUndo(pid, cid) == true },
+    canRedo = { cid -> comicBookStore?.canRedo(pid, cid) == true },
+    loadSnapshots = { cid -> comicBookStore?.listSnapshots(pid, cid).orEmpty() },
+    onUndo = { undoComic() },
+    onRedo = { redoComic() },
+    onRestoreSnapshot = { snapId -> restoreSnapshot(snapId) },
+    onConfirmReplacement = { expected, panelId -> confirmPanelReplacement(expected, panelId) },
+    onRenderSelectedPanels = { selectedIds -> renderSelectedPanels(selectedIds) },
+    onSplitPanel = { panelId -> splitPanel(panelId) },
+    onMergeAdjacentPanels = { firstId, secondId -> mergeAdjacentPanels(firstId, secondId) },
+    onFixFidelityIssue = { issue -> fixFidelityIssue(issue) },
+    onRecheckFidelity = { recheckFidelity() },
+    loadComicBible = { loadComicBible() },
+    onSaveComicBible = { state -> saveComicBible(state) },
+    onPickAssetImage = { callback -> pickAssetImage(callback) },
+    onSubmitRegionInpaint = { panelId, maskPng, instruction, regionSummary ->
+        submitRegionInpaint(panelId, maskPng, instruction, regionSummary)
+    },
+    onGeneratePanelCandidates = { panelId, count -> generatePanelCandidates(panelId, count) },
+    onSelectPanelCandidate = { panelId, candidateId -> selectPanelCandidate(panelId, candidateId) },
+    onUpdateChapterAspect = { aspect, panelId -> updateChapterAspect(aspect, panelId) },
+    onUpdatePageAdvancedLayout = { pageIdx, tpl, doubleSpread, borderless, bleedOut, weights, gutterScale, marginScale ->
+        updatePageAdvancedLayout(
+            pageIdx, tpl, doubleSpread, borderless, bleedOut, weights, gutterScale, marginScale
+        )
+    },
+    onApplyBubbleStyleToChapter = { bubble -> applyBubbleStyleToChapter(bubble) },
+    loadAllProjectChapters = { loadAllProjectChapters() },
+    loadBookProductionPlan = { chs -> loadBookProductionPlan(chs) },
+    loadProjectQualityReport = { chs -> loadProjectQualityReport(chs) },
+    onDeleteChaptersRecoverably = { targetIds, expectedChapters ->
+        deleteChaptersRecoverably(targetIds, expectedChapters)
+    },
+    loadRecoverableDeleteBatches = { loadRecoverableDeleteBatches() },
+    onRestoreDeletedChapters = { batchId -> restoreDeletedChapters(batchId) },
+    batchDeleteResult = comicBatchDeleteResult,
+    onClearBatchDeleteResult = { comicBatchDeleteResult = null },
+    batchRestoreResult = comicBatchRestoreResult,
+    onClearBatchRestoreResult = { comicBatchRestoreResult = null },
+    onSetPrimaryEdition = { chapterId, expectedChapter -> setPrimaryEdition(chapterId, expectedChapter) },
+    onUpdateEditionLabel = { chapterId, editionLabel, expectedChapter ->
+        updateEditionLabel(chapterId, editionLabel, expectedChapter)
+    },
+    onNormalizePrimaryEditions = { normalizePrimaryEditions() },
+    onStartPlannedBatch = { chapterNumbers, runInBg, confirmed ->
+        startPlannedBatch(chapterNumbers, runInBg, confirmed)
+    },
+    onRetryAllBookFailedPanels = { confirmed, quoted -> retryAllBookFailedPanels(confirmed, quoted) },
+    onBranchEdition = { original -> branchEdition(original) },
+    estimateBookRetryCostCny = { plan -> estimateBookRetryCostCny(plan) },
+    bookRetryReport = comicBookRetryReport,
+    onClearBookRetryReport = { comicBookRetryReport = null },
+    requireVisionForPublication = { comicRequiresVision },
+    onExportPublishBundle = { expected, action, config -> exportPublishBundle(expected, action, config) }
+)

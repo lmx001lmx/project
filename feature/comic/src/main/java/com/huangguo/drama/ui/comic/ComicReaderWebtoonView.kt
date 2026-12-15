@@ -1,0 +1,560 @@
+package com.huangguo.drama.ui.comic
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.huangguo.drama.comic.ComicChapterSummary
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicPanel
+import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.comic.needsVisionReview
+
+@Composable
+internal fun WebtoonStripReaderView(
+    chapterId: String,
+    panels: List<ComicPanel>,
+    missingCount: Int,
+    isBusy: Boolean,
+    initialPanelIndex: Int?,
+    previousChapter: ComicChapterSummary? = null,
+    nextChapter: ComicChapterSummary? = null,
+    onSelectChapter: (String) -> Unit = {},
+    onActivePageChanged: (Int) -> Unit,
+    onToggleImmersive: () -> Unit,
+    onPanelPreviewClick: (ComicPanel) -> Unit,
+    onPanelEditClick: (ComicPanel) -> Unit,
+    onReviewPanel: (String) -> Unit,
+    onRenderMissingPanels: () -> Unit,
+    onRegeneratePanel: (String, String?) -> Unit
+) {
+    if (panels.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onToggleImmersive() })
+                }
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "当前章节尚无漫画分格",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "请先从小说章节生成漫画分镜脚本与分格画面。",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        return
+    }
+
+    val bannerOffset = if (missingCount > 0) 1 else 0
+    val firstIndex = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset)
+
+    // 支持从聊天缩略图直达指定分格
+    LaunchedEffect(chapterId, initialPanelIndex, panels.isEmpty()) {
+        if (initialPanelIndex != null && panels.isNotEmpty()) {
+            val matchedIdx = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
+                .takeIf { it >= 0 }
+                ?: initialPanelIndex.coerceIn(0, panels.lastIndex)
+            listState.scrollToItem(matchedIdx + bannerOffset)
+        }
+    }
+
+    val currentVisiblePanelIdx by remember(panels.size, bannerOffset) {
+        derivedStateOf {
+            (listState.firstVisibleItemIndex - bannerOffset).coerceIn(0, panels.lastIndex)
+        }
+    }
+    val readingProgress = remember(currentVisiblePanelIdx, panels.size) {
+        if (panels.isEmpty()) 0f else (currentVisiblePanelIdx + 1).toFloat() / panels.size.toFloat()
+    }
+
+    LaunchedEffect(currentVisiblePanelIdx, panels) {
+        val pageIdx = panels.getOrNull(currentVisiblePanelIdx)?.pageIndex?.coerceAtLeast(0) ?: 0
+        onActivePageChanged(pageIdx)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LinearProgressIndicator(
+            progress = { readingProgress.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp),
+            color = HuangguoColors.MangoGold,
+            trackColor = HuangguoColors.SandContainer
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onToggleImmersive() })
+                },
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (missingCount > 0) {
+                item(key = "missing_panels_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.WarningSoftBg)
+                            .border(1.dp, HuangguoColors.DecisionStroke, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "还有 $missingCount 格待绘制或质检",
+                                color = HuangguoColors.WarningInk,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "点击一键补全未出图分格，或轻点任意分格查看大图与编辑气泡。",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Button(
+                            onClick = onRenderMissingPanels,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HuangguoColors.MangoGold,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "一键生图",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(panels, key = { it.id }) { panel ->
+                WebtoonPanelCard(
+                    panel = panel,
+                    isBusy = isBusy,
+                    onImageClick = {
+                        if (panel.imagePath.isNotBlank()) {
+                            onPanelPreviewClick(panel)
+                        } else {
+                            onPanelEditClick(panel)
+                        }
+                    },
+                    onEditClick = { onPanelEditClick(panel) },
+                    onReview = { onReviewPanel(panel.id) },
+                    onRenderMissingPanels = onRenderMissingPanels,
+                    onRegenerateSingle = { onRegeneratePanel(panel.id, null) },
+                    onRepairWithSuggestion = { repairPrompt ->
+                        onRegeneratePanel(panel.id, repairPrompt)
+                    }
+                )
+            }
+
+            if (previousChapter != null || nextChapter != null) {
+                item(key = "webtoon_chapter_nav") {
+                    ChapterNavigationFooterBar(
+                        previousChapter = previousChapter,
+                        nextChapter = nextChapter,
+                        onSelectChapter = onSelectChapter
+                    )
+                }
+            }
+
+            item(key = "webtoon_bottom_spacer") {
+                Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
+            }
+        }
+    }
+}
+@Composable
+private fun WebtoonPanelCard(
+    panel: ComicPanel,
+    isBusy: Boolean,
+    onImageClick: () -> Unit,
+    onEditClick: () -> Unit,
+    onReview: () -> Unit,
+    onRenderMissingPanels: () -> Unit,
+    onRegenerateSingle: () -> Unit,
+    onRepairWithSuggestion: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val imagePath = panel.imagePath
+    val aspectRatio = remember(panel.aspect) {
+        val w = panel.aspect.widthRatio.coerceAtLeast(1f)
+        val h = panel.aspect.heightRatio.coerceAtLeast(1f)
+        (w / h).coerceIn(0.45f, 2.2f)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                .background(HuangguoColors.InsetSurface)
+                .clickable(onClick = onImageClick)
+        ) {
+            val containerWidth = maxWidth
+            val containerHeight = maxHeight
+
+            if (imagePath.isNotBlank()) {
+                val model = remember(imagePath, panel.revision) {
+                    resolveComicImageModel(imagePath)
+                }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(model)
+                        .memoryCacheKey("${panel.id}_r${panel.revision}_$imagePath")
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "第${panel.panelIndex + 1}格漫画",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                WarmPaperPanelPlaceholder(
+                    panel = panel,
+                    isBusy = isBusy,
+                    onRenderAll = onRenderMissingPanels,
+                    onRenderSingle = onRegenerateSingle
+                )
+            }
+
+            // 实时轻量气泡预览叠层（0 费用即时反映气泡修改）
+            panel.bubbles.forEach { bubble ->
+                if (bubble.text.isNotBlank()) {
+                    BubblePreviewOverlay(
+                        bubble = bubble,
+                        containerWidth = containerWidth,
+                        containerHeight = containerHeight
+                    )
+                }
+            }
+
+            // 左上角格号与状态浮标
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.TextPrimary.copy(alpha = 0.68f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "#${panel.panelIndex + 1}",
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (panel.status == ComicPanelStatus.RENDERING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.5.dp,
+                        color = Color.White
+                    )
+                }
+            }
+
+            // 右上角 AI 画质状态浮标
+            PanelQualityBadge(
+                panel = panel,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            )
+        }
+
+        // Review outages should never turn the recovery action into another paid drawing.
+        val repairSuggestion = remember(panel) { ComicGenerationPipeline.suggestedRepairPromptFor(panel) }
+        val reviewOnly = panel.needsVisionReview() && !panel.needsRedraw && panel.status == ComicPanelStatus.READY
+        val showQualityWarning = panel.qualityStatus == ComicQualityStatus.VISION_FAILED ||
+            reviewOnly ||
+            (panel.failureReason.isNotBlank() && panel.qualityStatus != ComicQualityStatus.VISION_PASSED)
+        if (showQualityWarning) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(HuangguoColors.WarningSoftBg)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (reviewOnly) "底图已保留，待视觉补检" else panel.failureReason.ifBlank {
+                        panel.recheckResult?.summary.orEmpty()
+                    }.ifBlank { "质检未通过，建议按 AI 修复意见重绘" },
+                    color = HuangguoColors.WarningInk,
+                    fontSize = 11.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (!isBusy) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                        .clickable(enabled = !isBusy) {
+                            if (reviewOnly) {
+                                onReview()
+                            } else if (repairSuggestion != null) {
+                                onRepairWithSuggestion(repairSuggestion)
+                            } else {
+                                onRegenerateSingle()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (reviewOnly) "仅补检此格" else if (repairSuggestion != null) "按建议重绘" else "重新绘制",
+                        color = if (!isBusy) Color.White else HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // 底部轻信息条（镜头 / 气泡数量 / 点击编辑提示）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onEditClick)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val metaText = buildList {
+                if (panel.sceneName.isNotBlank()) add(panel.sceneName)
+                if (panel.cameraAngle.isNotBlank()) add(panel.cameraAngle)
+                add(panel.aspect.ratioLabel)
+            }.joinToString(" · ")
+
+            Text(
+                text = metaText.ifBlank { "第 ${panel.panelIndex + 1} 格" },
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.SandContainer)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "编辑气泡",
+                    tint = HuangguoColors.TextPrimary,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = if (panel.bubbles.isEmpty()) "加气泡" else "${panel.bubbles.size} 气泡",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+@Composable
+private fun WarmPaperPanelPlaceholder(
+    panel: ComicPanel,
+    isBusy: Boolean,
+    onRenderAll: () -> Unit,
+    onRenderSingle: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(HuangguoColors.InsetSurface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        val (badgeBg, badgeInk, badgeText) = when {
+            panel.needsRedraw && panel.status == ComicPanelStatus.READY ->
+                Triple(HuangguoColors.WarningSoftBg, HuangguoColors.MangoGold, "提示词已改·待重绘")
+            panel.status == ComicPanelStatus.PENDING -> Triple(HuangguoColors.SandContainer, HuangguoColors.TextSecondary, "待生成")
+            panel.status == ComicPanelStatus.RENDERING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "正在绘制…")
+            panel.status == ComicPanelStatus.READY -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已就绪")
+            else -> Triple(HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk, "生成失败")
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(badgeBg)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "第 ${panel.panelIndex + 1} 格 · $badgeText",
+                color = badgeInk,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (panel.visualPrompt.isNotBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = panel.visualPrompt,
+                color = HuangguoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        if (panel.status == ComicPanelStatus.FAILED && panel.errorMessage.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = HuangguoColors.ErrorInk,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = panel.errorMessage,
+                    color = HuangguoColors.ErrorInk,
+                    fontSize = 11.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = onRenderAll,
+                enabled = !isBusy && panel.status != ComicPanelStatus.RENDERING,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = HuangguoColors.MangoGold,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "一键生图",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            OutlinedButton(
+                onClick = onRenderSingle,
+                enabled = !isBusy && panel.status != ComicPanelStatus.RENDERING,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HuangguoColors.SurfaceCard,
+                    contentColor = HuangguoColors.TextPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "仅画此格",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}

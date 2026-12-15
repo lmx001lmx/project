@@ -1,0 +1,266 @@
+package com.huangguo.drama.ui.comic
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.comic.ComicBubbleAnchor
+import com.huangguo.drama.comic.ComicBubbleType
+import com.huangguo.drama.comic.ComicChapterSummary
+import com.huangguo.drama.comic.ComicPanel
+import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.ui.theme.HuangguoColors
+import java.io.File
+import com.huangguo.drama.comic.needsVisionReview
+
+@Composable
+internal fun BubblePreviewOverlay(
+    bubble: ComicSpeechBubble,
+    containerWidth: androidx.compose.ui.unit.Dp,
+    containerHeight: androidx.compose.ui.unit.Dp
+) {
+    val alignment = when (bubble.anchor) {
+        ComicBubbleAnchor.TOP_LEFT -> Alignment.TopStart
+        ComicBubbleAnchor.TOP_CENTER -> Alignment.TopCenter
+        ComicBubbleAnchor.TOP_RIGHT -> Alignment.TopEnd
+        ComicBubbleAnchor.BOTTOM_LEFT -> Alignment.BottomStart
+        ComicBubbleAnchor.BOTTOM_CENTER -> Alignment.BottomCenter
+        ComicBubbleAnchor.BOTTOM_RIGHT -> Alignment.BottomEnd
+        ComicBubbleAnchor.CUSTOM -> Alignment.TopStart
+    }
+
+    val shape = when (bubble.type) {
+        ComicBubbleType.NARRATION -> RoundedCornerShape(6.dp)
+        ComicBubbleType.SHOUT -> RoundedCornerShape(10.dp)
+        ComicBubbleType.THOUGHT -> RoundedCornerShape(999.dp)
+        ComicBubbleType.SFX -> RoundedCornerShape(8.dp)
+        ComicBubbleType.WHISPER -> RoundedCornerShape(999.dp)
+        ComicBubbleType.SPEECH -> RoundedCornerShape(14.dp)
+    }
+
+    val (bgColor, borderColor, textColor) = when (bubble.type) {
+        ComicBubbleType.SPEECH -> Triple(Color.White.copy(alpha = 0.94f), HuangguoColors.TextPrimary, HuangguoColors.TextPrimary)
+        ComicBubbleType.SHOUT -> Triple(HuangguoColors.ErrorSoftBg.copy(alpha = 0.96f), HuangguoColors.CrimsonHot, HuangguoColors.CrimsonHot)
+        ComicBubbleType.THOUGHT -> Triple(HuangguoColors.InsetSurface.copy(alpha = 0.93f), HuangguoColors.TextMuted, HuangguoColors.TextSecondary)
+        ComicBubbleType.WHISPER -> Triple(Color.White.copy(alpha = 0.88f), HuangguoColors.TextMuted, HuangguoColors.TextSecondary)
+        ComicBubbleType.NARRATION -> Triple(HuangguoColors.WarningSoftBg.copy(alpha = 0.95f), HuangguoColors.DecisionStroke, HuangguoColors.TextPrimary)
+        ComicBubbleType.SFX -> Triple(HuangguoColors.MangoGold.copy(alpha = 0.92f), Color.White, Color.White)
+    }
+
+    val customModifier = if (bubble.anchor == ComicBubbleAnchor.CUSTOM) {
+        val xFrac = bubble.normalizedX.coerceIn(0.05f, 0.72f)
+        val yFrac = bubble.normalizedY.coerceIn(0.05f, 0.78f)
+        Modifier.offset(
+            x = containerWidth * xFrac,
+            y = containerHeight * yFrac
+        )
+    } else {
+        Modifier.padding(10.dp)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .align(alignment)
+                .then(customModifier)
+                .widthIn(max = (containerWidth * 0.68f).coerceAtLeast(120.dp))
+                .clip(shape)
+                .background(bgColor)
+                .border(
+                    width = if (bubble.type == ComicBubbleType.SHOUT) 1.5.dp else 1.dp,
+                    color = borderColor,
+                    shape = shape
+                )
+                .padding(horizontal = 9.dp, vertical = 5.dp)
+        ) {
+            val displayText = if (bubble.speaker.isNotBlank() && bubble.type != ComicBubbleType.SFX && bubble.type != ComicBubbleType.NARRATION) {
+                "${bubble.speaker}：${bubble.text}"
+            } else {
+                bubble.text
+            }
+            val safeScale = bubble.fontScale.coerceIn(0.75f, 1.5f)
+            Text(
+                text = displayText,
+                color = textColor,
+                fontSize = (11.5f * safeScale).sp,
+                lineHeight = (15f * safeScale).sp,
+                fontWeight = when (bubble.type) {
+                    ComicBubbleType.SHOUT, ComicBubbleType.SFX -> FontWeight.ExtraBold
+                    else -> FontWeight.Medium
+                },
+                fontStyle = if (bubble.type == ComicBubbleType.THOUGHT) FontStyle.Italic else FontStyle.Normal,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+@Composable
+internal fun warmPaperSliderColors() = SliderDefaults.colors(
+    thumbColor = HuangguoColors.MangoGold,
+    activeTrackColor = HuangguoColors.MangoGold,
+    inactiveTrackColor = HuangguoColors.SandHigh
+)
+
+@Composable
+internal fun WarmSelectablePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface)
+            .border(
+                width = 1.dp,
+                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+internal fun warmPaperFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = HuangguoColors.MangoGold,
+    unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedLabelColor = HuangguoColors.MangoGold,
+    unfocusedLabelColor = HuangguoColors.TextMuted,
+    focusedTextColor = HuangguoColors.TextPrimary,
+    unfocusedTextColor = HuangguoColors.TextPrimary,
+    cursorColor = HuangguoColors.MangoGold,
+    focusedContainerColor = HuangguoColors.ObsidianBg,
+    unfocusedContainerColor = HuangguoColors.InsetSurface
+)
+@Composable
+internal fun PanelQualityBadge(
+    panel: ComicPanel,
+    modifier: Modifier = Modifier
+) {
+    val badge = when (panel.qualityStatus) {
+        ComicQualityStatus.VISION_PASSED -> if (panel.needsVisionReview()) Triple(HuangguoColors.WarningInk, Color.White, "待复核 ${panel.qualityScore}")
+            else Triple(HuangguoColors.EmeraldDone, Color.White, "✓ ${panel.qualityScore}")
+        ComicQualityStatus.VISION_FAILED -> Triple(HuangguoColors.CrimsonHot, Color.White, "待修 ${panel.qualityScore}")
+        ComicQualityStatus.VISION_ERROR -> Triple(HuangguoColors.WarningInk, Color.White, "质检异常")
+        ComicQualityStatus.LOCAL_ONLY -> Triple(HuangguoColors.SandContainer, HuangguoColors.TextPrimary, "本地 ${panel.qualityScore}")
+        ComicQualityStatus.NOT_CHECKED -> null
+    } ?: return
+    val (bg, fg, label) = badge
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg.copy(alpha = 0.92f))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+@Composable
+internal fun ChapterNavigationFooterBar(
+    previousChapter: ComicChapterSummary?,
+    nextChapter: ComicChapterSummary?,
+    onSelectChapter: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (previousChapter != null) {
+            OutlinedButton(
+                onClick = { onSelectChapter(previousChapter.id) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HuangguoColors.SurfaceCard,
+                    contentColor = HuangguoColors.TextPrimary
+                )
+            ) {
+                Text(
+                    text = "← 上一话：第${previousChapter.chapterNumber}话",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (nextChapter != null) {
+            Button(
+                onClick = { onSelectChapter(nextChapter.id) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = HuangguoColors.MangoGold,
+                    contentColor = Color.White
+                )
+            ) {
+                Text(
+                    text = "下一话：第${nextChapter.chapterNumber}话 →",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+internal fun resolveComicImageModel(path: String): Any {
+    val trimmed = path.trim()
+    return if (
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true)
+    ) {
+        trimmed
+    } else {
+        File(trimmed)
+    }
+}

@@ -1,0 +1,441 @@
+package com.huangguo.drama.ui.workbench
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.ui.components.HuangguoIcons
+import com.huangguo.drama.ui.theme.HuangguoColors
+
+/**
+ * 面板 2：导演镜头光影预设库面板。
+ * 支持内置预设 / 自定义预设切换、一键套用到当前选中镜头或本集未锁定镜头，以及保存自定义预设。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PromptPresetLibraryPanel(
+    presets: List<PromptPresetUiItem>,
+    selectedShotLabel: String? = null,
+    unlockedShotCount: Int = 0,
+    initiallyExpanded: Boolean = true,
+    onApplyToSelectedShot: (preset: PromptPresetUiItem) -> Unit,
+    onApplyToUnlockedShots: (preset: PromptPresetUiItem) -> Unit,
+    onSaveCustomPreset: (name: String, category: String, promptSnippet: String) -> Unit,
+    onDeleteCustomPreset: ((presetId: String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = 内置预设, 1 = 自定义预设
+    var showSaveForm by remember { mutableStateOf(false) }
+    var presetNameInput by remember { mutableStateOf("") }
+    var presetCategoryInput by remember { mutableStateOf("自定义光影") }
+    var presetPromptInput by remember { mutableStateOf("") }
+
+    val builtInPresets = remember(presets) { presets.filter { it.isBuiltIn } }
+    val customPresets = remember(presets) { presets.filter { !it.isBuiltIn } }
+    val displayedPresets = if (activeTab == 0) builtInPresets else customPresets
+    val safeUnlockedCount = unlockedShotCount.coerceAtLeast(0)
+    val cleanSelectedLabel = selectedShotLabel?.trim().orEmpty()
+
+    Wave3CollapsiblePanelCard(
+        title = "导演镜头光影预设库",
+        subtitle = "一键套用电影级景别、运镜与光影词组至单镜或全集",
+        icon = HuangguoIcons.Tune,
+        countBadgeText = "${presets.size} 套预设",
+        expanded = expanded,
+        onToggleExpanded = { expanded = !expanded },
+        cardTestTag = Wave3TestTags.PRESET_PANEL,
+        headerTestTag = Wave3TestTags.PRESET_HEADER,
+        contentTestTag = Wave3TestTags.PRESET_CONTENT,
+        modifier = modifier
+    ) {
+        // 标签切换 + 保存自定义预设入口
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Wave3TabButton(
+                label = "内置预设 (${builtInPresets.size})",
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(Wave3TestTags.PRESET_TAB_BUILTIN)
+            )
+            Wave3TabButton(
+                label = "自定义预设 (${customPresets.size})",
+                selected = activeTab == 1,
+                onClick = { activeTab = 1 },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(Wave3TestTags.PRESET_TAB_CUSTOM)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (cleanSelectedLabel.isNotEmpty()) {
+                    "当前选中：$cleanSelectedLabel · 未锁定 $safeUnlockedCount 镜"
+                } else {
+                    "未选中单镜 · 本集未锁定 $safeUnlockedCount 镜"
+                },
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = { showSaveForm = !showSaveForm },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HuangguoColors.AccentSoftBg,
+                    contentColor = HuangguoColors.MangoGold
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(Wave3TestTags.PRESET_TOGGLE_SAVE_BTN)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (showSaveForm) "收起保存框" else "保存自定义预设",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 保存自定义预设行内表单
+        if (showSaveForm) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+                    .testTag(Wave3TestTags.PRESET_SAVE_FORM),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "新建自定义镜头光影预设",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                OutlinedTextField(
+                    value = presetNameInput,
+                    onValueChange = { presetNameInput = it },
+                    label = { Text("预设名称", fontSize = 12.sp) },
+                    placeholder = { Text("例如：霓虹雨夜慢推", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = wave3TextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(Wave3TestTags.PRESET_INPUT_NAME)
+                )
+
+                OutlinedTextField(
+                    value = presetCategoryInput,
+                    onValueChange = { presetCategoryInput = it },
+                    label = { Text("分类标签", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = wave3TextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(Wave3TestTags.PRESET_INPUT_CATEGORY)
+                )
+
+                OutlinedTextField(
+                    value = presetPromptInput,
+                    onValueChange = { presetPromptInput = it },
+                    label = { Text("镜头与光影提示词片段", fontSize = 12.sp) },
+                    placeholder = { Text("例如：35mm 变形镜头，冷蓝顶光与暖琥珀逆光，缓慢推近特写", fontSize = 12.sp) },
+                    maxLines = 3,
+                    colors = wave3TextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(Wave3TestTags.PRESET_INPUT_PROMPT)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(
+                        onClick = {
+                            val cleanName = presetNameInput.trim()
+                            val cleanCategory = presetCategoryInput.trim().ifBlank { "自定义光影" }
+                            val cleanPrompt = presetPromptInput.trim()
+                            if (cleanName.isNotEmpty() && cleanPrompt.isNotEmpty()) {
+                                onSaveCustomPreset(cleanName, cleanCategory, cleanPrompt)
+                                presetNameInput = ""
+                                presetPromptInput = ""
+                                showSaveForm = false
+                                activeTab = 1
+                            }
+                        },
+                        enabled = presetNameInput.isNotBlank() && presetPromptInput.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HuangguoColors.MangoGold,
+                            contentColor = Color.White,
+                            disabledContainerColor = HuangguoColors.SurfaceElevated,
+                            disabledContentColor = HuangguoColors.TextMuted
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag(Wave3TestTags.PRESET_CONFIRM_SAVE_BTN)
+                    ) {
+                        Text(
+                            text = "确认保存预设",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 预设卡片列表（无嵌套 LazyColumn）
+        if (displayedPresets.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = if (activeTab == 0) {
+                        "暂无内置镜头光影预设。"
+                    } else {
+                        "暂无自定义预设，点击上方「保存自定义预设」即可沉淀专属导演光影模板。"
+                    },
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                displayedPresets.forEach { preset ->
+                    PromptPresetCard(
+                        preset = preset,
+                        selectedShotLabel = cleanSelectedLabel,
+                        unlockedShotCount = safeUnlockedCount,
+                        onApplyToSelectedShot = { onApplyToSelectedShot(preset) },
+                        onApplyToUnlockedShots = { onApplyToUnlockedShots(preset) },
+                        onDeleteCustomPreset = if (!preset.isBuiltIn && onDeleteCustomPreset != null) {
+                            { onDeleteCustomPreset(preset.id) }
+                        } else {
+                            null
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PromptPresetCard(
+    preset: PromptPresetUiItem,
+    selectedShotLabel: String,
+    unlockedShotCount: Int,
+    onApplyToSelectedShot: () -> Unit,
+    onApplyToUnlockedShots: () -> Unit,
+    onDeleteCustomPreset: (() -> Unit)?
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.InsetSurface)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(11.dp)
+            .testTag("${Wave3TestTags.PRESET_ITEM_PREFIX}${preset.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = preset.name.ifBlank { "未命名预设" },
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = preset.category.ifBlank { "光影" },
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(HuangguoColors.AccentSoftBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                if (preset.cameraSpec.isNotBlank()) {
+                    Text(
+                        text = preset.cameraSpec,
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (onDeleteCustomPreset != null) {
+                OutlinedButton(
+                    onClick = onDeleteCustomPreset,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = HuangguoColors.SurfaceCard,
+                        contentColor = HuangguoColors.ErrorInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("${Wave3TestTags.PRESET_DELETE_PREFIX}${preset.id}")
+                ) {
+                    Text(text = "删除", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
+        Text(
+            text = preset.promptSnippet,
+            color = HuangguoColors.TextSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Button(
+                onClick = onApplyToSelectedShot,
+                enabled = selectedShotLabel.isNotBlank(),
+                shape = RoundedCornerShape(9.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = HuangguoColors.MangoGold,
+                    contentColor = Color.White,
+                    disabledContainerColor = HuangguoColors.SurfaceElevated,
+                    disabledContentColor = HuangguoColors.TextMuted
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("${Wave3TestTags.PRESET_APPLY_SELECTED_PREFIX}${preset.id}")
+            ) {
+                Text(
+                    text = if (selectedShotLabel.isNotBlank()) {
+                        "套用到选中镜头（$selectedShotLabel）"
+                    } else {
+                        "套用到当前选中镜头"
+                    },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            OutlinedButton(
+                onClick = onApplyToUnlockedShots,
+                enabled = unlockedShotCount > 0,
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HuangguoColors.SurfaceCard,
+                    contentColor = HuangguoColors.TextPrimary,
+                    disabledContainerColor = HuangguoColors.SurfaceElevated,
+                    disabledContentColor = HuangguoColors.TextMuted
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("${Wave3TestTags.PRESET_APPLY_UNLOCKED_PREFIX}${preset.id}")
+            ) {
+                Text(
+                    text = "套用到本集未锁定镜头 ($unlockedShotCount)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

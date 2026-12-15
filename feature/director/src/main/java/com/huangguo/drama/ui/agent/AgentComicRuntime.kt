@@ -1,0 +1,384 @@
+package com.huangguo.drama.ui.agent
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.ComicCallBudget
+import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.comic.ComicBatchCoordinator
+import com.huangguo.drama.comic.ComicBatchDeleteResult
+import com.huangguo.drama.comic.ComicBatchJobMetadata
+import com.huangguo.drama.comic.ComicBatchRestoreResult
+import com.huangguo.drama.comic.ComicBookRetryPlan
+import com.huangguo.drama.comic.ComicBookRetryReport
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicChapterSummary
+import com.huangguo.drama.comic.ComicCreationContextMaps
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicImportConflictPolicy
+import com.huangguo.drama.comic.ComicIncompleteBatch
+import com.huangguo.drama.comic.ComicShareHelper
+import com.huangguo.drama.copyBounded
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.media.StorageSpaceGuard
+import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.ui.comic.ComicReadingProgressWriter
+import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.WorkerCheckpointStore
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 导演路由中漫画工作流的运行时上下文。
+ * 每次重组重新构建轻量 Facade，状态本身仍保存在按 (pid, sessionId) 记忆的 [AgentComicRouteState] 中。
+ */
+internal class AgentComicRuntime(
+    val context: Context,
+    val repository: DramaRepository,
+    val agentCore: NovelAgentCore,
+    val modelSlotStore: AgentModelSlotStore,
+    val skillStore: AgentSkillStore?,
+    val agentClient: NovelAgentClient?,
+    val comicBookStore: ComicBookStore?,
+    val comicGenerationPipeline: ComicGenerationPipeline?,
+    val pid: String,
+    val resolvedProjectId: String,
+    val activeProjectId: String,
+    val activeProject: DramaProject?,
+    val sessionId: String,
+    val sessionEpoch: Long,
+    val episodes: List<Episode>,
+    val characters: List<CharacterAsset>,
+    val scenes: List<SceneAsset>,
+    val comicRequiresVision: Boolean,
+    val comicImagePrice: Double,
+    val scope: CoroutineScope,
+    val comicScope: CoroutineScope,
+    val state: AgentComicRouteState,
+    val legacyStorageState: AgentLegacyStorageState,
+    val tasks: MutableMap<String, ComicUiTask>,
+    val batchCoordinators: MutableMap<String, ComicBatchCoordinator>,
+    val payments: ComicPaymentGate,
+    private val latestProjectProvider: () -> String
+) {
+    var launchLegacyStoragePermission: (String) -> Unit = {}
+    var launchBundlePicker: (Array<String>) -> Unit = {}
+    var launchGalleryPicker: (String) -> Unit = {}
+    var launchAssetPicker: (String) -> Unit = {}
+
+    var comicChapters: List<ComicChapterSummary>
+        get() = state.comicChapters
+        set(value) { state.comicChapters = value }
+    var activeComicChapter: ComicChapter?
+        get() = state.activeComicChapter
+        set(value) { state.activeComicChapter = value }
+    var comicBatchDeleteResult: ComicBatchDeleteResult?
+        get() = state.comicBatchDeleteResult
+        set(value) { state.comicBatchDeleteResult = value }
+    var comicBatchRestoreResult: ComicBatchRestoreResult?
+        get() = state.comicBatchRestoreResult
+        set(value) { state.comicBatchRestoreResult = value }
+    var comicBookRetryReport: ComicBookRetryReport?
+        get() = state.comicBookRetryReport
+        set(value) { state.comicBookRetryReport = value }
+    val progressWriter: ComicReadingProgressWriter
+        get() = state.progressWriter
+    var comicStatusMessage: String
+        get() = state.comicStatusMessage
+        set(value) { state.comicStatusMessage = value }
+    var comicReloadJob: Job?
+        get() = state.comicReloadJob
+        set(value) { state.comicReloadJob = value }
+    var shareChapter: ComicChapter?
+        get() = state.shareChapter
+        set(value) { state.shareChapter = value }
+    var motionRequest: MotionRequest?
+        get() = state.motionRequest
+        set(value) { state.motionRequest = value }
+    var omnibusFiles: List<File>
+        get() = state.omnibusFiles
+        set(value) { state.omnibusFiles = value }
+    var incompleteComicBatches: List<ComicIncompleteBatch>
+        get() = state.incompleteComicBatches
+        set(value) { state.incompleteComicBatches = value }
+    var pendingImageReplaceTarget: Triple<ComicChapter, String, Long>?
+        get() = state.pendingImageReplaceTarget
+        set(value) { state.pendingImageReplaceTarget = value }
+    var pendingAssetPickCallback: ((String) -> Unit)?
+        get() = state.pendingAssetPickCallback
+        set(value) { state.pendingAssetPickCallback = value }
+    var pickingBundle: Boolean
+        get() = state.pickingBundle
+        set(value) { state.pickingBundle = value }
+    var pendingBundlePolicy: ComicImportConflictPolicy
+        get() = state.pendingBundlePolicy
+        set(value) { state.pendingBundlePolicy = value }
+    var pendingBundleResult: ((Result<Int>) -> Unit)?
+        get() = state.pendingBundleResult
+        set(value) { state.pendingBundleResult = value }
+    var pendingLegacyStorageAction: (() -> Unit)?
+        get() = legacyStorageState.pendingAction
+        set(value) { legacyStorageState.pendingAction = value }
+
+    val isComicBusy: Boolean
+        get() = tasks[pid] != null
+
+    fun runWithLegacyStoragePermission(action: () -> Unit) {
+        if (ComicShareHelper.hasLegacyPublicStoragePermission(context)) {
+            action()
+        } else {
+            pendingLegacyStorageAction = action
+            launchLegacyStoragePermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
+    fun isCurrent() = agentCore.currentSessionEpoch == sessionEpoch &&
+        latestProjectProvider() == resolvedProjectId &&
+        agentCore.sessionState.value.let {
+            it.sessionId == sessionId && it.projectId == resolvedProjectId
+        }
+
+    fun reloadIncompleteComicBatches() {
+        comicScope.launch {
+            val loaded = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val activePaths = BatchGenerationScheduler.activeComicManifestPaths(context, pid)
+                    ComicBatchCoordinator.listIncompleteBatches(context.filesDir, pid, activePaths)
+                }
+            }.getOrElse { error ->
+                if (isCurrent()) comicStatusMessage = "未能刷新漫画断点：${error.message.orEmpty()}"
+                return@launch
+            }
+            if (isCurrent()) incompleteComicBatches = loaded
+        }
+    }
+
+    suspend fun refreshComicSummaries(store: ComicBookStore) {
+        val summaries = runCatchingCancellable {
+            withContext(Dispatchers.IO) {
+                store.listChapterSummaries(pid, modelSlotStore.resolveProfile(AgentModelSlot.VISION) != null)
+            }
+        }.getOrElse { err ->
+            if (isCurrent()) comicStatusMessage = "刷新漫画列表失败：${err.message.orEmpty()}"
+            return
+        }
+        if (isCurrent()) comicChapters = summaries
+    }
+
+    fun reloadComicChapters(preferredChapterId: String? = null) {
+        reloadIncompleteComicBatches()
+        val store = comicBookStore ?: return
+        comicReloadJob?.cancel()
+        comicReloadJob = comicScope.launch {
+            val damaged = mutableListOf<String>()
+            val loadedSummaries = runCatchingCancellable {
+                withContext(Dispatchers.IO) { store.listChapterSummaries(pid, comicRequiresVision) { id, _ -> damaged += id } }
+            }.getOrElse {
+                if (isCurrent()) comicStatusMessage = "漫画目录读取失败：${it.message.orEmpty()}"
+                return@launch
+            }
+            if (!isCurrent()) return@launch
+            if (damaged.isNotEmpty()) {
+                comicStatusMessage = "漫画读取异常：${damaged.take(3).joinToString()}。已保留原文件，请从备份恢复。"
+            }
+            val targetId = preferredChapterId
+                ?: activeComicChapter?.id?.takeIf { id -> loadedSummaries.any { it.id == id } }
+                ?: loadedSummaries.lastOrNull()?.id
+            val loadedChapter = if (targetId != null) {
+                runCatchingCancellable { withContext(Dispatchers.IO) { store.loadChapter(pid, targetId) } }.getOrElse {
+                    if (isCurrent()) comicStatusMessage = "漫画章节读取失败：${it.message.orEmpty()}"
+                    return@launch
+                }
+            } else {
+                null
+            }
+            if (!isCurrent()) return@launch
+            comicChapters = loadedSummaries
+            activeComicChapter = loadedChapter
+            if (preferredChapterId != null && loadedChapter == null) comicStatusMessage = "该漫画话次已删除或不可用"
+        }
+    }
+
+    suspend fun decodeBoundedGalleryPng(uri: Uri, targetPng: File): Boolean {
+        val resolver = context.contentResolver
+        val rawTemp = File.createTempFile("comic_pick_raw_", ".tmp", context.cacheDir)
+        return try {
+            val avail = StorageSpaceGuard.getAvailableBytes(context.cacheDir) - 8L * 1024L * 1024L
+            require(avail > 0L) { "缓存空间不足，请清理后再选择图片" }
+            val maxPickBytes = minOf(25L * 1024L * 1024L, avail)
+            resolver.openInputStream(uri)?.use { input ->
+                rawTemp.outputStream().use { out ->
+                    copyBounded(input, out, maxPickBytes)
+                }
+            } ?: return false
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(rawTemp.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > 2048 || bounds.outHeight / sampleSize > 2048) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = BitmapFactory.decodeFile(rawTemp.absolutePath, decodeOpts) ?: return false
+            try {
+                FileOutputStream(targetPng).use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "图片编码失败" }
+                    out.flush()
+                    out.fd.sync()
+                }
+                true
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        } finally {
+            rawTemp.delete()
+        }
+    }
+
+    fun currentComicContext(chapter: ComicChapter? = null): ComicCreationContextMaps {
+        val projectChars = characters.filter { it.projectId == resolvedProjectId }
+        val projectScenes = scenes.filter { it.projectId == resolvedProjectId }
+        return ComicGenerationPipeline.buildCreationContextMaps(
+            characters = projectChars,
+            scenes = projectScenes,
+            selectedCharacterNames = chapter?.selectedCharacterNames
+        )
+    }
+
+    fun launchComicTask(type: String, paid: Boolean = false, action: suspend (progress: (String) -> Unit) -> Unit) {
+        if (tasks[pid] != null || !isCurrent() || !agentCore.isSessionReady(sessionEpoch)) {
+            Toast.makeText(context, "请等待当前漫画任务完成或取消", Toast.LENGTH_SHORT).show()
+            return
+        }
+        comicReloadJob?.cancel()
+        val id = UUID.randomUUID()
+        fun current() = isCurrent() && agentCore.isSessionReady(sessionEpoch) &&
+            tasks[pid]?.let { it.id == id && it.job.isActive } == true
+        val live = ComicCallBudget(repository, pid, ::current)
+        val job = comicScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val owner = checkNotNull(coroutineContext[Job])
+                withContext(Dispatchers.IO) { comicBookStore?.trackProjectJob(pid, owner) }
+                withContext(live) {
+                    live.verify()
+                    val execute: suspend () -> Unit = {
+                        action { text -> comicScope.launch { if (current()) comicStatusMessage = text } }
+                        live.verify()
+                    }
+                    if (!paid) execute() else modelSlotStore.withExecutionConfig(repository.configStore) { execute() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                if (current()) Toast.makeText(context, "$type 失败：${err.message.orEmpty()}", Toast.LENGTH_LONG).show()
+            }
+        }
+        tasks[pid] = ComicUiTask(id, type, job)
+        comicStatusMessage = type
+        job.invokeOnCompletion {
+            scope.launch {
+                if (tasks[pid]?.id == id) {
+                    tasks.remove(pid)
+                    if (isCurrent()) {
+                        comicStatusMessage = ""
+                        reloadComicChapters(activeComicChapter?.id)
+                    }
+                }
+            }
+        }
+        job.start()
+    }
+
+    suspend fun loadExact(chapterId: String): ComicChapter = withContext(Dispatchers.IO) {
+        currentCoroutineContext()[ComicCallBudget]?.verify()
+        checkNotNull(comicBookStore?.loadChapter(pid, chapterId)?.takeIf { it.id == chapterId && it.projectId == pid }) {
+            "目标漫画已删除或不可用"
+        }
+    }
+
+    suspend fun paidChapter(
+        tool: String,
+        label: String,
+        estimate: Double,
+        expected: ComicChapter? = null,
+        block: suspend () -> ComicChapter
+    ): ComicChapter {
+        val image = repository.resolveImageConfigForProject(pid)
+        val guard = checkNotNull(currentCoroutineContext()[ComicCallBudget]).withSnapshot {
+            check(repository.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新确认" }
+        }
+        return agentCore.runComicUiOperation(pid, tool, label, estimate, confirm = payments::confirm) {
+            withContext(Dispatchers.IO + guard) {
+                guard.verify()
+                if (expected != null) {
+                    val current = loadExact(expected.id)
+                    check(current.createdAtMs == expected.createdAtMs && current.contentVersion == expected.contentVersion &&
+                        current.panels == expected.panels) { "漫画已变更，请重新确认" }
+                }
+                block()
+            }
+        }
+    }
+
+    suspend fun retryEstimates(plan: ComicBookRetryPlan, chapters: List<ComicChapter>, imageCost: Double) =
+        withContext(Dispatchers.IO) {
+            val byId = chapters.associateBy { it.id }
+            plan.defaultTargetPanelIdsByChapter().mapValues { (id, ids) ->
+                val chapter = checkNotNull(byId[id]) { "待重试话次已删除" }
+                check(plan.versions[id] == (chapter.createdAtMs to chapter.contentVersion)) { "待重试话次已变化" }
+                val subset = chapter.panels.filter { it.id in ids }
+                check(subset.size == ids.size) { "待重试分格已变化" }
+                val vision = if (chapter.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+                ComicGenerationPipeline.estimateChapterRenderAndRepairCostCny(subset, imageCost,
+                    chapter.enableQualityGate, vision?.first, vision?.second.orEmpty())
+            }
+        }
+
+    suspend fun prepareComicBatch(meta: ComicBatchJobMetadata, resumeFile: File?): Pair<File, ComicBatchJobMetadata> =
+        withContext(Dispatchers.IO) {
+            val active = BatchGenerationScheduler.activeComicManifestPaths(context, pid)
+            val safePid = pid.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val dir = File(context.filesDir, "comic_batches").canonicalFile
+            val legacy = File(dir, "${safePid}_${ComicBatchCoordinator.optionsKey(meta)}.json")
+            val file = resumeFile?.canonicalFile ?: com.huangguo.drama.comic.comicBatchFile(legacy, meta.chapters, active,
+                WorkerCheckpointStore(context).listAll().filter { it.projectId == pid && it.comicManifestPath.isNotBlank() }
+                    .mapTo(mutableSetOf()) { File(it.comicManifestPath).canonicalPath })
+            check(file.canonicalFile.parentFile == dir && file.canonicalPath !in active) { "该漫画任务仍在后台队列中，请到队列查看进度" }
+            if (resumeFile == null) {
+                ComicBatchCoordinator.prepareManifestAt(file, meta)
+            } else {
+                check(meta.projectId == pid) { "漫画断点不属于当前项目" }
+                ComicBatchCoordinator.inputsForResumeQuote(file, meta)
+            }
+            val saved = checkNotNull(ComicBatchCoordinator.ensureBatchIdentity(file)) { "无法核实批次身份" }
+            check(saved.copy(maxBudgetCny = meta.maxBudgetCny, updatedAtMs = meta.updatedAtMs, batchId = meta.batchId) == meta &&
+                (meta.batchId.isBlank() || meta.batchId == saved.batchId) && meta.maxBudgetCny >= saved.maxBudgetCny) {
+                "漫画断点已变化，请重新确认"
+            }
+            file to saved
+        }
+
+    suspend fun comicImageConfig() = modelSlotStore.withExecutionConfig(repository.configStore) {
+        repository.resolveImageConfigForProject(pid)
+    }
+}

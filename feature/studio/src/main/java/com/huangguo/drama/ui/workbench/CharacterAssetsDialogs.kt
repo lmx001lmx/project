@@ -1,0 +1,230 @@
+package com.huangguo.drama.ui.workbench
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+@Composable
+internal fun AddSceneDialog(
+    projectId: String,
+    onDismiss: () -> Unit,
+    onSaveScene: (SceneAsset) -> Unit
+) {
+    var sceneName by remember(projectId) { mutableStateOf("") }
+    var envPrompt by remember(projectId) { mutableStateOf("") }
+    var lighting by remember(projectId) { mutableStateOf("霓虹冷青与暖金强对比") }
+    var sceneRefUrl by remember(projectId) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { onDismiss() },
+        containerColor = HuangguoColors.SurfaceDark,
+        title = { Text("新建场景一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = sceneName, onValueChange = { sceneName = it }, label = { Text("场景名 (如：暴雨天穹大厦门口)") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = envPrompt, onValueChange = { envPrompt = it }, label = { Text("环境与建筑细节描述") }, minLines = 2, colors = studioFieldColors())
+                OutlinedTextField(value = lighting, onValueChange = { lighting = it }, label = { Text("固定布光与色调") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = sceneRefUrl, onValueChange = { sceneRefUrl = it }, label = { Text("场景参考图 URL (选填)") }, singleLine = true, colors = studioFieldColors())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (sceneName.isNotBlank()) {
+                    onSaveScene(
+                        SceneAsset(
+                            id = "scene_${UUID.randomUUID().toString().take(8)}",
+                            projectId = projectId,
+                            name = sceneName.trim(),
+                            environmentPrompt = envPrompt.ifBlank { sceneName.trim() },
+                            lightingStyle = lighting.trim(),
+                            referenceImageUrl = sceneRefUrl.trim()
+                        )
+                    )
+                }
+                onDismiss()
+            }) { Text("保存场景", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            TextButton(onClick = { onDismiss() }) { Text("取消", color = HuangguoColors.TextSecondary) }
+        }
+    )
+}
+
+@Composable
+internal fun AddCharacterDialog(
+    projectId: String,
+    onDismiss: () -> Unit,
+    onSaveCharacter: (CharacterAsset) -> Unit
+) {
+    var name by remember(projectId) { mutableStateOf("") }
+    var roleTag by remember(projectId) { mutableStateOf("主角") }
+    var appearance by remember(projectId) { mutableStateOf("") }
+    var wardrobe by remember(projectId) { mutableStateOf("") }
+    var refUrl by remember(projectId) { mutableStateOf("") }
+    var voiceId by remember(projectId) { mutableStateOf("zh_male_calm") }
+
+    AlertDialog(
+        onDismissRequest = { onDismiss() },
+        containerColor = HuangguoColors.SurfaceDark,
+        title = { Text("新建角色一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("角色名") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = roleTag, onValueChange = { roleTag = it }, label = { Text("角色定位 (如：男主/反派)") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外貌特征锚点 (脸型/发型/气质)") }, minLines = 2, colors = studioFieldColors())
+                OutlinedTextField(value = wardrobe, onValueChange = { wardrobe = it }, label = { Text("固定服饰描述") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = voiceId, onValueChange = { voiceId = it }, label = { Text("角色配音音色 ID (如 zh_male_calm / alloy)") }, singleLine = true, colors = studioFieldColors())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isNotBlank()) {
+                    onSaveCharacter(
+                        CharacterAsset(
+                            id = "char_${UUID.randomUUID().toString().take(8)}",
+                            projectId = projectId,
+                            name = name.trim(),
+                            roleTag = roleTag.trim(),
+                            appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
+                            wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
+                            referenceImageUrl = refUrl.trim(),
+                            voiceId = voiceId.trim().ifBlank { "zh_male_calm" }
+                        )
+                    )
+                }
+                onDismiss()
+            }) {
+                Text("保存角色", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onDismiss() }) { Text("取消", color = HuangguoColors.TextSecondary) }
+        }
+    )
+}
+
+@Composable
+internal fun TurnaroundPreviewDialog(
+    target: CharacterAsset,
+    explicitPath: String?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onRegenerate: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var turnaroundModel by remember(
+        target.id,
+        explicitPath,
+        target.referenceImageUrl
+    ) { mutableStateOf<Any?>(null) }
+    LaunchedEffect(
+        target.id,
+        explicitPath,
+        target.referenceImageUrl
+    ) {
+        val filesDir = withContext(Dispatchers.IO) { context.filesDir }
+        turnaroundModel = resolveTurnaroundImageModel(
+            filesDir = filesDir,
+            character = target,
+            explicitPath = explicitPath
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HuangguoColors.SurfaceDark,
+        title = {
+            Text(
+                text = "${target.name} · 三视图设定表",
+                color = HuangguoColors.TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (turnaroundModel != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = turnaroundModel,
+                            contentDescription = "${target.name}三视图设定表",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "未找到本地三视图文件，可点击「重新生成」刷新设定表。",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = "正面 / 侧颜 / 背面多角度一致性锚定参考图",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isBusy,
+                onClick = {
+                    val charId = target.id
+                    onRegenerate(charId)
+                }
+            ) {
+                Text(
+                    text = if (isBusy) "生成中..." else "重新生成",
+                    color = HuangguoColors.MangoGold,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = HuangguoColors.TextSecondary)
+            }
+        }
+    )
+}

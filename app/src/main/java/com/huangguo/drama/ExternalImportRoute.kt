@@ -1,0 +1,113 @@
+package com.huangguo.drama
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavHostController
+import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.ui.agent.ExternalImportReview
+import com.huangguo.drama.ui.agent.readNovelPreview
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+// The picker and review stay mounted across tab changes, including pending external intents.
+@Composable
+internal fun rememberNovelImporter(
+    repository: DramaRepository,
+    pendingExternalUri: Uri?,
+    onExternalUriConsumed: (Uri) -> Unit,
+    agentCore: NovelAgentCore?,
+    agentEnabled: Boolean,
+    activeProviderId: String,
+    currentRoute: String?,
+    navController: NavHostController,
+    scope: CoroutineScope,
+    banner: MutableState<String?>
+): () -> Unit {
+    val context = LocalContext.current
+    var externalImportBanner by banner
+    var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+    fun directorTarget() = agentCore?.captureMessageTarget()
+    val novelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) pickerOriginDirectorTarget = null
+        pickedUri = uri
+    }
+    val reviewUri = pendingExternalUri ?: pickedUri
+    if (reviewUri != null) key(reviewUri, pendingExternalUri != null) {
+        val reviewTarget = remember {
+            if (pendingExternalUri != null) directorTarget() else pickerOriginDirectorTarget
+        }
+        fun consume() {
+            if (pendingExternalUri != null) onExternalUriConsumed(reviewUri) else {
+                pickerOriginDirectorTarget = null
+                pickedUri = null
+            }
+        }
+        ExternalImportReview(
+            uri = reviewUri,
+            agentEnabled = agentEnabled,
+            describe = { describeExternalDocument(context, it) },
+            preview = { readNovelPreview(context, it) },
+            onDismiss = ::consume,
+            onImportProject = { document ->
+                consume()
+                scope.launch {
+                    externalImportBanner = "正在导入外部文件..."
+                    runCatchingCancellable {
+                        importExternalDocument(context, repository, document, activeProviderId)
+                    }.onSuccess { imported ->
+                        externalImportBanner = "已导入外部项目：${imported.title}"
+                        navController.navigate(buildStudioRoute(imported.id))
+                    }.onFailure { err ->
+                        externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
+                    }
+                }
+            },
+            onSend = { novel ->
+                consume()
+                if (reviewTarget == null) {
+                    externalImportBanner = "原会话已失效，请重新选择小说文件"
+                } else if (agentCore != null) {
+                    if (currentRoute != TopTab.DIRECTOR.route) {
+                        navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)
+                    }
+                    scope.launch {
+                        runCatchingCancellable {
+                            agentCore.sendUserMessage(
+                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再按项目画幅全自动出片。",
+                                attachedNovelTitle = novel.title,
+                                attachedNovelText = novel.text,
+                                attachedBook = novel.book,
+                                expectedSessionId = reviewTarget.first,
+                                expectedProjectId = reviewTarget.second,
+                                expectedSessionEpoch = reviewTarget.third
+                            )
+                        }.onFailure { err ->
+                            externalImportBanner = err.message ?: "发送小说失败，请重新选择文件后重试"
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    return {
+        pickerOriginDirectorTarget = directorTarget()
+        runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
+            .onFailure {
+                pickerOriginDirectorTarget = null
+                externalImportBanner = "无法打开文件选择器"
+            }
+    }
+}
