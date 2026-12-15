@@ -658,13 +658,14 @@ private fun TakeCandidateCompareCard(
                     label = "花费",
                     value = String.format(Locale.US, "¥%.2f", candidate.costCny)
                 )
+                val qaScore = candidate.qaScore
                 TakeMetricRow(
                     label = "质检评分",
-                    value = candidate.qaScore?.let { "$it 分" } ?: "未质检",
+                    value = qaScore?.let { "$it 分" } ?: "未质检",
                     valueColor = when {
-                        candidate.qaScore == null -> HuangguoColors.TextMuted
-                        candidate.qaScore >= 80 -> HuangguoColors.EmeraldDone
-                        candidate.qaScore >= 60 -> HuangguoColors.WarningInk
+                        qaScore == null -> HuangguoColors.TextMuted
+                        qaScore >= 80 -> HuangguoColors.EmeraldDone
+                        qaScore >= 60 -> HuangguoColors.WarningInk
                         else -> HuangguoColors.CrimsonHot
                     }
                 )

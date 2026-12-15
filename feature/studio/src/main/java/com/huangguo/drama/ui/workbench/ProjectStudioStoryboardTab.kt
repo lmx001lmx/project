@@ -359,8 +359,9 @@ internal fun ProjectStudioStoryboardTabHost(
                             onSuccess = { s ->
                                 lipSyncDetails = s.lipSyncDetails()
                                 val progress = "视频 ${s.videosSucceeded}/${s.totalShots} 镜，配音 ${s.audioGenerated} 镜"
-                                if (s.budgetPauseReason != null) {
-                                    "制片因预算暂停：${s.budgetPauseReason}。已保留素材，恢复后可继续制作。"
+                                val budgetPauseReason = s.budgetPauseReason
+                                if (budgetPauseReason != null) {
+                                    "制片因预算暂停：$budgetPauseReason。已保留素材，恢复后可继续制作。"
                                 } else if (s.totalShots > 0 && s.videosSucceeded == s.totalShots && s.videosFailed == 0 &&
                                     !s.exportedVideoPath.isNullOrBlank()) {
                                     "一键全自动制片完成：$progress，已导出单集 MP4" + s.lipSyncSummary()
