@@ -40,6 +40,7 @@ data class ComicWorksHubData(
  */
 data class ComicStudioCallbacks(
     val onImportEditableBundle: (() -> Unit)? = null,
+    val onBackupEditableBundle: (() -> Unit)? = null,
     val onImportEditableBundleWithPolicy: ((ComicImportConflictPolicy, (Result<Int>) -> Unit) -> Unit)? = null,
     val estimatedCostPerPanelCny: Double = 0.15,
     val chapterTextProvider: (chapterNumber: Int) -> String = { "" },

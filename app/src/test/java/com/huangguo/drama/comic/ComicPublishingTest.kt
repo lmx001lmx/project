@@ -738,6 +738,78 @@ class ComicPublishingTest {
         assertFalse(emptyOut.exists())
     }
 
+    @Test fun designOnlyBundleRollsBackEvenWhenTheFirstReaderIsNotTheChapterList() {
+        val source = ComicBookStore(temp.newFolder("only_designs"))
+        ComicBibleStore(source.rootFilesDir).saveBible(ComicBibleState("project", seriesSeed = 27))
+        val file = File(source.rootFilesDir, "agent_comics/project/exports_center/bible.hgcomic.zip")
+        ComicPublishExporter.exportEditableProjectBundle("project", source, file)
+        assertTrue(ComicShareHelper.isSafeExportFile(file))
+        val target = ComicBookStore(temp.newFolder("design_target"))
+        assertEquals(0, ComicPublishExporter.importEditableProjectBundle(file, "dest", target))
+        val bible = ComicBibleStore(target.rootFilesDir)
+        assertEquals(27L, bible.loadBible("dest")?.seriesSeed)
+        val root = File(target.rootFilesDir, "agent_comics")
+        val settings = File(root, "dest/production_settings.json").apply { writeText("{}") }
+        val installed = File(root, "dest/comic_bible.json")
+        val journal = File(root, ".bundle_imports/dest/interrupted.json").apply { parentFile!!.mkdirs() }
+        journal.writeText("""{"projectId":"dest","bibleFilePath":"${installed.path}","createdSettingsPath":"${settings.path}"}""")
+        assertNull(bible.loadBible("dest"))
+        assertFalse(settings.exists())
+        assertFalse(journal.exists())
+        // Never roll back a different project's records, even when one valid path comes first.
+        journal.parentFile!!.mkdirs()
+        settings.writeText("{}")
+        val other = File(root, "other/production_settings.json").apply { parentFile!!.mkdirs(); writeText("{}") }
+        journal.writeText("""{"projectId":"dest","createdPaths":["${other.path}","${settings.path}"]}""")
+        assertTrue(runCatching { target.loadProductionSettings("dest") }.isFailure)
+        assertTrue(settings.isFile && other.isFile && journal.isFile)
+    }
+
+    @Test fun editableTemplateRestoresOnlySavedSettingsAndInvalidatesStaleDeliveries() {
+        val source = ComicBookStore(temp.newFolder("template_source"))
+        val target = ComicBookStore(temp.newFolder("template_destination"))
+        val dir = File(source.rootFilesDir, "agent_comics/project/exports_center")
+        val settings = ComicProductionSettings(selectedCharacterNames = emptyList(), aspectOverride = null,
+            maxBudgetCny = 13.5, draftOnly = true, splitUltraLongChapters = false)
+        val changed = settings.copy(selectedCharacterNames = null, aspectOverride = ComicPanelAspect.ULTRAWIDE_21_9)
+        source.saveProductionSettings("project", settings)
+        fun backup(name: String) = ComicPublishExporter.exportEditableProjectBundle("project", source, File(dir, "$name.hgcomic.zip"))
+        val first = backup("first")
+        assertTrue(ComicShareHelper.isSafeExportFile(first))
+        ZipFile(first).use { zip ->
+            assertEquals(setOf("chapters.json", "production_settings.json", "bundle_index.json"),
+                zip.entries().toList().map { it.name }.toSet())
+        }
+        assertEquals(0, ComicPublishExporter.importEditableProjectBundle(first, "restored", target))
+        assertEquals(settings, target.loadProductionSettings("restored"))
+        assertTrue(target.archiveChapters("restored").isEmpty())
+        source.saveProductionSettings("project", changed)
+        assertFalse(ComicShareHelper.isSafeExportFile(first))
+        val second = backup("second")
+        assertTrue(ComicShareHelper.isSafeExportFile(second))
+        assertEquals(0, ComicPublishExporter.importEditableProjectBundle(second, "restored", target))
+        assertEquals(settings, target.loadProductionSettings("restored"))
+        assertEquals(0, ComicPublishExporter.importEditableProjectBundle(second, "other", target))
+        assertEquals(changed, target.loadProductionSettings("other"))
+        assertFalse(File(target.rootFilesDir, "comic_batches").exists())
+        chapter(source, "new")
+        assertFalse(ComicShareHelper.isSafeExportFile(second))
+        val complete = backup("complete")
+        val broken = File(temp.root, "missing-chapters.zip")
+        ZipFile(complete).use { input ->
+            ZipOutputStream(broken.outputStream()).use { out ->
+                for (entry in input.entries()) {
+                    out.putNextEntry(ZipEntry(entry.name))
+                    if (entry.name == "chapters.json") out.write("[]".toByteArray())
+                    else input.getInputStream(entry).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+        }
+        assertTrue(runCatching { ComicPublishExporter.importEditableProjectBundle(broken, "missing", target) }.isFailure)
+        assertNull(target.loadProductionSettings("missing"))
+    }
+
     @Test fun legacyBundleWithoutIndexInvalidatesDerivedExportsAfterImport() = runTest {
         val sourceRoot = temp.newFolder("legacy_source")
         val source = ComicBookStore(sourceRoot)

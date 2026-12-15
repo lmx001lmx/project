@@ -908,6 +908,7 @@ fun AgentDirectorScreen(
             incompleteBatches = incompleteComicBatches,
             loadTrash = comicStudioCallbacks.loadRecoverableDeleteBatches,
             onImportEditableBundle = comicStudioCallbacks.onImportEditableBundle,
+            onBackupEditableBundle = comicStudioCallbacks.onBackupEditableBundle,
             onRestoreBatch = { id ->
                 showComicCreationDialog = false
                 comicStudioCallbacks.onRestoreDeletedChapters(id)

@@ -86,8 +86,13 @@ class ComicQueueApprovalTest {
                 }
                 val file = ComicBatchCoordinator.prepareManifestAt(File(app.filesDir, "comic_batches/queued.json"),
                     ComicBatchJobMetadata(projectId = projectId, maxBudgetCny = 50.0, draftOnly = true,
-                        targetPanelCount = 4, chapters = listOf(ComicBatchChapterInput(1, "夜雨", "林晚在雨中穿过长街。", "ch1"))))
-                val batch = checkNotNull(ComicBatchCoordinator.readJobPayload(file)).batchId
+                        targetPanelCount = 4, chapters = listOf(ComicBatchChapterInput(1, "夜雨", "林晚在雨中穿过长街。"))))
+                // Like the planner, leave new slots unbound. A supplied id without a saved
+                // revision is an unapproved existing draft and must fail before pricing.
+                val payload = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+                val batch = payload.batchId
+                val chapterId = ComicBatchCoordinator.inputsForResumeQuote(file, payload).single().chapterId
+                assertTrue(chapterId.isNotBlank())
                 suspend fun enqueue(shouldConfirm: Boolean): String {
                     var confirmations = 0
                     val auth = withContext(ComicCallBudget(repo, projectId, { true })) {
@@ -147,7 +152,7 @@ class ComicQueueApprovalTest {
                 assertEquals(0.0, repo.batchCostCny(batch), 0.0)
                 assertEquals(10.0, repo.projectBudgetUsageCny(projectId), 0.0)
                 assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
-                assertNull(app.comicBookStore.loadChapter(projectId, "ch1"))
+                assertNull(app.comicBookStore.loadChapter(projectId, chapterId))
 
                 // A new user approval is scoped to this batch. The old automated threshold must
                 // not block it again, and the request must still be charged to the same ledger.
@@ -173,7 +178,10 @@ class ComicQueueApprovalTest {
                 assertEquals(result.outputData.toString(), BatchGenerationWorker.STAGE_COMPLETED,
                     result.outputData.getString(BatchGenerationWorker.KEY_STAGE))
                 assertEquals(1, server.requestCount)
-                assertEquals(4, app.comicBookStore.loadChapter(projectId, "ch1")?.panels?.size)
+                val draft = checkNotNull(app.comicBookStore.loadChapter(projectId, chapterId))
+                assertEquals(4, draft.panels.size)
+                assertEquals(batch, draft.lastProductionBatchId)
+                assertTrue(draft.panels.first().visualPrompt.contains("雨中长街第1景"))
                 assertTrue(repo.batchCostCny(batch) > 0.0)
                 assertEquals(10.0 + repo.batchCostCny(batch), repo.projectBudgetUsageCny(projectId), 1e-8)
                 assertNull(store.load(name))
@@ -183,7 +191,7 @@ class ComicQueueApprovalTest {
                 server.enqueue(MockResponse().setResponseCode(400))
                 val legacyFile = ComicBatchCoordinator.prepareManifestAt(File(app.filesDir, "comic_batches/legacy.json"),
                     ComicBatchJobMetadata(projectId = projectId, draftOnly = true, targetPanelCount = 4,
-                        chapters = listOf(ComicBatchChapterInput(2, "天明", "天亮了。", "ch2"))))
+                        chapters = listOf(ComicBatchChapterInput(2, "天明", "天亮了。"))))
                 val legacyName = BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId,
                     legacyFile, ignorePowerLimits = true, routeDigest = routes)
                 val legacyResult = execute(queued(legacyName))

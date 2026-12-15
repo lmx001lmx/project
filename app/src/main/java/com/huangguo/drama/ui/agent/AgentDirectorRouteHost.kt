@@ -81,6 +81,7 @@ import com.huangguo.drama.comic.ComicPublishExporter
 import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.comic.ComicPublishPreflightChecker
 import com.huangguo.drama.ui.comic.ComicPublishBundleAction
+import com.huangguo.drama.ui.comic.comicBundleImportMessage
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.WorkerCheckpointStore
@@ -773,7 +774,7 @@ internal fun rememberAgentDirectorRoute(
                     }
                 }
                 currentCoroutineContext()[ComicCallBudget]?.verify()
-                Toast.makeText(context, "已导入 $count 话，可在作品库中查看", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, comicBundleImportMessage(count), Toast.LENGTH_LONG).show()
                 settleImport(Result.success(count))
             } catch (ce: CancellationException) {
                 settleImport(Result.failure(IllegalStateException("导入已取消")))
@@ -828,6 +829,32 @@ internal fun rememberAgentDirectorRoute(
                 }
             }
         }
+
+    // Back up the stored project, not a publication selection or an unsaved creation form.
+    fun backupComicProject(title: String) {
+        val store = comicBookStore ?: return
+        runWithLegacyStoragePermission {
+            launchComicTask("备份漫画工程包") { progress ->
+                progress("正在打包已保存的漫画稿件、视觉设定和制作偏好…")
+                val message = withContext(Dispatchers.IO) {
+                    require(ComicPublishManifest.isSafeProjectId(pid)) { "工程 ID 无效，无法备份" }
+                    val dir = File(context.filesDir, "agent_comics/$pid/exports_center")
+                    val name = ComicPublishManifest.sanitizeZipFileName(title, "comic").take(60)
+                    val file = File(dir, "${name}_${System.currentTimeMillis()}.hgcomic.zip")
+                    ComicPublishExporter.exportEditableProjectBundle(pid, store, file)
+                    if (!ComicShareHelper.isSafeExportFile(file)) {
+                        file.delete()
+                        ComicPublishManifest.manifestFileFor(file).delete()
+                        error("漫画工程已变化或备份校验失败，请重新导出")
+                    }
+                    val ctx = coroutineContext
+                    val saved = ComicShareHelper.saveDocumentToDownloads(context, file) { ctx.ensureActive() }
+                    formatComicDocumentDelivery("漫画工程包", file, saved)
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val comicGalleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { pickedUri ->
         val target = pendingImageReplaceTarget?.also { pendingImageReplaceTarget = null } ?: return@rememberLauncherForActivityResult
@@ -1828,12 +1855,15 @@ internal fun rememberAgentDirectorRoute(
                 onImportEditableBundle = if (comicBookStore == null || tasks[pid] != null) null else ({
                     startBundleImport(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION, null)
                 }),
+                onBackupEditableBundle = if (comicBookStore == null || tasks[pid] != null) null else ({
+                    backupComicProject(activeProject?.title.orEmpty())
+                }),
                 onImportEditableBundleWithPolicy = if (comicBookStore == null) null else ({ policy, onResult ->
                     startBundleImport(policy, onResult)
                 }),
                 estimatedCostPerPanelCny = comicImagePrice,
                 chapterTextProvider = { chapterNum ->
-                    episodes.firstOrNull { it.projectId == pid && it.episodeNumber == chapterNum }
+                    episodes.singleOrNull { it.projectId == pid && it.episodeNumber == chapterNum }
                         ?.let { it.sourceNovelText.ifBlank { it.synopsis } }
                         .orEmpty()
                 },
@@ -2510,6 +2540,10 @@ internal fun rememberAgentDirectorRoute(
                 onClearBookRetryReport = { comicBookRetryReport = null },
                 requireVisionForPublication = { comicRequiresVision },
                 onExportPublishBundle = { expected, action, config ->
+                    if (action == ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE) {
+                        backupComicProject(config.seriesTitle.ifBlank { activeProject?.title.orEmpty() })
+                        return@ComicStudioCallbacks
+                    }
                     val store = comicBookStore ?: return@ComicStudioCallbacks
                     val pipeline = comicGenerationPipeline ?: return@ComicStudioCallbacks
                     if (!ComicPublishManifest.isSafeProjectId(pid)) {
@@ -2521,12 +2555,10 @@ internal fun rememberAgentDirectorRoute(
                             val requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
                             val chapters = withContext(Dispatchers.IO) {
                                 val current = expected.reload(store, pid)
-                                if (action != ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE) {
-                                    ComicPublishPreflightChecker.requireReady(
-                                        current, config.allowOldImages, requireVision,
-                                        customCoverPath = config.customCoverPath
-                                    )
-                                }
+                                ComicPublishPreflightChecker.requireReady(
+                                    current, config.allowOldImages, requireVision,
+                                    customCoverPath = config.customCoverPath
+                                )
                                 current
                             }
                             if (chapters.isEmpty()) return@launchComicTask
@@ -2570,21 +2602,15 @@ internal fun rememberAgentDirectorRoute(
                                             ComicPublishExporter.exportLayeredZip(chapters, renderer, outZip, config)
                                         ComicPublishBundleAction.RENAMED_FLAT_ZIP ->
                                             ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outZip, config)
-                                        ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE ->
-                                            ComicPublishExporter.exportEditableProjectBundle(
-                                                pid, store,
-                                                File(exportDir, "${safeName}_${System.currentTimeMillis()}.hgcomic.zip")
-                                            )
-                                        ComicPublishBundleAction.STANDARD_PDF_CBZ -> outZip
+                                        ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE,
+                                        ComicPublishBundleAction.STANDARD_PDF_CBZ -> error("当前导出类型不是成品 ZIP")
                                     }
                                 }.let { producedFile ->
                                     val dlName = producedFile.name
                                     val saved = withContext(Dispatchers.IO) {
                                         val ctx = coroutineContext
                                         try {
-                                            if (action != ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE) {
-                                                expected.reload(store, pid)
-                                            }
+                                            expected.reload(store, pid)
                                             check(ComicShareHelper.isSafeExportFile(producedFile)) { "导出产物校验失败，请重新导出" }
                                         } catch (t: Throwable) {
                                             producedFile.delete()

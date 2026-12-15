@@ -390,6 +390,20 @@ class ComicDeepAuditWavesRegressionTest {
             assertNotNull(zf.getEntry("production_settings.json"))
         }
 
+        // Use the real compressed size including ZIP headers and directory, not the much
+        // larger sum of uncompressed JSON and images. A failed rewrite must keep both files.
+        val previousBytes = bundleZip.readBytes()
+        val sidecar = ComicPublishManifest.manifestFileFor(bundleZip)
+        val previousManifest = sidecar.readBytes()
+        fun rewrite(limit: Long) = ComicPublishExporter.exportEditableProjectBundle(
+            "p_src", srcStore, bundleZip, maxJsonChunkBytes = maxBytes, maxArchiveBytes = limit
+        )
+        val overflow = runCatching { rewrite(previousBytes.size.toLong() - 1) }.exceptionOrNull()
+        assertTrue(overflow?.message.orEmpty().contains("导入大小上限"))
+        assertTrue(previousBytes.contentEquals(bundleZip.readBytes()))
+        assertTrue(previousManifest.contentEquals(sidecar.readBytes()))
+        assertEquals(previousBytes.size.toLong(), rewrite(previousBytes.size.toLong()).length())
+
         val dstDir = temp.newFolder("dst_bundle")
         val dstStore = ComicBookStore(dstDir)
         val imported = ComicPublishExporter.importEditableProjectBundle(bundleZip, "p_dst", dstStore)

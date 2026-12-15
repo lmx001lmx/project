@@ -12,8 +12,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 @Serializable
@@ -136,7 +134,8 @@ class CorruptedComicBibleException(message: String, cause: Throwable? = null) : 
 class ComicBibleStore(private val rootFilesDir: File) {
 
     private val comicsRootDir = File(rootFilesDir, "agent_comics")
-    private val lock = locks.computeIfAbsent(comicsRootDir.canonicalPath) { ReentrantLock() }
+    // An editable bundle installs chapter files and the reference library as one transaction.
+    private val lock = ComicBookStore.rootLock(comicsRootDir)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -275,6 +274,9 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
     private fun bibleFile(projectId: String): File {
         val clean = projectId.trim()
+        if (!java.nio.file.Files.notExists(File(comicsRootDir, ".bundle_imports").toPath())) {
+            ComicBookStore(rootFilesDir).recoverBundleInstalls(clean)
+        }
         require(clean.isNotEmpty() && !clean.contains("..") && !clean.contains('/') && !clean.contains('\\')) {
             "Invalid projectId for ComicBibleStore: $projectId"
         }
@@ -312,7 +314,6 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
     companion object {
         private const val BIBLE_FILE_NAME = "comic_bible.json"
-        private val locks = ConcurrentHashMap<String, ReentrantLock>()
 
         fun mergeCreationContext(
             base: ComicCreationContextMaps,

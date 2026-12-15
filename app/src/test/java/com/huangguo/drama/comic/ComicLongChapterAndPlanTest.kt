@@ -629,6 +629,19 @@ class ComicLongChapterAndPlanTest {
     }
 
     @Test
+    fun creationQuoteHasNoPlaceholderPanelsForUnavailableText() {
+        fun preview(texts: List<Pair<Int, String>>) = buildComicCreationParts(
+            customMode = false, customTitle = "", customText = "", chapterTexts = texts,
+            targetPanelCount = 8, splitUltraLongChapters = true
+        )
+        val empty = listOf(1 to "", 2 to " \n\t")
+        assertTrue(preview(empty).isEmpty())
+        val mixed = preview(empty + (3 to "仅有摘要。"))
+        assertEquals(listOf(3), mixed.map { it.parentChapterNumber })
+        assertEquals(8, mixed.sumOf { it.estimatedPanels })
+    }
+
+    @Test
     fun p1_01_creationPreviewPartsAndEstimateIncludeSplit() {
         val source = longChapterSource()
         val direct = ComicScriptAdapter.splitChapterIntoEpisodes(

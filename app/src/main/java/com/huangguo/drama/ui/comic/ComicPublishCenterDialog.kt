@@ -63,8 +63,12 @@ enum class ComicPublishBundleAction(val label: String, val subtitle: String) {
     UNLETTERED_RAW_ZIP("无字原图包 (Unlettered ZIP)", "导出不含文字气泡的纯粹分格原图，便于后期外包嵌字"),
     LAYERED_EXPORT_ZIP("可后期分层包 (原图+气泡JSON+成品)", "内含 raw_panels/、pages/ 与 bubbles_and_chapters.json"),
     RENAMED_FLAT_ZIP("平台规范按章分格命名包", "按 ch001_p001 等标准流水号扁平命名，一键批量上传"),
-    EDITABLE_PROJECT_BUNDLE("可迁移工程包 (.hgcomic.zip)", "打包当前项目全部话次和分支，含草稿、候选、历史图与视觉设定")
+    EDITABLE_PROJECT_BUNDLE("可迁移工程包 (.hgcomic.zip)", "备份全部话次和分支，含原文、草稿、候选、历史图、视觉设定与制作偏好")
 }
+
+internal fun comicBundleImportMessage(count: Int): String = if (count == 0) {
+    "工程包不含章节，已合并可用设定并保留已有制作偏好，未启动任务"
+} else "已导入 $count 话，可在作品库中查看"
 
 /** 发行中心表单状态需在预检异步重算期间保持，避免切换旧底图授权时丢失元数据输入。 */
 private class ComicPublicationFormState(projectTitle: String, chapters: List<ComicChapter>) {
@@ -134,7 +138,7 @@ fun ComicPublishCenterDialog(
                     callback(importPolicy) { result ->
                         importInProgress = false
                         result.onSuccess { count ->
-                            importMessage = "已导入 $count 话，可在作品库中查看"
+                            importMessage = comicBundleImportMessage(count)
                             importError = null
                         }.onFailure { err ->
                             importMessage = null
@@ -433,7 +437,7 @@ private fun ComicPublicationOptions(
                             ) {
                                 Text("导入可迁移工程包 (.hgcomic.zip)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
                                 Text(
-                                    "导入将核对章节、候选图、历史底图与视觉圣经，并迁移到当前工程目录。",
+                                    "导入到当前项目，保留已有角色、场景和制作偏好。预算只作为偏好，不迁移付费授权或启动任务。",
                                     fontSize = 11.sp,
                                     color = HuangguoColors.TextMuted
                                 )

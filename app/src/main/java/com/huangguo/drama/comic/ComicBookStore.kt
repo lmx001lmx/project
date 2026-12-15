@@ -128,7 +128,7 @@ class ComicBookStore internal constructor(
     constructor(rootFilesDir: File) : this(rootFilesDir, ::moveFileAtomically)
 
     private val comicsRootDir: File = File(rootFilesDir, ROOT_DIR_NAME)
-    private val lock = rootLocks.computeIfAbsent(comicsRootDir.canonicalPath) { ReentrantLock() }
+    private val lock = rootLock(comicsRootDir)
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -139,11 +139,13 @@ class ComicBookStore internal constructor(
 
     fun saveProductionSettings(projectId: String, settings: ComicProductionSettings) = lock.withLock {
         require(settings.maxBudgetCny.isFinite() && settings.maxBudgetCny >= 0)
+        recoverBundleInstallsLocked(projectId)
         val file = safeChild(projectDir(projectId), "production_settings.json")
         writeFileAtomically(file, json.encodeToString(ComicProductionSettings.serializer(), settings), null)
     }
 
     fun loadProductionSettings(projectId: String): ComicProductionSettings? = lock.withLock {
+        recoverBundleInstallsLocked(projectId)
         val file = safeChild(projectDir(projectId), "production_settings.json")
         if (Files.notExists(file.toPath())) return@withLock null
         json.decodeFromString(ComicProductionSettings.serializer(), file.readText()).also {
@@ -615,7 +617,7 @@ class ComicBookStore internal constructor(
         }
         val previousBibleContent = if (hadBibleBefore && bibleFile != null) bibleFile.readText(Charsets.UTF_8) else null
         val settingsFile = if (productionSettings != null) safeChild(projectDir(projectId), "production_settings.json") else null
-        val shouldWriteSettings = settingsFile != null && Files.notExists(settingsFile.toPath())
+        val shouldWriteSettings = settingsFile != null && loadProductionSettings(projectId) == null
         val plannedFiles = buildList {
             destinations.forEach { add(it.absolutePath) }
             records.forEach { (file, _) -> add(file.absolutePath) }
@@ -646,6 +648,9 @@ class ComicBookStore internal constructor(
             createdSettingsPath = if (shouldWriteSettings) settingsFile?.absolutePath else null
         )
         writeFileAtomically(journalFile, json.encodeToString(EditableBundleInstallJournal.serializer(), journal), null)
+        // A cancellation/progress callback may re-enter the same root lock and read the library.
+        // Such a read must never undo this in-flight install as if the process had died.
+        activeBundleJournals.add(journalFile)
         try {
             media.forEach { (destination, staged) ->
                 checkActive()
@@ -671,6 +676,8 @@ class ComicBookStore internal constructor(
             runCatching { rollbackBundleInstallJournalLocked(journalFile, journal, journalDir) }
                 .exceptionOrNull()?.let(error::addSuppressed)
             throw error
+        } finally {
+            activeBundleJournals.remove(journalFile)
         }
     }
 
@@ -2920,12 +2927,15 @@ class ComicBookStore internal constructor(
     private fun bundleImportJournalDir(projectId: String): File =
         safeChild(comicsRootDir, ".bundle_imports/${validateSegment(projectId, "projectId")}")
 
+    internal fun recoverBundleInstalls(projectId: String) = lock.withLock { recoverBundleInstallsLocked(projectId) }
+
     private fun recoverBundleInstallsLocked(projectId: String) {
         val journalDir = bundleImportJournalDir(projectId)
-        if (!journalDir.isDirectory) return
-        val files = journalDir.listFiles()?.sortedBy { it.name } ?: return
+        if (Files.notExists(journalDir.toPath())) return
+        val files = journalDir.listFiles()?.sortedBy { it.name } ?: throw IOException("无法读取工程包导入日志目录")
         for (file in files) {
-            if (!file.isFile) continue
+            if (!file.isFile) throw IOException("工程包导入日志文件异常：${file.name}")
+            if (file in activeBundleJournals) continue
             if (file.name.endsWith(".tmp")) {
                 Files.deleteIfExists(file.toPath())
                 continue
@@ -2946,6 +2956,21 @@ class ComicBookStore internal constructor(
         journal: EditableBundleInstallJournal,
         journalDir: File
     ) {
+        // Validate the entire plan before deleting its first record. Never let a misplaced
+        // or partially damaged journal consume another project's settings or artwork.
+        val projectId = journalDir.name
+        val root = projectDir(projectId).canonicalFile
+        fun underProject(path: String, allowRoot: Boolean = false): Boolean {
+            val file = File(path).canonicalFile
+            return (allowRoot || file != root) && file.toPath().startsWith(root.toPath())
+        }
+        val valid = journal.projectId == projectId &&
+            journal.createdPaths.all { underProject(it) } &&
+            journal.createdDirs.all { underProject(it, allowRoot = true) } &&
+            journal.createdSettingsPath?.let { File(it).canonicalFile == File(root, "production_settings.json") } != false &&
+            journal.bibleFilePath?.let { File(it).canonicalFile == File(root, "comic_bible.json") } != false &&
+            (!journal.hadBibleBefore || (journal.bibleFilePath != null && journal.previousBibleContent != null))
+        if (!valid) throw IOException("工程包导入日志与项目不匹配：${journalFile.name}")
         journal.createdPaths.asReversed().forEach { path ->
             Files.deleteIfExists(File(path).toPath())
         }
@@ -3498,7 +3523,9 @@ class ComicBookStore internal constructor(
     }
 
     companion object {
+        private val activeBundleJournals = ConcurrentHashMap.newKeySet<File>()
         private val rootLocks = ConcurrentHashMap<String, ReentrantLock>()
+        internal fun rootLock(root: File): ReentrantLock = rootLocks.computeIfAbsent(root.canonicalPath) { ReentrantLock() }
         private val tasks = ConcurrentHashMap<File, Task>()
         private val projectJobs = ConcurrentHashMap<File, MutableSet<Job>>()
         private const val ROOT_DIR_NAME = "agent_comics"

@@ -163,6 +163,7 @@ fun ComicCreationDialog(
     loadTrash: () -> List<ComicTrashBatchInfo> = { emptyList() },
     onRestoreBatch: (String) -> Unit = {},
     onImportEditableBundle: (() -> Unit)? = null,
+    onBackupEditableBundle: (() -> Unit)? = null,
     onResumeIncompleteBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)? = null,
     onConfirmRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
@@ -224,21 +225,19 @@ fun ComicCreationDialog(
         )
     }
     val splitPreviewParts = remember(creationParts) { creationParts.filter { it.subEpisodeTotal > 1 } }
-    val estimatedCreationPanels = remember(creationParts, sourceMode, previewTexts, targetPanelCount) {
-        val blankChapterCount = if (sourceMode == ComicSourceMode.EXISTING_CHAPTERS) {
-            previewTexts.count { (_, raw) -> raw.trim().isEmpty() }
-        } else 0
-        val fallbackPanels = targetPanelCount?.coerceIn(4, 36) ?: 8
-        creationParts.sumOf { it.estimatedPanels } + blankChapterCount * fallbackPanels
-    }
+    val estimatedCreationPanels = remember(creationParts) { creationParts.sumOf { it.estimatedPanels } }
+    // The legacy single-chapter callback has no preview provider. For batch submission never
+    // invent a fallback price or silently omit a selected chapter whose text is unavailable.
+    val missingText = onConfirmRequest != null && previewTexts.any { (_, raw) -> raw.isBlank() }
     val estimatedCreationCostCny = if (draftOnly) 0.0 else
         estimatedCreationPanels.coerceAtLeast(0) * estimatedImageCostPerPanelCny.coerceAtLeast(0.0)
     val isConfirmEnabled = when (sourceMode) {
-        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty()
+        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText
         ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty() && onConfirmRequest != null
     }
 
     val confirmButtonText = when {
+        missingText -> "所选章节缺少正文或摘要"
         draftOnly && isConfirmEnabled ->
             "仅编排分镜草稿（0生图费）"
         runInBackground && isConfirmEnabled ->
@@ -311,10 +310,17 @@ fun ComicCreationDialog(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    if (onImportEditableBundle != null) {
+                    if (onImportEditableBundle != null || onBackupEditableBundle != null) {
                         Column {
-                            TextButton(onClick = onImportEditableBundle) { Text("导入漫画工程包（.hgcomic.zip）") }
-                            Text("导入到当前项目，同话次另存为分支稿，保留已有角色和场景设定。",
+                            Row {
+                                if (onImportEditableBundle != null) {
+                                    TextButton(onClick = onImportEditableBundle) { Text("导入漫画工程包") }
+                                }
+                                if (onBackupEditableBundle != null) {
+                                    TextButton(onClick = onBackupEditableBundle) { Text("备份漫画工程包") }
+                                }
+                            }
+                            Text(".hgcomic.zip 备份已保存的制作偏好、视觉设定及全部稿件（含原文），不含本页未提交的修改。导入保留已有设置，同话次另存为分支，不会启动任务。",
                                 fontSize = 12.sp, color = HuangguoColors.TextSecondary)
                         }
                     }
@@ -1014,6 +1020,7 @@ fun ComicCreationDialog(
                                 Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     text = when {
+                                        missingText -> "正文不全，暂不估价"
                                         draftOnly -> "仅改编，编剧费用另计"
                                         estimatedImageCostPerPanelCny <= 0 -> "请配置绘图模型"
                                         else -> "绘图约¥${String.format(Locale.US, "%.2f", estimatedCreationCostCny)}"

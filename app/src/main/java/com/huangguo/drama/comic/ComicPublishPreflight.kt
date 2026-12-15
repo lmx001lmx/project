@@ -1,6 +1,7 @@
 package com.huangguo.drama.comic
 
 import android.graphics.Bitmap
+import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.model.Episode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -1085,17 +1086,21 @@ object ComicPublishExporter {
         projectId: String,
         comicStore: ComicBookStore,
         outputZip: File,
-        maxJsonChunkBytes: Long
+        maxJsonChunkBytes: Long,
+        maxArchiveBytes: Long = ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES
     ): File {
+        require(maxArchiveBytes in 1L..ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES)
         require(maxJsonChunkBytes in 1024L..MAX_BUNDLE_JSON_ENTRY_BYTES) {
             "工程包 JSON 分块上限无效：$maxJsonChunkBytes"
         }
         require(ComicPublishManifest.isSafeProjectId(projectId)) { "无效的工程 ID：$projectId" }
         val chapters = comicStore.archiveChapters(projectId).sortedWith(comicReadingOrder)
-        require(chapters.isNotEmpty()) { "没有可备份的漫画章节" }
         chapters.checkArchive(projectId)
         val bible = ComicBibleStore(comicStore.rootFilesDir).archiveBible(projectId)
         val productionSettings = comicStore.loadProductionSettings(projectId)
+        require(chapters.isNotEmpty() || bible != null || productionSettings != null) {
+            "没有可备份的漫画章节、制作偏好或视觉设定"
+        }
         val fileEntries = linkedMapOf<String, File>()
         val textEntries = linkedMapOf<String, ByteArray>()
         val indexEntries = mutableListOf<ComicEditableBundleFile>()
@@ -1143,37 +1148,31 @@ object ComicPublishExporter {
             addMedia(path, "media/bible", "BIBLE_MEDIA")
         }
 
-        val fullChaptersBytes = bundleJson.encodeToString(ListSerializer(ComicChapter.serializer()), chapters)
-            .toByteArray(StandardCharsets.UTF_8)
-        if (fullChaptersBytes.size.toLong() <= maxJsonChunkBytes) {
-            textEntries["chapters.json"] = fullChaptersBytes
-        } else {
-            val chunkFiles = mutableListOf<String>()
-            val currentChunk = mutableListOf<ComicChapter>()
-            fun flushChunk() {
-                if (currentChunk.isEmpty()) return
-                val entryName = String.format(Locale.ROOT, "chapters/ch_%03d.json", chunkFiles.size)
-                val bytes = bundleJson.encodeToString(ListSerializer(ComicChapter.serializer()), currentChunk)
-                    .toByteArray(StandardCharsets.UTF_8)
-                require(bytes.size.toLong() <= maxJsonChunkBytes) { "工程包章节分片超过 JSON 大小上限" }
-                textEntries[entryName] = bytes
-                chunkFiles += entryName
-                currentChunk.clear()
-            }
-            for (ch in chapters) {
-                val singleBytes = bundleJson.encodeToString(ListSerializer(ComicChapter.serializer()), listOf(ch))
-                    .toByteArray(StandardCharsets.UTF_8)
-                require(singleBytes.size.toLong() <= maxJsonChunkBytes) { "单话章节数据超过工程包 JSON 上限：${ch.id}" }
-                currentChunk += ch
-                val candidateBytes = bundleJson.encodeToString(ListSerializer(ComicChapter.serializer()), currentChunk)
-                    .toByteArray(StandardCharsets.UTF_8)
-                if (candidateBytes.size.toLong() > maxJsonChunkBytes) {
-                    val last = currentChunk.removeAt(currentChunk.lastIndex)
-                    flushChunk()
-                    currentChunk += last
-                }
-            }
-            flushChunk()
+        // Size each chapter once. Summing individually wrapped lists is a conservative
+        // bound; never build a single huge JSON string just to discover it needs splitting.
+        val chapterSerializer = ListSerializer(ComicChapter.serializer())
+        val chunkFiles = mutableListOf<String>()
+        val currentChunk = mutableListOf<ComicChapter>()
+        var chunkBytes = 0L
+        fun flushChunk(last: Boolean) {
+            val name = if (last && chunkFiles.isEmpty()) "chapters.json" else
+                String.format(Locale.ROOT, "chapters/ch_%03d.json", chunkFiles.size)
+            val bytes = bundleJson.encodeToString(chapterSerializer, currentChunk).toByteArray(StandardCharsets.UTF_8)
+            require(bytes.size.toLong() <= maxJsonChunkBytes) { "工程包章节分片超过 JSON 大小上限" }
+            textEntries[name] = bytes
+            chunkFiles += name
+            currentChunk.clear()
+            chunkBytes = 0L
+        }
+        for (ch in chapters) {
+            val size = bundleJson.encodeToString(chapterSerializer, listOf(ch)).toByteArray(StandardCharsets.UTF_8).size
+            require(size <= maxJsonChunkBytes) { "单话章节数据超过工程包 JSON 上限：${ch.id}" }
+            if (chunkBytes + size > maxJsonChunkBytes) flushChunk(last = false)
+            currentChunk += ch
+            chunkBytes += size
+        }
+        flushChunk(last = true)
+        if (chunkFiles.size > 1) {
             textEntries["chapters_manifest.json"] = bundleJson.encodeToString(
                 ComicEditableChaptersManifest.serializer(),
                 ComicEditableChaptersManifest(files = chunkFiles, totalChapters = chapters.size)
@@ -1191,10 +1190,10 @@ object ComicPublishExporter {
         }
         textEntries["bundle_index.json"] = bundleJson.encodeToString(
             ComicEditableBundleIndex.serializer(),
-            ComicEditableBundleIndex(files = indexEntries)
+            ComicEditableBundleIndex(files = indexEntries, projectId = projectId, chapterCount = chapters.size)
         ).toByteArray(StandardCharsets.UTF_8)
 
-        require(fileEntries.size + textEntries.size < MAX_BUNDLE_ENTRY_COUNT) { "工程包条目过多，超出导出上限" }
+        require(fileEntries.size + textEntries.size <= MAX_BUNDLE_ENTRY_COUNT) { "工程包条目过多，超出导出上限" }
         textEntries.forEach { (name, bytes) ->
             require(bytes.size.toLong() <= MAX_BUNDLE_JSON_ENTRY_BYTES) { "工程包 JSON 条目过大：$name" }
         }
@@ -1205,9 +1204,9 @@ object ComicPublishExporter {
             require(mediaBytes + jsonBytes <= usable) { "目标磁盘空间不足，无法安全导出工程包" }
         }
 
-        writeZipFromFiles(fileEntries, textEntries, outputZip)
+        writeZipFromFiles(fileEntries, textEntries, outputZip, maxArchiveBytes)
         ComicPublishManifest.writeManifest(outputZip, ComicPublishManifest.ACTION_EDITABLE_PROJECT_BUNDLE,
-            projectId, chapters, bible)
+            projectId, chapters, bible, productionSettings)
         return outputZip
     }
 
@@ -1224,6 +1223,7 @@ object ComicPublishExporter {
     ): Int {
         require(ComicPublishManifest.isSafeProjectId(targetProjectId)) { "无效的目标工程 ID：$targetProjectId" }
         require(bundleZip.isFile) { "工程包不存在" }
+        require(bundleZip.length() <= ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES) { "工程包超过导入大小上限" }
         val tempRoot = File(
             comicStore.rootFilesDir,
             "agent_comics/.import_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
@@ -1306,8 +1306,19 @@ object ComicPublishExporter {
                 }
                 else -> error("工程包缺少 chapters.json")
             }
-            require(parsedChapters.isNotEmpty()) { "工程包内没有漫画章节" }
-            parsedChapters.checkArchive(parsedChapters.first().projectId)
+            val indexFile = extracted["bundle_index.json"]
+            val index = indexFile?.let {
+                bundleJson.decodeFromString(ComicEditableBundleIndex.serializer(), it.readText(StandardCharsets.UTF_8))
+            }
+            val sourceId = parsedChapters.firstOrNull()?.projectId ?: index?.projectId
+            require(sourceId != null && ComicPublishManifest.isSafeProjectId(sourceId)) { "工程包缺少有效的源项目" }
+            require(index?.projectId == null || index.projectId == sourceId) { "工程包索引与章节归属不一致" }
+            require(index?.chapterCount == null || index.chapterCount == parsedChapters.size) { "工程包章节数量与索引不一致" }
+            // Only a new, explicitly zero-chapter index may describe a template. A truncated
+            // chapter list in an ordinary or legacy bundle must not turn into a valid import.
+            require(parsedChapters.isNotEmpty() || (index?.chapterCount == 0 && singleChaptersFile != null &&
+                ("production_settings.json" in extracted || "comic_bible.json" in extracted))) { "工程包内没有漫画章节或设定" }
+            parsedChapters.checkArchive(sourceId)
 
             val settingsFile = extracted["production_settings.json"] ?: File(tempRoot, "production_settings.json").takeIf { it.isFile }
             val parsedProductionSettings = settingsFile?.let { file ->
@@ -1319,13 +1330,8 @@ object ComicPublishExporter {
                 }
             }
 
-            val indexFile = extracted["bundle_index.json"]
             val indexByPath = mutableMapOf<String, String>()
-            if (indexFile != null) {
-                val index = bundleJson.decodeFromString(
-                    ComicEditableBundleIndex.serializer(),
-                    indexFile.readText(StandardCharsets.UTF_8)
-                )
+            if (index != null) {
                 val seenIndexEntries = mutableSetOf<String>()
                 index.files.forEach { item ->
                     require(ComicPublishManifest.isSafeZipEntryName(item.entryName) && item.entryName.startsWith("media/") &&
@@ -1348,7 +1354,7 @@ object ComicPublishExporter {
                     ComicBibleState.serializer(),
                     bibleFile.readText(StandardCharsets.UTF_8)
                 )
-                require(parsed.projectId == parsedChapters.first().projectId) { "工程包视觉设定与章节归属不一致" }
+                require(parsed.projectId == sourceId) { "工程包视觉设定与章节归属不一致" }
                 parsed
             } else null
 
@@ -1729,17 +1735,31 @@ object ComicPublishExporter {
     private fun writeZipFromFiles(
         fileEntries: Map<String, File>,
         byteEntries: Map<String, ByteArray>,
-        outputZip: File
+        outputZip: File,
+        maxArchiveBytes: Long = Long.MAX_VALUE
     ) {
         val allNames = fileEntries.keys + byteEntries.keys
-        require(allNames.size == allNames.toSet().size) { "ZIP 存在重复导出条目" }
+        require(allNames.size == fileEntries.size + byteEntries.size) { "ZIP 存在重复导出条目" }
         allNames.forEach { name ->
             require(ComicPublishManifest.isSafeZipEntryName(name)) { "非法 ZIP 条目路径：$name" }
         }
         ComicExporter.writeFileAtomically(outputZip) { rawOut ->
+            // Count the actual ZIP stream (including its central directory) before atomic rename.
             ZipOutputStream(object : java.io.FilterOutputStream(rawOut) {
+                private var remaining = maxArchiveBytes
+                private fun count(bytes: Int) {
+                    require(bytes <= remaining) { "工程包超过导入大小上限，请减少素材后重试" }
+                    remaining -= bytes
+                }
                 override fun close() = flush()
-                override fun write(b: ByteArray, off: Int, len: Int) = rawOut.write(b, off, len)
+                override fun write(b: Int) {
+                    count(1)
+                    rawOut.write(b)
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    count(len)
+                    rawOut.write(b, off, len)
+                }
             }).use { zip ->
                 val buf = ByteArray(16_384)
                 fileEntries.forEach { (name, file) ->

@@ -78,7 +78,8 @@ data class ComicPublishZipManifest(
     val sources: List<ComicPublishSourceChapter> = emptyList(),
     val entries: List<ComicPublishZipEntry> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
-    val bibleDigest: String? = null
+    val bibleDigest: String? = null,
+    val productionSettingsDigest: String? = null
 )
 
 @Serializable
@@ -91,7 +92,9 @@ data class ComicEditableBundleFile(
 
 @Serializable
 data class ComicEditableBundleIndex(
-    val files: List<ComicEditableBundleFile> = emptyList()
+    val files: List<ComicEditableBundleFile> = emptyList(),
+    val projectId: String? = null,
+    val chapterCount: Int? = null
 )
 
 /**
@@ -174,12 +177,18 @@ object ComicPublishManifest {
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
     }
 
+    private fun settingsDigest(settings: ComicProductionSettings?): String? = settings?.let {
+        val bytes = json.encodeToString(ComicProductionSettings.serializer(), it).toByteArray(StandardCharsets.UTF_8)
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
+    }
+
     fun writeManifest(
         zipFile: File,
         action: String,
         projectId: String,
         chapters: List<ComicChapter>,
-        bible: ComicBibleState? = null
+        bible: ComicBibleState? = null,
+        productionSettings: ComicProductionSettings? = null
     ): File {
         require(zipFile.isFile && zipFile.length() > 0L) { "待登记清单的 ZIP 产物不存在或为空" }
         require(action in KNOWN_ACTIONS) { "ZIP 清单动作无效：$action" }
@@ -187,7 +196,8 @@ object ComicPublishManifest {
         val entries = readZipEntries(zipFile)
         require(entries.isNotEmpty()) { "ZIP 产物不能为空" }
         val sources = sourceSnapshots(chapters)
-        require(sources.isNotEmpty()) { "ZIP 清单必须记录至少一个源章节版本" }
+        require(sources.isNotEmpty() || (action == ACTION_EDITABLE_PROJECT_BUNDLE &&
+            (bible != null || productionSettings != null))) { "ZIP 清单缺少源章节或工程设定" }
         val manifest = ComicPublishZipManifest(
             action = action,
             projectId = projectId,
@@ -197,7 +207,8 @@ object ComicPublishManifest {
             sourceChapterIds = sources.map { it.chapterId },
             sources = sources,
             entries = entries,
-            bibleDigest = bibleDigest(bible)
+            bibleDigest = bibleDigest(bible),
+            productionSettingsDigest = settingsDigest(productionSettings)
         )
         val manifestFile = manifestFileFor(zipFile)
         writeTextAtomically(manifestFile, json.encodeToString(ComicPublishZipManifest.serializer(), manifest))
@@ -234,16 +245,22 @@ object ComicPublishManifest {
                 return@runCatching false
             }
             if (manifest.sha256 != sha256Hex(zipFile)) return@runCatching false
-            if (manifest.sources.isEmpty() || manifest.entries.isEmpty()) return@runCatching false
+            if (manifest.entries.isEmpty()) return@runCatching false
+            if (manifest.sources.isEmpty() && (manifest.action != ACTION_EDITABLE_PROJECT_BUNDLE ||
+                zipFile.parentFile?.name != "exports_center" ||
+                (manifest.bibleDigest == null && manifest.productionSettingsDigest == null))) return@runCatching false
             if (manifest.sourceChapterIds != manifest.sources.map { it.chapterId }) return@runCatching false
             if (manifest.sources.map { it.chapterId }.distinct().size != manifest.sources.size) {
                 return@runCatching false
             }
             if (manifest.action == ACTION_EDITABLE_PROJECT_BUNDLE && zipFile.parentFile?.name == "exports_center") {
                 val root = zipFile.parentFile?.parentFile?.parentFile?.parentFile ?: return@runCatching false
-                val current = ComicBookStore(root).archiveChapters(expectedProjectId)
-                if (sourceSnapshots(current) != manifest.sources ||
-                    bibleDigest(ComicBibleStore(root).archiveBible(expectedProjectId)) != manifest.bibleDigest) return@runCatching false
+                val store = ComicBookStore(root)
+                if (sourceSnapshots(store.archiveChapters(expectedProjectId)) != manifest.sources ||
+                    bibleDigest(ComicBibleStore(root).archiveBible(expectedProjectId)) != manifest.bibleDigest ||
+                    settingsDigest(store.loadProductionSettings(expectedProjectId)) != manifest.productionSettingsDigest) {
+                    return@runCatching false
+                }
             }
             val actualEntries = readZipEntries(zipFile)
             if (actualEntries != manifest.entries) return@runCatching false
