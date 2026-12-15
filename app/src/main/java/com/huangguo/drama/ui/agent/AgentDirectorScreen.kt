@@ -187,7 +187,7 @@ fun AgentDirectorScreen(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     registryState: AgentModelRegistryState,
-    onSendMessage: (text: String) -> Unit,
+    onSendMessage: (text: String, onQueued: () -> Unit) -> Unit,
     onImportNovelFile: () -> Unit,
     submittingApproval: Boolean,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
@@ -568,14 +568,15 @@ fun AgentDirectorScreen(
                                     Toast.makeText(context, "请先配置总导演 API Key", Toast.LENGTH_SHORT).show()
                                     openModelSettings()
                                 } else {
-                                    onSendMessage(prompt)
+                                    onSendMessage(prompt) {}
                                 }
                             },
                             onSend = {
                                 val trimmed = drafts[draftKey].trim()
                                 if (trimmed.isNotEmpty()) {
-                                    onSendMessage(trimmed)
-                                    drafts[draftKey] = ""
+                                    onSendMessage(trimmed) {
+                                        if (drafts[draftKey].trim() == trimmed) drafts[draftKey] = ""
+                                    }
                                 }
                             },
                             onPauseRun = onPauseRun
@@ -590,7 +591,7 @@ fun AgentDirectorScreen(
                         readySlotCount = readySlotCount,
                         isDirectorReady = isDirectorReady,
                         onImportNovelFile = onImportNovelFile,
-                        onQuickPrompt = onSendMessage,
+                        onQuickPrompt = { text -> onSendMessage(text) {} },
                         onOpenModelSettings = openModelSettings,
                         modifier = Modifier
                             .fillMaxSize()
@@ -995,7 +996,7 @@ fun AgentDirectorScreen(
             onTriggerQualityCheck = {
                 showPipelineSheet = false
                 if (!sessionState.isRunning) {
-                    onSendMessage("请调用 preflight_check_production 和 inspect_episode_quality 对当前小说项目执行全面质检，并汇报缺失资产或直接定点重绘修复。")
+                    onSendMessage("请调用 preflight_check_production 和 inspect_episode_quality 对当前小说项目执行全面质检，并汇报缺失资产或直接定点重绘修复。") {}
                 }
             }
         )

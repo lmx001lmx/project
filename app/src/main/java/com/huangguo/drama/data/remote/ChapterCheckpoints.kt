@@ -23,7 +23,12 @@ import kotlin.coroutines.coroutineContext
 
 /** Only validated responses, never prompts, raw HTTP envelopes, credentials or approvals. */
 @Serializable
-internal data class ChapterResponse(val bundle: GeneratedStoryboardBundle, val truncated: Boolean)
+internal data class ChapterResponse(
+    val bundle: GeneratedStoryboardBundle,
+    val truncated: Boolean,
+    // A short novel split also has per-episode characters, scenes and title aliases.
+    val split: SplitNovelBundle? = null
+)
 
 internal class ChapterCheckpoint(
     val responses: MutableMap<String, ChapterResponse>,
@@ -64,16 +69,17 @@ internal class ScriptCheckpointCommit : AbstractCoroutineContextElement(Key) {
 internal class ChapterCheckpoints {
     private val paused = mutableMapOf<String, LinkedHashMap<String, ChapterCheckpoint>>()
     private val running = mutableSetOf<String>()
+    private val invalidated = mutableSetOf<String>()
     private val persistMutex = Mutex()
 
     private fun projectBucket(projectId: String): String =
         projectId.trim().takeIf { it.isNotEmpty() }?.encodeUtf8()?.sha256()?.hex()?.take(24) ?: "_global"
 
-    suspend fun <T> resume(vararg inputs: String, work: suspend () -> T): T {
+    suspend fun <T> resume(kind: String, projectId: String, vararg inputs: String, work: suspend () -> T): T {
         if (coroutineContext[ChapterCheckpoint] != null) return work()
-        val projectId = inputs.getOrNull(1)?.takeIf { inputs.firstOrNull() in setOf("novel", "chapter") }.orEmpty()
         val bucket = projectBucket(projectId)
-        val key = Json.encodeToString(inputs.toList()).encodeUtf8().sha256().hex()
+        // Preserve the original key for legacy chapter and novel files.
+        val key = Json.encodeToString(listOf(kind, projectId, *inputs)).encodeUtf8().sha256().hex()
         val activeRunKey = "$bucket:$key"
         val budgetRoot = coroutineContext[ScriptRequestBudget]?.checkpointDir
         val file = budgetRoot?.let {
@@ -87,62 +93,53 @@ internal class ChapterCheckpoints {
             paused[bucket]?.get(key)
         }
         try {
-            val existingResponses = (memory?.let { synchronized(it.responses) { it.responses.toMutableMap() } })
-                ?: read(file?.takeIf { Files.exists(it.toPath()) } ?: legacyFile)
+            val existingResponses = memory?.let { synchronized(it.responses) { it.responses.toMutableMap() } }
+                ?: read(file, legacyFile)
             lateinit var checkpoint: ChapterCheckpoint
-            checkpoint = ChapterCheckpoint(existingResponses) {
-                if (synchronized(checkpoint.responses) { checkpoint.responses.isNotEmpty() }) {
+            suspend fun persist() {
+                synchronized(paused) {
+                    if (activeRunKey in invalidated) throw BudgetExceededException("项目已删除，已停止改编")
                     rememberInMemory(bucket, key, checkpoint)
-                    if (file != null) saveStrict(file, checkpoint)
                 }
+                if (file != null) saveStrict(file, checkpoint, activeRunKey)
             }
+            checkpoint = ChapterCheckpoint(existingResponses) { persist() }
+            // A previous disk write may have failed after payment. Repair it before
+            // allowing another paid chunk, even when this retry is served from RAM.
+            if (memory != null && file != null) persist()
             val result = try {
                 withContext(checkpoint) { work() }
             } catch (stop: Throwable) {
                 if (synchronized(checkpoint.responses) { checkpoint.responses.isNotEmpty() }) {
-                    rememberInMemory(bucket, key, checkpoint)
-                    if (file != null) {
-                        withContext(NonCancellable) {
-                            runCatching { saveStrict(file, checkpoint) }
-                        }
-                    }
+                    withContext(NonCancellable) { runCatching { persist() } }
                 }
                 throw stop
             }
-            if (commitHandle != null) {
-                if (synchronized(checkpoint.responses) { checkpoint.responses.isNotEmpty() }) {
-                    rememberInMemory(bucket, key, checkpoint)
-                    if (file != null) {
-                        withContext(NonCancellable) { saveStrict(file, checkpoint) }
-                    }
-                }
-                commitHandle.registerCleanup {
+            suspend fun cleanup() = withContext(Dispatchers.IO) {
+                persistMutex.withLock {
                     synchronized(paused) {
                         paused[bucket]?.remove(key)
                         if (paused[bucket]?.isEmpty() == true) paused.remove(bucket)
                     }
-                    withContext(Dispatchers.IO) {
-                        persistMutex.withLock {
-                            file?.let { Files.deleteIfExists(it.toPath()) }
-                            legacyFile?.let { Files.deleteIfExists(it.toPath()) }
-                        }
-                    }
+                    legacyFile?.let { Files.deleteIfExists(it.toPath()) }
+                    file?.let { Files.deleteIfExists(it.toPath()) }
                 }
+                Unit
+            }
+            if (commitHandle != null) {
+                if (synchronized(checkpoint.responses) { checkpoint.responses.isNotEmpty() }) {
+                    withContext(NonCancellable) { persist() }
+                }
+                commitHandle.registerCleanup { cleanup() }
             } else {
-                synchronized(paused) {
-                    paused[bucket]?.remove(key)
-                    if (paused[bucket]?.isEmpty() == true) paused.remove(bucket)
-                }
-                if (file != null || legacyFile != null) withContext(Dispatchers.IO) {
-                    persistMutex.withLock {
-                        file?.let { Files.deleteIfExists(it.toPath()) }
-                        legacyFile?.let { Files.deleteIfExists(it.toPath()) }
-                    }
-                }
+                cleanup()
             }
             return result
         } finally {
-            synchronized(paused) { running.remove(activeRunKey) }
+            synchronized(paused) {
+                running.remove(activeRunKey)
+                invalidated.remove(activeRunKey)
+            }
         }
     }
 
@@ -151,39 +148,49 @@ internal class ChapterCheckpoints {
         if (cleanId.isEmpty()) return
         val bucket = projectBucket(cleanId)
         synchronized(paused) {
+            running.filterTo(invalidated) { it.startsWith("$bucket:") }
             paused.remove(bucket)
         }
         if (rootDir != null) {
             withContext(Dispatchers.IO) {
                 persistMutex.withLock {
-                    File(rootDir, "script_resume/$bucket").deleteRecursively()
+                    val parent = File(rootDir, "script_resume")
+                    val directory = File(parent, bucket)
+                    check((Files.notExists(parent.toPath()) || parent.isDirectory) &&
+                        directory.deleteRecursively() && Files.notExists(directory.toPath())) {
+                        "无法清理项目改编断点，请检查存储后重试"
+                    }
                 }
             }
         }
     }
 
+    /** Caller holds the paused lock. Only evict RAM copies, not unpaid or uncommitted files. */
     private fun rememberInMemory(bucket: String, key: String, checkpoint: ChapterCheckpoint) {
-        synchronized(paused) {
-            val map = paused.getOrPut(bucket) { LinkedHashMap() }
-            map.remove(key)
-            map[key] = checkpoint
-            while (map.size > LIMIT) map.remove(map.keys.first())
-        }
+        val map = paused.getOrPut(bucket) { LinkedHashMap() }
+        map.remove(key)
+        map[key] = checkpoint
+        while (map.size > LIMIT) map.remove(map.keys.first())
     }
 
-    private suspend fun read(file: File?): MutableMap<String, ChapterResponse> = withContext(Dispatchers.IO) {
-        if (file == null || Files.notExists(file.toPath())) return@withContext mutableMapOf()
+    private suspend fun read(file: File?, legacy: File?): MutableMap<String, ChapterResponse> = withContext(Dispatchers.IO) {
         try {
-            Json.decodeFromString<MutableMap<String, ChapterResponse>>(file.readText())
+            // Unknown (e.g. a non-directory parent) must not be treated as a cache miss.
+            val source = listOfNotNull(file, legacy).firstOrNull { !Files.notExists(it.toPath()) }
+                ?: return@withContext mutableMapOf()
+            val result = Json.decodeFromString<MutableMap<String, ChapterResponse>>(source.readText())
+            check(result.isNotEmpty())
+            result
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            throw BudgetExceededException("无法读取改编断点，已暂停重复付费请求，请检查存储或清理应用缓存")
+            throw BudgetExceededException("无法读取改编断点，已暂停重复付费请求，请检查存储后重试")
         }
     }
 
-    private suspend fun saveStrict(file: File, checkpoint: ChapterCheckpoint) = withContext(Dispatchers.IO) {
+    private suspend fun saveStrict(file: File, checkpoint: ChapterCheckpoint, activeRunKey: String) = withContext(Dispatchers.IO) {
         persistMutex.withLock {
+            if (synchronized(paused) { activeRunKey in invalidated }) throw BudgetExceededException("项目已删除，已停止改编")
             try {
                 val snapshot = synchronized(checkpoint.responses) { checkpoint.responses.toMap() }
                 val encoded = Json.encodeToString(snapshot)
@@ -205,8 +212,8 @@ internal class ChapterCheckpoints {
                 } finally {
                     tmp.delete()
                 }
-                dir.listFiles()?.filter { it.extension == "json" && it != file }
-                    ?.sortedByDescending { it.lastModified() }?.drop(LIMIT - 1)?.forEach { it.delete() }
+                // Only the in-memory cache is bounded. Other files may be the only copy
+                // of an uncommitted, paid response; remove them on commit or project deletion.
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {

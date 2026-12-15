@@ -639,16 +639,22 @@ fun HuangguoRootApp(
     }
 
     var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var pickerOriginDirectorTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+    fun directorTarget() = agentCore?.captureMessageTarget()
     val novelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) pickerOriginDirectorTarget = null
         pickedUri = uri
     }
     val reviewUri = pendingExternalUri ?: pickedUri
     if (reviewUri != null) key(reviewUri, pendingExternalUri != null) {
+        val reviewTarget = remember {
+            if (pendingExternalUri != null) directorTarget() else pickerOriginDirectorTarget
+        }
         fun consume() {
-            pickerOriginDirectorTarget = null
-            if (pendingExternalUri != null) onExternalUriConsumed(reviewUri) else pickedUri = null
+            if (pendingExternalUri != null) onExternalUriConsumed(reviewUri) else {
+                pickerOriginDirectorTarget = null
+                pickedUri = null
+            }
         }
         ExternalImportReview(
             uri = reviewUri,
@@ -671,10 +677,10 @@ fun HuangguoRootApp(
                 }
             },
             onSend = { novel ->
-                val capturedTarget = pickerOriginDirectorTarget
-                    ?: agentCore?.sessionState?.value?.let { it.sessionId to it.projectId }
                 consume()
-                if (agentCore != null) {
+                if (reviewTarget == null) {
+                    externalImportBanner = "原会话已失效，请重新选择小说文件"
+                } else if (agentCore != null) {
                     if (currentRoute != TopTab.DIRECTOR.route) {
                         navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)
                     }
@@ -685,8 +691,9 @@ fun HuangguoRootApp(
                                 attachedNovelTitle = novel.title,
                                 attachedNovelText = novel.text,
                                 attachedBook = novel.book,
-                                expectedSessionId = capturedTarget?.first,
-                                expectedProjectId = capturedTarget?.second
+                                expectedSessionId = reviewTarget.first,
+                                expectedProjectId = reviewTarget.second,
+                                expectedSessionEpoch = reviewTarget.third
                             )
                         }.onFailure { err ->
                             externalImportBanner = err.message ?: "发送小说失败，请重新选择文件后重试"
@@ -778,7 +785,7 @@ fun HuangguoRootApp(
                 projects.filterNot { records[it.id]?.isTrashed == true }
             }.orEmpty(),
             onImportNovelFile = {
-                pickerOriginDirectorTarget = agentCore.sessionState.value.let { it.sessionId to it.projectId }
+                pickerOriginDirectorTarget = directorTarget()
                 runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
                     .onFailure {
                         pickerOriginDirectorTarget = null

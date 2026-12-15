@@ -82,7 +82,27 @@ class NovelAgentCore(
     private val sessionEpoch = AtomicLong(0L)
     private var activeLoopJob: Job? = null
     private var queueOwner: Any? = null
+    private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
+
+    internal val currentSessionEpoch: Long get() = sessionEpoch.get()
+
+    internal fun captureMessageTarget(): Triple<String, String, Long> = synchronized(controlLock) {
+        val state = _sessionState.value
+        Triple(state.sessionId, state.projectId, currentSessionEpoch)
+    }
+
+    /** Announce the transition before waiting for the run lock. Do not silently eat sends
+     * while the old conversation is still on screen, including during cold restoration. */
+    private suspend fun <T> changingSession(pause: Boolean = true, block: suspend () -> T): T {
+        synchronized(controlLock) { pendingSessionChanges++ }
+        try {
+            if (pause) pauseRun()
+            return runMutex.withLock { block() }
+        } finally {
+            synchronized(controlLock) { pendingSessionChanges-- }
+        }
+    }
 
     private val _queuedMessageCount = MutableStateFlow(0)
     val queuedMessageCount: StateFlow<Int> = _queuedMessageCount.asStateFlow()
@@ -111,17 +131,17 @@ class NovelAgentCore(
      * 并将异常残留的 RUNNING / PENDING 工具调用收敛为 FAILED。
      */
     suspend fun restoreLatestSessionIfAvailable(expectedSessionId: String? = bootstrapSessionId): Boolean {
-        return runMutex.withLock {
+        return changingSession(pause = false) {
             val placeholder = _sessionState.value
             if (expectedSessionId != bootstrapSessionId || placeholder.sessionId != bootstrapSessionId ||
                 placeholder.messages.isNotEmpty() || placeholder.isRunning || placeholder.pendingApproval != null) {
-                return@withLock false
+                return@changingSession false
             }
             val summaries = sessionHistory("")
-            if (summaries.isEmpty()) return@withLock false
+            if (summaries.isEmpty()) return@changingSession false
             val target = summaries.firstOrNull { it.hasPendingApproval } ?: summaries.first()
             val loaded = withContext(ioDispatcher) { sessionStore.loadSession(target.sessionId) }
-                ?: return@withLock false
+                ?: return@changingSession false
 
             val converged = convergeDanglingInvocations(
                 state = loaded.copy(
@@ -144,18 +164,21 @@ class NovelAgentCore(
         attachedNovelText: String? = null,
         attachedBook: ParsedNovelBook? = null,
         expectedSessionId: String? = null,
-        expectedProjectId: String? = null
+        expectedProjectId: String? = null,
+        expectedSessionEpoch: Long? = null,
+        onQueued: () -> Unit = {}
     ) {
         val cleanText = text.trim()
         val cleanNovel = attachedNovelText?.trim().orEmpty()
         if (cleanText.isEmpty() && cleanNovel.isEmpty()) return
 
         val owner = Any()
-        synchronized(controlLock) {
+        val drain = synchronized(controlLock) {
             val active = _sessionState.value
-            if (expectedSessionId != null &&
-                (active.sessionId != expectedSessionId ||
-                    (expectedProjectId != null && active.projectId != expectedProjectId))
+            check(pendingSessionChanges == 0) { "会话正在切换，未发送，请稍后重试" }
+            if ((expectedSessionId != null && active.sessionId != expectedSessionId) ||
+                (expectedSessionEpoch != null && sessionEpoch.get() != expectedSessionEpoch) ||
+                (expectedProjectId != null && active.projectId != expectedProjectId)
             ) {
                 throw IllegalStateException("会话或项目已切换，请在新会话中重新发送")
             }
@@ -171,11 +194,12 @@ class NovelAgentCore(
                 )
             )
             _queuedMessageCount.value = pendingMessageQueue.size
-            if (queueOwner != null) return
-            queueOwner = owner
+            if (queueOwner == null) queueOwner = owner
+            queueOwner === owner
         }
         try {
-            runMutex.withLock { processUserMessageQueueLocked(owner) }
+            onQueued()
+            if (drain) runMutex.withLock { processUserMessageQueueLocked(owner) }
         } finally {
             releaseQueue(owner)
         }
@@ -522,8 +546,8 @@ class NovelAgentCore(
             sessionEpoch.incrementAndGet()
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
+            _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
         }
-        _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
     }
 
     suspend fun updateApprovalPolicy(policy: AgentApprovalPolicy) {
@@ -593,8 +617,7 @@ class NovelAgentCore(
         }
 
     suspend fun deleteSessions(ids: List<String>) {
-        if (_sessionState.value.sessionId in ids) pauseRun()
-        runMutex.withLock {
+        changingSession(pause = _sessionState.value.sessionId in ids) {
             val deleted = sessionStore.deleteSessions(ids)
             if (_sessionState.value.sessionId in deleted) {
                 activate(AgentSessionState(newSessionId()))
@@ -604,9 +627,8 @@ class NovelAgentCore(
     }
 
     suspend fun switchProjectSession(projectId: String, title: String) {
-        pauseRun()
-        runMutex.withLock {
-            if (budgetRepository?.isProjectTrashed(projectId) == true) return@withLock
+        changingSession {
+            if (budgetRepository?.isProjectTrashed(projectId) == true) return@changingSession
             val existing = sessionStore.findLatestSessionForProject(projectId)
             val next = existing?.let { loaded ->
                 convergeDanglingInvocations(
@@ -629,10 +651,9 @@ class NovelAgentCore(
     }
 
     suspend fun loadSession(sessionId: String): Boolean {
-        pauseRun()
-        return runMutex.withLock {
-            val loaded = sessionStore.loadSession(sessionId) ?: return@withLock false
-            if (loaded.projectId.isNotBlank() && budgetRepository?.isProjectTrashed(loaded.projectId) == true) return@withLock false
+        return changingSession {
+            val loaded = sessionStore.loadSession(sessionId) ?: return@changingSession false
+            if (loaded.projectId.isNotBlank() && budgetRepository?.isProjectTrashed(loaded.projectId) == true) return@changingSession false
             val normalized = convergeDanglingInvocations(
                 state = loaded.copy(
                     isRunning = false,
@@ -649,8 +670,7 @@ class NovelAgentCore(
         projectId: String = "",
         projectTitle: String = ""
     ): AgentSessionState {
-        pauseRun()
-        return runMutex.withLock {
+        return changingSession {
             val created = AgentSessionState(
                 sessionId = newSessionId(),
                 projectId = projectId.trim(),

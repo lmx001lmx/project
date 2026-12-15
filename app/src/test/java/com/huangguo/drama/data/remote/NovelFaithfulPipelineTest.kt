@@ -466,7 +466,6 @@ class NovelFaithfulPipelineTest {
         // 1. 第一片段完成后立即落盘，第二片段触发普通取消后，重建生成器可零重复计费续跑第一片段
         server.enqueue(response("甲"))
         server.enqueue(response("乙"))
-        server.enqueue(response("丙"))
         var budgetCalls = 0
         var cancelHook: (() -> Unit)? = null
         val job = launch {
@@ -500,20 +499,33 @@ class NovelFaithfulPipelineTest {
         assertEquals(listOf("画面甲", "画面乙"), resumed.shots.map { it.visualPrompt })
         assertTrue(savedChapterCheckpoints().isEmpty())
 
-        // 2. 若断点落盘路径不可写（同名普通文件占住目录），保存失败必须保留内存结果并阻止发出下一个付费片段
+        // 2. 读取前已损坏：不能确认是否已有付款结果，连首段也不得发送。
         val blockedRoot = File(tempDir, "blocked_ckpt_root").apply { mkdirs() }
-        File(blockedRoot, "script_resume").writeText("blocker")
+        val blocker = File(blockedRoot, "script_resume").apply { writeText("blocker") }
+        val engine = LlmScriptGenerator(support)
+        suspend fun retry(blockAfterResponse: Boolean) = withContext(
+            ScriptRequestBudget(blockedRoot) { _, _, _, send ->
+                send().also { if (blockAfterResponse) blocker.writeText("blocker") }
+            }
+        ) {
+            engine.adaptNovelChapterFaithfully(config, widescreenNovelProject, 2, "新雪", text, budgetGate = { _, _ -> })
+        }
         server.enqueue(response("甲二"))
         server.enqueue(response("乙二"))
+        server.enqueue(response("多余请求"))
         val blockedRequestsBefore = server.requestCount
-        val err = runCatching {
-            withContext(ScriptRequestBudget(blockedRoot) { _, _, _, send -> send() }) {
-                LlmScriptGenerator(support).adaptNovelChapterFaithfully(
-                    config, widescreenNovelProject, 2, "新雪", text, budgetGate = { _, _ -> }
-                )
-            }
-        }.exceptionOrNull()
+        assertTrue(runCatching { retry(false) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(blockedRequestsBefore, server.requestCount)
+
+        // 3. 首段响应已到才失去写权限：阻止第二段；修复后复用内存中的首段。
+        assertTrue(blocker.delete())
+        val err = runCatching { retry(true) }.exceptionOrNull()
         assertTrue("断点落盘失败应抛出 BudgetExceededException 阻止续跑", err is BudgetExceededException)
         assertEquals("写入断点失败后不得再发出第 2 片段请求", blockedRequestsBefore + 1, server.requestCount)
+        assertTrue(runCatching { retry(false) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals("存储仍不可用时重试不得继续计费", blockedRequestsBefore + 1, server.requestCount)
+        assertTrue(blocker.delete())
+        assertEquals(listOf("画面甲二", "画面乙二"), retry(false).shots.map { it.visualPrompt })
+        assertEquals(blockedRequestsBefore + 2, server.requestCount)
     }
 }

@@ -850,31 +850,31 @@ private fun BudgetCostCard(
     pauseOnBudgetLimit: Boolean
 ) {
     val safeSpent = if (spentCny.isNaN() || spentCny < 0.0) 0.0 else spentCny
-    val hasCap = budgetCapCny > 0.0
+    val hasCap = pauseOnBudgetLimit && budgetCapCny > 0.0
     val ratio = if (hasCap) (safeSpent / budgetCapCny).toFloat().coerceIn(0f, 1f) else 0f
     val percentInt = if (hasCap) ((safeSpent / budgetCapCny) * 100.0).roundToInt().coerceAtLeast(0) else 0
     val (barColor, statusText, statusBg, statusFg) = when {
         !hasCap -> BudgetVisualSpec(
             barColor = HuangguoColors.EmeraldDone,
-            statusText = "不限额",
+            statusText = if (pauseOnBudgetLimit) "逐次审批" else "预算审批已关闭",
             statusBg = HuangguoColors.SandContainer,
             statusFg = HuangguoColors.TextSecondary
         )
         safeSpent >= budgetCapCny -> BudgetVisualSpec(
             barColor = HuangguoColors.CrimsonHot,
-            statusText = "已达上限",
+            statusText = "本会话已达阈值",
             statusBg = HuangguoColors.ErrorSoftBg,
             statusFg = HuangguoColors.ErrorInk
         )
         ratio >= 0.75f -> BudgetVisualSpec(
             barColor = HuangguoColors.MangoAmber,
-            statusText = "接近上限",
+            statusText = "本会话接近阈值",
             statusBg = HuangguoColors.WarningSoftBg,
             statusFg = HuangguoColors.WarningInk
         )
         else -> BudgetVisualSpec(
             barColor = HuangguoColors.EmeraldDone,
-            statusText = "预算充裕",
+            statusText = "按项目累计审批",
             statusBg = HuangguoColors.SuccessSoftBg,
             statusFg = HuangguoColors.EmeraldDone
         )
@@ -932,10 +932,10 @@ private fun BudgetCostCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (hasCap) {
-                            "/ 项目累计上限 ${String.format(Locale.US, "¥%.2f", budgetCapCny)}"
-                        } else {
-                            "/ 未设主动阈值（每次收费确认）"
+                        text = when {
+                            !pauseOnBudgetLimit -> "/ 不按 Agent 预算暂停"
+                            hasCap -> "/ 项目审批阈值 ${String.format(Locale.US, "¥%.2f", budgetCapCny)}"
+                            else -> "/ 每次付费前审批"
                         },
                         fontSize = 12.sp,
                         color = HuangguoColors.TextMuted,
@@ -975,19 +975,13 @@ private fun BudgetCostCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val remainingText = if (hasCap) {
-                    val remaining = (budgetCapCny - safeSpent).coerceAtLeast(0.0)
-                    "剩余额度 ${String.format(Locale.US, "¥%.2f", remaining)}"
-                } else {
-                    "本会话累计估算费用"
-                }
                 Text(
-                    text = remainingText,
+                    text = "本会话累计估算费用",
                     fontSize = 11.5.sp,
                     color = HuangguoColors.TextMuted
                 )
                 Text(
-                    text = if (pauseOnBudgetLimit) "项目累计超阈值暂停：已开启" else "项目累计超阈值暂停：未开启（硬熔断仍独立生效）",
+                    text = if (hasCap) "审批按项目累计费用判断" else "硬限额仍独立生效",
                     fontSize = 11.5.sp,
                     color = HuangguoColors.TextMuted
                 )

@@ -485,19 +485,22 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     val recentEpisodes = existingSummaries.takeLast(5).mapNotNull { dao.getEpisode(it.id)?.toDomain() }
     val memorySummary = PromptCompiler.buildStoryMemorySummary(recentEpisodes)
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val rawResult = withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
-        projectId = projectId,
-        title = project.title,
-        genre = project.genre,
-        premise = premise.ifBlank { project.logline },
-        characters = chars,
-        episodeCount = safeEpCount,
-        shotsPerEpisode = safeShotsPerEp,
-        defaultProviderId = project.defaultProviderId,
-        llmConfig = llmCfg,
-        storyMemorySummary = memorySummary,
-        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    ) }
+    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
+    val rawResult = withContext(checkpointCommit) {
+        withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
+            projectId = projectId,
+            title = project.title,
+            genre = project.genre,
+            premise = premise.ifBlank { project.logline },
+            characters = chars,
+            episodeCount = safeEpCount,
+            shotsPerEpisode = safeShotsPerEp,
+            defaultProviderId = project.defaultProviderId,
+            llmConfig = llmCfg,
+            storyMemorySummary = memorySummary,
+            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+        ) }
+    }
 
     val charNameToId = mutableMapOf<String, String>()
     chars.forEach { existing ->
@@ -578,6 +581,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
 
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, chars, existingScenes,
         newCharactersToInsert, newScenesToInsert, recentEpisodes)
+    checkpointCommit.markCommitted()
     return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
 }
 

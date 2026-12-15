@@ -984,10 +984,11 @@ class DramaRepository(
         shotReviewNoteStore.deleteNotesForProject(projectId)
         episodeSnapshotStore.deleteSnapshotsForProject(projectId)
         deleteProjectStyleControls(projectId)
-        runCatching { scriptGenerator.clearCheckpointsForProject(sidecarRootDir, projectId) }
-        appContext?.cacheDir?.let { cache ->
-            runCatching { scriptGenerator.clearCheckpointsForProject(cache, projectId) }
-        }
+        // A storage failure must keep the deletion journal pending, not orphan paid drafts.
+        listOfNotNull(primarySidecarStoreDir(), sidecarRootDir, appContext?.cacheDir)
+            .distinctBy { it.canonicalPath }.forEach { root ->
+                scriptGenerator.clearCheckpointsForProject(root, projectId)
+            }
         task.characters.forEach { id ->
             remove(turnaroundFileFor(id))
             deleteCharacterVoiceSpeed(id)

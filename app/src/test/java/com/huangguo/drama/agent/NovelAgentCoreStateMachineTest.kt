@@ -722,6 +722,60 @@ class NovelAgentCoreStateMachineTest {
     }
 
     @Test
+    fun sendsDuringSessionLoadingNeverReachTheNextChatOrReplaceItsApproval() = runTest {
+        for (coldStart in listOf(false, true)) {
+            val dir = tempFolder.newFolder()
+            val store = AgentSessionStore(dir)
+            val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认")
+            val target = AgentSessionState("session_b", "book_b", "乙", pendingApproval = request)
+            store.saveSession(target)
+            val llm = LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("已收到") }
+            val core = NovelAgentCore(setupSlotStore(dir), store, llm,
+                LambdaToolExecutor { _, _, _ -> error("unexpected tool") }, ioDispatcher = StandardTestDispatcher(testScheduler),
+                initialSession = if (coldStart) null else AgentSessionState("session_a", "book_a", "甲"))
+            val origin = core.sessionState.value
+            val originalEpoch = core.currentSessionEpoch
+            var acknowledged = false
+            // Run up to the first I/O suspension. The test scheduler won't run its continuation
+            // until we yield, even if the real I/O dispatcher has already read the file.
+            val switch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                assertTrue(if (coldStart) core.restoreLatestSessionIfAvailable() else core.loadSession(target.sessionId))
+            }
+            assertFalse(switch.isCompleted)
+            assertEquals(origin.sessionId, core.sessionState.value.sessionId)
+            for (novel in listOf(null, "长篇正文".repeat(800))) {
+                val rejected = runCatching {
+                    core.sendUserMessage("继续制作甲", attachedNovelText = novel,
+                        expectedSessionId = origin.sessionId, expectedProjectId = origin.projectId,
+                        expectedSessionEpoch = originalEpoch, onQueued = { acknowledged = true })
+                }.exceptionOrNull()
+                assertTrue(rejected is IllegalStateException)
+            }
+            switch.join()
+            assertEquals(0, core.queuedMessageCount.value)
+            for (state in listOf(core.sessionState.value, checkNotNull(store.loadSession(target.sessionId)))) {
+                assertEquals(target.sessionId, state.sessionId)
+                assertEquals(request.id, state.pendingApproval?.id)
+                assertTrue(state.messages.isEmpty())
+                assertTrue(state.attachedNovelFilePath.isNullOrBlank())
+            }
+            assertFalse(dir.walkTopDown().any { it.isFile && it.parentFile?.name == "attachments" })
+            assertTrue(llm.recordedMessages.isEmpty())
+            val staleEpoch = core.currentSessionEpoch
+            assertTrue(core.loadSession(target.sessionId))
+            assertTrue(runCatching {
+                core.sendUserMessage("旧文件选择器返回", expectedSessionId = target.sessionId,
+                    expectedSessionEpoch = staleEpoch, onQueued = { acknowledged = true })
+            }.isFailure)
+            assertFalse(acknowledged)
+            assertEquals(request.id, core.sessionState.value.pendingApproval?.id)
+            core.sendUserMessage("在乙会话继续", onQueued = { acknowledged = true })
+            assertTrue(acknowledged)
+            assertEquals(1, llm.recordedMessages.size)
+        }
+    }
+
+    @Test
     fun cancellationOfConsumerDiscardsUnconsumedQueuedInstructions() = runTest {
         val dir = tempFolder.newFolder()
         val entered = CompletableDeferred<Unit>()

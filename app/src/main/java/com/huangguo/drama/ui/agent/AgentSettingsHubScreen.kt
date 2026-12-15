@@ -89,15 +89,16 @@ fun AgentSettingsHubScreen(
         val modeLabel = when {
             !approvalPolicy.pauseAfterCharacterPortraits &&
                 !approvalPolicy.pauseOnBudgetLimit &&
-                !approvalPolicy.pauseAfterChapterStoryboard -> "全自动放行"
+                !approvalPolicy.pauseAfterChapterStoryboard -> "自动执行（硬限额仍生效）"
             !approvalPolicy.pauseAfterCharacterPortraits &&
-                !approvalPolicy.pauseAfterChapterStoryboard -> "按累计预算拦截"
+                !approvalPolicy.pauseAfterChapterStoryboard -> "仅预算审批"
             else -> "关键节点手动审批"
         }
-        val capLabel = if (approvalPolicy.budgetCapCny > 0.0) {
-            "项目累计上限 ¥${String.format(Locale.US, "%.0f", approvalPolicy.budgetCapCny)}"
-        } else {
-            "每次付费前审批"
+        val capLabel = when {
+            !approvalPolicy.pauseOnBudgetLimit -> "预算审批已关闭"
+            approvalPolicy.budgetCapCny > 0.0 ->
+                "项目累计审批阈值 ¥${String.format(Locale.US, "%.2f", approvalPolicy.budgetCapCny)}"
+            else -> "每次付费前审批"
         }
         val spentLabel = if (spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.1f", spentCny)}" else ""
         "$modeLabel · $capLabel$spentLabel"

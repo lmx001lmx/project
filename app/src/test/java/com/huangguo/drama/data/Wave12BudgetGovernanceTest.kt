@@ -79,6 +79,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -489,6 +490,147 @@ class Wave12BudgetGovernanceTest {
         assertTrue(resumed.generateShot(shot.id, enableFailover = false).isFailure)
         assertEquals(2, posts)
         assertTrue(polls > 0)
+    }
+
+    private fun scriptReply(name: String): MockResponse {
+        val payload = if (name == "拆集") {
+            """{"episodes":[{"episodeTitle":"归航","characters":[{"name":"船长"}],"scenes":[{"name":"码头"}],"shots":[{"visualPrompt":"画面拆集","characterName":"船长","sceneName":"码头"}]}]}"""
+        } else {
+            """{"episodes":[{"title":"$name","shots":[{"visualPrompt":"画面$name"}]}]}"""
+        }
+        return MockResponse().setBody("""{"choices":[{"message":{"content":${Json.encodeToString(payload)}}}]}""")
+    }
+
+    private suspend fun rejectScriptInsert(work: suspend () -> Unit) {
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER reject_script BEFORE INSERT ON storyboard_shots
+            BEGIN SELECT RAISE(ABORT, 'reject_script'); END""")
+        try {
+            val failure = runCatching { work() }.exceptionOrNull()
+            assertTrue("Expected Room insert to fail: $failure", generateSequence(failure) { it.cause }
+                .any { it.message.orEmpty().contains("reject_script") })
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_script")
+        }
+    }
+
+    private fun scriptFiles() = File(context.filesDir, "script_resume").walkTopDown()
+        .filter { it.isFile && it.extension == "json" }.toList()
+
+    @Test
+    fun chapterRoomRollbackPreservesOldShotsAndReusesOnlyTheMatchingPaidResponse() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            for (name in listOf("原版", "改稿", "再生成", "多余请求")) server.enqueue(scriptReply(name))
+            val (repo) = buildFixture("chapter_room")
+            val old = insertMediaShot("chapter_room")
+            repo.configStore.saveLlmConfig(LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "fake"))
+            val before = repo.dao.getEpisodeShots(old.episodeId)
+            suspend fun adapt(repository: DramaRepository, feedback: String = "") =
+                repository.adaptImportedChapterFaithfully(old.episodeId, 4, feedback).getOrThrow().single().visualPrompt
+            rejectScriptInsert { adapt(repo) }
+            assertEquals(before, repo.dao.getEpisodeShots(old.episodeId))
+            assertEquals(1, server.requestCount)
+            val original = scriptFiles().single()
+            assertTrue(original.readText().contains("画面原版"))
+            rejectScriptInsert { adapt(buildFixture("chapter_room").first, "改为近景") }
+            assertEquals(before, repo.dao.getEpisodeShots(old.episodeId))
+            assertEquals(2, server.requestCount)
+            assertEquals(2, scriptFiles().size)
+            val (reopened) = buildFixture("chapter_room")
+            val charged = reopened.projectBudgetUsageCny(old.projectId)
+            assertTrue(charged > 0.0)
+            assertEquals("画面原版", adapt(reopened))
+            assertEquals(2, server.requestCount)
+            assertEquals(charged, reopened.projectBudgetUsageCny(old.projectId), 0.00001)
+            assertFalse(original.exists())
+            assertTrue(scriptFiles().single().readText().contains("画面改稿"))
+            assertEquals("画面再生成", adapt(reopened))
+            assertEquals(3, server.requestCount)
+            reopened.deleteProject(old.projectId)
+            assertTrue(scriptFiles().isEmpty())
+        }
+    }
+
+    @Test
+    fun singleRequestScriptsSurviveInsertFailureAcrossRepositoryReopen() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val name = "append_room"
+            val (repo) = buildFixture(name)
+            repo.configStore.saveLlmConfig(LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "fake"))
+            val id = insertMediaShot(name).projectId
+            val operations = listOf<suspend (DramaRepository) -> Episode>(
+                { it.generateScriptAndStoryboard(id, "沿江夜航", 1, 1).episodes.single() },
+                { it.generateNextEpisode(id).getOrThrow() },
+                { it.importNovelAndSplitEpisodes(id, "清晨，船已到岸。", 1).getOrThrow().single() }
+            )
+            server.enqueue(scriptReply("新作"))
+            server.enqueue(scriptReply("续写"))
+            server.enqueue(scriptReply("拆集"))
+            server.enqueue(scriptReply("多余请求"))
+            for ((index, operation) in operations.withIndex()) {
+                val old = repo.dao.getProjectEpisodes(id)
+                rejectScriptInsert { operation(buildFixture(name).first) }
+                assertEquals(old, repo.dao.getProjectEpisodes(id))
+                assertEquals(1, scriptFiles().size)
+                val saved = operation(buildFixture(name).first)
+                val expected = listOf("新作", "续写", "拆集")[index]
+                val shot = repo.dao.getEpisodeShots(saved.id).single()
+                assertEquals("画面$expected", shot.visualPrompt)
+                if (expected == "拆集") {
+                    assertEquals("归航", saved.title)
+                    assertEquals(repo.dao.getScenes(id).single().id, shot.sceneId)
+                    assertTrue(shot.characterIdsJson.contains(repo.dao.getCharacters(id).single().id))
+                }
+                assertEquals(index + 1, server.requestCount)
+                assertTrue(scriptFiles().isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun permanentDeletionRetriesAllCheckpointRootsWithoutDeletingOtherProjects() = runBlocking {
+        val name = "checkpoint_cleanup"
+        val (repo) = buildFixture(name)
+        val removed = insertMediaShot("delete_draft").projectId
+        val retained = insertMediaShot("keep_draft").projectId
+        val primary = repo.scriptCheckpointRoot()
+        assertEquals(context.filesDir, primary)
+        assertTrue(repo.sidecarRootDir.canonicalFile != primary.canonicalFile)
+        val roots = listOf(primary, repo.sidecarRootDir, context.cacheDir)
+        fun seed(root: File, id: String): File {
+            val bucket = id.encodeUtf8().sha256().hex().take(24)
+            return File(root, "script_resume/$bucket/draft.json").apply {
+                parentFile!!.mkdirs()
+                writeText(id)
+            }
+        }
+        val drafts = roots.map { seed(it, removed) }
+        val other = roots.map { seed(it, retained) }
+        repo.projectLifecycleStore(primary).softDeleteProject(removed)
+        repo.retryDeletionCleanup()
+        assertTrue(repo.isProjectTrashed(removed))
+        assertTrue(drafts.all { it.isFile })
+        // Make the second root inaccessible, without relying on Unix permissions in CI.
+        val parent = File(repo.sidecarRootDir, "script_resume")
+        val backup = File(repo.sidecarRootDir, "saved_drafts")
+        assertTrue(parent.renameTo(backup))
+        parent.writeText("blocked")
+        repo.deleteProject(removed)
+        assertNull(repo.dao.getProject(removed))
+        assertTrue(repo.pendingDeletionCleanup.value)
+        assertFalse(drafts.first().exists())
+        assertTrue(drafts.last().exists())
+        assertTrue(parent.delete())
+        assertTrue(backup.renameTo(parent))
+        val (reopened) = buildFixture(name)
+        reopened.retryDeletionCleanup()
+        assertFalse(reopened.pendingDeletionCleanup.value)
+        assertTrue(drafts.none { it.exists() })
+        assertTrue(other.all { it.readText() == retained })
+        reopened.deleteProject(retained)
+        assertTrue(other.none { it.exists() })
     }
 
     @Test

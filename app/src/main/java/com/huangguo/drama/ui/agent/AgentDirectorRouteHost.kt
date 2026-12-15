@@ -1157,15 +1157,20 @@ internal fun rememberAgentDirectorRoute(
             scenes = scenes,
             registryState = registryState,
             configuredKeyAliases = configuredKeyAliases,
-            onSendMessage = { text ->
-                val targetSid = sessionState.sessionId
-                val targetPid = sessionState.projectId
-                launchAgentAction {
-                    agentCore.sendUserMessage(
-                        text = text,
-                        expectedSessionId = targetSid,
-                        expectedProjectId = targetPid
-                    )
+            onSendMessage = { text, onQueued ->
+                val epoch = agentCore.currentSessionEpoch
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    runCatchingCancellable {
+                        agentCore.sendUserMessage(
+                            text = text,
+                            expectedSessionId = sessionId,
+                            expectedProjectId = activeProjectId,
+                            expectedSessionEpoch = epoch,
+                            onQueued = onQueued
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, "发送失败，请确认当前会话后重试", Toast.LENGTH_LONG).show()
+                    }
                 }
             },
             onImportNovelFile = onImportNovelFile,
@@ -1292,10 +1297,14 @@ internal fun rememberAgentDirectorRoute(
                 }
             },
             onMergeLongFilm = {
+                val epoch = agentCore.currentSessionEpoch
                 val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
                 launchAgentAction {
                     agentCore.sendUserMessage(
-                        text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。"
+                        text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。",
+                        expectedSessionId = sessionId,
+                        expectedProjectId = activeProjectId,
+                        expectedSessionEpoch = epoch
                     )
                 }
             },

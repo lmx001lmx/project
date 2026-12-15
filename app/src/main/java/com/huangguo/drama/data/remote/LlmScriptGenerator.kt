@@ -407,32 +407,8 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            val resp = postScriptRequest(budgetGate, llmConfig, endpoint, body, "编剧脚本生成")
-            if (!resp.isSuccessful) {
-                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-            }
-
-            val respJson = resp.parsedJson as? JsonObject
-                ?: throw AdapterException(resp.code, "LLM 返回非 JSON 对象响应", resp.body)
-            val content = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
-            if (content.isBlank()) {
-                throw AdapterException(resp.code, "LLM 返回空文本内容", resp.body)
-            }
-            val finishReason = extractFinishReason(respJson)
-            val extracted = extractJsonPayloadWithStatus(content)
-            val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
-            if (wasTruncated) {
-                logger.warning("generateEpisodesAndShots: LLM JSON output was truncated (finish_reason=$finishReason) and repaired")
-            }
-            val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
+            val (bundle, wasTruncated) = storyboardResponse(projectId, budgetGate, llmConfig, endpoint, body, "编剧脚本生成")
             val validEpisodes = bundle.episodes.filter { it.shots.isNotEmpty() }
-            if (validEpisodes.isEmpty()) {
-                throw AdapterException(resp.code, "LLM 返回空分镜列表", resp.body)
-            }
             val truncationSuffix = if (wasTruncated) "（注意：LLM输出曾触发截断并已自动修复，建议核对尾部镜头完整性）" else ""
             mapBundleToDomain(
                 projectId = projectId,
@@ -663,30 +639,8 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            val resp = postScriptRequest(budgetGate, config, endpoint, body, "连载续写")
-            if (!resp.isSuccessful) {
-                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-            }
-
-            val respJson = resp.parsedJson as? JsonObject
-                ?: throw AdapterException(resp.code, "LLM 续写返回非 JSON 对象响应", resp.body)
-            val content = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
-            if (content.isBlank()) {
-                throw AdapterException(resp.code, "LLM 续写返回空文本内容", resp.body)
-            }
-            val finishReason = extractFinishReason(respJson)
-            val extracted = extractJsonPayloadWithStatus(content)
-            val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
-            if (wasTruncated) {
-                logger.warning("generateNextEpisodeContinuation: LLM JSON output was truncated (finish_reason=$finishReason) and repaired")
-            }
-            val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
-            val targetEpItem = bundle.episodes.firstOrNull { it.shots.isNotEmpty() }
-                ?: throw AdapterException(resp.code, "LLM 返回空续集分镜列表", resp.body)
+            val (bundle, wasTruncated) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "连载续写")
+            val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
 
             val updatedMemory = bundle.storyMemorySummary.trim()
                 .ifBlank { targetEpItem.storyMemorySummary.trim() }
@@ -941,32 +895,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            val resp = postScriptRequest(budgetGate, config, endpoint, body, "长文本智能拆集")
-            if (!resp.isSuccessful) {
-                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-            }
-
-            val respJson = resp.parsedJson as? JsonObject
-                ?: throw AdapterException(resp.code, "LLM 拆集返回非 JSON 对象响应", resp.body)
-            val content = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
-            if (content.isBlank()) {
-                throw AdapterException(resp.code, "LLM 拆集返回空文本内容", resp.body)
-            }
-            val finishReason = extractFinishReason(respJson)
-            val extracted = extractJsonPayloadWithStatus(content)
-            val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
-            if (wasTruncated) {
-                logger.warning("splitNovelIntoEpisodes: LLM JSON output was truncated (finish_reason=$finishReason) and repaired")
-            }
-            val splitBundle = parseSplitNovelBundle(extracted.json)
+            val response = storyboardResponse(project.id, budgetGate, config, endpoint, body, "长文本智能拆集", splitNovel = true)
+            val splitBundle = checkNotNull(response.split)
+            val wasTruncated = response.truncated
             val validEpisodes = splitBundle.episodes.filter { it.shots.isNotEmpty() }
-            if (validEpisodes.isEmpty()) {
-                throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
-            }
 
             val targetEpisodes = validEpisodes.take(count)
             val sourceSegments = segmentNovelText(trimmedNovel, targetEpisodes.size)
@@ -1477,33 +1409,52 @@ class LlmScriptGenerator(
         }
     }
 
-    private suspend fun fetchChapterResponse(
+    /** Single-request scripts need the same Room commit boundary as multi-chunk adaptations. */
+    private suspend fun storyboardResponse(
+        projectId: String,
         budgetGate: (suspend (Double, String) -> Unit)?,
         config: LlmModelConfig,
         endpoint: String,
         body: String,
-        chapterNumber: Int
+        action: String,
+        splitNovel: Boolean = false
     ): ChapterResponse {
-        val resp = postScriptRequest(budgetGate, config, endpoint, body, "原著章节忠实改编")
-        if (!resp.isSuccessful) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-        val respJson = resp.parsedJson as? JsonObject
-            ?: throw AdapterException(resp.code, "LLM 原著改编返回非 JSON 对象响应", resp.body)
-        val content = JsonPathExtractor.firstNonBlank(respJson, "choices[0].message.content", "output.text")
-        if (content.isBlank()) throw AdapterException(resp.code, "LLM 原著改编返回空文本内容", resp.body)
-        val finishReason = extractFinishReason(respJson)
-        val extracted = extractJsonPayloadWithStatus(content)
-        val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
-        if (wasTruncated) {
-            logger.warning(
-                "adaptSingleChapterChunkRemote: LLM JSON output for ch.$chapterNumber was truncated " +
-                    "(finish_reason=$finishReason, repaired=${extracted.wasTruncatedRepaired})"
-            )
+        val digest = body.encodeUtf8().sha256().hex()
+        suspend fun request(): ChapterResponse {
+            val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
+            val cached = checkpoint?.let { synchronized(it.responses) { it.responses[digest] } }
+            if (cached != null) {
+                val valid = if (splitNovel) cached.split?.episodes?.any { it.shots.isNotEmpty() } == true
+                    else cached.bundle.episodes.any { it.shots.isNotEmpty() }
+                if (!valid) throw BudgetExceededException("改编断点内容异常，已阻止重复付费请求")
+                return cached
+            }
+            val resp = postScriptRequest(budgetGate, config, endpoint, body, action)
+            if (!resp.isSuccessful) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            val json = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "LLM ${action}返回非 JSON 对象响应", resp.body)
+            val content = JsonPathExtractor.firstNonBlank(json, "choices[0].message.content", "output.text")
+            if (content.isBlank()) throw AdapterException(resp.code, "LLM ${action}返回空文本内容", resp.body)
+            val extracted = extractJsonPayloadWithStatus(content)
+            val truncated = extracted.wasTruncatedRepaired || extractFinishReason(json).equals("length", ignoreCase = true)
+            if (truncated) logger.warning("$action: LLM JSON output was truncated")
+            val response = if (splitNovel) {
+                val split = parseSplitNovelBundle(extracted.json)
+                if (split.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
+                ChapterResponse(GeneratedStoryboardBundle(), truncated, split)
+            } else {
+                val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
+                if (bundle.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空分镜列表", resp.body)
+                ChapterResponse(bundle, truncated)
+            }
+            checkpoint?.record(digest, response)
+            return response
         }
-        val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
-        if (bundle.episodes.none { it.shots.isNotEmpty() }) {
-            throw AdapterException(resp.code, "LLM 原著改编返回空分镜列表", resp.body)
-        }
-        return ChapterResponse(bundle, wasTruncated)
+        // Nested requests share the enclosing chapter's rolling-memory checkpoint. Standalone
+        // generator calls with no final database writer should not leave a new draft behind.
+        val context = currentCoroutineContext()
+        if (context[ChapterCheckpoint] != null || context[ScriptCheckpointCommit] == null) return request()
+        return checkpoints.resume("script", projectId, action, endpoint, digest) { request() }
     }
 
     private suspend fun adaptSingleChapterChunkRemote(
@@ -1642,13 +1593,7 @@ class LlmScriptGenerator(
 
         // Re-map validated responses to the current asset IDs. The exact request body binds each
         // hit to the rolling story memory, character and scene inputs, prompt and model settings.
-        val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
-        val requestKey = if (checkpoint == null) "" else body.encodeUtf8().sha256().hex()
-        val cachedResponse = checkpoint?.let { cp -> synchronized(cp.responses) { cp.responses[requestKey] } }
-        val (bundle, wasTruncated) = cachedResponse
-            ?: fetchChapterResponse(budgetGate, config, endpoint, body, chapterNumber).also { response ->
-                checkpoint?.record(requestKey, response)
-            }
+        val (bundle, wasTruncated) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "原著章节忠实改编")
         val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
 
         val resolvedEpTitle = targetEpItem.title.trim().ifBlank { chapterTitle }

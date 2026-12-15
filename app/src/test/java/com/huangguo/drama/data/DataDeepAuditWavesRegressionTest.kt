@@ -230,6 +230,52 @@ class DataDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun ninthUncommittedChapterCannotEvictAnotherPaidDraftAndPurgeIsProjectScoped() = runTest {
+        val root = temp.newFolder("script_partitions")
+        val budget = ScriptRequestBudget(root) { _, _, _, send -> send() }
+        val checkpoints = ChapterCheckpoints()
+        withContext(budget + ScriptCheckpointCommit()) {
+            for (project in listOf("book_a", "book_b")) {
+                repeat(9) { part ->
+                    checkpoints.resume("chapter", project, part.toString()) {
+                        val current = checkNotNull(kotlin.coroutines.coroutineContext[ChapterCheckpoint])
+                        current.record("req", ChapterResponse(GeneratedStoryboardBundle(storyMemorySummary = "$project:$part"), false))
+                    }
+                }
+            }
+        }
+        fun drafts() = File(root, "script_resume").walkTopDown().filter { it.extension == "json" }.toList()
+        assertEquals(18, drafts().size)
+        val reopened = ChapterCheckpoints()
+        reopened.clearProject(root, "book_b")
+        assertEquals(9, drafts().size)
+        withContext(budget) {
+            reopened.resume("chapter", "book_a", "0") {
+                val current = checkNotNull(kotlin.coroutines.coroutineContext[ChapterCheckpoint])
+                assertEquals("book_a:0", current.responses["req"]?.bundle?.storyMemorySummary)
+            }
+        }
+        assertEquals(8, drafts().size)
+        // A response racing project deletion may neither recreate the directory nor stay in RAM.
+        val late = runCatching {
+            withContext(budget + ScriptCheckpointCommit()) {
+                reopened.resume("chapter", "book_a", "late") {
+                    val current = checkNotNull(kotlin.coroutines.coroutineContext[ChapterCheckpoint])
+                    reopened.clearProject(root, "book_a")
+                    current.record("req", ChapterResponse(GeneratedStoryboardBundle(storyMemorySummary = "late"), false))
+                }
+            }
+        }
+        assertTrue(late.isFailure)
+        assertTrue(drafts().isEmpty())
+        withContext(budget) {
+            reopened.resume("chapter", "book_a", "late") {
+                assertTrue(checkNotNull(kotlin.coroutines.coroutineContext[ChapterCheckpoint]).responses.isEmpty())
+            }
+        }
+    }
+
+    @Test
     fun portableZipBackupPreservesAndValidatesComicBibleEvenWithoutChapters() {
         val srcDir = temp.newFolder("bible_backup_src")
         val dstExtractDir = temp.newFolder("bible_backup_extract")
