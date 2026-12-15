@@ -1,5 +1,10 @@
 package com.huangguo.drama.comic
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -7,6 +12,8 @@ import okio.ByteString.Companion.encodeUtf8
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** A paid result may already exist. This is neither a cache miss nor a budget refill request. */
 internal class ComicCheckpointException(stage: String, cause: Exception) : IllegalStateException(
@@ -39,6 +46,76 @@ internal fun File.writePaidCheckpoint(content: String) {
     val record = PaidCheckpoint(content, content.encodeUtf8().sha256().hex())
     val bytes = Json.encodeToString(record).toByteArray()
     ComicExporter.writeFileAtomically(this) { it.write(bytes) }
+}
+
+// A direct Agent call has no queue manifest. Pin its generated IDs before the first request,
+// but retire the record after success so an intentional new edition still gets fresh IDs.
+@Serializable
+private data class AgentDraftCheckpoint(
+    val digest: String,
+    val batchId: String,
+    val completed: List<ComicBatchRevision> = emptyList()
+)
+
+private val activeAgentDrafts = ConcurrentHashMap.newKeySet<File>()
+
+internal suspend fun ComicBookStore.resumeAgentDraft(
+    projectId: String,
+    digest: String,
+    parts: List<ComicEpisodeSplitPart>,
+    onFirstSaved: (ComicChapter) -> Unit,
+    adapt: suspend (index: Int, chapterId: String, firstId: String, previous: ComicChapter?) -> ComicChapter
+): List<ComicChapter> = withContext(Dispatchers.IO) {
+    trackProjectJob(projectId, checkNotNull(currentCoroutineContext()[Job]))
+    val stage = "对话改编"
+    val file = withComicCheckpoint(stage) { agentDraftResumeFile(projectId, digest) }
+    val owner = withComicCheckpoint(stage) { file.canonicalFile }
+    check(activeAgentDrafts.add(owner)) { "相同的漫画改编正在进行，请稍后再试" }
+    try {
+        var plan = withComicCheckpoint(stage) {
+            val content = file.readPaidCheckpoint()
+            if (content == null) {
+                AgentDraftCheckpoint(digest, UUID.randomUUID().toString().replace("-", "")).also {
+                    file.writePaidCheckpoint(Json.encodeToString(it))
+                }
+            } else Json.decodeFromString<AgentDraftCheckpoint>(content).also {
+                check(it.digest == digest && normalizeComicBatchId(it.batchId) == it.batchId && it.completed.size <= parts.size)
+            }
+        }
+        val ids = parts.mapIndexed { index, part ->
+            val token = UUID.nameUUIDFromBytes("${plan.batchId}:$index".toByteArray())
+            "comic_ch_${part.chapterNumber}_$token"
+        }
+        val result = mutableListOf<ComicChapter>()
+        for ((index, id) in ids.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val revision = plan.completed.getOrNull(index)
+            val live = withComicCheckpoint(stage) { loadChapter(projectId, id) }
+            val saved = if (live != null) {
+                // An interruption between chapter commit and checkpoint update is recoverable only
+                // from the exact draft stamped by our guard. Never adopt a replacement or an edit.
+                if (live.lastProductionBatchId != plan.batchId || live.sourceNovelText != parts[index].text ||
+                    live.panels.isEmpty() || (revision != null && revision != ComicBatchRevision(live.createdAtMs, live.contentVersion))) {
+                    throw ComicResumeConflict()
+                }
+                live
+            } else {
+                if (revision != null) throw ComicResumeConflict()
+                withContext(ComicBatchGuard(id, null, plan.batchId)) { adapt(index, id, ids.first(), result.lastOrNull()) }
+            }
+            if (revision == null) {
+                plan = plan.copy(completed = plan.completed + ComicBatchRevision(saved.createdAtMs, saved.contentVersion))
+                withComicCheckpoint(stage) { file.writePaidCheckpoint(Json.encodeToString(plan)) }
+            }
+            if (index == 0) onFirstSaved(saved)
+            result += saved
+        }
+        currentCoroutineContext().ensureActive()
+        withComicCheckpoint(stage) { Files.delete(file.toPath()) }
+        result
+    } finally {
+        activeAgentDrafts.remove(owner)
+    }
 }
 
 @Serializable

@@ -879,6 +879,84 @@ class NovelAgentComicToolsTest {
     }
 
     @Test
+    fun paidAgentDraftReusesAssignedIdsAndCompletedPartsOnlyUntilSuccess() = runTest {
+        val root = tempFolder.root
+        val slots = AgentModelSlotStore(root, object : SecretCipher {
+            override fun encrypt(plainText: String) = plainText.reversed()
+            override fun decrypt(cipherText: String) = cipherText.reversed()
+        })
+        val profile = AgentModelProfile("script", "编剧", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", "mock", "mock-script")
+        slots.upsertProfile(profile, "fake-script-secret")
+        slots.assignSlot(AgentModelSlot.SCRIPT, profile.id)
+        val prompts = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult {
+                prompts += messages.last().content.orEmpty()
+                val n = prompts.size
+                if (n == 4 || n == 13) throw CancellationException("第二话第二段中断")
+                return AgentLlmTurnResult(content = """{"panels":[{"visual_prompt":"分段$n"},{"visual_prompt":"收尾$n"}]}""")
+            }
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected review")
+        }
+        val ctx = testContext()
+        val store = ComicBookStore(root)
+        val text = "雨".repeat(18_000) + "雪".repeat(14_000)
+        val args = """{"chapter_number":1,"custom_text":"$text","target_panel_count":4}"""
+        suspend fun adapt(context: ToolExecutionContext = ctx): AgentToolExecutionResult {
+            val fresh = ComicBookStore(root)
+            val pipeline = ComicGenerationPipeline(fresh, llmBackend = backend,
+                panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") })
+            return NovelAgentComicToolExecutor(null, slots, fresh, pipeline)
+                .execute(NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER, args, context)
+        }
+        assertTrue(runCatching { adapt() }.exceptionOrNull() is CancellationException)
+        val first = store.listChapters(ctx.projectId).single()
+        assertEquals(4, prompts.size)
+        assertEquals(1, first.subEpisodeIndex)
+        val resumeDir = store.adaptationResumeFile(ctx.projectId, first.id).parentFile!!
+        val marker = File(resumeDir, "agent").listFiles()!!.single()
+        val original = marker.readText()
+        assertFalse(original.contains("fake-script-secret"))
+        assertFalse(original.contains("雨"))
+        marker.writeText("{")
+        assertFalse(adapt().ok)
+        assertEquals("{", marker.readText())
+        assertEquals(4, prompts.size)
+        marker.writeText(original)
+        val resumed = adapt()
+        assertTrue(resumed.summary, resumed.ok)
+        assertEquals(first.id, resumed.chapterId())
+        assertEquals(5, prompts.size)
+        assertTrue(prompts[2].contains("收尾2"))
+        assertEquals(prompts[3], prompts[4])
+        val chapters = store.listChapters(ctx.projectId)
+        assertEquals(2, chapters.size)
+        assertTrue(chapters.all { it.groupId == first.id })
+        assertEquals(listOf("分段3", "收尾3", "分段5", "收尾5"), chapters.last().panels.map { it.visualPrompt })
+        assertFalse(resumeDir.walkTopDown().any { it.isFile })
+
+        // A new request after completion creates a different edition. Once interrupted,
+        // a different chat must not adopt it, and an edit or deletion must prevent resumption.
+        assertNotEquals(first.id, adapt().chapterId())
+        assertEquals(9, prompts.size)
+        val next = ctx.copy(sessionId = "next")
+        assertTrue(runCatching { adapt(next) }.exceptionOrNull() is CancellationException)
+        val interrupted = store.listChapters(ctx.projectId).single { it.panels.first().visualPrompt == "分段10" }
+        assertNotEquals(interrupted.id, adapt().chapterId())
+        assertEquals(17, prompts.size)
+        store.renameChapter(ctx.projectId, interrupted.id, "人工改稿")
+        assertFalse(adapt(next).ok)
+        assertEquals("人工改稿", store.loadChapter(ctx.projectId, interrupted.id)?.title)
+        assertTrue(store.deleteChapter(ctx.projectId, interrupted.id))
+        assertFalse(adapt(next).ok)
+        assertNull(store.loadChapter(ctx.projectId, interrupted.id))
+        assertEquals(17, prompts.size)
+    }
+
+    @Test
     fun longAgentDraftKeepsFinalEventAndRevisionOnlyChangesSelectedPanel() = runTest {
         val (executor, store) = createExecutor()
         val ctx = testContext()

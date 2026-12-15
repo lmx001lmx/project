@@ -1853,7 +1853,7 @@ class ComicGenerationPipeline(
             }.coerceAtLeast(0.0)
         }
 
-        private fun billableScript(profile: AgentModelProfile?, key: String): Boolean =
+        internal fun billableScript(profile: AgentModelProfile?, key: String): Boolean =
             profile != null && if (profile.requiresApiKey) key.isNotBlank() else isRemoteHttpUrl(profile.baseUrl.trim())
 
         fun estimateBatchComicCostCny(

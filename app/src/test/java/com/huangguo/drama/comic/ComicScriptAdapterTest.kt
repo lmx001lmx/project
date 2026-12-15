@@ -7,6 +7,7 @@ import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentToolSpec
 import com.huangguo.drama.agent.VisionInspectionResult
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
@@ -608,6 +609,56 @@ class ComicScriptAdapterTest {
         assertEquals("分段1", chapter.panels.first().visualPrompt)
         assertEquals("分段3", chapter.panels[2].visualPrompt)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun budgetStopAndFailedChapterCommitKeepPaidChunksUntilSavedOrSourceChanges() = runTest {
+        val text = "雨".repeat(12_000) + "雪".repeat(2_000)
+        val profile = AgentModelProfile("p", "Mock", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", "mock", "mock")
+        val prompts = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult {
+                prompts += messages.last().content.orEmpty()
+                val n = prompts.size
+                return AgentLlmTurnResult(content = """{"panels":[{"visual_prompt":"分段$n"},{"visual_prompt":"收尾$n"}]}""")
+            }
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected review")
+        }
+        val root = tempFolder.root
+        var checks = 0
+        val failing = ComicBookStore(root) { _, file ->
+            check(file.name == "chapter.json")
+            throw java.io.IOException("模拟整话提交失败")
+        }
+        suspend fun adapt(id: String, store: ComicBookStore, source: String = text) = ComicGenerationPipeline(
+            store, llmBackend = backend, panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") },
+            budgetCheck = { _, _, _ -> if (++checks == 2) throw BudgetExceededException("暂停第二段") }
+        ).adaptChapter("p", id, "风雪", source, llmProfile = profile, apiKey = "mock", targetPanelCount = 4)
+
+        val checkpoint = failing.adaptationResumeFile("p", "ch")
+        assertTrue(runCatching { adapt("ch", ComicBookStore(root)) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(1, prompts.size)
+        assertTrue(checkpoint.isFile)
+        assertTrue(runCatching { adapt("ch", failing) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(2, prompts.size)
+        assertTrue(checkpoint.readText().contains("分段2"))
+        assertTrue(ComicBookStore(root).loadChapter("p", "ch") == null)
+        val saved = adapt("ch", ComicBookStore(root))
+        assertEquals(2, prompts.size)
+        assertEquals(3, checks)
+        assertEquals(listOf("分段1", "收尾1", "分段2", "收尾2"), saved.panels.map { it.visualPrompt })
+        assertFalse(checkpoint.exists())
+
+        assertTrue(runCatching { adapt("changed", failing) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(4, prompts.size)
+        val revised = adapt("changed", ComicBookStore(root), "晴" + text.drop(1))
+        assertEquals(6, prompts.size)
+        assertTrue(prompts[4].contains("晴雨"))
+        assertTrue(prompts[5].contains("收尾5"))
+        assertEquals(listOf("分段5", "收尾5", "分段6", "收尾6"), revised.panels.map { it.visualPrompt })
     }
 
     @Test

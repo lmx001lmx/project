@@ -31,6 +31,9 @@ import com.huangguo.drama.comic.hasReadableImage
 import com.huangguo.drama.comic.needsVisionReview
 import com.huangguo.drama.comic.meetsQuality
 import com.huangguo.drama.comic.comicReadingOrder
+import com.huangguo.drama.comic.comicRequestDigest
+import com.huangguo.drama.comic.resumeAgentDraft
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -155,7 +158,7 @@ object NovelAgentComicTools {
                     },
                     "chapter_id": {
                       "type": "string",
-                      "description": "可选，自定义漫画话次 ID（仅字母数字与._-）；留空新建唯一版本，覆盖已有版本须用户审批"
+                      "description": "可选，自定义漫画话次 ID（仅字母数字与._-）；新建或长章分话请留空，同会话同参数重试优先恢复未完成的付费改编，完成后再调用会新建版本。覆盖已有版本须用户审批"
                     },
                     "format": {
                       "type": "string",
@@ -1127,9 +1130,8 @@ class NovelAgentComicToolExecutor(
 
         val explicitChapterId = args.optionalStr("chapter_id").trim()
         val resolvedTitle = parts.first().title
-        val resolvedChapterId = explicitChapterId.ifBlank { "comic_ch_${chapterNumber}_${UUID.randomUUID()}" }
         validateSafeIdentifier(projectId, "project_id")
-        validateSafeIdentifier(resolvedChapterId, "chapter_id")
+        if (explicitChapterId.isNotBlank()) validateSafeIdentifier(explicitChapterId, "chapter_id")
 
         args.int("target_panel_count")?.let { require(it in 4..36) { "target_panel_count 必须为 4 到 36" } }
         val rawDirection = args.optionalStr("reading_direction")
@@ -1156,14 +1158,20 @@ class NovelAgentComicToolExecutor(
         currentCoroutineContext()[ComicCallBudget]?.verify()
         var backup: ComicChapter? = null
         val enableQualityGate = args.bool("enable_quality_gate") ?: replaced?.enableQualityGate ?: false
-        var continuity = args.optionalStr("previous_chapter_context").trim()
         val split = parts.size > 1
-        val adapted = parts.mapIndexed { index, part ->
+        val firstContinuity = args.optionalStr("previous_chapter_context").trim().ifBlank {
+            ComicGenerationPipeline.resolvePreviousChapterContinuity(comicBookStore, projectId,
+                replaced?.parentChapterNumber ?: chapterNumber, if (split) parts.first().subEpisodeIndex else replaced?.subEpisodeIndex)
+        }
+        val targetCount = args.int("target_panel_count") ?: 0
+        suspend fun adaptPart(index: Int, id: String, firstId: String, previous: ComicChapter?): ComicChapter {
             currentCoroutineContext().ensureActive()
+            val part = parts[index]
+            val continuity = if (previous == null) firstContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(previous)
             if (split) context.onStatusUpdate("正在改编${part.displayLabel}（${index + 1}/${parts.size}）")
-            val saved = comicGenerationPipeline.adaptChapter(
+            return comicGenerationPipeline.adaptChapter(
                 projectId = projectId,
-                chapterId = if (index == 0) resolvedChapterId else "comic_ch_${chapterNumber}_${UUID.randomUUID()}",
+                chapterId = id,
                 chapterTitle = part.title,
                 chapterText = part.text,
                 artStyle = artStyle,
@@ -1173,7 +1181,7 @@ class NovelAgentComicToolExecutor(
                 llmProfile = resolvedLlm?.first,
                 apiKey = resolvedLlm?.second.orEmpty(),
                 chapterNumber = if (split) part.chapterNumber else chapterNumber,
-                targetPanelCount = args.int("target_panel_count") ?: 0,
+                targetPanelCount = targetCount,
                 readingDirection = readingDirection,
                 previousChapterContext = continuity,
                 enableQualityGate = enableQualityGate,
@@ -1184,7 +1192,7 @@ class NovelAgentComicToolExecutor(
                 parentChapterNumber = if (split) part.parentChapterNumber else replaced?.parentChapterNumber,
                 subEpisodeIndex = if (split) part.subEpisodeIndex else replaced?.subEpisodeIndex,
                 subEpisodeTotal = if (split) part.subEpisodeTotal else replaced?.subEpisodeTotal,
-                groupId = if (split) resolvedChapterId else replaced?.groupId.orEmpty(),
+                groupId = if (split) firstId else replaced?.groupId.orEmpty(),
                 editionLabel = replaced?.editionLabel.orEmpty(),
                 verifyInitial = { initial ->
                     check(initial == if (index == 0) replaced else null) { "原稿已变化，请重新确认改编" }
@@ -1197,9 +1205,34 @@ class NovelAgentComicToolExecutor(
                     ))
                 }
             )
-            if (index == 0) onFirstSaved(saved)
-            continuity = ComicScriptAdapter.summarizePreviousChapterContinuity(saved)
-            saved
+        }
+        val adapted = if (explicitChapterId.isBlank() && resolvedLlm != null &&
+            ComicGenerationPipeline.billableScript(resolvedLlm.first, resolvedLlm.second)) {
+            // Scope the temporary identity to this chat and the resolved script inputs, not the
+            // planner's changing call ID or unrelated image settings. Never store credentials.
+            val prompt = ComicScriptAdapter.buildComicScriptMessages(resolvedTitle, "", artStyle, format,
+                ComicGenerationPipeline.filterCharactersForComic(characters, selected), scenes,
+                targetPanelCount = targetCount, previousChapterContext = firstContinuity)
+            val model = resolvedLlm.first
+            val sourceDigest = comicRequestDigest(*parts.map { comicRequestDigest(Json.encodeToString(it)) }.toTypedArray())
+            val digest = comicRequestDigest(context.sessionId, projectId, sourceDigest,
+                artStyle.name, format.name, readingDirection.name, aspect.name, targetCount.toString(),
+                Json.encodeToString(selected), seed?.toString(), enableQualityGate.toString(),
+                model.providerKind.name, model.baseUrl, model.modelName, model.temperature.toString(),
+                model.maxTokens.toString(), model.thinkingEnabled.toString(), model.thinkingEffort.name,
+                *prompt.map { it.content }.toTypedArray())
+            comicBookStore.resumeAgentDraft(projectId, digest, parts, onFirstSaved, ::adaptPart)
+        } else {
+            // An explicit ID already locates its checkpoint and must keep the overwrite approval path.
+            fun newId() = "comic_ch_${chapterNumber}_${UUID.randomUUID()}"
+            val firstId = explicitChapterId.ifBlank { newId() }
+            buildList<ComicChapter> {
+                for (index in parts.indices) {
+                    val saved = adaptPart(index, if (index == 0) firstId else newId(), firstId, lastOrNull())
+                    if (index == 0) onFirstSaved(saved)
+                    add(saved)
+                }
+            }
         }
         val chapter = adapted.first()
 

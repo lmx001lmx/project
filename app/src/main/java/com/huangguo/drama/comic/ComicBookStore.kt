@@ -762,6 +762,12 @@ class ComicBookStore internal constructor(
         return safeChild(comicsRootDir, ".adapt_resume/$safeProj/$safeChapter.json")
     }
 
+    internal fun agentDraftResumeFile(projectId: String, digest: String): File {
+        val safeProj = validateSegment(projectId, "projectId")
+        require(digest.matches(Regex("[a-f0-9]{64}")))
+        return safeChild(comicsRootDir, ".adapt_resume/$safeProj/agent/$digest.json")
+    }
+
     internal fun candidateResumeDir(projectId: String, chapterId: String, panelId: String): File {
         val safeProj = validateSegment(projectId, "projectId")
         val safeChapter = validateSegment(chapterId, "chapterId")
