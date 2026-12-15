@@ -45,6 +45,7 @@ import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.needsVoiceover
 import com.huangguo.drama.media.VideoQualityInspector
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.generateAllShotsInEpisodeImpl
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.BudgetExceededException
