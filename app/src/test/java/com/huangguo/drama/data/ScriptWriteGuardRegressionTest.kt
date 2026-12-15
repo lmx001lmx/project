@@ -105,6 +105,40 @@ class ScriptWriteGuardRegressionTest {
     }
 
     @Test
+    fun localBibleUsesEvidenceAcrossChaptersAndKeepsNamesAndSceneLabelsConsistent() = runTest {
+        repo.dao.upsertProject(project.toEntity())
+        val first = "\"呼……\"她坐在昏暗的客厅，没等到像样的回答。\n\"姜秀妍，等等！\""
+        val second = "姜秀妍穿过一条走廊。姜秀妍走进打眼一看就很贵的餐厅。电梯的走廊很窄。\n\"好。\"韩智宇回答。"
+        repo.dao.upsertEpisodes(listOf(
+            chapter.copy(sourceNovelText = first).toEntity(),
+            chapter.copy(id = "b", episodeNumber = 2, sourceNovelText = second).toEntity()
+        ))
+        assertEquals(2 to 3, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+        val names = repo.dao.getCharacters(project.id).map { it.name }.toSet()
+        assertEquals(setOf("姜秀妍", "韩智宇"), names)
+        assertEquals(setOf("走廊", "餐厅", "客厅"), repo.dao.getScenes(project.id).map { it.name }.toSet())
+        val notes = checkNotNull(repo.dao.getProject(project.id)).storyBibleNotes
+        assertTrue(notes, notes.contains("【核心人物】姜秀妍、韩智宇\n"))
+        assertTrue(notes, notes.contains("【提取人物】姜秀妍、韩智宇\n"))
+        assertFalse(notes.contains("【核心设定与主线】【第"))
+        assertEquals(0 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+    }
+
+    @Test
+    fun localBibleDoesNotDiscardLaterSpeakersOrPopulateAnonymousProse() = runTest {
+        repo.dao.upsertProject(project.toEntity())
+        val anonymous = "她拿到了一份像样的回答，三番试图说服他。别再跟我说了。"
+        repo.dao.upsertEpisode(chapter.copy(sourceNovelText = anonymous).toEntity())
+        assertEquals(0 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+        assertTrue(checkNotNull(repo.dao.getProject(project.id)).storyBibleNotes.contains("本批未识别到明确姓名"))
+        val names = listOf("林渊", "苏晚晴", "韩智宇", "姜秀妍", "云璃", "顾明轩", "沈舟")
+        val dialogue = names.joinToString("\n") { "${it}说：“在。”" }
+        repo.dao.upsertEpisode(chapter.copy(sourceNovelText = dialogue).toEntity())
+        assertEquals(names.size to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+        assertEquals(names.toSet(), repo.dao.getCharacters(project.id).map { it.name }.toSet())
+    }
+
+    @Test
     fun unevenSplitPreservesSourceAndHistoryWithoutLeakingTheEnding() = runTest {
         repo.dao.upsertProject(project.toEntity())
         val text = "  雨中相遇，伞下告白。\r\n\r\n  幕后真凶终于露面。  "

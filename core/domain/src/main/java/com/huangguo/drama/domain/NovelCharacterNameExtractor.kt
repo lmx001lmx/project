@@ -1,33 +1,28 @@
 package com.huangguo.drama.domain
 
-/**
- * Conservative character-name discovery for local Story Bible extraction.
- *
- * A name is emitted only when the original text contains explicit speech attribution.
- * Actions, poses, scenery and narrative fragments are never sufficient evidence by themselves.
- */
+/** Local Story Bible candidates. Offsets always refer to the unmodified source. */
 object NovelCharacterNameExtractor {
     data class Mention(val name: String, val start: Int)
 
     private const val CJK = "\\u3400-\\u4dbf\\u4e00-\\u9fff"
-    private const val NAME = "([$CJK]{2,4}?)"
-    private const val SPEECH =
-        "(?:说道|问道|答道|回道|喊道|喝道|怒道|叹道|低声道|轻声道|沉声道|开口道|开口说|冷笑道|笑道|喃喃道|自语道|嘱咐道|叫道|质问|回应|回复|说[：:]|问[：:]|道[：:]|说道|说|问道|问|答道|答)"
-    private const val SPEECH_ADVERB =
-        "(?:低声|轻声|沉声|怒声|冷声|大声|小声|淡淡|平静|哽咽|颤声|朗声|含笑|缓缓)"
-    private const val ACTION =
-        "(?:冷笑|笑道|抬头|转身|皱眉|沉默|点头|摇头|顿了顿|停顿|犹豫|叹气|叹息|看向|看着|望向|站起身|起身|坐下)"
-    private val directSpeech = Regex("$NAME$SPEECH")
-    private val adverbSpeech = Regex("$NAME$SPEECH_ADVERB(?:$SPEECH|开口)")
-    private val directQuote = Regex("$NAME[：:]\\s*[「“『\"]")
-    private val actionSpeech = Regex(
-        "(?:^|[。！？!?；;\\n])\\s*$NAME(?:$ACTION)[^。！？!?；;\\n]{0,32}?(?:$SPEECH_ADVERB)?(?:$SPEECH|开口)"
+    private const val NAME = "([$CJK]{1,5}[·・][$CJK]{1,6}|[$CJK]{2,4}?|[A-Z][a-z]{1,15})"
+    // Never slide a window backwards from 说/问/答 into the middle of an unrelated clause.
+    private const val START = "(?:^|[\\s，,。！？!?；;：:、…“”「」『』\"])(?:只见得?|这时|此时|此刻|随后|然后|接着|突然|忽然|终于|不远处的?|人群中的?)?"
+    private const val ADVERB = "(?:低声|轻声|沉声|怒声|冷声|大声|小声|淡淡|平静|哽咽|颤声|朗声|含笑|缓缓|笑着|哭着|冷冷|轻轻|继续|开口)(?:地)?"
+    private const val SPEECH = "(?:说道|问道|答道|回道|喊道|喝道|怒道|叹道|开口道|冷笑道|笑道|喃喃道|自语道|嘱咐道|叫道|回答道?|反问道?|追问道?|质问|回应|回复|说|问|答|道|喊|叫|开口)"
+    private const val ACTION = "(?:冷笑|抬头|低头|抬起|转身|转过身|回头|皱眉|沉默|点头|摇头|顿了顿|停顿|犹豫|叹气|叹息|看向|看着|望向|望着|站起身|起身|坐下|走进|走出|走到|站在|坐在|推开|伸手|拿起|放下|睁开|闭上|深吸|愣了|笑了|笑着|哭了|听到|听见|看见|看到|想起|忍不住)"
+    private const val END = "(?=\\s|[，,。！？!?；;：:、…“”「」『』\"]|$)"
+    private val speaker = Regex("$START$NAME[ \\t]*(?:$ACTION)?(?:$ADVERB)?$SPEECH$END")
+    private val caption = Regex("$START$NAME[ \\t]*[：:]\\s*[「“『\"]")
+    private val actionSpeaker = Regex(
+        "$START$NAME$ACTION[^。！？!?；;：:\\n“”「」『』\"]{0,36}?[，,]\\s*(?:$ADVERB)?$SPEECH$END"
     )
-
-    private val leadingNarrativeWords = listOf(
-        "只见", "此时", "此刻", "随后", "然后", "接着", "突然", "忽然", "顿时", "终于",
-        "只见得", "不远处", "话音落", "说话间", "沉默中", "人群中", "画面中", "小说中"
-    )
+    private val introduction = Regex("(?:我叫|他叫|她叫|名叫|名为|名字叫|名字是|姓名[：:]|自称)\\s*[「“『\"]?$NAME$END")
+    private val subject = Regex("$START$NAME(?:$ACTION|的(?:目光|眼神|表情|脸|手|声音|视线|嘴角|身影|心里)|说完|说着|问起|回答了)")
+    private val addressed = Regex("[「“『\"]\\s*$NAME(?=[，,！!？?…])")
+    private val objectName = Regex("(?:看着|看向|望着|望向|看见|叫住|喊住|跟着|遇见|盯着|找到|想起)$NAME$END")
+    private val nameShape = Regex(NAME)
+    private val description = Regex("[（(][^（）()]*[）)]")
     private val genericCandidates = setOf(
         "自己", "他们", "她们", "我们", "你们", "大家", "众人", "人们", "有人", "无人", "对方",
         "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气", "女子",
@@ -38,48 +33,58 @@ object NovelCharacterNameExtractor {
         "静静", "默默", "心中", "心里", "眼前", "面前", "四周", "周围", "里面", "外面", "门口",
         "窗外", "屋里", "大厅", "房间", "一声", "一句", "一下", "一边", "一面", "一时", "所有",
         "一切", "什么", "怎么", "为何", "因为", "所以", "虽然", "如果", "若是", "却是", "倒是",
-        "主角", "配角", "旁白", "原文", "小说", "本章", "作者", "读者", "画外音", "第一章"
+        "主角", "配角", "旁白", "原文", "小说", "本章", "作者", "读者", "画外音", "第一章",
+        "之前", "之后", "以前", "以后", "刚才", "今天", "明天", "昨天", "现在", "这时", "那时",
+        "没错", "当然", "等等", "谢谢", "抱歉", "再见", "妈妈", "爸爸", "哥哥", "姐姐", "先生", "小姐",
+        "服务员", "司机", "医生", "护士", "老师", "未提及", "起来", "事情", "比如", "只能", "只好", "想要"
     )
-    private val actionOrScenePattern = Regex(
-        "(?:单膝|双膝|跪地|跪坐|并坐|并排|围坐|坐下|起身|站起|转身|回头|抬头|低头|皱眉|沉默|冷笑|笑道|看着|望向|推开|走进|走出|点头|摇头|喊道|喝道|铺的|边缘|角落|周围|附近|一旁|面前|身后|头顶|脚下|门外|窗前|雨中|风中|夜色|月光|灯火|神色|表情|动作|镜头|画面|场景)"
+    private val narrative = Regex(
+        "(?:[我你他她它们的了着吗呢吧么]|^[把被将从跟让对在又再就也还却正很不没这那]|[会要又还就地得]$|" +
+            "单膝|双膝|跪地|跪坐|并坐|并排|围坐|站起|铺的|边缘|角落|周围|附近|一旁|面前|身后|头顶|脚下|门外|窗前|雨中|风中|夜色|月光|灯火|神色|表情|动作|镜头|画面|场景|" +
+            "笑容|试图|尝试|继续|闻言|见状|闻声|听罢|说罢|话落|话音|随即|接着|然后|一边|不禁|不由|$ACTION|$ADVERB)"
     )
-    private val discoursePattern = Regex(
-        "(?:说道|问道|答道|回道|喊道|喝道|怒道|叹道|开口|低声|轻声|沉声|闻言|见状|闻声|听罢|说罢|话落|话音|随即|接着|然后|一边|不禁|不由)"
-    )
+
+    fun isNarrativeFragment(name: String): Boolean = name in genericCandidates || narrative.containsMatchIn(name)
 
     fun findMentions(novelText: String): List<Mention> {
         if (novelText.isBlank()) return emptyList()
-        return sequenceOf(directSpeech, adverbSpeech, directQuote, actionSpeech)
-            .flatMap { pattern ->
-                pattern.findAll(novelText).mapNotNull { match ->
-                    val raw = match.groupValues[1]
-                    val nameRange = match.groups[1]?.range ?: return@mapNotNull null
-                    val candidate = normalizeCandidate(raw) ?: return@mapNotNull null
-                    Mention(candidate, nameRange.first + raw.indexOf(candidate).coerceAtLeast(0))
-                }
+        val confirmed = mutableSetOf<String>()
+        val subjects = mutableSetOf<String>()
+        val mentions = linkedSetOf<Mention>()
+        fun collect(pattern: Regex, evidence: MutableSet<String>? = null) {
+            for (match in pattern.findAll(novelText)) {
+                val group = match.groups[1] ?: continue
+                if (isNarrativeFragment(group.value)) continue
+                evidence?.add(group.value)
+                mentions += Mention(group.value, group.range.first)
             }
-            .distinctBy { it.start to it.name }
+        }
+        collect(speaker, confirmed)
+        collect(caption, confirmed)
+        collect(actionSpeaker, confirmed)
+        collect(introduction, confirmed)
+        // An isolated action or a greeting alone is too weak. Require a second, distinct
+        // occurrence of the same name and at least one human subject in the narration.
+        collect(subject, subjects)
+        collect(addressed)
+        collect(objectName)
+        val counts = mentions.groupingBy { it.name }.eachCount()
+        return mentions.filter { it.name in confirmed || (it.name in subjects && counts.getValue(it.name) >= 2) }
             .sortedBy { it.start }
-            .toList()
     }
 
     fun findNames(novelText: String): List<String> = findMentions(novelText).map { it.name }.distinct()
 
-    private fun normalizeCandidate(raw: String): String? {
-        var candidate = raw.trim()
-        var changed = true
-        while (changed) {
-            changed = false
-            leadingNarrativeWords.firstOrNull {
-                candidate.startsWith(it) && candidate.length > it.length + 1
-            }?.let {
-                candidate = candidate.removePrefix(it)
-                changed = true
-            }
-        }
-        if (candidate.length !in 2..4 || candidate in genericCandidates) return null
-        if (actionOrScenePattern.containsMatchIn(candidate) || discoursePattern.containsMatchIn(candidate)) return null
-        if (candidate.all { it.isDigit() } || candidate.any { it in "\r\n\t，。！？；：、“”「」『』" }) return null
-        return candidate
+    fun rankedNames(novelText: String): List<String> = findMentions(novelText)
+        .groupingBy { it.name }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+
+    /** Supplement local evidence only with explicitly listed names present in the source. */
+    fun namesFromSummary(summary: String, novelText: String): List<String> {
+        val people = summary.substringAfter("【核心人物】", "").substringBefore('【').take(1500)
+            .replace(description, "")
+        return people.split('、', '；', ';', '，', ',', '\n').mapNotNull { entry ->
+            val name = entry.substringBefore('：').trim().removeSuffix("。")
+            name.takeIf { nameShape.matches(it) && !isNarrativeFragment(it) && it in novelText }
+        }.distinct()
     }
 }

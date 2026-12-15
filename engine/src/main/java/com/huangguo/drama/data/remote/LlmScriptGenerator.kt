@@ -2545,10 +2545,27 @@ class LlmScriptGenerator(
         genre: DramaGenre,
         sampledNovelText: String,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
-    ): Result<String> {
+    ): Result<String> = extractStoryBibleWithNames(
+        config, title, genre, sampledNovelText, sampledNovelText, budgetGate
+    ).map { it.text }
+
+    internal data class StoryBibleExtraction(val text: String, val names: List<String>, val local: Boolean)
+
+    internal suspend fun extractStoryBibleWithNames(
+        config: LlmModelConfig?,
+        title: String,
+        genre: DramaGenre,
+        sampledNovelText: String,
+        sourceText: String,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+    ): Result<StoryBibleExtraction> {
         val trimmedSample = sampledNovelText.trim()
-        if (config.apiKey.isBlank() || config.baseUrl.isBlank() || trimmedSample.isEmpty()) {
-            return Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+        val localNames = NovelCharacterNameExtractor.rankedNames(sourceText)
+        fun localResult() = Result.success(StoryBibleExtraction(
+            buildLocalStoryBible(title, genre, sourceText, localNames), localNames, local = true
+        ))
+        if (config == null || config.apiKey.isBlank() || config.baseUrl.isBlank() || trimmedSample.isEmpty()) {
+            return localResult()
         }
 
         return try {
@@ -2570,7 +2587,7 @@ class LlmScriptGenerator(
             val systemPrompt = """
                 你是长篇小说电影级影视化改编的世界观总策划。
                 请严格依据小说采样文本，用简洁结构化中文提炼《故事圣经（Story Bible）》，总字数控制在 500 字以内，严格包含：
-                1. 【核心人物】原著主要角色姓名、身份、性格与人物关系；
+                1. 【核心人物】按“姓名（身份、性格与人物关系）、姓名（说明）”列出，只用原文中出现的完整姓名，无明确姓名则填“未提及”；
                 2. 【时代与世界观】故事所处时代背景、地理空间规则与自然视觉基调；
                 3. 【主线脉络与关键物件】原著核心主线推进、关键道具与伏笔线索。
                 严禁杜撰原著不存在的设定，直接输出纯文本摘要，不要输出多余客套语或思考过程。
@@ -2610,23 +2627,25 @@ class LlmScriptGenerator(
             )
             val cleaned = stripReasoningThinkBlocks(rawContent).trim()
             if (cleaned.isBlank()) {
-                Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+                localResult()
             } else {
-                Result.success(cleaned)
+                val listed = NovelCharacterNameExtractor.namesFromSummary(cleaned, sourceText)
+                Result.success(StoryBibleExtraction(cleaned, (listed + localNames).distinct(), local = false))
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
             Result.failure(be)
         } catch (_: Exception) {
-            Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+            localResult()
         }
     }
 
     private fun buildLocalStoryBible(
         title: String,
         genre: DramaGenre,
-        sampledNovelText: String
+        sampledNovelText: String,
+        detectedNames: List<String>
     ): String {
         val safeTitle = title.trim().ifBlank { "未命名作品" }
         val eraSetting = when (genre) {
@@ -2638,33 +2657,13 @@ class LlmScriptGenerator(
             else -> "长篇小说写实电影世界观，自然光影与连贯叙事节奏"
         }
 
-        val normalizedLines = sampledNovelText
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .split('\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
-        val detectedNames = NovelCharacterNameExtractor.findNames(sampledNovelText)
-            .take(5)
         val characterLine = if (detectedNames.isNotEmpty()) {
-            detectedNames.joinToString("、")
+            detectedNames.take(5).joinToString("、")
         } else {
-            "此段未识别到明确角色，请核对原文"
+            "本批未识别到明确姓名，可继续提取后续章节或手动添加角色"
         }
 
-        val excerpt = normalizedLines
-            .filterNot { it.startsWith("第") && it.length <= 24 }
-            .take(3)
-            .joinToString(" ")
-            .let { text ->
-                when {
-                    text.isBlank() -> "围绕《$safeTitle》原著展开的连续叙事与人物成长脉络。"
-                    text.length > 180 -> "${text.take(180)}…"
-                    else -> text
-                }
-            }
-
+        val excerpt = localStoryExcerpt(sampledNovelText).ifBlank { "原文暂无可摘录内容" }
         return buildString {
             appendLine("【本地规则提取】仅识别部分人物、场景和摘录，请核对原著。")
             appendLine("【作品】《$safeTitle》")
@@ -2673,6 +2672,10 @@ class LlmScriptGenerator(
             append("【核心设定与主线】$excerpt")
         }
     }
+
+    internal fun localStoryExcerpt(text: String): String = text.lineSequence().map { it.trim() }
+        .filterNot { it.isEmpty() || (it.startsWith("第") && it.length <= 24) }
+        .take(3).joinToString(" ").let { if (it.length > 180) "${it.take(180)}…" else it }
 
     internal fun stripReasoningThinkBlocks(raw: String): String {
         if (raw.isEmpty()) return ""

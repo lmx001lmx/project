@@ -525,6 +525,61 @@ class Wave12BudgetGovernanceTest {
         .filter { it.isFile && it.extension == "json" }.toList()
 
     @Test
+    fun legacyLocalBibleRefreshStaysOfflineAndNewSourceUsesGroundedModelNamesOnce() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("bible_refresh")
+            repo.saveLlmConfig(LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "fake"))
+            val text = "之前说过的事。\n她叫姜秀妍。"
+            val label = "第1章正文[0,${text.length})"
+            val marker = "【来源：$label · ${text.encodeUtf8().sha256().hex().take(24)}】"
+            val notes = """
+                手写设定：序章在冬季。
+
+                【本地规则提取】仅识别部分人物、场景和摘录，请核对原著。
+                【作品】《回程》
+                【题材风格参考，非原著设定】长篇小说：长篇小说写实电影世界观，自然光影与连贯叙事节奏
+                【核心人物】之前
+                【核心设定与主线】【$label】 之前说过的事。 她叫姜秀妍。
+                【提取人物】之前
+                ${marker}（本地规则）
+
+                手写补充：请保留。
+            """.trimIndent()
+            val project = DramaProject("bible", "回程", DramaGenre.NOVEL_GENERAL, "梗概", storyBibleNotes = notes)
+            val original = CharacterAsset("manual", project.id, "之前", "手工设置", "蓝衣", "白鞋")
+            repo.dao.upsertProject(project.toEntity())
+            repo.saveCharacter(original)
+            repo.dao.upsertEpisodes(listOf(
+                Episode("a", project.id, 1, "初见", "", sourceNovelText = text).toEntity(),
+                Episode("b", project.id, 2, "重逢", "", sourceNovelText = "信封上的署名是温澜。").toEntity()
+            ))
+            val answer = "【核心人物】温澜（记者、旧友）、江月（未出现）\n【时代与世界观】现代"
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":${Json.encodeToString(answer)}}}]}"""))
+            server.enqueue(MockResponse().setResponseCode(500))
+            assertTrue(repo.storyBibleCoverage(project.id).contains("待本地重提"))
+            assertEquals(1 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+            assertEquals(0, server.requestCount)
+            assertEquals(0.0, repo.projectBudgetUsageCny(project.id), 0.00001)
+            val refreshed = checkNotNull(repo.dao.getProject(project.id)).storyBibleNotes
+            assertTrue(refreshed, refreshed.contains("【核心人物】姜秀妍"))
+            assertFalse(refreshed, refreshed.contains("【提取人物】之前"))
+            assertTrue(refreshed.startsWith("手写设定：序章在冬季。"))
+            assertTrue(refreshed.endsWith("手写补充：请保留。"))
+            assertEquals(original.toEntity(), repo.dao.getCharacter(original.id))
+            assertEquals(1 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+            assertEquals(setOf("之前", "姜秀妍", "温澜"), repo.dao.getCharacters(project.id).map { it.name }.toSet())
+            assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：无"))
+            assertEquals(0 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+            assertEquals(1, server.requestCount)
+            val request = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
+            assertFalse(request.contains("姜秀妍"))
+            assertTrue(request.contains("温澜"))
+            assertTrue(repo.projectBudgetUsageCny(project.id) > 0.0)
+        }
+    }
+
+    @Test
     fun chapterRoomRollbackPreservesOldShotsAndReusesOnlyTheMatchingPaidResponse() = runBlocking {
         MockWebServer().use { server ->
             server.start()

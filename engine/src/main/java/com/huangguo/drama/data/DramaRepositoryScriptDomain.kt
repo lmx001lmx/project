@@ -1263,20 +1263,24 @@ private fun Episode.bibleParts() = if (sourceNovelText.isNotBlank()) {
     bibleParts(episodeNumber, sourceNovelText, "正文")
 } else bibleParts(episodeNumber, synopsis, "梗概")
 
+private const val LEGACY_LOCAL_BIBLE = "（本地规则）"
+private const val LOCAL_BIBLE = "（本地规则 v2）"
+
+private fun String.bibleMarkers() = lineSequence().filter { it.startsWith("【来源：") }.toHashSet()
+
 suspend fun DramaRepository.storyBibleCoverage(projectId: String): String {
     val project = checkNotNull(dao.getProject(projectId))
-    val markers = project.storyBibleNotes.lineSequence().filter { it.startsWith("【来源：") }
-        .associateBy { it.substringBefore("（本地规则）") }
+    val markers = project.storyBibleNotes.bibleMarkers()
     val rows = dao.getEpisodeSummaries(projectId).sortedBy { it.episodeNumber }
     val covered = mutableListOf<String>()
     val pending = mutableListOf<String>()
     val empty = mutableListOf<Int>()
     fun record(part: BiblePart) {
-        val stored = markers[part.marker]
         when {
-            stored == null -> pending += part.label
-            stored.endsWith("（本地规则）") -> covered += "${part.label}（本地规则）"
-            else -> covered += part.label
+            part.marker in markers -> covered += part.label
+            part.marker + LOCAL_BIBLE in markers -> covered += part.label + LOCAL_BIBLE
+            part.marker + LEGACY_LOCAL_BIBLE in markers -> pending += "${part.label}（待本地重提）"
+            else -> pending += part.label
         }
     }
     for (row in rows) {
@@ -1302,15 +1306,20 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         .sortedBy { it.episodeNumber }
     val episodes = mutableListOf<Episode>()
     val parts = mutableListOf<BiblePart>()
-    val llmConfig = resolveLlmConfigForProject(projectId)
-    val markers = project.storyBibleNotes.lineSequence().filter { it.startsWith("【来源：") }
-        .map { it.removeSuffix("（本地规则）") }.toHashSet()
+    val markers = project.storyBibleNotes.bibleMarkers()
     var hasText = false
+    var refreshLocal = false
     var remaining = 12_000
-    fun accept(part: BiblePart): Boolean {
+    fun accept(part: BiblePart, episode: Episode? = null): Boolean {
+        if (part.marker in markers || part.marker + LOCAL_BIBLE in markers) return true
+        // Never send previously processed local text to a model as a side effect of an upgrade.
+        val legacy = part.marker + LEGACY_LOCAL_BIBLE in markers
+        if (parts.isNotEmpty() && legacy != refreshLocal) return false
         val length = part.label.length + part.text.length + 5
         if (length > remaining) return false
+        refreshLocal = legacy
         parts += part
+        if (episode != null && episodes.lastOrNull()?.id != episode.id) episodes += episode
         remaining -= length
         return true
     }
@@ -1319,15 +1328,13 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         val episode = checkNotNull(dao.getEpisode(row.id)).toDomain()
         for (part in episode.bibleParts()) {
             hasText = true
-            if (part.marker in markers) continue
-            if (!accept(part)) break@chapters
-            if (episodes.lastOrNull()?.id != episode.id) episodes += episode
+            if (!accept(part, episode)) break@chapters
         }
     }
     if (!hasText) {
         require(project.logline.isNotBlank()) { "项目暂无小说正文或剧情简介" }
         for (part in bibleParts(0, project.logline, "项目简介")) {
-            if (part.marker !in markers && !accept(part)) break
+            if (!accept(part)) break
         }
     }
     if (parts.isEmpty()) return@runSuspendCatching 0 to 0
@@ -1335,29 +1342,25 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
 
     val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
     val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
-    val bibleResult = withScriptBilling(projectId) { scriptGenerator.extractStoryBible(
-        config = llmConfig,
-        title = project.title,
-        genre = project.genre,
-        sampledNovelText = combinedText,
-        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    ) }
-    val storyBibleText = bibleResult.getOrThrow().trim()
-
-    val candidateChars = parts.flatMap { extractOfflineCharactersFromNovel(projectId, it.text) }
-    val candidateScenes = parts.flatMap { extractOfflineScenesFromNovel(projectId, project.aspectRatio, it.text) }
-
-    val existingCharNames = existingChars
-        .map { normalizeAssetDedupKey(it.name) }
-        .filter { it.isNotBlank() }
-        .toMutableSet()
-    val newCharacters = mutableListOf<CharacterAsset>()
-    candidateChars.forEach { char ->
-        val key = normalizeAssetDedupKey(char.name)
-        if (key.isNotBlank() && existingCharNames.add(key)) {
-            newCharacters.add(if (char.projectId == projectId) char else char.copy(projectId = projectId))
+    val llmConfig = if (refreshLocal) null else resolveLlmConfigForProject(projectId)
+    val extraction = withContext(Dispatchers.Default) {
+        withScriptBilling(projectId) {
+            scriptGenerator.extractStoryBibleWithNames(
+                config = llmConfig,
+                title = project.title,
+                genre = project.genre,
+                sampledNovelText = combinedText,
+                sourceText = parts.joinToString("\n\n") { it.text },
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+            ).getOrThrow()
         }
     }
+    val storyBibleText = extraction.text.trim()
+    val candidateScenes = parts.flatMap { extractOfflineScenesFromNovel(projectId, project.aspectRatio, it.text) }
+
+    val existingCharNames = existingChars.mapTo(mutableSetOf()) { normalizeAssetDedupKey(it.name) }
+    val newCharacters = extraction.names.filter { existingCharNames.add(normalizeAssetDedupKey(it)) }
+        .map { pendingCharacter(projectId, it) }
 
     val existingSceneNames = existingScenes
         .map { normalizeAssetDedupKey(it.name) }
@@ -1384,7 +1387,7 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         }
         parts.forEach {
             append('\n').append(it.marker)
-            if (storyBibleText.startsWith("【本地规则提取】")) append("（本地规则）")
+            if (extraction.local) append(LOCAL_BIBLE)
         }
     }.trim()
 
@@ -1393,6 +1396,7 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         val mergedNotes = when {
             currentNotes.isBlank() -> extractedDigest
             currentNotes.contains(extractedDigest) -> currentNotes
+            refreshLocal -> refreshLocalDigest(currentNotes, extractedDigest, parts, scriptGenerator.localStoryExcerpt(combinedText))
             else -> "$currentNotes\n\n$extractedDigest"
         }
         requireRoomTransaction {
@@ -1404,6 +1408,30 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     }
 
     newCharacters.size to newScenes.size
+}
+
+/** Replace a recognizable generated block only. Keep edited or partial blocks intact. */
+private fun refreshLocalDigest(notes: String, digest: String, parts: List<BiblePart>, oldExcerpt: String): String {
+    val sources = parts.joinToString("\n") { it.marker + LEGACY_LOCAL_BIBLE }
+    val header = digest.substringBefore("【核心人物】")
+    val end = notes.indexOf(sources)
+    val start = notes.lastIndexOf(header, end)
+    fun preserveNotes() = "$digest\n\n$notes"
+    if (end < 0 || start < 0 || (start > 0 && notes[start - 1] != '\n')) return preserveNotes()
+    val after = end + sources.length
+    if (after < notes.length && (notes[after] != '\n' || notes.startsWith("\n【来源：", after))) return preserveNotes()
+    val fields = notes.substring(start + header.length, end).trimEnd().lines()
+    if (fields.size !in 2..4 || fields[1] != "【核心设定与主线】$oldExcerpt") return preserveNotes()
+    val currentNames = digest.lineSequence().filter { it.startsWith("【核心人物】") || it.startsWith("【提取人物】") }
+        .flatMap { it.substringAfter('】').split('、') }.toSet()
+    fun generatedList(line: String, label: String): Boolean = line.startsWith(label) &&
+        line.removePrefix(label).split('、').all { name ->
+            name.length in 2..11 && parts.any { name in it.text } &&
+                (label == "【提取场景】" || name in currentNames || NovelCharacterNameExtractor.isNarrativeFragment(name))
+        }
+    if (fields[0] != "【核心人物】此段未识别到明确角色，请核对原文" && !generatedList(fields[0], "【核心人物】")) return preserveNotes()
+    if (fields.drop(2).any { !generatedList(it, "【提取人物】") && !generatedList(it, "【提取场景】") }) return preserveNotes()
+    return notes.replaceRange(start, after, digest)
 }
 
 internal fun DramaRepository.buildStratifiedNovelSampleImpl(
@@ -1817,29 +1845,16 @@ internal suspend fun DramaRepository.previewCompiledShotPromptImpl(
     )
 }
 
-internal fun DramaRepository.extractOfflineCharactersFromNovel(
-    projectId: String,
-    novelText: String
-): List<CharacterAsset> {
-    return NovelCharacterNameExtractor.findMentions(novelText)
-        .groupingBy { it.name }
-        .eachCount()
-        .entries
-        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-        .take(6)
-        .map { (name, _) ->
-            CharacterAsset(
-                id = "char_${UUID.randomUUID().toString().take(8)}",
-                projectId = projectId,
-                name = name,
-                roleTag = "待确认",
-                appearancePrompt = "原著真人写实人物形象（$name），自然神态与真实肤质",
-                wardrobePrompt = "契合原著时代与身份的写实服装",
-                voiceStyle = "",
-                voiceId = ""
-            )
-        }
-}
+private fun pendingCharacter(projectId: String, name: String) = CharacterAsset(
+    id = "char_${UUID.randomUUID().toString().take(8)}",
+    projectId = projectId,
+    name = name,
+    roleTag = "待确认",
+    appearancePrompt = "原著真人写实人物形象（$name），自然神态与真实肤质",
+    wardrobePrompt = "契合原著时代与身份的写实服装",
+    voiceStyle = "",
+    voiceId = ""
+)
 
 internal fun DramaRepository.extractOfflineScenesFromNovel(
     projectId: String,
@@ -1847,25 +1862,14 @@ internal fun DramaRepository.extractOfflineScenesFromNovel(
     novelText: String
 ): List<SceneAsset> {
     val pattern = Regex(
-        "([\u4e00-\u9fa5]{2,8}(?:宴会厅|议事厅|会议室|办公室|大厅|书房|密室|天台|长廊|走廊|庭院|院落|花园|客栈|酒楼|茶馆|山洞|山谷|竹林|树林|大殿|宫殿|城门|街道|小巷|巷口|码头|车站|医院|病房|教室|宿舍|公寓|别墅|老宅|祠堂|茶室|咖啡馆|酒吧|餐厅|广场|江边|河畔|海边|荒野|营地|客厅|卧室|阳台|古镇|村口|山庄|阁楼|城楼|演武场|祭坛))"
+        "([\u4e00-\u9fa5]{0,8}?)(宴会厅|议事厅|会议室|办公室|大厅|书房|密室|天台|长廊|走廊|庭院|院落|花园|客栈|酒楼|茶馆|山洞|山谷|竹林|树林|大殿|宫殿|城门|街道|小巷|巷口|码头|车站|医院|病房|教室|宿舍|公寓|别墅|老宅|祠堂|茶室|咖啡馆|酒吧|餐厅|广场|江边|河畔|海边|荒野|营地|客厅|卧室|阳台|古镇|村口|山庄|阁楼|城楼|演武场|祭坛)"
     )
-    val trimPrefixes = listOf("在", "来到", "走进", "踏入", "走出", "回到", "位于", "推开", "穿过", "从", "向", "往", "到", "的")
+    val boundary = Regex("来到|走进|踏入|走出|回到|位于|推开|穿过|进入|[在从向往到的着了]|[一两几这那][条家间座个处栋]")
     val counts = linkedMapOf<String, Int>()
     pattern.findAll(novelText).forEach { match ->
-        var name = match.groupValues[1].trim()
-        var changed = true
-        while (changed) {
-            changed = false
-            for (prefix in trimPrefixes) {
-                if (name.startsWith(prefix) && name.length > prefix.length + 1) {
-                    name = name.removePrefix(prefix)
-                    changed = true
-                }
-            }
-        }
-        if (name.length >= 2) {
-            counts[name] = (counts[name] ?: 0) + 1
-        }
+        val prefix = boundary.split(match.groupValues[1]).last().takeIf { it.length in 2..4 }.orEmpty()
+        val name = prefix + match.groupValues[2]
+        counts[name] = (counts[name] ?: 0) + 1
     }
     return counts.entries
         .sortedByDescending { it.value }

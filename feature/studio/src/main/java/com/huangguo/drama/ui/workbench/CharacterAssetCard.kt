@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlin.math.abs
@@ -125,6 +126,13 @@ internal fun CharacterAssetCard(
                         .clip(RoundedCornerShape(6.dp))
                         .background(HuangguoColors.AccentSoftBg)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            if (char.roleTag == "待确认" && NovelCharacterNameExtractor.isNarrativeFragment(char.name)) {
+                Text(
+                    text = "疑似正文片段，请对照原著。确认误识别后可在本卡片删除。",
+                    color = HuangguoColors.WarningInk,
+                    fontSize = 11.sp
                 )
             }
             val outfitBusy = "outfit:${char.id}" in busyAssetActions

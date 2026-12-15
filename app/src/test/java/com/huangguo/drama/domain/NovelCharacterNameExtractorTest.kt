@@ -44,6 +44,43 @@ class NovelCharacterNameExtractorTest {
     }
 
     @Test
+    fun `ordinary verbs and the noun answer never supply a name from the preceding characters`() {
+        val text = """
+            她再三试图说服同事，把话岔开说起了天气。一天里会说多少次呢？
+            不管怎么往好了说，之前说过的话也收不回来。
+            他给了肯定的回答。没等到一个像样的回答，她带着笑容继续说道：“别再跟我说了。”
+            讨论结束前，小组代表终于获得答复。
+        """.trimIndent()
+        assertEquals(emptyList<String>(), NovelCharacterNameExtractor.findNames(text))
+        val fragments = listOf("三番试图", "把话岔开", "一天里会", "么往好了", "之前", "了肯定的", "像样的回", "笑容继续", "再跟我")
+        fragments.forEach { fragment ->
+            assertTrue(fragment, NovelCharacterNameExtractor.isNarrativeFragment(fragment))
+            assertTrue(fragment, NovelCharacterNameExtractor.findNames("${fragment}说道：\"是的。\"").isEmpty())
+        }
+    }
+
+    @Test
+    fun `introductions postposed speakers and repeated subjects retain source offsets`() {
+        val text = """
+            “我叫姜秀妍。”
+            "快走。"韩智宇回答。只见欧阳明月低声问：“去哪儿？”
+            “艾琳·贝尔，等等！”艾琳·贝尔走到门边。
+            李允熙的手在发抖。有人看向李允熙。沈舟推开大门。
+        """.trimIndent()
+        val mentions = NovelCharacterNameExtractor.findMentions(text)
+        assertEquals(listOf("姜秀妍", "韩智宇", "欧阳明月", "艾琳·贝尔", "李允熙"), mentions.map { it.name }.distinct())
+        assertTrue(mentions.all { text.startsWith(it.name, it.start) })
+        assertEquals(listOf("艾琳·贝尔", "李允熙"), NovelCharacterNameExtractor.rankedNames(text).take(2))
+    }
+
+    @Test
+    fun `summary names must appear in the source and skip description lists`() {
+        val text = "晚报登出了温澜和云璃的合影。两人之前去过江南。"
+        val summary = "【核心人物】温澜（记者、江南、主角）、云璃（朋友）、叶舟、之前\n【时代与世界观】江南"
+        assertEquals(listOf("温澜", "云璃"), NovelCharacterNameExtractor.namesFromSummary(summary, text))
+    }
+
+    @Test
     fun `mention order is stable and repeated speakers remain distinct`() {
         val text = "林清音说道：「先走。」顾明轩问道：「去哪？」林清音答道：「码头。」"
 

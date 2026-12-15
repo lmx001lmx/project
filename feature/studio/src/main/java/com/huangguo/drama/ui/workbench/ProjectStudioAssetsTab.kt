@@ -81,7 +81,11 @@ internal fun ProjectStudioAssetsTabHost(
                         val res = extractor(project.id)
                         session.statusBanner = res.fold(
                             onSuccess = { (charCount, sceneCount) ->
-                                "本次提取 $charCount 个角色、$sceneCount 个场景。仍有未覆盖章节时可继续提取"
+                                if (charCount == 0) {
+                                    "本批未新增角色，新增 $sceneCount 个场景。已入库的角色会跳过，可继续提取后续章节或手动添加角色。"
+                                } else {
+                                    "新增 $charCount 个待确认角色、$sceneCount 个场景。请对照原著核对姓名。"
+                                }
                             },
                             onFailure = { err -> "自动提取人物与场景失败：${err.message ?: "未知错误"}" }
                         )
