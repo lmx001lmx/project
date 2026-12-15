@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.agent
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -54,66 +53,67 @@ class AgentThinkingControlsUiTest {
         var savedProfile: AgentModelProfile? = null
         compose.setContent {
             HuangguoTheme {
-                AgentModelProfileEditorDialog(
-                    initialProfile = customGatewayProfile,
-                    templateProfile = null,
-                    boundSlots = setOf(AgentModelSlot.DIRECTOR),
-                    seedHasKey = true,
-                    siblings = emptyList(),
-                    saving = false,
-                    onDismiss = {},
-                    onConfirm = { profile, key -> savedProfile = profile; assertNull(key) },
-                    onProbeProvider = null
+                AgentModelSettingsScreen(
+                    registryState = registryWith(customGatewayProfile),
+                    configuredKeyAliases = setOf(customGatewayProfile.apiKeyAlias),
+                    onBack = {},
+                    onSaveProfile = { profile, key ->
+                        savedProfile = profile
+                        assertNull(key)
+                        Result.success(Unit)
+                    },
+                    onDeleteProfile = { Result.success(Unit) },
+                    onAssignSlot = { _, _ -> Result.success(Unit) }
                 )
             }
         }
 
+        openDirectorEditor()
         compose.onNodeWithText("思考模式（Thinking）").assertIsDisplayed()
         compose.onNode(isToggleable()).assertIsOff().performClick()
         compose.onNodeWithText("High").performClick()
         compose.onNodeWithText("保存配置").performClick()
 
-        compose.runOnIdle {
-            assertEquals(true, savedProfile?.thinkingEnabled)
-            assertEquals(AgentThinkingEffort.HIGH, savedProfile?.thinkingEffort)
-            assertEquals(customGatewayProfile.modelName, savedProfile?.modelName)
-        }
+        compose.waitUntil(timeoutMillis = 5_000) { savedProfile != null }
+        assertEquals(true, savedProfile?.thinkingEnabled)
+        assertEquals(AgentThinkingEffort.HIGH, savedProfile?.thinkingEffort)
+        assertEquals(customGatewayProfile.modelName, savedProfile?.modelName)
     }
 
     @Test
     fun maxTokensCanBeUnsetOrExceedTheOldClientLimit() {
         val savedProfiles = mutableListOf<AgentModelProfile>()
-        var dialogProfile by mutableStateOf(customGatewayProfile)
+        var registry by mutableStateOf(registryWith(customGatewayProfile))
         compose.setContent {
             HuangguoTheme {
-                key(dialogProfile) {
-                    AgentModelProfileEditorDialog(
-                        initialProfile = dialogProfile,
-                        templateProfile = null,
-                        boundSlots = setOf(AgentModelSlot.DIRECTOR),
-                        seedHasKey = true,
-                        siblings = emptyList(),
-                        saving = false,
-                        onDismiss = {},
-                        onConfirm = { profile, _ ->
-                            savedProfiles += profile
-                            dialogProfile = profile
-                        },
-                        onProbeProvider = null
-                    )
-                }
+                AgentModelSettingsScreen(
+                    registryState = registry,
+                    configuredKeyAliases = setOf(customGatewayProfile.apiKeyAlias),
+                    onBack = {},
+                    onSaveProfile = { profile, _ ->
+                        savedProfiles += profile
+                        registry = registryWith(profile)
+                        Result.success(Unit)
+                    },
+                    onDeleteProfile = { Result.success(Unit) },
+                    onAssignSlot = { _, _ -> Result.success(Unit) }
+                )
             }
         }
 
+        openDirectorEditor()
         compose.onNodeWithText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）").performScrollTo().performClick()
         compose.onNodeWithTag("agentMaxTokensInput").performScrollTo().assertTextEquals("8192").performTextClearance()
         compose.onNodeWithText("保存配置").performClick()
-        compose.runOnIdle { assertEquals(0, savedProfiles.single().maxTokens) }
+        compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 1 }
+        assertEquals(0, savedProfiles.single().maxTokens)
 
+        openDirectorEditor()
         compose.onNodeWithText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）").performScrollTo().performClick()
         compose.onNodeWithTag("agentMaxTokensInput").performScrollTo().assertTextEquals("").performTextInput("1000000")
         compose.onNodeWithText("保存配置").performClick()
-        compose.runOnIdle { assertEquals(1_000_000, savedProfiles.last().maxTokens) }
+        compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 2 }
+        assertEquals(1_000_000, savedProfiles.last().maxTokens)
     }
 
     @Test
@@ -122,10 +122,7 @@ class AgentThinkingControlsUiTest {
         compose.setContent {
             HuangguoTheme {
                 AgentModelSettingsScreen(
-                    registryState = AgentModelRegistryState(
-                        profiles = listOf(customGatewayProfile),
-                        assignments = mapOf(AgentModelSlot.DIRECTOR to customGatewayProfile.id)
-                    ),
+                    registryState = registryWith(customGatewayProfile),
                     configuredKeyAliases = setOf(customGatewayProfile.apiKeyAlias),
                     onBack = {},
                     onSaveProfile = { profile, _ -> savedProfile = profile; Result.success(Unit) },
@@ -142,24 +139,12 @@ class AgentThinkingControlsUiTest {
         assertEquals(AgentThinkingEffort.MEDIUM, savedProfile?.thinkingEffort)
     }
 
-    @Test
-    fun customGatewayEditorShowsDirectorThinkingBelowModelId() {
-        compose.setContent {
-            HuangguoTheme {
-                AgentModelSettingsScreen(
-                    registryState = AgentModelRegistryState(
-                        profiles = listOf(customGatewayProfile),
-                        assignments = mapOf(AgentModelSlot.DIRECTOR to customGatewayProfile.id)
-                    ),
-                    configuredKeyAliases = setOf(customGatewayProfile.apiKeyAlias),
-                    onBack = {},
-                    onSaveProfile = { _, _ -> Result.success(Unit) },
-                    onDeleteProfile = { Result.success(Unit) },
-                    onAssignSlot = { _, _ -> Result.success(Unit) }
-                )
-            }
-        }
+    private fun registryWith(profile: AgentModelProfile) = AgentModelRegistryState(
+        profiles = listOf(profile),
+        assignments = mapOf(AgentModelSlot.DIRECTOR to profile.id)
+    )
 
+    private fun openDirectorEditor() {
         compose.onNodeWithContentDescription("编辑当前模型").performClick()
         compose.onNodeWithText("思考模式（Thinking）").assertIsDisplayed()
         compose.onNode(isToggleable()).fetchSemanticsNode().config[SemanticsProperties.ToggleableState]
