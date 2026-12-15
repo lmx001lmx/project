@@ -21,7 +21,7 @@ object NovelCharacterNameExtractor {
     private val adverbSpeech = Regex("$NAME$SPEECH_ADVERB(?:$SPEECH|开口)")
     private val directQuote = Regex("$NAME[：:]\\s*[「“『\"]")
     private val actionSpeech = Regex(
-        "(?:^|[。！？!?；;\\n])\\s*$NAME(?:$ACTION)[^。！？!?；;\\n]{0,16}?(?:$SPEECH_ADVERB)?(?:$SPEECH|开口)"
+        "(?:^|[。！？!?；;\\n])\\s*$NAME(?:$ACTION)[^。！？!?；;\\n]{0,32}?(?:$SPEECH_ADVERB)?(?:$SPEECH|开口)"
     )
 
     private val leadingNarrativeWords = listOf(
