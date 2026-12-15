@@ -11,9 +11,9 @@ class ComicWorksHubScopeTest {
 
     @Test
     fun selectedAndPrimaryExportScopesDoNotLeakUnselectedEditions() {
-        val first = chapter("one", 1).copy(isPrimaryEdition = true, editionGroupId = "episode-1")
-        val firstAlternate = chapter("alternate", 1).copy(isPrimaryEdition = false, editionGroupId = "episode-1")
-        val second = chapter("two", 2).copy(isPrimaryEdition = true, editionGroupId = "episode-2")
+        val first = chapter("one", 1).copy(isPrimaryEdition = true, groupId = "episode-1")
+        val firstAlternate = chapter("alternate", 1).copy(isPrimaryEdition = false, groupId = "episode-1")
+        val second = chapter("two", 2).copy(isPrimaryEdition = true, groupId = "episode-2")
 
         val selected = comicWorksPublishScopeForSelected(listOf(second, firstAlternate))
         assertEquals(listOf("alternate", "two"), selected.chapters.map { it.id })
