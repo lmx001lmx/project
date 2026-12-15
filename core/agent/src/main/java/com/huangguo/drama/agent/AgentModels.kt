@@ -33,6 +33,13 @@ enum class AgentThinkingEffort(
         subtitle = "长篇复杂规划、一致性核查与多轮质检（约 10K 思考预算）",
         budgetTokens = 10240
     ),
+    XHIGH(
+        wireValue = "xhigh",
+        label = "XHigh · 超深度",
+        shortLabel = "XHigh",
+        subtitle = "跨章节统筹与复杂故障分析（约 16K 思考预算）",
+        budgetTokens = 16384
+    ),
     MAX(
         wireValue = "max",
         label = "Max · 极限",

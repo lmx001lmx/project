@@ -463,7 +463,7 @@ private fun SlotRoutingCard(
                 }
             }
 
-            // Inline Thinking Mode switch + Low/Medium/High/Max selector for Director Agent
+            // Inline Thinking Mode switch + five-level effort selector for Director Agent
             if (showThinkingControls && assignedProfile != null && assignedProfile.supportsThinkingConfig) {
                 ThinkingModeControlPanel(
                     enabled = assignedProfile.thinkingEnabled,

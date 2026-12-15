@@ -32,11 +32,7 @@ internal fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelPro
     val reasoning = profile.usesReasoningChatProtocol
     if (!reasoning) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
     if (reasoning && profile.thinkingEnabled) {
-        put("reasoning_effort", when (profile.thinkingEffort) {
-            AgentThinkingEffort.LOW -> "low"
-            AgentThinkingEffort.MEDIUM -> "medium"
-            AgentThinkingEffort.HIGH, AgentThinkingEffort.MAX -> "high"
-        })
+        put("reasoning_effort", profile.thinkingEffort.wireValue)
     }
     if (profile.maxTokens > 0) {
         val limit = if (reasoning && profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX)

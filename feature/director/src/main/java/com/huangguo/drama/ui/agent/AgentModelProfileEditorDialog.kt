@@ -491,7 +491,7 @@ internal fun AgentModelProfileEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Thinking Mode switch + Low / Medium / High / Max selector
+                    // Thinking Mode switch + five-level effort selector
                     if (supportsThinking) {
                         ThinkingModeControlPanel(
                             enabled = thinkingEnabled,

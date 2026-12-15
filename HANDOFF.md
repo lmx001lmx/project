@@ -1,6 +1,6 @@
 # 小说 AI 影视工作台 — 项目交接文档 (Handoff)
 
-> 更新时间：2026-12-12 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · **最新已验证 100% 绿灯基线**：提交 `7089a4fb632a41e6edd2671fb8cabb787fa1a036` / GitHub Actions CI [#48965106765](https://github.com/lmx001lmx/project/actions/runs/48965106765)（`174` 个测试套件 / `1,131` 条 `@Test` 全量通过、`lintDebug` & `assembleRelease` R8 全绿、Debug APK 与测试/Lint 报告均已上传，Room `DramaDatabase.kt` 严格保持 `version = 5` 零改动）。按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
+> 更新时间：2026-12-16 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · **最近已验证全绿的重构基线**：提交 `e86dbb5367c962470537ec0849bde11ce5a6389f` / GitHub Actions CI [#191](https://github.com/lmx001lmx/project/actions/runs/49580056390)（第 2 次尝试：`1,674` 条测试全量通过、`lintDebug` & `assembleRelease` R8 全绿、Debug APK 与测试/Lint 报告均已上传，Room `DramaDatabase.kt` 严格保持 `version = 5` 零改动）。按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
 
 ## 1. 项目概览
 
@@ -9,7 +9,7 @@
 * **默认审批策略 (`AgentApprovalPolicy`)**：默认仅在两处暂停等待人工确认——（1）角色定妆照生成完成后（`pauseAfterCharacterPortraits = true`）；（2）成本触发预算上限时（`pauseOnBudgetLimit = true`）；其余环节全自动推进（`pauseAfterChapterStoryboard = false`）。
 * **Package / Application ID**：`com.huangguo.drama`
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
-* **代码规模**：`150` 个主源码 `.kt` 文件、`174` 个单元测试 / Compose UI 测试文件（共 `1,131` 条 `@Test` 用例）。
+* **代码规模**：`384` 个主源码 `.kt` 文件、`217` 个单元测试 / Compose UI 测试文件（共 `1,674` 条 `@Test` 用例）。
 
 ## 2. 核心目录与模块架构
 
@@ -38,7 +38,7 @@
 - `HuangguoRootApp` 在 `:app` 中管理导航和跨页面状态。导演任务、文件选择器、书架进行中的操作与队列观察保留在根界面作用域内。各页面通过回调请求导航。
 - 功能模块间只有两条单向依赖，分别是导演调用漫画界面、工作台调用播放和时间线控件。共享组件放入 `:core:design`。队列和书架共用的 `DestructiveActionDialog` 在设计库中，断点读写桥接 `QueueCheckpoints.kt` 在队列模块中，两者均保留 `ui.workbench` 包名。
 - `ProjectStudioSessionState` 管理工作台本地交互，`AssembleFinishingUiState` 保存成片配置。应用层 `StudioEpisodeState` 按项目持有剧集选择和分析版本，切集时清空旧分析结果。
-- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
+- `:core:agent` 提供 `AgentLlmBackend`，`:engine` 实现网络调用。兼容思考模型的档位统一为 `Low / Medium / High / XHigh / Max`，随模型配置持久化；OpenAI 兼容协议使用 `reasoning_effort`，Gemini / Anthropic 使用各档对应的思考预算。漫画生成需要仓库、预算和请求记录，因此 `ComicGenerationPipeline` 留在 `:engine`，漫画文件和排版逻辑可以独立编译。
 - Room 编译器和 KSP 参数集中在 `core/database/build.gradle.kts`，历史结构在 `core/database/schemas/`。迁移模块时保留实体、序列化类型、Worker 和反射目标的原包名。
 - 各模块只在跨模块调用或集成测试需要时公开声明。对来自其他模块的可空属性，先赋给局部 `val` 再做判空。库的 Android SDK 和 JVM 版本由根构建脚本统一配置。
 - 现有集成测试保留在 `app/src/test`。GitHub Actions 仍从根工程执行单测、Debug 打包、Lint、Release R8 和 mapping 校验。测试及 Lint 报告路径沿用 `app/build/reports/`。

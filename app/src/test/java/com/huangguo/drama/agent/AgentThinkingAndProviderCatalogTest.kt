@@ -36,6 +36,23 @@ class AgentThinkingAndProviderCatalogTest {
     )
 
     @Test
+    fun thinkingEffort_exposesFiveOrderedLevelsWithIncreasingBudgets() {
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh", "max"),
+            AgentThinkingEffort.entries.map { it.wireValue }
+        )
+        assertEquals(
+            listOf("Low", "Medium", "High", "XHigh", "Max"),
+            AgentThinkingEffort.entries.map { it.shortLabel }
+        )
+        assertEquals(
+            AgentThinkingEffort.entries.map { it.budgetTokens },
+            AgentThinkingEffort.entries.map { it.budgetTokens }.sorted()
+        )
+        assertEquals(AgentThinkingEffort.entries.size, AgentThinkingEffort.entries.map { it.budgetTokens }.distinct().size)
+    }
+
+    @Test
     fun legacyProfileJson_withoutThinkingFields_deserializesSafely() {
         val legacyJson = """
             {
@@ -83,7 +100,7 @@ class AgentThinkingAndProviderCatalogTest {
             maxTokens = 8192
         )
         val officialMaxPayload = client.buildChatPayload(officialMax, sampleMessages, emptyList())
-        assertEquals("high", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("max", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
         assertTrue((officialMaxPayload["max_completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 16384)
 
         for (model in listOf("gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "unknown-gateway-model")) {
@@ -106,13 +123,15 @@ class AgentThinkingAndProviderCatalogTest {
             modelName = "openai/gpt-5"
         )
         val proxyMaxPayload = client.buildChatPayload(proxyMax, sampleMessages, emptyList())
-        assertEquals("high", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("max", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
 
-        // LOW / MEDIUM / HIGH wire values
+        // All five levels preserve their configured wire values.
         listOf(
             AgentThinkingEffort.LOW to "low",
             AgentThinkingEffort.MEDIUM to "medium",
-            AgentThinkingEffort.HIGH to "high"
+            AgentThinkingEffort.HIGH to "high",
+            AgentThinkingEffort.XHIGH to "xhigh",
+            AgentThinkingEffort.MAX to "max"
         ).forEach { (effort, expectedWire) ->
             val p = officialMax.copy(thinkingEffort = effort)
             val payload = client.buildChatPayload(p, sampleMessages, emptyList())
@@ -333,5 +352,11 @@ class AgentThinkingAndProviderCatalogTest {
         assertEquals(profile.id, restored?.id)
         assertTrue(restored?.thinkingEnabled == true)
         assertEquals(AgentThinkingEffort.MAX, restored?.thinkingEffort)
+
+        store1.upsertProfile(profile.copy(thinkingEffort = AgentThinkingEffort.XHIGH), apiKey = null)
+        assertEquals(
+            AgentThinkingEffort.XHIGH,
+            AgentModelSlotStore(dir).registryState.value.profileFor(AgentModelSlot.DIRECTOR)?.thinkingEffort
+        )
     }
 }

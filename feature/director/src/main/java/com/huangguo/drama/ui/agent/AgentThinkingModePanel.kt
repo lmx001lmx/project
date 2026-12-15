@@ -79,7 +79,7 @@ internal fun ThinkingModeControlPanel(
                     }
                 }
                 Text(
-                    text = if (enabled) effort.subtitle else "开启后可按 Low / Medium / High / Max 调节总脑推理深度",
+                    text = if (enabled) effort.subtitle else "开启后可按 Low / Medium / High / XHigh / Max 调节总脑推理深度",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp
