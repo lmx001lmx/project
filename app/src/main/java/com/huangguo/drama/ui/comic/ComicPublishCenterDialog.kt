@@ -21,7 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -397,7 +397,7 @@ private fun ComicPublicationOptions(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Rounded.FolderZip, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Share, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(20.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(action.label, color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 val subtitle = if (action == ComicPublishBundleAction.STANDARD_PDF_CBZ && hasMixedDirections) {

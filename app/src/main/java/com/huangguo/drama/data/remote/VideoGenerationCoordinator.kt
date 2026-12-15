@@ -672,7 +672,6 @@ class VideoGenerationCoordinator(
                     shotEntity = reboundEntity
                     shot = reboundEntity.toDomain()
                     resuming = true
-                    onPersisted(shot)
                     withContext(NonCancellable) {
                         runCatching {
                             BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shot.id, unlinkedAccepted.taskId)

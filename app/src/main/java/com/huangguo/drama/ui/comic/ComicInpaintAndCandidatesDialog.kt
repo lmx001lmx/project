@@ -30,12 +30,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -161,7 +161,7 @@ fun ComicInpaintAndCandidatesDialog(
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("局部涂抹重绘" to Icons.Rounded.Brush, "多候选抽卡(${panel.candidates.size})" to Icons.Rounded.Style)
+                    listOf("局部涂抹重绘" to Icons.Rounded.Edit, "多候选抽卡(${panel.candidates.size})" to Icons.Rounded.Star)
                         .forEachIndexed { idx, (label, icon) ->
                             val active = tab == idx
                             Row(
@@ -291,7 +291,7 @@ fun ComicInpaintAndCandidatesDialog(
                                 onClick = { strokes.clear() },
                                 enabled = strokes.isNotEmpty()
                             ) {
-                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Text(" 清空涂抹", fontSize = 12.sp)
                             }
                         }
@@ -512,7 +512,7 @@ fun ComicInpaintAndCandidatesDialog(
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                         ) {
-                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(if (isBusy) " 局部重绘中…" else " 执行局部重绘", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }

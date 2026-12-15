@@ -74,6 +74,13 @@ internal fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     else -> null
 }
 
+private fun imageUploadMime(imageFile: File): String =
+    when (com.huangguo.drama.comic.ComicExporter.imageExtension(imageFile) ?: imageFile.extension.lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        else -> "image/png"
+    }
+
 class ImageGenerationService(
     private val support: HttpAdapterSupport,
     private val keyframesDir: File
@@ -1691,13 +1698,6 @@ class ImageHostUploader(
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         return uploadFile(config, imageFile, imageUploadMime(imageFile))
     }
-
-    internal fun imageUploadMime(imageFile: File): String =
-        when (com.huangguo.drama.comic.ComicExporter.imageExtension(imageFile) ?: imageFile.extension.lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            else -> "image/png"
-        }
 
     suspend fun uploadFile(
         config: ImageHostConfig,

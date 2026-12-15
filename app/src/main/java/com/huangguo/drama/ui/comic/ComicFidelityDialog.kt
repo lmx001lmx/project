@@ -18,7 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
@@ -335,7 +335,7 @@ fun ComicFidelityDialog(
                                         shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.AutoFixHigh,
+                                            imageVector = Icons.Rounded.Edit,
                                             contentDescription = null,
                                             tint = HuangguoColors.MangoGold,
                                             modifier = Modifier.size(14.dp)

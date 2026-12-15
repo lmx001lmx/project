@@ -171,6 +171,7 @@ internal fun comicPageTarget(index: Int, count: Int, rightToLeft: Boolean, leftB
  * 沉浸式阅读与双指缩放/双击缩放、横向翻页与 RTL 日漫方向、书签与阅读进度、
  * 多话管理、单格大图灯箱、单格气泡与元数据轻编辑，以及长图 / PDF / CBZ 导出。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComicReaderScreen(
     chapter: ComicChapter,
@@ -4274,7 +4275,7 @@ private fun ChapterNavigationFooterBar(
     }
 }
 
-private fun resolveComicImageModel(path: String): Any {
+internal fun resolveComicImageModel(path: String): Any {
     val trimmed = path.trim()
     return if (
         trimmed.startsWith("http://", ignoreCase = true) ||

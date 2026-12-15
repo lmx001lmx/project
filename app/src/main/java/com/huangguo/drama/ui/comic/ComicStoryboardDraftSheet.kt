@@ -19,8 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
@@ -314,7 +314,7 @@ fun ComicStoryboardDraftSheet(
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ArrowUpward,
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
                                         contentDescription = "上移",
                                         tint = if (idx > 0) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
                                         modifier = Modifier.size(16.dp)
@@ -326,7 +326,7 @@ fun ComicStoryboardDraftSheet(
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ArrowDownward,
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = "下移",
                                         tint = if (idx < orderedPanels.lastIndex) HuangguoColors.TextSecondary else HuangguoColors.TextMuted.copy(alpha = 0.4f),
                                         modifier = Modifier.size(16.dp)

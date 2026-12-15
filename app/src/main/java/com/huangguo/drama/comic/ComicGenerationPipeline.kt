@@ -14,6 +14,7 @@ import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.GeneratedKeyframeResult
 import com.huangguo.drama.data.remote.ModelSubmission
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageProviderType
@@ -349,8 +350,10 @@ class ComicGenerationPipeline(
                     (total ?: 0).toString(),
                     aspectOverride?.name.orEmpty(),
                     selectedCharacterNames.orEmpty().joinToString(","),
-                    effectiveChars.joinToString(",") { "${it.id}:${it.name}:${it.visualPrompt}:${it.outfitState}" },
-                    scenes.joinToString(",") { "${it.id}:${it.name}:${it.environmentPrompt}" },
+                    Json.encodeToString(effectiveChars.map {
+                        listOf(it.id, it.name, it.roleTag, it.appearancePrompt, it.wardrobePrompt, it.outfitState)
+                    }),
+                    Json.encodeToString(scenes.map { listOf(it.id, it.name, it.environmentPrompt, it.lightingStyle) }),
                     baseContinuity,
                     llmProfile?.baseUrl.orEmpty(),
                     llmProfile?.modelName.orEmpty(),
@@ -382,8 +385,8 @@ class ComicGenerationPipeline(
                 fun offline() = ComicScriptAdapter.buildFallbackComicChapter(projectId, chapterId, chapterTitle,
                     original, format, artStyle, effectiveChars, scenes, chapterNumber, count ?: 6, count ?: 12,
                     readingDirection = readingDirection, previousChapterContext = chunkContinuity)
-                val part = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
-                    offline()
+                val modelPart = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
+                    null
                 } else try {
                     val messages = ComicScriptAdapter.buildComicScriptMessages(chapterTitle, text, artStyle,
                         format, effectiveChars, scenes, targetPanelCount = count, chunkAllocation = true,
@@ -394,11 +397,12 @@ class ComicGenerationPipeline(
                     } else llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     val parsed = ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
                         chapterTitle, format, artStyle, chapterNumber, readingDirection)
-                    if (count == null || parsed.panels.size == count) parsed else offline()
+                    parsed.takeIf { count == null || it.panels.size == count }
                 } catch (error: Exception) {
                     error.rethrowComicStop()
-                    offline()
+                    null
                 }
+                val part = modelPart ?: offline()
                 val offset = chunkRange?.start ?: 0
                 val mappedPart = part.copy(panels = ComicSourceMap.assign(original, part.panels).map { panel ->
                     val range = panel.sourceRange
@@ -406,7 +410,7 @@ class ComicGenerationPipeline(
                         range.copy(start = range.start + offset, endExclusive = range.endExclusive + offset))
                 })
                 parts += mappedPart
-                if (mappedPart.usedRemoteLlm && resumeFile != null) {
+                if (modelPart != null && billableScript(llmProfile, apiKey) && resumeFile != null) {
                     savedParts[index] = mappedPart
                     withContext(NonCancellable + Dispatchers.IO) {
                         val bytes = Json.encodeToString(
@@ -773,7 +777,8 @@ class ComicGenerationPipeline(
                     },
                     config?.providerType?.id.orEmpty(),
                     config?.modelName.orEmpty(),
-                    config?.defaultResolution.orEmpty(),
+                    config?.baseUrl.orEmpty(),
+                    config?.size.orEmpty(),
                     (qualityGate != null).toString(),
                     qualityLlmProfile?.baseUrl.orEmpty(),
                     qualityLlmProfile?.modelName.orEmpty()

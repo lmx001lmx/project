@@ -23,7 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
@@ -307,7 +307,7 @@ fun ComicWorksHubSheet(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = HuangguoColors.TextMuted, modifier = Modifier.size(28.dp))
+                                        Icon(Icons.Rounded.Menu, contentDescription = null, tint = HuangguoColors.TextMuted, modifier = Modifier.size(28.dp))
                                         Text("暂无匹配的漫画话次", color = HuangguoColors.TextMuted, fontSize = 12.5.sp)
                                         Button(
                                             onClick = onCreateNew,

@@ -36,6 +36,7 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -2261,6 +2262,7 @@ class ComicPageRenderer {
         val entriesPerPage = 10
         val tocChunks = chapters.indices.chunked(entriesPerPage)
         val frontMatterCount = 1 + tocChunks.size
+        val totalBookPages = frontMatterCount + chapterPageCounts.sum()
         val outputFiles = mutableListOf<File>()
 
         // 1. 单行本封面页
@@ -2358,7 +2360,6 @@ class ComicPageRenderer {
                 "第 ${firstChapter.chapterNumber} – ${lastChapter.chapterNumber} 话"
             }
             val directionLabel = if (rightToLeft) "日漫右→左" else "左→右阅读"
-            val totalBookPages = frontMatterCount + chapterPageCounts.sum()
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = COLOR_MUTED_TEXT
                 textSize = (w * 0.022f).coerceIn(18f, 32f)
@@ -2375,7 +2376,7 @@ class ComicPageRenderer {
             val metaWidth = (w - (frameMargin + w * 0.075f) * 2f).toInt().coerceAtLeast(200)
             var metaY = titleTop + titleLayout.height + h * 0.072f
             if (resolvedPublisher.isNotBlank()) {
-                val publisherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val publisherPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = COLOR_INK
                     textSize = (w * 0.022f).coerceIn(18f, 32f)
                     textAlign = Paint.Align.CENTER
@@ -2420,7 +2421,7 @@ class ComicPageRenderer {
                 canvas.drawText("作者 · $resolvedAuthor", w * 0.5f, h - frameMargin - h * 0.032f, wmPaint)
             }
             if (resolvedCopyright.isNotBlank()) {
-                val copyrightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val copyrightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = COLOR_MUTED_TEXT
                     alpha = 200
                     textSize = (w * 0.0165f).coerceIn(14f, 24f)
@@ -2521,7 +2522,7 @@ class ComicPageRenderer {
                     canvas.drawLine(contentLeft, ruleY, contentRight, ruleY, rowRulePaint)
                 }
 
-                val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = COLOR_MUTED_TEXT
                     textSize = (w * 0.018f).coerceIn(16f, 26f)
                     textAlign = Paint.Align.CENTER
