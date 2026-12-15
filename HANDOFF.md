@@ -1,6 +1,6 @@
 # 小说 AI 影视工作台 — 项目交接文档 (Handoff)
 
-> 更新时间：2026-12-16 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · **最近已验证全绿的重构基线**：提交 `e86dbb5367c962470537ec0849bde11ce5a6389f` / GitHub Actions CI [#191](https://github.com/lmx001lmx/project/actions/runs/49580056390)（第 2 次尝试：`1,674` 条测试全量通过、`lintDebug` & `assembleRelease` R8 全绿、Debug APK 与测试/Lint 报告均已上传，Room `DramaDatabase.kt` 严格保持 `version = 5` 零改动）。按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
+> 更新时间：2026-12-16 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · **最近已验证全绿的交付基线**：提交 `37f2bdded57a4ee2b5d50530fada7e4716840d39` / GitHub Actions CI [#201](https://github.com/lmx001lmx/project/actions/runs/49604919251)（`1,688` 条测试全量通过、0 失败 / 0 忽略，`lintDebug` & `assembleRelease` R8 与 mapping 校验全绿，Debug APK 与测试/Lint 报告均已上传，Room `DramaDatabase.kt` 严格保持 `version = 5` 零改动）。按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
 
 ## 1. 项目概览
 
@@ -114,7 +114,16 @@ com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
-* **最新远端绿灯基线（对话式 Agent 总脑 10 轨并行交付 + 全量集成）**：
+* **漫画完整生产路径、后台无设备限制与小说角色识别修复（当前全绿基线）**：
+  * **提交哈希**：`37f2bdded57a4ee2b5d50530fada7e4716840d39`（2026-12-16），包含漫画 UX `37a575a`、漫画测试兼容修正 `0632aca`、角色识别修复 `6a6c4e0` 及长动作描述说话人回归修正。
+  * **CI Run**：[Android CI & APK Build #201 / #49604919251](https://github.com/lmx001lmx/project/actions/runs/49604919251) — `success`，最终 head SHA 与上述提交一致。
+  * **全量测试**：`1,688 / 1,688` 通过，0 失败、0 忽略；包含漫画分镜草稿/选格出图/作品发布、后台无网络充电电量限制、截图中动作场景伪角色拦截、真实说话人识别与待确认音色回归。与旧基线不同的 9 个后台测试名均为旧设备约束行为的新行为替换，并新增 2 个排队迁移测试，没有删除既有覆盖来规避失败。
+  * **编译与门禁**：15 模块 `testDebugUnitTest`、`assembleDebug`、`lintDebug`、`lintVitalRelease`、`minifyReleaseWithR8`、`assembleRelease` 与 release mapping 校验全部成功；Lint 为 0 Error / 0 Fatal（43 Warning / 4 Information，无阻断项）。608 个 Kotlin 文件独立语法检查无错误，Room 保持 `version = 5`。
+  * **APK 证据**：[Debug APK #16911982760](https://github.com/lmx001lmx/project/actions/runs/49604919251/artifacts/16911982760) · [单测报告 #16912562089](https://github.com/lmx001lmx/project/actions/runs/49604919251/artifacts/16912562089) · [Lint 报告 #16912906625](https://github.com/lmx001lmx/project/actions/runs/49604919251/artifacts/16912906625)。APK `1.1.201 (301)`、24,913,880 bytes、16 DEX、SHA-256 `dda13afe516692c21df8553ca03d7cba445c5fea38d0969261e94aa97bc3f287`；v2 签名验证通过，证书、权限、features 和 launchable activity 与既有基线一致。
+  * **行为说明**：后台旧策略字段只为解码兼容保留，旧约束仅迁移 `ENQUEUED` 请求，不重启 `RUNNING` 或已结束任务；长片本地合成仍保留存储空间保护。离线人物候选只凭明确对白归属收录，不再把动作/场景短语标成主角或默认分配男声；已有误识别卡片不会未经确认自动删除，可由用户删除后重新提取。
+* **最近已验证全绿的前端重构基线**：
+  * **提交哈希**：`e86dbb5367c962470537ec0849bde11ce5a6389f`
+  * **CI Run**：[Test, Lint & Build APKs #191](https://github.com/lmx001lmx/project/actions/runs/49580056390) — 第 2 次尝试 `success`，`1,674` 条测试全量通过。
   * **提交哈希**：`7089a4fb632a41e6edd2671fb8cabb787fa1a036`（2026-12-12）
   * **CI Run**：[Test, Lint & Build APKs #48965106765](https://github.com/lmx001lmx/project/actions/runs/48965106765) — `success`
   * **测试规模**：`174` 个测试文件 / `1,131` 条 `@Test`（含本轮新增 8 组 Agent 核心测试共 61 条用例），全部通过
