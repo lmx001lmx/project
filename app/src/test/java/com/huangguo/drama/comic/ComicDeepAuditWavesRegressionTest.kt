@@ -166,6 +166,69 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun newEditsAndDrawingsAfterUndoRetireOnlyTheAbandonedRedoBranch() {
+        val picked = writePng(File(temp.root, "picked.png"), Color.RED)
+        for (edit in listOf("title", "direction", "publication", "history", "gallery", "redraw", "batch")) {
+            val root = temp.newFolder(edit)
+            val store = ComicBookStore(root)
+            val image = writePng(store.panelImageFile("p", "ch", "panel"))
+            val original = store.saveChapter(ComicChapter("ch", "p", 1, "初章", panels = listOf(
+                ComicPanel("panel", 0, visualPrompt = "雨", status = ComicPanelStatus.READY,
+                    imagePath = image.path, historyImagePaths = listOf(picked.path)))))
+            val prior = store.updateContinuity(original, "仍要保留")
+            val abandoned = store.updateContinuity(prior, "旧分支")
+            val undone = checkNotNull(store.undoChapter("p", "ch", abandoned))
+            val live = checkNotNull(store.updateReadingProgress("p", "ch", 1, listOf(1), undone))
+            assertEquals(live, store.renameChapter("p", "ch", " 初章 ", live))
+            assertTrue(edit, store.canRedo("p", "ch"))
+            val saved = checkNotNull(when (edit) {
+                "title" -> store.renameChapter("p", "ch", "新标题", live)
+                "direction" -> store.updateReadingDirection("p", "ch", ComicReadingDirection.RTL, live)
+                "publication" -> store.updatePublicationSettings("p", "ch", "署名", true, live)
+                "history" -> store.revertPanelRevision("p", "ch", "panel", picked.path, live)
+                "gallery" -> store.replacePanelImageFromFile("p", "ch", "panel", picked, live)
+                else -> {
+                    val batch = if (edit == "batch") ComicBatchGuard(live.id,
+                        ComicBatchRevision(live.createdAtMs, live.contentVersion), "a".repeat(32)) else null
+                    val task = store.beginTask("p", "ch", batch = batch, expectedChapter = live)
+                    try {
+                        val panel = live.panels.single()
+                        val fresh = writePng(File(store.stagingDir(task), "new.png"), Color.GREEN)
+                        store.commitPanel(task, panel, panel.copy(revision = panel.revision + 1,
+                            imagePath = fresh.path, historyImagePaths = emptyList()))
+                        store.current(task).also {
+                            assertEquals(batch?.batchId.orEmpty(), it.lastProductionBatchId)
+                            assertNotEquals(image.path, it.panels.single().imagePath)
+                        }
+                    } finally {
+                        store.finishTask(task)
+                    }
+                }
+            })
+            assertTrue(edit, saved.contentVersion > live.contentVersion)
+            val reopened = ComicBookStore(root)
+            assertFalse(edit, reopened.canRedo("p", "ch"))
+            assertNull(edit, reopened.redoChapter("p", "ch", saved))
+            assertEquals(edit, saved, reopened.loadChapter("p", "ch"))
+            assertEquals(edit, "仍要保留", saved.continuityNotes)
+            // Per-panel drawing keeps earlier undo entries but does not add one per frame.
+            val drawing = edit == "batch" || edit == "redraw"
+            assertEquals(edit, if (drawing) 1 else 2, reopened.listSnapshots("p", "ch").size)
+            val back = checkNotNull(reopened.undoChapter("p", "ch", saved))
+            assertEquals(edit, if (drawing) original.continuityNotes else prior.continuityNotes, back.continuityNotes)
+            assertEquals(edit, original.panels, back.panels)
+            val forward = checkNotNull(reopened.redoChapter("p", "ch", back))
+            assertTrue(edit, ComicExporter.isDecodableImage(File(forward.panels.single().imagePath)))
+            assertEquals(edit, saved.includeCoverPage, forward.includeCoverPage)
+            assertEquals(edit, saved.title, forward.title)
+            assertEquals(edit, saved.continuityNotes, forward.continuityNotes)
+            assertEquals(edit, saved.panels, forward.panels)
+            assertEquals(edit, saved.authorName, forward.authorName)
+            assertEquals(edit, saved.readingDirection, forward.readingDirection)
+        }
+    }
+
+    @Test
     fun legacyHistoryRecoversOnlyForTheOriginalChapterAndNeverRecreatesADeletedFile() {
         val store = ComicBookStore(temp.root)
         val original = store.saveChapter(ComicChapter("ch", "p", 1, "初章", createdAtMs = 10))

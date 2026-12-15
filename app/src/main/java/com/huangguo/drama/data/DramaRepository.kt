@@ -335,7 +335,7 @@ class DramaRepository(
     internal val shotReviewNoteStore = ShotReviewNoteStore(File(sidecarRootDir, "shot_review_notes.json"))
     internal val characterTurnaroundsDir: File = File(sidecarRootDir, "character_turnarounds")
     internal val episodeSnapshotStore = EpisodeSnapshotStore(File(sidecarRootDir, "episode_snapshots"))
-    internal val continuityStateStore = ContinuityStateStore(
+    internal val continuityStateStore = ContinuityStateStore.shared(
         File(appContext?.filesDir ?: sidecarRootDir, ContinuityStateStore.DEFAULT_SUBDIR)
     )
     internal val projectStyleControlsFile: File = File(sidecarRootDir, "project_style_controls.json")

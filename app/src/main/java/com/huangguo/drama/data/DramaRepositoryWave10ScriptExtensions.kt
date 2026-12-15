@@ -330,6 +330,7 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
 /**
  * 按给定完整章节 ID 顺序重排项目章节，校验 ID 集合完全一致后重新连续编号 `episodeNumber = 1..N`
  * 仅更新序号变动的章节，编号变化时由 DAO 使旧成片失效。
+ * 按章节 ID 同步已发布剧集；服化道设定跟随原剧情，跨越插入章节时拆为多个有效区间。
  */
 suspend fun DramaRepository.reorderEpisodes(
     projectId: String,
@@ -351,34 +352,27 @@ suspend fun DramaRepository.reorderEpisodes(
     require(cleanOrderedIds.all { it in episodeById }) {
         "重排章节列表包含未知章节 ID，与项目现有章节集合不一致"
     }
-    val newNumberByOld = cleanOrderedIds.withIndex().associate { (idx, epId) ->
-        episodeById.getValue(epId).episodeNumber to (idx + 1)
-    }
+    val oldNumbersInNewOrder = cleanOrderedIds.map { episodeById.getValue(it).episodeNumber }
 
     withChapterEdit { files ->
         check(dao.getEpisodeSummaries(cleanProjectId).map { it.id to it.episodeNumber } ==
             existingEpisodes.map { it.id to it.episodeNumber }) {
             "重排期间章节已变更，请刷新重试"
         }
-        cleanOrderedIds.forEachIndexed { idx, epId ->
+        val published = dao.getTheaterEpisodesByDrama("user_drama_$cleanProjectId").associateBy { it.id }
+        val changedPublications = cleanOrderedIds.mapIndexedNotNull { idx, epId ->
             val targetNumber = idx + 1
-            if (episodeById.getValue(epId).episodeNumber != targetNumber) {
+            if (oldNumbersInNewOrder[idx] != targetNumber) {
                 check(dao.renumberEpisode(cleanProjectId, epId, targetNumber) == 1)
-                dao.getTheaterEpisode("te_user_$epId")?.let { published ->
-                    if (published.episodeNumber != targetNumber) {
-                        dao.upsertTheaterEpisode(published.copy(episodeNumber = targetNumber))
-                    }
-                }
             }
+            published["te_user_$epId"]?.takeIf { it.episodeNumber != targetNumber }
+                ?.copy(episodeNumber = targetNumber)
         }
-        shiftContinuity(cleanProjectId, files) { entry ->
-            val mappedStart = newNumberByOld[entry.startEpisodeIndex] ?: entry.startEpisodeIndex
-            val mappedEnd = entry.endEpisodeIndex?.let { newNumberByOld[it] ?: it }
-            if (mappedEnd != null && mappedEnd < mappedStart) {
-                entry.copy(startEpisodeIndex = mappedEnd, endEpisodeIndex = mappedStart)
-            } else {
-                entry.copy(startEpisodeIndex = mappedStart, endEpisodeIndex = mappedEnd)
-            }
+        if (changedPublications.isNotEmpty()) dao.upsertTheaterEpisodes(changedPublications)
+        val reorderId = UUID.randomUUID()
+        for (store in continuityCandidateDirs().map { ContinuityStateStore.shared(it) }.distinct()) {
+            val rollback = store.reorderRanges(cleanProjectId, oldNumbersInNewOrder, reorderId)
+            files.onRollback { rollback() }
         }
     }
 }

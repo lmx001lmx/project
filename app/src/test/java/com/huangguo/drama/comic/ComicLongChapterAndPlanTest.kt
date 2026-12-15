@@ -278,6 +278,15 @@ class ComicLongChapterAndPlanTest {
         assertEquals(lines[0], revised.panels[0].sourceRange?.excerpt(revised.sourceNovelText))
         assertEquals(lines.last(), revised.panels.last().sourceRange?.excerpt(revised.sourceNovelText))
         assertEquals(revised.sourceNovelText.length, revised.processedChars)
+        // A reader that was open before the source edit must never put its old copy back.
+        val reopened = ComicBookStore(tempFolder.root)
+        val stale = runCatching { reopened.recheckChapterFidelity("book", "first", source, merged) }
+        assertTrue(stale.exceptionOrNull() is IllegalStateException)
+        assertEquals(revised, reopened.loadChapter("book", "first"))
+        val checked = checkNotNull(reopened.recheckChapterFidelity("book", "first", source, revised))
+        assertEquals(source.replace(lines[1], "乙说：“再见了。”"), checked.sourceNovelText)
+        assertEquals(revised.panels, checked.panels)
+        assertEquals(ComicScriptAdapter.evaluateDialogueCoverage(revised.sourceNovelText, revised), checked.fidelityReport)
         assertEquals(source, store.undoChapter("book", "first")!!.sourceNovelText)
     }
 

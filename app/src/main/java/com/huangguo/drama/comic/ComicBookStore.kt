@@ -611,13 +611,13 @@ class ComicBookStore internal constructor(
             canonical
         }
         val bibleFile = if (bible != null) safeChild(projectDir(projectId), "comic_bible.json") else null
-        val hadBibleBefore = bibleFile != null && Files.exists(bibleFile.toPath())
-        if (hadBibleBefore && bibleFile != null) {
-            require(bibleFile.isFile) { "角色视觉圣经目标路径异常：${bibleFile.name}" }
+        val previousBibleContent = bibleFile?.takeUnless { Files.notExists(it.toPath()) }?.let { existing ->
+            require(existing.isFile) { "角色视觉圣经目标路径异常：${existing.name}" }
+            existing.readText(Charsets.UTF_8)
         }
-        val previousBibleContent = if (hadBibleBefore && bibleFile != null) bibleFile.readText(Charsets.UTF_8) else null
-        val settingsFile = if (productionSettings != null) safeChild(projectDir(projectId), "production_settings.json") else null
-        val shouldWriteSettings = settingsFile != null && loadProductionSettings(projectId) == null
+        val settingsFile = if (productionSettings != null && loadProductionSettings(projectId) == null) {
+            safeChild(projectDir(projectId), "production_settings.json")
+        } else null
         val plannedFiles = buildList {
             destinations.forEach { add(it.absolutePath) }
             records.forEach { (file, _) -> add(file.absolutePath) }
@@ -626,7 +626,7 @@ class ComicBookStore internal constructor(
         val plannedNewDirs = buildSet {
             val allParents = destinations.mapNotNull { it.parentFile } +
                 records.mapNotNull { it.first.parentFile } +
-                listOfNotNull(if (shouldWriteSettings) settingsFile?.parentFile else null, bibleFile?.parentFile)
+                listOfNotNull(settingsFile?.parentFile, bibleFile?.parentFile)
             for (parent in allParents) {
                 var cur: File? = parent.canonicalFile
                 while (cur != null && cur != comicsRootDir.canonicalFile && cur.toPath().startsWith(comicsRootDir.canonicalFile.toPath())) {
@@ -643,9 +643,9 @@ class ComicBookStore internal constructor(
             createdPaths = plannedFiles,
             createdDirs = plannedNewDirs,
             bibleFilePath = bibleFile?.absolutePath,
-            hadBibleBefore = hadBibleBefore,
+            hadBibleBefore = previousBibleContent != null,
             previousBibleContent = previousBibleContent,
-            createdSettingsPath = if (shouldWriteSettings) settingsFile?.absolutePath else null
+            createdSettingsPath = settingsFile?.absolutePath
         )
         writeFileAtomically(journalFile, json.encodeToString(EditableBundleInstallJournal.serializer(), journal), null)
         // A cancellation/progress callback may re-enter the same root lock and read the library.
@@ -661,7 +661,7 @@ class ComicBookStore internal constructor(
                 checkActive()
                 writeChapterLocked(file, chapter)
             }
-            if (shouldWriteSettings && settingsFile != null && productionSettings != null) {
+            if (settingsFile != null && productionSettings != null) {
                 checkActive()
                 writeFileAtomically(settingsFile, json.encodeToString(ComicProductionSettings.serializer(), productionSettings), null)
             }

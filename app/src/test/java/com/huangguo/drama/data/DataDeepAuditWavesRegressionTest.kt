@@ -101,7 +101,7 @@ class DataDeepAuditWavesRegressionTest {
         db.close()
     }
 
-    private fun buildRepository(): DramaRepository {
+    private fun buildRepository(appContext: Context? = null): DramaRepository {
         val shotsDir = File(testRootDir, "shots").apply { mkdirs() }
         val theaterCacheDir = File(testRootDir, "theater_cache").apply { mkdirs() }
         val exportsDir = File(testRootDir, "exports").apply { mkdirs() }
@@ -130,6 +130,7 @@ class DataDeepAuditWavesRegressionTest {
             imageService = ImageGenerationService(httpSupport, keyframesDir),
             imageHostUploader = ImageHostUploader(okHttpClient),
             keyframesDir = keyframesDir,
+            appContext = appContext,
             roomDatabase = db
         )
     }
@@ -343,12 +344,24 @@ class DataDeepAuditWavesRegressionTest {
         val srcDir = temp.newFolder("bible_backup_src")
         val dstExtractDir = temp.newFolder("bible_backup_extract")
         val installDir = temp.newFolder("bible_backup_install")
-        val portrait = writePng(File(srcDir, "agent_comics/proj_old/bible_media/hero.png"))
+        fun reference(angle: Int) = writePng(File(srcDir, "view_$angle/ref.png"), Color.rgb(20 * angle, 70, 90)).path
         val bible = ComicBibleState(
             projectId = "proj_old",
             seriesSeed = 77L,
-            characters = listOf(ComicCharacterBibleEntry("英雄", frontPortraitPath = portrait.path))
+            characters = listOf(ComicCharacterBibleEntry("英雄", frontPortraitPath = reference(1),
+                sidePortraitPath = reference(2), backPortraitPath = reference(3), activeOutfitId = "summer",
+                outfits = listOf(ComicCharacterOutfit("summer", "夏装", referenceImagePath = reference(4)),
+                    ComicCharacterOutfit("winter", "冬装", referenceImagePath = reference(5))))),
+            scenes = listOf(ComicSceneBibleEntry("长街", layoutSpec = "向南", primaryRefPath = reference(6),
+                alternateAnglePaths = listOf(reference(7), reference(8))))
         )
+        fun references(state: ComicBibleState): List<List<Byte>> = state.allMediaPaths().map { path ->
+            val image = File(path)
+            assertTrue(ComicExporter.isDecodableImage(image))
+            image.readBytes().toList()
+        }
+        val originals = references(bible)
+        assertEquals(8, originals.distinct().size)
         val project = DramaProject(
             id = "proj_old",
             title = "圣经迁移测试",
@@ -366,19 +379,20 @@ class DataDeepAuditWavesRegressionTest {
             sidecar = SidecarExportBundle(comicBible = bible)
         )
 
+        assertTrue(srcDir.deleteRecursively())
         val imported = ProjectBackupManager.importPortableProjectArchive(zipFile, dstExtractDir)
-        val restoredBible = imported.sidecar.comicBible
-        assertNotNull(restoredBible)
-        assertEquals(imported.project.id, restoredBible!!.projectId)
+        val restoredBible = checkNotNull(imported.sidecar.comicBible)
+        assertEquals(imported.project.id, restoredBible.projectId)
         assertEquals(77L, restoredBible.seriesSeed)
-        val restoredPortrait = File(restoredBible.characters.single().frontPortraitPath)
-        assertTrue(ComicExporter.isDecodableImage(restoredPortrait))
+        assertEquals(originals, references(restoredBible))
 
         val store = ComicBookStore(installDir)
         store.installArchive(imported.project.id, imported.sidecar.comicChapters, dstExtractDir, restoredBible)
-        val installedBible = ComicBibleStore(installDir).archiveBible(imported.project.id)
-        assertNotNull(installedBible)
-        assertTrue(ComicExporter.isDecodableImage(File(installedBible!!.characters.single().frontPortraitPath)))
+        assertTrue(dstExtractDir.deleteRecursively())
+        val installedBible = checkNotNull(ComicBibleStore(installDir).archiveBible(imported.project.id))
+        assertEquals(originals, references(installedBible))
+        assertEquals("summer", installedBible.characters.single().activeOutfitId)
+        assertEquals("向南", installedBible.scenes.single().layoutSpec)
     }
 
     @Test
@@ -420,12 +434,18 @@ class DataDeepAuditWavesRegressionTest {
         assertTrue(repo.publishEpisodeToTheater(project.id, epBad.id).isFailure)
         assertNull(dao.getTheaterEpisode("te_user_${epBad.id}"))
 
-        // Valid MP4 publishes cleanly and reorderEpisodes syncs Theater + Continuity indices
+        // A recognizable MP4 header alone is not playback evidence. Unknown metadata and a
+        // duration without dimensions must both fail before any theater row can be written.
         corruptMp4.writeBytes(ByteArray(64).apply { "ftypisom".toByteArray().copyInto(this, 4) })
+        assertTrue(repo.publishEpisodeToTheater(project.id, epBad.id).isFailure)
+        assertNull(dao.getTheaterEpisode("te_user_${epBad.id}"))
         ShadowMediaMetadataRetriever.addMetadata(corruptMp4.path, MediaMetadataRetriever.METADATA_KEY_DURATION, "3000")
+        assertTrue(repo.publishEpisodeToTheater(project.id, epBad.id).isFailure)
+        assertNull(dao.getTheaterEpisode("te_user_${epBad.id}"))
         ShadowMediaMetadataRetriever.addMetadata(corruptMp4.path, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "720")
         ShadowMediaMetadataRetriever.addMetadata(corruptMp4.path, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "1280")
         assertTrue(repo.publishEpisodeToTheater(project.id, epBad.id).isSuccess)
+        assertEquals(3000L, checkNotNull(dao.getTheaterEpisode("te_user_${epBad.id}")).durationMs)
         assertTrue(repo.publishEpisodeToTheater(project.id, ep2.id).isSuccess)
 
         val continuity = repo.continuityStateStore
@@ -443,32 +463,113 @@ class DataDeepAuditWavesRegressionTest {
             )
         )
 
-        assertTrue(repo.reorderEpisodes(project.id, listOf(ep2.id, epBad.id)).isSuccess)
+        dao.updateEpisodeLike("te_user_${epBad.id}", true, 42)
+        val published = checkNotNull(dao.getTheaterEpisode("te_user_${epBad.id}"))
+        val other = checkNotNull(dao.getTheaterEpisode("te_user_${ep2.id}"))
+        val order = listOf(ep2.id, epBad.id)
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER reject_reorder BEFORE INSERT ON theater_episodes
+            WHEN NEW.id = '${published.id}' BEGIN SELECT RAISE(ABORT, 'reject_reorder'); END""")
+        try {
+            val failure = repo.reorderEpisodes(project.id, order).exceptionOrNull()
+            assertTrue(generateSequence(failure) { it.cause }.any { it.message.orEmpty().contains("reject_reorder") })
+            assertEquals(epBad.toEntity(), dao.getEpisode(epBad.id))
+            assertEquals(ep2.toEntity(), dao.getEpisode(ep2.id))
+            assertEquals(published, dao.getTheaterEpisode(published.id))
+            assertEquals(other, dao.getTheaterEpisode(other.id))
+            assertEquals(1, continuity.listEntries(project.id).single().startEpisodeIndex)
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_reorder")
+        }
+        assertTrue(repo.reorderEpisodes(project.id, order).isSuccess)
         assertEquals(2, dao.getEpisode(epBad.id)!!.episodeNumber)
         assertEquals(1, dao.getEpisode(ep2.id)!!.episodeNumber)
-        assertEquals(2, dao.getTheaterEpisode("te_user_${epBad.id}")!!.episodeNumber)
-        assertEquals(1, dao.getTheaterEpisode("te_user_${ep2.id}")!!.episodeNumber)
+        assertEquals(published.copy(episodeNumber = 2), dao.getTheaterEpisode(published.id))
+        assertEquals(other.copy(episodeNumber = 1), dao.getTheaterEpisode(other.id))
         val remappedEntry = continuity.listEntries(project.id).single { it.id == "c1" }
         assertEquals(2, remappedEntry.startEpisodeIndex)
         assertEquals(2, remappedEntry.endEpisodeIndex)
+        assertEquals(1, dao.updateEpisodeExport(epBad.id, project.id, corruptMp4.path, 200L, epBad.burnSubtitles))
+        assertTrue(repo.publishEpisodeToTheater(project.id, epBad.id).isSuccess)
+        assertEquals(published.copy(episodeNumber = 2), dao.getTheaterEpisode(published.id))
+        assertEquals(other.copy(episodeNumber = 1), dao.getTheaterEpisode(other.id))
+    }
+
+    @Test
+    fun reorderPreservesEveryCoveredEpisodeAndOpenTailWithoutFillingGaps() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("风雨", DramaGenre.GOD_OF_WAR, "测试", "写实", "local_demo")
+        val id = project.id
+        val episodes = (1..5).map { Episode("ep_$it", id, it, "第${it}章", "雨") }
+        db.dramaDao().upsertEpisodes(episodes.map { it.toEntity() })
+        val ledger = repo.continuityStateStore
+        val rule = ContinuityEntry("coat", id, ContinuityCategory.COSTUME, "甲", "穿雨衣", 1, 3)
+        val open = rule.copy(id = "rain", startEpisodeIndex = 4, endEpisodeIndex = null, description = "下雨")
+        val original = ledger.upsertEntriesBatch(listOf(rule, open))
+        val order = listOf(3, 4, 1, 2, 5)
+        val rollback = ledger.reorderRanges(id, order)
+        assertEquals(4, ledger.listEntries(id).size)
+        rollback()
+        assertEquals(original, ledger.listEntries(id))
+        repo.reorderEpisodes(id, order.map { "ep_$it" }).getOrThrow()
+        val reopened = ContinuityStateStore(repo.continuityCandidateDirs().first())
+        for ((i, old) in order.withIndex()) {
+            val expected = if (old <= 3) rule else open
+            assertEquals(expected.description, reopened.resolveActiveForEpisode(id, i + 1).single().description)
+        }
+        assertEquals(open.description, reopened.resolveActiveForEpisode(id, 6).single().description)
+        assertEquals(4, reopened.listEntries(id).map { it.id }.distinct().size)
+        // Move all currently covered chapters of an open rule ahead of the others.
+        ledger.replaceAll(id, listOf(open.copy(startEpisodeIndex = 5)))
+        repo.moveEpisode(id, 4, 0).getOrThrow()
+        assertEquals(open.description, ledger.resolveActiveForEpisode(id, 1).single().description)
+        for (index in 2..5) assertTrue(ledger.resolveActiveForEpisode(id, index).isEmpty())
+        assertEquals(open.description, ledger.resolveActiveForEpisode(id, 6).single().description)
+    }
+
+    @Test
+    fun unreadableSecondaryLedgerRollsBackPrimaryFragmentsAndRoomRenumbering() = runTest {
+        val repo = buildRepository(context)
+        val id = repo.createProject("旧台账", DramaGenre.NOVEL_GENERAL, "重排", "写实", "local_demo").id
+        val dao = db.dramaDao()
+        val episodes = (1..3).map { Episode("ep_$it", id, it, "第${it}章", "旧", exportedVideoPath = "old$it.mp4").toEntity() }
+        dao.upsertEpisodes(episodes)
+        val original = repo.continuityStateStore.upsertEntry(
+            ContinuityEntry("cup", id, ContinuityCategory.PROP, "甲", "瓷杯", 1, 2))
+        val secondary = repo.continuityCandidateDirs()[1]
+        val file = File(secondary, "continuity_$id.json").apply { parentFile!!.mkdirs(); writeText("{broken") }
+        val order = listOf("ep_2", "ep_3", "ep_1")
+        assertTrue(repo.reorderEpisodes(id, order).isFailure)
+        assertEquals(episodes, dao.getProjectEpisodes(id).sortedBy { it.episodeNumber })
+        assertEquals(original, repo.continuityStateStore.entriesForArchive(id))
+        assertEquals("{broken", file.readText())
+        assertTrue(file.delete())
+        val other = ContinuityStateStore.shared(secondary)
+        other.upsertEntriesBatch(original + ContinuityEntry("book", id, ContinuityCategory.PROP, "乙", "书", 3, 3))
+        repo.reorderEpisodes(id, order).getOrThrow()
+        val fragments = repo.continuityStateStore.listEntries(id)
+        assertEquals(2, fragments.size)
+        assertEquals(fragments, other.listEntries(id).filter { it.description == "瓷杯" })
+        assertEquals("书", other.resolveActiveForEpisode(id, 2).single().description)
+        assertEquals("瓷杯", other.resolveActiveForEpisode(id, 3).single().description)
     }
 
     @Test
     fun novelChapterParserHardSplitPreservesSurrogatePairsAcrossLongParagraph() {
-        val unit = "\uD83D\uDE80字" // 4-byte emoji surrogate pair + CJK char
-        val giant = unit.repeat(1800) // ~5400 UTF-16 chars, zero sentence punctuation
-        val book = NovelChapterParser.parsePlainText(giant)
-        assertTrue(book.chapters.size >= 2)
-        for (ch in book.chapters) {
-            for (i in ch.content.indices) {
-                val c = ch.content[i]
-                if (c.isHighSurrogate()) {
-                    assertTrue(i + 1 < ch.content.length && ch.content[i + 1].isLowSurrogate())
-                }
-                if (c.isLowSurrogate()) {
-                    assertTrue(i > 0 && ch.content[i - 1].isHighSurrogate())
-                }
-            }
+        val limit = NovelChapterParser.DEFAULT_AUTO_SPLIT_TARGET_CHARS
+        val first = "甲".repeat(limit - 1) + "𠮷"
+        val next = "乙".repeat(limit - 1) + "🚀"
+        val tail = "尾声".repeat(500)
+        val giant = first + next + tail
+        val file = temp.newFile("unheaded.txt").apply { writeText(giant) }
+        for (book in listOf(NovelChapterParser.parsePlainText(giant), NovelChapterParser.parseFile(file))) {
+            // Encode each part independently: joining before encoding would conceal a broken pair.
+            assertEquals(giant, book.chapters.joinToString("") { it.content.toByteArray().decodeToString() })
+            assertEquals(listOf(first, next, tail), book.chapters.map { it.content })
+            assertEquals(giant.length, book.totalWordCount)
         }
+        val sentence = "甲".repeat(limit - 50) + "。"
+        val natural = NovelChapterParser.parsePlainText(sentence + tail)
+        assertEquals(listOf(sentence, tail), natural.chapters.map { it.content })
     }
 }

@@ -99,6 +99,73 @@ class ContinuityStateStore(private val baseDir: File) {
         parseArchiveEntries(file.readText(), projectId)
     }
 
+    /** Preserve membership by episode, not just the two endpoints of a possibly split range. */
+    private fun ContinuityEntry.inNewOrder(
+        oldNumbersInNewOrder: List<Int>, previousLast: Int, reorderId: UUID
+    ): List<ContinuityEntry> {
+        val end = endEpisodeIndex
+        if (startEpisodeIndex > previousLast || startEpisodeIndex <= 0 || (end != null && end < startEpisodeIndex)) {
+            return listOf(this)
+        }
+        val ranges = mutableListOf<ContinuityEntry>()
+        var start = 0
+        fun finish(until: Int?) {
+            // The same entry can exist in both storage roots. Its fragments must still
+            // deduplicate by ID when generating a prompt or making a backup.
+            val pieceId = if (ranges.isEmpty()) id else
+                UUID.nameUUIDFromBytes("$reorderId:$id:$start:$until".toByteArray()).toString()
+            ranges += copy(id = pieceId, startEpisodeIndex = start, endEpisodeIndex = until)
+            start = 0
+        }
+        oldNumbersInNewOrder.forEachIndexed { index, old ->
+            val included = old >= startEpisodeIndex && (end == null || old <= end)
+            if (included && start == 0) start = index + 1
+            if (!included && start != 0) finish(index)
+        }
+        // Future episodes must still inherit an open rule even if its last covered chapter
+        // moved to the middle. Do not extend a finite rule past its original end.
+        if (end == null || end > previousLast) {
+            if (start == 0) start = oldNumbersInNewOrder.size + 1
+            finish(end)
+        } else if (start != 0) finish(oldNumbersInNewOrder.size)
+        // A finite interval can fall entirely into a hole in legacy episode numbering.
+        // Compaction must not silently attach it to an unrelated episode.
+        return ranges.ifEmpty { listOf(copy(isActive = false)) }
+    }
+
+    /** One strict read and one atomic write. The caller registers the undo with its Room edit. */
+    internal fun reorderRanges(
+        projectId: String, oldNumbersInNewOrder: List<Int>, reorderId: UUID = UUID.randomUUID()
+    ): () -> Unit = synchronized(lock) {
+        val last = oldNumbersInNewOrder.maxOrNull() ?: return@synchronized {}
+        val before = entriesForArchive(projectId)
+        val changes = before.mapNotNull { original ->
+            val pieces = original.inNewOrder(oldNumbersInNewOrder, last, reorderId)
+            if (pieces.singleOrNull() == original) null else original to pieces
+        }.toMap()
+        if (changes.isEmpty()) return@synchronized {}
+        fun write(entries: List<ContinuityEntry>) {
+            writeEntriesAtomicallyLocked(storeFileFor(projectId), projectId, sortEntries(entries))
+            deleteLegacyFilesQuietly(projectId)
+        }
+        write(before.flatMap { changes[it] ?: listOf(it) })
+        val rollback: () -> Unit = {
+            synchronized(lock) {
+                val live = entriesForArchive(projectId).associateBy { it.id }.toMutableMap()
+                var restored = false
+                for ((original, pieces) in changes) {
+                    // Do not undo a newer user edit or recreate a deleted fragment.
+                    if (pieces.any { live[it.id] != it }) continue
+                    pieces.forEach { live.remove(it.id) }
+                    live[original.id] = original
+                    restored = true
+                }
+                if (restored) write(live.values.toList())
+            }
+        }
+        rollback
+    }
+
     fun upsertEntry(entry: ContinuityEntry): List<ContinuityEntry> = synchronized(lock) {
         val normalizedProjectId = entry.projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
