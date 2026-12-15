@@ -19,6 +19,7 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -310,8 +311,10 @@ class BackgroundWorkConstraintMigrationTest {
         BlockingMigrationTestWorker.reset()
         manager.enqueueUniqueWork(spec.uniqueWorkName, ExistingWorkPolicy.REPLACE, request).result.get()
         driver.setAllConstraintsMet(request.id)
-        val running = withTimeout(10_000L) {
-            manager.getWorkInfoByIdFlow(request.id).filterNotNull().first { it.state == WorkInfo.State.RUNNING }
+        val running = withContext(Dispatchers.Default.limitedParallelism(1)) {
+            withTimeout(10_000L) {
+                manager.getWorkInfoByIdFlow(request.id).filterNotNull().first { it.state == WorkInfo.State.RUNNING }
+            }
         }
         assertEquals(request.id, running.id)
 
@@ -320,8 +323,10 @@ class BackgroundWorkConstraintMigrationTest {
         assertTrue(manager.getWorkInfosForUniqueWork(spec.uniqueWorkName).get().none { it.id != request.id })
 
         BlockingMigrationTestWorker.release()
-        val finished = withTimeout(10_000L) {
-            manager.getWorkInfoByIdFlow(request.id).filterNotNull().first { it.state.isFinished }
+        val finished = withContext(Dispatchers.Default.limitedParallelism(1)) {
+            withTimeout(10_000L) {
+                manager.getWorkInfoByIdFlow(request.id).filterNotNull().first { it.state.isFinished }
+            }
         }
         assertEquals(WorkInfo.State.SUCCEEDED, finished.state)
         assertEquals(0, BatchGenerationScheduler.relaxQueuedWorkConstraints(context))

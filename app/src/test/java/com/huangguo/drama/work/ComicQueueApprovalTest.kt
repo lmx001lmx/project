@@ -156,14 +156,16 @@ class ComicQueueApprovalTest {
 
                 // A new user approval is scoped to this batch. The old automated threshold must
                 // not block it again, and the request must still be charged to the same ledger.
+                // Unrestricted work can start as soon as it is enqueued by the test scheduler.
+                // Persist the independent hard stop before starting the newly approved request.
+                repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(
+                    hardStopEnabled = true, projectBudgetCapCny = 10.0))
                 assertEquals(name, enqueue(true))
                 val approved = queued(name)
                 val newSpec = checkNotNull(BackgroundJobSpec.fromTags(approved.tags))
                 assertTrue(newSpec.comicUserApproved)
                 assertEquals(1.0, checkNotNull(newSpec.comicAuthOpCapCny), 0.0)
                 assertNull(newSpec.comicAuthProjectCapCny)
-                repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(
-                    hardStopEnabled = true, projectBudgetCapCny = 10.0))
                 val hardStop = execute(approved)
                 assertEquals(hardStop.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
                     hardStop.outputData.getString(BatchGenerationWorker.KEY_STAGE))

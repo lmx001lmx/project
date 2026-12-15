@@ -384,8 +384,8 @@ class WorkbenchSearchAndModelProbeTest {
         composeRule.waitForIdle()
 
         assertEquals(1, inspectCount)
-        composeRule.onNodeWithText("成片导出").assertIsDisplayed()
-        composeRule.onNodeWithText("临时缓存").assertIsDisplayed()
+        composeRule.onNodeWithText("成片导出").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("临时缓存").performScrollTo().assertIsDisplayed()
 
         // The scan expands the storage report above the controls.
         composeRule.onNodeWithText("清理孤立临时缓存").performScrollTo().assertIsDisplayed().performClick()
