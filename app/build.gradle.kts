@@ -125,8 +125,12 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
-                // Use the same Maven Central endpoint as Gradle for Robolectric's runtime SDKs.
-                it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+                // Avoid Maven Central rate limits on shared GitHub runners. Robolectric still
+                // verifies the SDK JAR and POM checksums from the mirror.
+                val sdkRepository = if (System.getenv("GITHUB_ACTIONS") == "true") {
+                    "https://maven-central.storage-download.googleapis.com/maven2"
+                } else "https://repo.maven.apache.org/maven2"
+                it.systemProperty("robolectric.dependency.repo.url", sdkRepository)
                 it.maxHeapSize = "2048m"
                 it.timeout.set(Duration.ofMinutes(8))
                 it.testLogging {

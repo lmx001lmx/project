@@ -13,14 +13,18 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.huangguo.drama.runCatchingCancellable
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipFile
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * 漫画导出文件（长图/页漫 PNG、PDF、CBZ）的系统相册保存、公共下载目录落盘与安全分享工具：
@@ -78,32 +82,24 @@ object ComicShareHelper {
         val safeSuffix = sanitizeFileSegment(suffix, MAX_SUFFIX_CHARS)
         val safeExt = sanitizeExtension(extension)
 
-        val rawStem = if (safeSuffix.isNotEmpty()) {
-            "${safeTitle}_${chapterTag}_${safeSuffix}"
-        } else {
-            "${safeTitle}_${chapterTag}"
-        }
-
-        val extSuffix = ".$safeExt"
-        val maxStemBytes = (MAX_FILENAME_UTF8_BYTES - extSuffix.toByteArray(Charsets.UTF_8).size)
-            .coerceAtLeast(16)
-        val boundedStem = truncateUtf8Safely(rawStem, maxStemBytes)
-            .trimEnd('_', '.', ' ')
-            .ifEmpty { "${DEFAULT_PROJECT_TITLE}_${chapterTag}" }
-
-        return "$boundedStem$extSuffix"
+        // Budget from the end, keeping the page number and edition identifier in long titles.
+        val ending = (if (safeSuffix.isNotEmpty()) "_$safeSuffix" else "") + ".$safeExt"
+        val available = MAX_FILENAME_UTF8_BYTES - ending.toByteArray().size - 1
+        val tag = truncateUtf8Safely(chapterTag, available - 4).trimEnd('_', '.', ' ')
+        val title = truncateUtf8Safely(safeTitle, available - tag.toByteArray().size).trimEnd('_', '.', ' ')
+        return "${title}_$tag$ending"
     }
 
-    /** Builds a collision-free chapter tag incorporating sub-episode index and branch edition label. */
+    /** Different branches can share an edition label. Include a stable short ID before that label. */
     fun buildChapterExportTag(chapter: ComicChapter): String {
         val baseNum = (chapter.parentChapterNumber ?: chapter.chapterNumber).coerceAtLeast(0)
         val subTag = chapter.subEpisodeIndex?.let {
             String.format(Locale.ROOT, "第%02d话-分%02d", baseNum, it.coerceAtLeast(1))
         } ?: String.format(Locale.ROOT, "第%02d话", baseNum)
         if (chapter.isPrimaryEdition && chapter.editionLabel.isBlank()) return subTag
-        val branch = sanitizeFileSegment(chapter.editionLabel.ifBlank { chapter.id.takeLast(6) }, 12)
-            .ifEmpty { chapter.id.takeLast(6) }
-        return "${subTag}_${branch}"
+        val branchId = chapter.id.encodeUtf8().sha256().hex().take(8)
+        val label = sanitizeFileSegment(chapter.editionLabel, 12)
+        return listOf(subTag, branchId, label).filter { it.isNotEmpty() }.joinToString("_")
     }
 
     fun hasLegacyPublicStoragePermission(context: Context): Boolean =
@@ -222,7 +218,7 @@ object ComicShareHelper {
         albumSubDir: String = "HuangguoComic",
         displayName: String = imageFile.name,
         checkActive: () -> Unit = {}
-    ): Result<String> = runCatching {
+    ): Result<String> = runCatchingCancellable {
         checkActive()
         requireCurrentExport(context, imageFile)
         require(resolveComicMimeType(imageFile.name).startsWith("image/"))
@@ -259,6 +255,7 @@ object ComicShareHelper {
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
+                checkActive()
                 check(resolver.update(itemUri, completedValues, null, null) == 1) { "系统相册发布失败" }
                 itemUri.toString()
             } catch (t: Throwable) {
@@ -302,7 +299,7 @@ object ComicShareHelper {
         subDir: String = "HuangguoComic",
         displayName: String = docFile.name,
         checkActive: () -> Unit = {}
-    ): Result<String> = runCatching {
+    ): Result<String> = runCatchingCancellable {
         checkActive()
         requireCurrentExport(context, docFile)
         require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ, MIME_ZIP))
@@ -341,6 +338,7 @@ object ComicShareHelper {
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }
+                checkActive()
                 check(resolver.update(itemUri, completedValues, null, null) == 1) { "系统下载发布失败" }
                 itemUri.toString()
             } catch (t: Throwable) {
@@ -527,14 +525,14 @@ object ComicShareHelper {
         directoryType: String,
         fallbackDirName: String
     ): File {
+        if (!hasLegacyPublicStoragePermission(context)) {
+            throw SecurityException("缺少存储写入权限 (WRITE_EXTERNAL_STORAGE)，请授予存储权限后重试保存至 $fallbackDirName")
+        }
         val publicDir = runCatching {
             Environment.getExternalStoragePublicDirectory(directoryType)
         }.getOrNull()
         if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.isDirectory && publicDir.canWrite()) {
             return publicDir
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyPublicStoragePermission(context)) {
-            throw SecurityException("缺少存储写入权限 (WRITE_EXTERNAL_STORAGE)，请授予存储权限后重试保存至 $fallbackDirName")
         }
         error("公共目录 $fallbackDirName 不可写，未保存文件")
     }
@@ -572,11 +570,33 @@ object ComicShareHelper {
             }
             checkActive()
             check(isSafeExportFile(sourceFile) && tmpFile.length() == sourceFile.length()) { "漫画成品已变更" }
-            check(tmpFile.renameTo(destFile)) { "无法原子发布到公共目录" }
-            return destFile
+            return publishLegacyFile(tmpFile, destFile, checkActive)
         } finally {
             if (tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    // The destination is public and may already belong to the user. Never request replacement.
+    @Synchronized
+    private fun publishLegacyFile(tmp: File, requested: File, checkActive: () -> Unit): File {
+        val extension = requested.name.removePrefix(requested.nameWithoutExtension)
+        var index = 1
+        while (true) {
+            val dest = if (index == 1) requested else {
+                val ending = " ($index)$extension"
+                // Make room at the start of the title so the edition and page remain intact.
+                val budget = MAX_FILENAME_UTF8_BYTES - ending.toByteArray().size
+                val stem = truncateUtf8Safely(requested.nameWithoutExtension.reversed(), budget).reversed()
+                File(requested.parentFile, stem + ending)
+            }
+            checkActive()
+            try {
+                Files.move(tmp.toPath(), dest.toPath())
+                return dest
+            } catch (_: FileAlreadyExistsException) {
+                index++
             }
         }
     }

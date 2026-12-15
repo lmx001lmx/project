@@ -65,6 +65,7 @@ class ComicPublishingTest {
     fun fourZipDeliveriesTrackReadingOrderAndRejectChangedSourcesOrTampering() {
         val context = RuntimeEnvironment.getApplication()
         val store = ComicBookStore(context.filesDir)
+        if (Build.VERSION.SDK_INT < 29) shadowOf(context).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         val first = store.saveChapter(chapter(store, "start").copy(parentChapterNumber = 1, subEpisodeIndex = 1, subEpisodeTotal = 2))
         val next = store.saveChapter(chapter(store, "next").copy(parentChapterNumber = 1, subEpisodeIndex = 2, subEpisodeTotal = 2))
         val last = chapter(store, "last", 101)

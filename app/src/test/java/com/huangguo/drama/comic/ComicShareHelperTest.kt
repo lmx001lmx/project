@@ -1,6 +1,9 @@
 package com.huangguo.drama.comic
 
+import android.Manifest
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,10 +14,95 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CancellationException
 
 @RunWith(RobolectricTestRunner::class)
 class ComicShareIntentTest {
+    private fun exports(): Pair<File, File> {
+        val store = ComicBookStore(RuntimeEnvironment.getApplication().filesDir)
+        val raw = writeComicTestPng(store.panelImageFile("proj", "delivery", "p"))
+        val page = writeComicTestPng(File(store.exportsDir("proj", "delivery"), "page.png"))
+        val panel = ComicPanel("p", 0, visualPrompt = "night", imagePath = raw.path, status = ComicPanelStatus.READY)
+        val chapter = ComicChapter("delivery", "proj", 1, "book", panels = listOf(panel))
+        val cbz = ComicExporter.exportImagesToCbz(chapter, listOf(page), File(page.parent, "book.cbz"))
+        store.saveChapter(chapter.copy(exportedStripPaths = listOf(page.path), exportedVersion = 0, exportedCbzPath = cbz.path))
+        return page to cbz
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun closingTheStreamCanCancelBeforeMediaStorePublication() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).denyPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        assertTrue(ComicShareHelper.hasLegacyPublicStoragePermission(context))
+        val resolver = shadowOf(context.contentResolver)
+        val (page, cbz) = exports()
+        for ((index, file) in listOf(page, cbz).withIndex()) {
+            val collection = if (file == page) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            resolver.setNextDatabaseIdForInserts(index)
+            val uri = Uri.withAppendedPath(collection, (index + 1).toString())
+            var closed = false
+            val output = object : ByteArrayOutputStream() {
+                override fun close() {
+                    super.close()
+                    closed = true
+                }
+            }
+            resolver.registerOutputStream(uri, output)
+            val cancelled = CancellationException("cancel before publication")
+            val checkActive: () -> Unit = { if (closed) throw cancelled }
+            val thrown = runCatching {
+                if (file == page) ComicShareHelper.saveImageToGallery(context, file, checkActive = checkActive)
+                else ComicShareHelper.saveDocumentToDownloads(context, file, checkActive = checkActive)
+            }.exceptionOrNull()
+            assertTrue(thrown === cancelled)
+            assertTrue(file.readBytes().contentEquals(output.toByteArray()))
+            assertTrue(resolver.updateStatements.none { it.uri == uri })
+            assertEquals(1, resolver.deleteStatements.count { it.uri == uri })
+            assertTrue(ComicShareHelper.isSafeExportFile(file))
+        }
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun legacyDeliveryRespectsRevocationPreservesExistingFilesAndCleansCancelledCopies() {
+        val context = RuntimeEnvironment.getApplication()
+        val (page, cbz) = exports()
+        for (file in listOf(page, cbz)) {
+            fun save(checkActive: () -> Unit = {}) = if (file == page) {
+                ComicShareHelper.saveImageToGallery(context, file, checkActive = checkActive)
+            } else ComicShareHelper.saveDocumentToDownloads(context, file, checkActive = checkActive)
+            shadowOf(context).denyPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            assertTrue(save().exceptionOrNull() is SecurityException)
+            shadowOf(context).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            val first = File(save().getOrThrow())
+            assertEquals(file.name, first.name)
+            first.writeText("existing user file")
+            val second = File(save().getOrThrow())
+            assertEquals("${file.nameWithoutExtension} (2).${file.extension}", second.name)
+            assertEquals("existing user file", first.readText())
+            assertTrue(file.readBytes().contentEquals(second.readBytes()))
+            val dir = checkNotNull(first.parentFile)
+            val before = checkNotNull(dir.list()).toSet()
+            val cancelled = CancellationException("cancel after copy")
+            val thrown = runCatching {
+                save {
+                    if (dir.listFiles().orEmpty().any { it.name.endsWith(".tmp") && it.length() > 0L }) throw cancelled
+                }
+            }.exceptionOrNull()
+            assertTrue(thrown === cancelled)
+            assertEquals(before, checkNotNull(dir.list()).toSet())
+            shadowOf(context).denyPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            assertTrue(save().exceptionOrNull() is SecurityException)
+            assertTrue(ComicShareHelper.isSafeExportFile(file))
+            assertEquals(before, checkNotNull(dir.list()).toSet())
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun grantsOnlyCachedCopiesOfCurrentExportsFromOneChapter() {
@@ -100,6 +188,21 @@ class ComicShareHelperTest {
             extension = ""
         )
         assertEquals("未命名漫画_第00话.png", fromIllegalOnly)
+    }
+
+    @Test
+    fun longNamesKeepDistinctPagesSubepisodesAndBranchesWithIdenticalLabels() {
+        val branch = ComicChapter("one", "project", 3, "title", parentChapterNumber = 3,
+            subEpisodeIndex = 2, subEpisodeTotal = 3, isPrimaryEdition = false, editionLabel = "修订版".repeat(6))
+        fun name(chapter: ComicChapter, page: String) = ComicShareHelper.buildComicExportFileName(
+            "长篇小说".repeat(20), 3, page, "png", ComicShareHelper.buildChapterExportTag(chapter))
+        val first = name(branch, "P01")
+        assertEquals(first, name(branch, "P01"))
+        assertTrue(first.contains("第03话-分02_"))
+        val names = listOf(first, name(branch, "P02"), name(branch.copy(id = "two"), "P01"),
+            name(branch.copy(subEpisodeIndex = 3), "P01"))
+        assertEquals(4, names.distinct().size)
+        assertTrue(names.all { it.toByteArray().size <= 180 && (it.endsWith("_P01.png") || it.endsWith("_P02.png")) })
     }
 
     @Test

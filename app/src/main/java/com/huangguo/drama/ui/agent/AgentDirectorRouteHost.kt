@@ -264,7 +264,7 @@ internal fun rememberAgentDirectorRoute(
     var incompleteComicBatches by remember(pid, sessionId) { mutableStateOf<List<ComicIncompleteBatch>>(emptyList()) }
     var pendingImageReplaceTarget by remember(pid, sessionId) { mutableStateOf<Triple<ComicChapter, String, Long>?>(null) }
     var pendingAssetPickCallback by remember(pid, sessionId) { mutableStateOf<((String) -> Unit)?>(null) }
-    var pendingLegacyStorageAction by remember(pid, sessionId) { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingLegacyStorageAction by remember(pid, sessionId, sessionEpoch) { mutableStateOf<(() -> Unit)?>(null) }
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1028,8 +1028,8 @@ internal fun rememberAgentDirectorRoute(
                     Text("选择 PDF 或 CBZ 保存、分享。来源话次变化后请重新导出合集。")
                     files.forEach { file ->
                         TextButton(onClick = {
-                            omnibusFiles = emptyList()
                             runWithLegacyStoragePermission {
+                                omnibusFiles = emptyList()
                                 launchComicTask("保存漫画合集") {
                                     val saved = withContext(Dispatchers.IO) {
                                         val ctx = coroutineContext
@@ -2636,7 +2636,7 @@ internal fun rememberAgentDirectorRoute(
             },
             onExportComicOmnibus = { ids, title, pdf, cbz, includeCoverAndToc ->
                 val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-                launchComicTask("导出漫画合集") { progress ->
+                fun exportOmnibus() = launchComicTask("导出漫画合集") { progress ->
                     progress("正在按所选顺序装订 ${ids.size} 话…")
                     val authorWatermark = activeComicChapter?.authorName?.trim().orEmpty()
                     val (files, messages) = withContext(Dispatchers.IO) {
@@ -2668,6 +2668,7 @@ internal fun rememberAgentDirectorRoute(
                     omnibusFiles = files
                     Toast.makeText(context, messages.joinToString("\n"), Toast.LENGTH_LONG).show()
                 }
+                runWithLegacyStoragePermission { exportOmnibus() }
             },
             onExportComic = { requestedChapterId, exportPdf, exportCbz ->
                 val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
@@ -2684,7 +2685,8 @@ internal fun rememberAgentDirectorRoute(
                         check(!exportCbz || exported.exportedCbzPath.isNotBlank()) { "未生成 CBZ" }
                         val projectTitle = activeProject?.title?.ifBlank { exported.title } ?: exported.title
                         val chapterTag = ComicShareHelper.buildChapterExportTag(exported)
-                        val deliveryMsg = withContext(Dispatchers.IO) {
+                        var savedCount = 0
+                        suspend fun deliver(): String = withContext(Dispatchers.IO) {
                             val ctx = coroutineContext
                             when {
                                 exportPdf && exported.exportedPdfPath.isNotBlank() -> {
@@ -2723,7 +2725,6 @@ internal fun rememberAgentDirectorRoute(
                                 }
                                 else -> {
                                     val imagePaths = exported.renderedImagePaths()
-                                    var savedCount = 0
                                     val savedTargets = mutableListOf<String>()
                                     var lastError = ""
                                     imagePaths.forEachIndexed { idx, path ->
@@ -2766,7 +2767,14 @@ internal fun rememberAgentDirectorRoute(
                                 }
                             }
                         }
-                        currentCoroutineContext()[ComicCallBudget]?.verify()
+                        val deliveryMsg = try {
+                            deliver().also { currentCoroutineContext()[ComicCallBudget]?.verify() }
+                        } catch (cancelled: CancellationException) {
+                            if (savedCount > 0 && isCurrent()) {
+                                Toast.makeText(context, "导出已停止，已保存 $savedCount 张到系统相册", Toast.LENGTH_LONG).show()
+                            }
+                            throw cancelled
+                        }
                         activeComicChapter = exported
                         Toast.makeText(context, deliveryMsg, Toast.LENGTH_LONG).show()
                     }

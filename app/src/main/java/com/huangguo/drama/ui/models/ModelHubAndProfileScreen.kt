@@ -340,6 +340,9 @@ fun ModelHubAndProfileScreen(
                     }
 
                     item(key = "production_preflight_card") {
+                        val target = activeProject?.let { "工作台项目「${it.title}」的模型路由和全局默认配置" } ?: "工作台全局默认配置"
+                        Text("体检范围为$target。总导演的模型分工请在导演设置中检查。",
+                            color = HuangguoColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                         ProductionPreflightCard(
                             report = preflightReport,
                             isRunning = isRunningPreflight,
@@ -349,6 +352,8 @@ fun ModelHubAndProfileScreen(
                                 if (!isRunningPreflight) {
                                     scope.launch {
                                         isRunningPreflight = true
+                                        preflightReport = null
+                                        testNotice = null
                                         try {
                                             val routing = withContext(Dispatchers.IO) {
                                                 activeProject?.let { ledgerRepository?.projectModelRoutingStore?.getRouting(it.id) }
@@ -365,22 +370,11 @@ fun ModelHubAndProfileScreen(
                                             val backups = videoConfigs.filter {
                                                 it.providerType.id != primaryVideo.providerType.id
                                             }
-                                            val effectiveImage = routing?.imageModelName?.trim()?.takeIf { it.isNotEmpty() }
-                                                ?.let { imageConfig.copy(modelName = it) } ?: imageConfig
-                                            val effectiveLlm = routing?.llmModelName?.trim()?.takeIf { it.isNotEmpty() }
-                                                ?.let { llmConfig.copy(modelName = it) } ?: llmConfig
-                                            val effectiveTts = routing?.ttsProviderType?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                                                val resolvedType = TtsProviderType.entries.firstOrNull {
-                                                    it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
-                                                } ?: error("项目配音路由已失效：$raw")
-                                                if (resolvedType == ttsConfig.providerType) ttsConfig else TtsModelConfig(resolvedType)
-                                            } ?: ttsConfig
-                                            val effectiveLipSync = routing?.lipSyncProviderType?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                                                val resolvedType = LipSyncProviderType.entries.firstOrNull {
-                                                    it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
-                                                } ?: error("项目对口型路由已失效：$raw")
-                                                if (resolvedType == lipSyncConfig.providerType) lipSyncConfig else LipSyncModelConfig(resolvedType)
-                                            } ?: lipSyncConfig
+                                            val projectId = activeProject?.id
+                                            val effectiveImage = projectId?.let { ledgerRepository?.resolveImageConfigForProject(it) } ?: imageConfig
+                                            val effectiveLlm = projectId?.let { ledgerRepository?.resolveLlmConfigForProject(it) } ?: llmConfig
+                                            val effectiveTts = projectId?.let { ledgerRepository?.resolveTtsConfigForProject(it) } ?: ttsConfig
+                                            val effectiveLipSync = projectId?.let { ledgerRepository?.resolveLipSyncConfigForProject(it) } ?: lipSyncConfig
                                             val episodeEntities = activeEpisodes.map { ep ->
                                                 EpisodeEntity(
                                                     id = ep.id,
@@ -418,6 +412,12 @@ fun ModelHubAndProfileScreen(
                                                 circuitBreakerHealths = providerHealthStatuses,
                                                 audioHostConfig = audioHostConfig
                                             )
+                                            if (projectId != null && ledgerRepository != null) {
+                                                val current = withContext(Dispatchers.IO) {
+                                                    ledgerRepository.projectModelRoutingStore.getRouting(projectId)
+                                                }
+                                                check(current == routing) { "项目路由已更改，请重新体检" }
+                                            }
                                             preflightReport = report
                                             isPreflightExpanded = true
                                         } catch (ce: CancellationException) {
