@@ -67,6 +67,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -893,7 +894,7 @@ fun AgentDirectorScreen(
         }
     }
 
-    if (showComicCreationDialog) {
+    if (showComicCreationDialog) key(sessionState.sessionId, sessionState.projectId, activeProject?.id) {
         val availableNumbers = remember(episodes, sessionState.projectId) {
             episodes.filter { it.projectId == sessionState.projectId && (it.sourceNovelText.isNotBlank() || it.synopsis.isNotBlank()) }
                 .map { it.episodeNumber }.distinct().sorted()

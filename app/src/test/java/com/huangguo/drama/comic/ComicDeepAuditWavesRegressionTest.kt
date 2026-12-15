@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.media.StorageSpaceGuard
 import com.huangguo.drama.media.moveFileAtomically
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
@@ -469,6 +470,25 @@ class ComicDeepAuditWavesRegressionTest {
 
         val dstDir = temp.newFolder("dst_bundle")
         val dstStore = ComicBookStore(dstDir)
+        val priorProbe = StorageSpaceGuard.availableBytesProvider
+        val validZip = bundleZip.readBytes()
+        val validManifest = sidecar.readBytes()
+        try {
+            StorageSpaceGuard.availableBytesProvider = { 0L }
+            val noRoom = runCatching { rewrite(validZip.size.toLong()) }.exceptionOrNull()
+            assertTrue(noRoom?.message.orEmpty().contains("空间不足"))
+            assertTrue(validZip.contentEquals(bundleZip.readBytes()))
+            assertTrue(validManifest.contentEquals(sidecar.readBytes()))
+            StorageSpaceGuard.availableBytesProvider = { 32L * 1024 * 1024 }
+            val cannotExtract = runCatching {
+                ComicPublishExporter.importEditableProjectBundle(bundleZip, "p_dst", dstStore)
+            }.exceptionOrNull()
+            assertTrue(cannotExtract?.message.orEmpty().contains("空间不足"))
+            assertTrue(dstStore.listChapters("p_dst").isEmpty())
+            assertNull(dstStore.loadProductionSettings("p_dst"))
+        } finally {
+            StorageSpaceGuard.availableBytesProvider = priorProbe
+        }
         val imported = ComicPublishExporter.importEditableProjectBundle(bundleZip, "p_dst", dstStore)
         assertEquals(3, imported)
         assertEquals(3, dstStore.listChapters("p_dst").size)

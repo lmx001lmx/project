@@ -98,7 +98,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -929,12 +928,19 @@ fun ComicReaderScreen(
     if (showDraftWorkbench) {
         val sourceNumber = chapter.parentChapterNumber ?: chapter.chapterNumber
         val novel = studioCallbacks.chapterTextProvider(sourceNumber)
-        val latestSource by produceState("", novel, chapter.id, chapter.subEpisodeIndex) {
-            value = if (chapter.subEpisodeIndex == null) novel else withContext(Dispatchers.Default) {
-                ComicScriptAdapter.splitChapterIntoEpisodes(sourceNumber, chapter.title, novel)
-                    .singleOrNull { it.subEpisodeIndex == chapter.subEpisodeIndex && it.subEpisodeTotal == chapter.subEpisodeTotal }
-                    ?.text.orEmpty()
+        val latestSource = if (chapter.subEpisodeIndex == null) novel else {
+            // Do not offer an excerpt from the previous source while the new split is running.
+            var excerpt by remember(novel, sourceNumber, chapter.projectId, chapter.id, chapter.createdAtMs,
+                chapter.subEpisodeIndex, chapter.subEpisodeTotal) { mutableStateOf("") }
+            LaunchedEffect(novel, sourceNumber, chapter.projectId, chapter.id, chapter.createdAtMs,
+                chapter.subEpisodeIndex, chapter.subEpisodeTotal) {
+                excerpt = withContext(Dispatchers.Default) {
+                    ComicScriptAdapter.splitChapterIntoEpisodes(sourceNumber, chapter.title, novel)
+                        .singleOrNull { it.subEpisodeIndex == chapter.subEpisodeIndex && it.subEpisodeTotal == chapter.subEpisodeTotal }
+                        ?.text.orEmpty()
+                }
             }
+            excerpt
         }
         ComicStoryboardDraftSheet(
             chapter = chapter,

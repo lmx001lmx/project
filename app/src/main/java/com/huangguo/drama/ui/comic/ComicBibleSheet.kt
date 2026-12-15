@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,7 +71,7 @@ fun ComicBibleSheet(
     onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
-    var tabIndex by remember { mutableStateOf(0) } // 0: 角色档案, 1: 场景档案
+    var tabIndex by remember { mutableIntStateOf(0) } // 0: 角色档案, 1: 场景档案
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
     var newOutfitName by remember { mutableStateOf("") }
 

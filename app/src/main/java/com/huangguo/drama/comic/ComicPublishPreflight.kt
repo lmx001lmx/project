@@ -3,6 +3,7 @@ package com.huangguo.drama.comic
 import android.graphics.Bitmap
 import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -1199,10 +1200,8 @@ object ComicPublishExporter {
         }
         val mediaBytes = fileEntries.values.sumOf { it.length() }
         val jsonBytes = textEntries.values.sumOf { it.size.toLong() }
-        val usable = outputZip.parentFile?.usableSpace ?: Long.MAX_VALUE
-        if (usable > 0L) {
-            require(mediaBytes + jsonBytes <= usable) { "目标磁盘空间不足，无法安全导出工程包" }
-        }
+        val usable = StorageSpaceGuard.getAvailableBytes(checkNotNull(outputZip.absoluteFile.parentFile))
+        require(mediaBytes + jsonBytes <= usable) { "目标磁盘空间不足，无法安全导出工程包" }
 
         writeZipFromFiles(fileEntries, textEntries, outputZip, maxArchiveBytes)
         ComicPublishManifest.writeManifest(outputZip, ComicPublishManifest.ACTION_EDITABLE_PROJECT_BUNDLE,
@@ -1234,7 +1233,7 @@ object ComicPublishExporter {
             ZipInputStream(FileInputStream(bundleZip)).use { zin ->
                 val buf = ByteArray(16_384)
                 val seenEntries = mutableSetOf<String>()
-                val byteLimit = (tempRoot.usableSpace / 2 - 16L * 1024 * 1024).coerceAtLeast(0L)
+                val byteLimit = (StorageSpaceGuard.getAvailableBytes(tempRoot) / 2 - 16L * 1024 * 1024).coerceAtLeast(0L)
                 var extractedBytes = 0L
                 while (true) {
                     val entry = zin.nextEntry ?: break

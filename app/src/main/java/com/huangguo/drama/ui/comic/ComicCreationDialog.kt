@@ -37,13 +37,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import com.huangguo.drama.runCatchingCancellable
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,10 +59,12 @@ import com.huangguo.drama.comic.ComicIncompleteBatch
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicTrashBatchInfo
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -173,13 +174,13 @@ fun ComicCreationDialog(
 ) {
     val scope = rememberCoroutineScope()
     val submission = remember { ComicFormSubmission() }
-    var trashError by remember(projectTitle) { mutableStateOf<String?>(null) }
-    val trash by produceState(emptyList<ComicTrashBatchInfo>(), projectTitle) {
-        value = runCatchingCancellable { withContext(Dispatchers.IO) { loadTrash() } }.getOrElse {
-            trashError = "读取漫画回收站失败：${it.message.orEmpty()}"
-            emptyList()
-        }
+    // The caller keys the entire dialog by session and project, including same-title projects.
+    var trashResult by remember { mutableStateOf<Result<List<ComicTrashBatchInfo>>?>(null) }
+    LaunchedEffect(Unit) {
+        trashResult = runCatchingCancellable { withContext(Dispatchers.IO) { loadTrash() } }
     }
+    val trash = trashResult?.getOrNull().orEmpty()
+    val trashError = trashResult?.exceptionOrNull()?.let { "读取漫画回收站失败：${it.message.orEmpty()}" }
     val chapterOptions = remember(availableChapterNumbers) {
         availableChapterNumbers.distinct().sorted()
     }
@@ -199,7 +200,7 @@ fun ComicCreationDialog(
     var enableQualityGate by remember { mutableStateOf(false) }
     var runInBackground by remember { mutableStateOf(false) }
     var draftOnly by remember { mutableStateOf(false) }
-    var maxBudgetCny by remember { mutableStateOf(0.0) }
+    var maxBudgetCny by remember { mutableDoubleStateOf(0.0) }
     var seedInput by remember { mutableStateOf("") }
     var aspectOverride by remember { mutableStateOf<ComicPanelAspect?>(ComicPanelAspect.WIDE_16_9) }
     var splitUltraLongChapters by remember { mutableStateOf(true) }

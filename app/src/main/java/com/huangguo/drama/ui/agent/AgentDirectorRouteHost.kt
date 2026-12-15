@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,6 +119,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.media.EpisodeVideoAssembler
+import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -234,7 +236,7 @@ internal fun rememberAgentDirectorRoute(
     var skillItems by remember { mutableStateOf<List<AgentSkillUiItem>>(emptyList()) }
     val pid = resolvedProjectId.ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
     val globalImageConfig by repository.imageConfigFlow.collectAsState(initial = null)
-    var comicImagePrice by remember(pid) { mutableStateOf(0.0) }
+    var comicImagePrice by remember(pid) { mutableDoubleStateOf(0.0) }
     suspend fun comicImageConfig() = modelSlotStore.withExecutionConfig(repository.configStore) {
         repository.resolveImageConfigForProject(pid)
     }
@@ -357,7 +359,8 @@ internal fun rememberAgentDirectorRoute(
         val resolver = context.contentResolver
         val rawTemp = File.createTempFile("comic_pick_raw_", ".tmp", context.cacheDir)
         return try {
-            val avail = (context.cacheDir.usableSpace - 8L * 1024L * 1024L).coerceAtLeast(1024L * 1024L)
+            val avail = StorageSpaceGuard.getAvailableBytes(context.cacheDir) - 8L * 1024L * 1024L
+            require(avail > 0L) { "缓存空间不足，请清理后再选择图片" }
             val maxPickBytes = minOf(25L * 1024L * 1024L, avail)
             resolver.openInputStream(uri)?.use { input ->
                 rawTemp.outputStream().use { out ->
