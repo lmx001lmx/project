@@ -1323,7 +1323,7 @@ class BatchGenerationWorker(
         }
 
         /** Legacy battery helpers remain callable but never delay or retry production work. */
-        internal fun hasSafeBatteryForGeneration(
+        fun hasSafeBatteryForGeneration(
             context: Context,
             policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
         ): Boolean = true
