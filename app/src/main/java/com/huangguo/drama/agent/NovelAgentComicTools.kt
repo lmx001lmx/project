@@ -530,9 +530,13 @@ internal class ComicCallBudget(
         check()
     }
 
-    suspend fun verify() {
+    suspend fun ensureCurrent() {
         currentCoroutineContext().ensureActive()
         if (!isCurrent()) throw CancellationException("漫画工程已切换")
+    }
+
+    suspend fun verify() {
+        ensureCurrent()
         verifySnapshot()
         if (projectId != NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
             check(repository.observeProject(projectId).first()?.id == projectId && !repository.isProjectTrashed(projectId)) {

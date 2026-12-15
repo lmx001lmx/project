@@ -13,7 +13,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberUpdatedState
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicQualityStatus
-import com.huangguo.drama.agent.AgentApprovalRequest
 import com.huangguo.drama.data.BatchCostLimit
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.OperationCosts
@@ -21,7 +20,6 @@ import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.comic.normalizeComicBatchId
 import com.huangguo.drama.comic.comicRouteDigest
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
@@ -247,7 +245,8 @@ internal fun rememberAgentDirectorRoute(
     }
     val sessionId = sessionState.sessionId
     val latestProject by rememberUpdatedState(resolvedProjectId)
-    val comicScope = key(pid, sessionId) { rememberCoroutineScope() }
+    val sessionEpoch = agentCore.sessionEpochState.collectAsState().value
+    val comicScope = key(pid, sessionId, sessionEpoch) { rememberCoroutineScope() }
     val tasks = remember { mutableStateMapOf<String, ComicUiTask>() }
     val batchCoordinators = remember { mutableStateMapOf<String, ComicBatchCoordinator>() }
     val isComicBusy = tasks[pid] != null
@@ -285,7 +284,7 @@ internal fun rememberAgentDirectorRoute(
             legacyStoragePermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
-    fun isCurrent() = latestProject == resolvedProjectId && agentCore.sessionState.value.let {
+    fun isCurrent() = agentCore.currentSessionEpoch == sessionEpoch && latestProject == resolvedProjectId && agentCore.sessionState.value.let {
         it.sessionId == sessionId && it.projectId == resolvedProjectId
     }
     DisposableEffect(pid, sessionId) {
@@ -399,13 +398,14 @@ internal fun rememberAgentDirectorRoute(
     }
 
     fun launchComicTask(type: String, paid: Boolean = false, action: suspend (progress: (String) -> Unit) -> Unit) {
-        if (tasks[pid] != null || !isCurrent()) {
+        if (tasks[pid] != null || !isCurrent() || !agentCore.isSessionReady(sessionEpoch)) {
             Toast.makeText(context, "请等待当前漫画任务完成或取消", Toast.LENGTH_SHORT).show()
             return
         }
         comicReloadJob?.cancel()
         val id = UUID.randomUUID()
-        fun current() = isCurrent() && tasks[pid]?.let { it.id == id && it.job.isActive } == true
+        fun current() = isCurrent() && agentCore.isSessionReady(sessionEpoch) &&
+            tasks[pid]?.let { it.id == id && it.job.isActive } == true
         val live = ComicCallBudget(repository, pid, ::current)
         val job = comicScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -448,18 +448,15 @@ internal fun rememberAgentDirectorRoute(
         }
     }
 
-    var payment by remember(pid, sessionId) { mutableStateOf<Pair<AgentApprovalRequest, CompletableDeferred<Boolean>>?>(null) }
+    val payments = remember(pid, sessionId, sessionEpoch) { ComicPaymentGate() }
+    val payment by key(payments) { payments.pending.collectAsState() }
     suspend fun paidChapter(tool: String, label: String, estimate: Double, expected: ComicChapter? = null,
                             block: suspend () -> ComicChapter): ComicChapter {
         val image = repository.resolveImageConfigForProject(pid)
         val guard = checkNotNull(currentCoroutineContext()[ComicCallBudget]).withSnapshot {
             check(repository.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新确认" }
         }
-        return agentCore.runComicUiOperation(pid, tool, label, estimate, confirm = { request ->
-            val answer = CompletableDeferred<Boolean>()
-            payment = request to answer
-            try { answer.await() } finally { payment = null }
-        }) {
+        return agentCore.runComicUiOperation(pid, tool, label, estimate, confirm = payments::confirm) {
             withContext(Dispatchers.IO + guard) {
                 guard.verify()
                 if (expected != null) {
@@ -660,109 +657,71 @@ internal fun rememberAgentDirectorRoute(
         meta: ComicBatchJobMetadata,
         overrideManifestFile: File? = null
     ) {
-        scope.launch {
-            runCatchingCancellable {
-                val live = ComicCallBudget(repository, pid, ::isCurrent)
-                val targetFile = withContext(live) {
-                    live.verify()
-                    repository.requireProductionAllowed(pid)
-                    val projectChars = characters.filter { it.projectId == pid }
-                    val sceneSnapshot = scenes.filter { it.projectId == pid }
-                    val scriptSlot = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
-                        ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-                        ?: modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
-                            ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-                    val visionSlot = if (meta.enableQualityGate) {
-                        modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
-                    } else null
-                    val imageConfig = withContext(Dispatchers.IO) {
-                        comicImageConfig()
-                    }
-                    val imageCost = repository.estimateImageCallCostCny(imageConfig)
-                    val quoteInputs = withContext(Dispatchers.IO) {
-                        overrideManifestFile?.let { ComicBatchCoordinator.inputsForResumeQuote(it, meta) } ?: meta.chapters
-                    }
-                    val existingById: Map<String, ComicChapter> = withContext(Dispatchers.IO) {
-                        val store = comicBookStore
-                        if (store == null) {
-                            emptyMap()
-                        } else {
-                            quoteInputs.mapNotNull { input ->
-                                val id = input.chapterId
-                                if (id.isBlank()) {
-                                    null
-                                } else {
-                                    store.loadChapter(pid, id)?.takeIf { it.projectId == pid }?.let { id to it }
-                                }
-                            }.toMap()
-                        }
-                    }
-                    val estimate = withContext(Dispatchers.IO) { ComicGenerationPipeline.estimateBatchComicCostCny(
-                        chapters = quoteInputs,
-                        meta = meta,
-                        characters = projectChars,
-                        scenes = sceneSnapshot,
-                        scriptProfile = scriptSlot?.first,
-                        scriptApiKey = scriptSlot?.second.orEmpty(),
-                        imageCostCny = imageCost,
-                        visionProfile = visionSlot?.first,
-                        visionApiKey = visionSlot?.second.orEmpty(),
-                        existingChapters = existingById
-                    ) }
-                    val priorBatchCost = withContext(Dispatchers.IO) {
-                        val existingBatchId = overrideManifestFile?.let {
-                            ComicBatchCoordinator.readJobPayload(it)?.batchId
-                        }?.trim().orEmpty()
-                        if (existingBatchId.isEmpty()) 0.0 else repository.batchCostCny(existingBatchId)
-                    }
-                    val budgetAuth = agentCore.requestComicBatchApproval(
-                        projectId = pid,
-                        label = "后台批量漫画 ${meta.chapters.size} 话（预计上限）",
-                        estimate = estimate
-                    ) { request ->
-                        val answer = CompletableDeferred<Boolean>()
-                        payment = request to answer
-                        try { answer.await() } finally { payment = null }
-                    }
-                    withContext(Dispatchers.IO) {
-                        check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核价" }
-                        val currentScript = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
-                            ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-                            ?: modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
-                                ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-                        check(scriptSlot == currentScript && (!meta.enableQualityGate ||
-                            visionSlot == modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION))) {
-                            "编剧或视觉模型已变化，请重新核价"
-                        }
-                        val (file, saved) = prepareComicBatch(meta, overrideManifestFile)
-                        val policy = repository.getBackgroundWorkPolicy()
-                        val effectiveAuthOpCap = budgetAuth.operationCapCny?.let { remainingCap ->
-                            (priorBatchCost + remainingCap).coerceAtLeast(0.0)
-                        }
-                        BatchGenerationScheduler.enqueueBatchComicGeneration(
-                            context = context,
-                            projectId = pid,
-                            manifestFile = file,
-                            policy = policy,
-                            maxBudgetCny = meta.maxBudgetCny,
-                            expectedBatchId = saved.batchId,
-                            routeDigest = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot),
-                            authorizedOperationCapCny = effectiveAuthOpCap,
-                            authorizedProjectCapCny = budgetAuth.projectCapCny,
-                            approvedByUser = budgetAuth.approvedByUser
-                        )
-                        file
-                    }
-                }
-                reloadIncompleteComicBatches()
-                Toast.makeText(
-                    context,
-                    "已将 ${meta.chapters.size} 话加入后台漫画队列（${targetFile.name.take(18)}），可在任务队列查看进度",
-                    Toast.LENGTH_LONG
-                ).show()
-            }.onFailure { err ->
-                Toast.makeText(context, "入队后台漫画失败：${err.message.orEmpty()}", Toast.LENGTH_LONG).show()
+        launchComicTask("准备后台漫画任务") {
+            val live = checkNotNull(currentCoroutineContext()[ComicCallBudget])
+            val targetFile = withContext(Dispatchers.IO) {
+                repository.requireProductionAllowed(pid)
+                val store = checkNotNull(comicBookStore) { "漫画存储暂不可用" }
+                fun configured(slot: AgentModelSlot) = modelSlotStore.resolveProfileWithApiKey(slot)
+                    ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
+                fun scriptRoute() = configured(AgentModelSlot.SCRIPT) ?: configured(AgentModelSlot.DIRECTOR)
+                fun visionRoute() = if (meta.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+                val imageConfig = comicImageConfig()
+                val scriptSlot = scriptRoute()
+                val visionSlot = visionRoute()
+                val imageCost = repository.estimateImageCallCostCny(imageConfig)
+                val quoteInputs = overrideManifestFile?.let { ComicBatchCoordinator.inputsForResumeQuote(it, meta) } ?: meta.chapters
+                val existingById = quoteInputs.mapNotNull { input ->
+                    val id = input.chapterId.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    store.loadChapter(pid, id)?.let { id to it }
+                }.toMap()
+                val estimate = ComicGenerationPipeline.estimateBatchComicCostCny(
+                    chapters = quoteInputs,
+                    meta = meta,
+                    characters = characters.filter { it.projectId == pid },
+                    scenes = scenes.filter { it.projectId == pid },
+                    scriptProfile = scriptSlot?.first,
+                    scriptApiKey = scriptSlot?.second.orEmpty(),
+                    imageCostCny = imageCost,
+                    visionProfile = visionSlot?.first,
+                    visionApiKey = visionSlot?.second.orEmpty(),
+                    existingChapters = existingById
+                )
+                val priorId = overrideManifestFile?.let { ComicBatchCoordinator.readJobPayload(it)?.batchId }?.trim().orEmpty()
+                val priorBatchCost = if (priorId.isEmpty()) 0.0 else repository.batchCostCny(priorId)
+                val budgetAuth = agentCore.requestComicBatchApproval(
+                    projectId = pid,
+                    label = "后台批量漫画 ${meta.chapters.size} 话（预计上限）",
+                    estimate = estimate,
+                    confirm = payments::confirm
+                )
+                live.verify()
+                check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核价" }
+                check(scriptSlot == scriptRoute() && visionSlot == visionRoute()) { "编剧或视觉模型已变化，请重新核价" }
+                val (file, saved) = prepareComicBatch(meta, overrideManifestFile)
+                check(priorId.isBlank() || priorId == saved.batchId) { "漫画批次已变化，请重新核价" }
+                val policy = repository.getBackgroundWorkPolicy()
+                live.verify()
+                BatchGenerationScheduler.enqueueBatchComicGeneration(
+                    context = context,
+                    projectId = pid,
+                    manifestFile = file,
+                    policy = policy,
+                    maxBudgetCny = meta.maxBudgetCny,
+                    expectedBatchId = saved.batchId,
+                    routeDigest = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot),
+                    authorizedOperationCapCny = budgetAuth.operationCapCny?.let { priorBatchCost + it },
+                    authorizedProjectCapCny = budgetAuth.projectCapCny,
+                    approvedByUser = budgetAuth.approvedByUser
+                )
+                file
             }
+            live.verify()
+            Toast.makeText(
+                context,
+                "已将 ${meta.chapters.size} 话加入后台漫画队列（${targetFile.name.take(18)}），可在任务队列查看进度",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -987,7 +946,7 @@ internal fun rememberAgentDirectorRoute(
             Toast.makeText(context, "已导入动态漫分镜", Toast.LENGTH_SHORT).show()
         }
     }
-    LaunchedEffect(resolvedProjectId, sessionId, comicBookStore, comicRequiresVision) {
+    LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision) {
         reloadComicChapters()
     }
 
@@ -1095,11 +1054,13 @@ internal fun rememberAgentDirectorRoute(
                     }
                 } }, confirmButton = { TextButton(onClick = { omnibusFiles = emptyList() }) { Text("完成") } })
         }
-        payment?.let { (request, answer) ->
-            AlertDialog(onDismissRequest = { answer.complete(false) }, title = { Text(request.title) },
-                text = { Text(request.description) },
-                confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("仅批准本次操作") } },
-                dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("取消") } })
+        payment?.let { prompt ->
+            key(prompt) {
+                AlertDialog(onDismissRequest = { prompt.respond(false) }, title = { Text(prompt.request.title) },
+                    text = { Text(prompt.request.description) },
+                    confirmButton = { TextButton(onClick = { prompt.respond(true) }) { Text("仅批准本次操作") } },
+                    dismissButton = { TextButton(onClick = { prompt.respond(false) }) { Text("取消") } })
+            }
         }
         motionRequest?.let { request ->
             val stalePanels = request.chapter.panels.count { it.needsRedraw }

@@ -79,13 +79,19 @@ class NovelAgentCore(
     private val persistMutex = Mutex()
     private val controlLock = Any()
     private val runGeneration = AtomicLong(0L)
-    private val sessionEpoch = AtomicLong(0L)
+    // Reloading an identical session can leave sessionState unchanged. UI work still expires.
+    private val sessionEpoch = MutableStateFlow(0L)
+    internal val sessionEpochState = sessionEpoch.asStateFlow()
     private var activeLoopJob: Job? = null
     private var queueOwner: Any? = null
     private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
 
-    internal val currentSessionEpoch: Long get() = sessionEpoch.get()
+    internal val currentSessionEpoch: Long get() = sessionEpoch.value
+
+    internal fun isSessionReady(epoch: Long): Boolean = synchronized(controlLock) {
+        pendingSessionChanges == 0 && currentSessionEpoch == epoch
+    }
 
     internal fun captureMessageTarget(): Triple<String, String, Long> = synchronized(controlLock) {
         val state = _sessionState.value
@@ -177,7 +183,7 @@ class NovelAgentCore(
             val active = _sessionState.value
             check(pendingSessionChanges == 0) { "会话正在切换，未发送，请稍后重试" }
             if ((expectedSessionId != null && active.sessionId != expectedSessionId) ||
-                (expectedSessionEpoch != null && sessionEpoch.get() != expectedSessionEpoch) ||
+                (expectedSessionEpoch != null && currentSessionEpoch != expectedSessionEpoch) ||
                 (expectedProjectId != null && active.projectId != expectedProjectId)
             ) {
                 throw IllegalStateException("会话或项目已切换，请在新会话中重新发送")
@@ -190,7 +196,7 @@ class NovelAgentCore(
                     attachedBook = attachedBook,
                     targetSessionId = active.sessionId,
                     targetProjectId = active.projectId,
-                    targetEpoch = sessionEpoch.get()
+                    targetEpoch = currentSessionEpoch
                 )
             )
             _queuedMessageCount.value = pendingMessageQueue.size
@@ -249,7 +255,7 @@ class NovelAgentCore(
                 val activeState = _sessionState.value
                 if (activeState.sessionId != next.targetSessionId ||
                     activeState.projectId != next.targetProjectId ||
-                    sessionEpoch.get() != next.targetEpoch
+                    currentSessionEpoch != next.targetEpoch
                 ) {
                     return@synchronized next to -1L
                 }
@@ -543,7 +549,7 @@ class NovelAgentCore(
 
     private fun activate(state: AgentSessionState) {
         synchronized(controlLock) {
-            sessionEpoch.incrementAndGet()
+            sessionEpoch.value += 1L
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
             _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }

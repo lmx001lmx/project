@@ -3083,7 +3083,10 @@ class BatchGenerationWorker(
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
         val visionSlot = if (savedMeta.enableQualityGate) slotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val liveRoutes = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
-        val costs = OperationCosts(id = batchId, maxCostCny = authOpCap, projectCapCny = authProjCap)
+        // A legacy request without a recorded approval must not gain spending authority on
+        // restart. Allow local work and cache hits, but give the ledger no paid headroom.
+        val needsRequote = authOpCap == null && slotStore.approvalPolicyState.value.pauseOnBudgetLimit
+        val costs = OperationCosts(id = batchId, maxCostCny = if (needsRequote) 0.0 else authOpCap, projectCapCny = authProjCap)
         var lastRecordedCost = 0.0
         val recordedCost = try {
             repository.batchCostCny(batchId).also {
@@ -4194,6 +4197,11 @@ object BatchGenerationScheduler {
         queuedSpec.copy(episodeIds = normalizedSelection(spec.episodeIds)).toTags(manifestPath).forEach(builder::addTag)
         if (ignorePowerLimits) builder.addTag(TAG_IGNORE_POWER_LIMITS)
         val request = builder.build()
+        if (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
+            // The caller could have left the session while waiting for scheduling or ledger I/O.
+            currentCoroutineContext().ensureActive()
+            currentCoroutineContext()[ComicCallBudget]?.ensureCurrent()
+        }
         withContext(NonCancellable) {
             try {
                 manager.enqueueUniqueWork(spec.uniqueWorkName, existingWorkPolicy, request).result.awaitOperation()

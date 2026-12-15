@@ -90,6 +90,14 @@ class Wave12BatchWorkerReliabilityTest {
             assertNull(store.confirmResume(paused.workName, paused.updatedAtMs, 3.0, "request"))
             assertTrue(runCatching { resume(paused.updatedAtMs, "b".repeat(64)) }.isFailure)
             assertTrue(runCatching { resume(paused.updatedAtMs - 1, digest) }.isFailure)
+            fun approve(amount: Double?, project: Double? = null, route: String = digest) =
+                worker.admitComicWork(file, saved, paused.workName, paused.updatedAtMs,
+                    3.0, 0.0, route, digest, authOpCap = amount, authProjCap = project, approvedByUser = true)
+            for (amount in listOf(null, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+                assertTrue(runCatching { approve(amount) }.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertTrue(runCatching { approve(1.0, project = 10.0) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { approve(1.0, route = "") }.exceptionOrNull() is IllegalArgumentException)
             assertEquals(before, file.readText())
             assertEquals(paused, store.load(paused.workName))
             val (accepted, carry) = resume(paused.updatedAtMs, digest)

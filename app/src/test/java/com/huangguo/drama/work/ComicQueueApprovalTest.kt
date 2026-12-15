@@ -1,6 +1,7 @@
 package com.huangguo.drama.work
 
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -16,6 +17,7 @@ import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.comic.comicRouteDigest
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
+import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.projectBudgetUsageCny
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
@@ -24,6 +26,7 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -46,10 +49,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(application = HuangguoApp::class, sdk = [34])
 class ComicQueueApprovalTest {
-    @Test
+    @Test(timeout = 90_000L)
     fun queuedComicRechecksAgentFundsAfterManualPauseAndRequiresNewApproval() {
         val app = ApplicationProvider.getApplicationContext<HuangguoApp>()
-        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        // Keep the test driver's synthetic main executor, but let Room and the worker make
+        // progress independently of the thread waiting for WorkManager's operation results.
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder()
+            .setTaskExecutor(Dispatchers.IO.asExecutor())
+            .setWorkerCoroutineContext(Dispatchers.IO)
+            .build())
         val manager = WorkManager.getInstance(app)
         val driver = checkNotNull(WorkManagerTestInitHelper.getTestDriver(app))
         val repo = app.repository
@@ -105,6 +113,15 @@ class ComicQueueApprovalTest {
                     return finished
                 }
 
+                val expired = runCatching {
+                    withContext(ComicCallBudget(repo, projectId, { false })) {
+                        BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId, file,
+                            expectedBatchId = batch, routeDigest = routes,
+                            authorizedOperationCapCny = 1.0, approvedByUser = true)
+                    }
+                }.exceptionOrNull()
+                assertTrue(expired is kotlinx.coroutines.CancellationException)
+                assertTrue(manager.getWorkInfosForUniqueWork("batch_comic_$projectId").get().isEmpty())
                 repo.withModelCallBudget(projectId, 8.0, "SCRIPT", "other") { Unit }
                 val name = enqueue(false)
                 val original = queued(name)
@@ -140,7 +157,19 @@ class ComicQueueApprovalTest {
                 assertTrue(newSpec.comicUserApproved)
                 assertEquals(1.0, checkNotNull(newSpec.comicAuthOpCapCny), 0.0)
                 assertNull(newSpec.comicAuthProjectCapCny)
-                val result = execute(approved)
+                repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(
+                    hardStopEnabled = true, projectBudgetCapCny = 10.0))
+                val hardStop = execute(approved)
+                assertEquals(hardStop.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
+                    hardStop.outputData.getString(BatchGenerationWorker.KEY_STAGE))
+                val limited = checkNotNull(store.load(name))
+                assertTrue(limited.lastStage, limited.lastStage.contains("项目预算硬熔断"))
+                assertEquals(1.0, checkNotNull(limited.comicAuthOpCapCny), 0.0)
+                assertNull(limited.comicAuthProjectCapCny)
+                assertEquals(0, server.requestCount)
+                repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig())
+                assertEquals(name, BatchGenerationScheduler.resumeWork(app, name, ignorePowerLimits = true))
+                val result = execute(queued(name))
                 assertEquals(result.outputData.toString(), BatchGenerationWorker.STAGE_COMPLETED,
                     result.outputData.getString(BatchGenerationWorker.KEY_STAGE))
                 assertEquals(1, server.requestCount)
@@ -148,6 +177,23 @@ class ComicQueueApprovalTest {
                 assertTrue(repo.batchCostCny(batch) > 0.0)
                 assertEquals(10.0 + repo.batchCostCny(batch), repo.projectBudgetUsageCny(projectId), 1e-8)
                 assertNull(store.load(name))
+
+                // Jobs from before the authorization fields were added have neither cap.
+                // An active Agent approval policy must not turn that into unlimited authority.
+                server.enqueue(MockResponse().setResponseCode(400))
+                val legacyFile = ComicBatchCoordinator.prepareManifestAt(File(app.filesDir, "comic_batches/legacy.json"),
+                    ComicBatchJobMetadata(projectId = projectId, draftOnly = true, targetPanelCount = 4,
+                        chapters = listOf(ComicBatchChapterInput(2, "天明", "天亮了。", "ch2"))))
+                val legacyName = BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId,
+                    legacyFile, ignorePowerLimits = true, routeDigest = routes)
+                val legacyResult = execute(queued(legacyName))
+                assertEquals(legacyResult.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
+                    legacyResult.outputData.getString(BatchGenerationWorker.KEY_STAGE))
+                val legacy = checkNotNull(store.load(legacyName))
+                assertTrue(legacy.lastStage, legacy.lastStage.contains("重新核价"))
+                assertEquals(1, server.requestCount)
+                assertEquals(0.0, repo.batchCostCny(legacy.batchId), 0.0)
+                assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
             }
         }
     }

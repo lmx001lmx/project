@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.comic
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookStore
@@ -12,6 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,6 +27,13 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ComicEditorIoTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @After
+    fun dispatchFormChanges() {
+        // These tests mutate Compose state without a composition or frame clock. Flush the
+        // global snapshot here so subsequent Compose rules can reach idle before setContent.
+        Snapshot.sendApplyNotifications()
+    }
 
     @Test
     fun directoryAndBibleErrorsKeepDraftOpenAndRetryCannotOverwriteANewerVersion() = runTest {

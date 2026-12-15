@@ -742,6 +742,7 @@ class NovelAgentCoreStateMachineTest {
                 assertTrue(if (coldStart) core.restoreLatestSessionIfAvailable() else core.loadSession(target.sessionId))
             }
             assertFalse(switch.isCompleted)
+            assertFalse(core.isSessionReady(originalEpoch))
             assertEquals(origin.sessionId, core.sessionState.value.sessionId)
             for (novel in listOf(null, "长篇正文".repeat(800))) {
                 val rejected = runCatching {
@@ -761,8 +762,11 @@ class NovelAgentCoreStateMachineTest {
             }
             assertFalse(dir.walkTopDown().any { it.isFile && it.parentFile?.name == "attachments" })
             assertTrue(llm.recordedMessages.isEmpty())
-            val staleEpoch = core.currentSessionEpoch
+            val staleEpoch = core.sessionEpochState.value
+            assertTrue(core.isSessionReady(staleEpoch))
             assertTrue(core.loadSession(target.sessionId))
+            assertFalse(core.isSessionReady(staleEpoch))
+            assertTrue(core.isSessionReady(core.sessionEpochState.value))
             assertTrue(runCatching {
                 core.sendUserMessage("旧文件选择器返回", expectedSessionId = target.sessionId,
                     expectedSessionEpoch = staleEpoch, onQueued = { acknowledged = true })
