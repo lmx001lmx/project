@@ -9,6 +9,7 @@ import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.ShotProjectRefRow
 import com.huangguo.drama.data.local.ShotTakeEntity
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.CloudTtsService
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
@@ -23,6 +24,8 @@ import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.RemoteTaskPhase
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
@@ -88,7 +91,10 @@ class Wave7LifecycleRoutingAndBatchTest {
         Dispatchers.resetMain()
     }
 
-    private fun buildRepository(subDirName: String = "repo_w7"): Pair<DramaRepository, File> {
+    private fun buildRepository(
+        subDirName: String = "repo_w7",
+        repoContext: Context? = context
+    ): Pair<DramaRepository, File> {
         val deviceRoot = File(testRootDir, subDirName).apply { mkdirs() }
         val exportsDir = File(deviceRoot, "exports").apply { mkdirs() }
         val keyframesDir = File(deviceRoot, "keyframes").apply { mkdirs() }
@@ -153,7 +159,7 @@ class Wave7LifecycleRoutingAndBatchTest {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = repoContext
         )
         return repo to deviceRoot
     }
@@ -463,9 +469,98 @@ class Wave7LifecycleRoutingAndBatchTest {
         assertEquals(listOf("古装", "爆款"), reloaded.getTags("proj_a"))
         assertTrue(reloaded.isTrashed("proj_c"))
 
-        // 损坏 JSON 安全降级
-        File(storeDir, ProjectLifecycleStore.DEFAULT_FILE_NAME).writeText("{corrupt json", Charsets.UTF_8)
-        assertTrue(reloaded.loadAll().isEmpty())
+        // 损坏 JSON 不可降级为空表或允许覆盖原文件
+        val lifecycleFile = File(storeDir, ProjectLifecycleStore.DEFAULT_FILE_NAME)
+        lifecycleFile.writeText("{corrupt json", Charsets.UTF_8)
+        assertTrue(runCatching { reloaded.loadAll() }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertTrue(runCatching { reloaded.isTrashed("proj_c") }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertTrue(runCatching { reloaded.setPinned("proj_other", true) }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertTrue(runCatching { reloaded.setTags("proj_other", listOf("标签")) }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertTrue(runCatching { reloaded.softDeleteProject("proj_other") }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertEquals("{corrupt json", lifecycleFile.readText(Charsets.UTF_8))
+
+        // 重建实例仍保持损坏拦截
+        val restarted = ProjectLifecycleStore(lifecycleFile)
+        assertTrue(runCatching { restarted.loadAll() }.exceptionOrNull() is CorruptedProjectLifecycleException)
+    }
+
+    @Test
+    fun `corrupted lifecycle file blocks production and preserves file while corrupted routing refuses silent fallback`() = runTest {
+        val (repo, deviceRoot) = buildRepository(subDirName = "repo_corrupt_sidecars", repoContext = null)
+        val dao = db.dramaDao()
+        val project = DramaProject(
+            id = "proj_guard_01",
+            title = "风控测试工程",
+            genre = DramaGenre.MODERN_URBAN,
+            logline = "校验侧车损坏拦截"
+        )
+        val episode = Episode(
+            id = "ep_guard_01",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第一章",
+            synopsis = "简介"
+        )
+        val shot = makeShot("shot_guard_01", project.id, episode.id, 1)
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShot(shot.toEntity())
+
+        // 1. 生命周期文件不存在时可正常通过
+        repo.requireProductionAllowed(project.id)
+        val lifecycleStore = repo.projectLifecycleStore(deviceRoot)
+        lifecycleStore.softDeleteProject("proj_trashed", nowMs = 1_000L)
+        lifecycleStore.setPinned(project.id, pinned = true, nowMs = 2_000L)
+        val lifecycleFile = lifecycleStore.getStorageFile()
+        lifecycleFile.writeText("{broken_lifecycle", Charsets.UTF_8)
+
+        assertTrue(runCatching { repo.requireProductionAllowed(project.id) }.exceptionOrNull() is BudgetExceededException)
+        assertTrue(runCatching { repo.isProjectTrashed(project.id) }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertTrue(repo.generateShotVideo(shot.id).exceptionOrNull() is BudgetExceededException)
+        assertTrue(runCatching { lifecycleStore.setTags(project.id, listOf("新标签")) }.exceptionOrNull() is CorruptedProjectLifecycleException)
+        assertEquals("{broken_lifecycle", lifecycleFile.readText(Charsets.UTF_8))
+        val archiveWithBadLifecycle = File(testRootDir, "bad_lifecycle_export.zip")
+        assertTrue(repo.exportPortableProjectArchive(project.id, archiveWithBadLifecycle).exceptionOrNull() is CorruptedProjectLifecycleException)
+
+        // 修复干净生命周期文件以便独立验证项目路由损坏拦截
+        lifecycleStore.getStorageFile().delete()
+        lifecycleStore.setPinned(project.id, pinned = true, nowMs = 3_000L)
+
+        // 2. 路由文件不存在时使用全局默认配置
+        repo.configStore.saveLlmConfig(LlmModelConfig(modelName = "global-llm"))
+        repo.configStore.saveImageConfig(ImageModelConfig(modelName = "global-img"))
+        assertNull(repo.projectModelRoutingStore.getRouting(project.id))
+        assertEquals("global-llm", repo.resolveLlmConfigForProject(project.id).modelName)
+        assertEquals("global-img", repo.resolveImageConfigForProject(project.id).modelName)
+
+        // 配置与全局不同的项目路由后损坏文件：模型解析、成本估算、新视频提交和备份导出均需拒绝，且保留损坏文件
+        repo.projectModelRoutingStore.saveRouting(
+            ProjectModelRoutingConfig(
+                projectId = project.id,
+                videoProviderId = VideoProviderType.LOCAL_DEMO.id,
+                llmModelName = "project-llm",
+                imageModelName = "project-img"
+            )
+        )
+        val routingFile = repo.projectModelRoutingStore.routingFileFor(project.id)
+        assertTrue(routingFile.exists())
+        routingFile.writeText("", Charsets.UTF_8)
+
+        assertTrue(runCatching { repo.projectModelRoutingStore.getRouting(project.id) }.exceptionOrNull() is CorruptedProjectRoutingException)
+        assertTrue(runCatching { repo.resolveLlmConfigForProject(project.id) }.exceptionOrNull() is CorruptedProjectRoutingException)
+        assertTrue(runCatching { repo.resolveImageConfigForProject(project.id) }.exceptionOrNull() is CorruptedProjectRoutingException)
+        assertTrue(runCatching { repo.estimateEpisodeProductionCost(episode.id, false) }.exceptionOrNull() is CorruptedProjectRoutingException)
+        assertTrue(repo.generateShotVideo(shot.id).exceptionOrNull() is CorruptedProjectRoutingException)
+        val archiveWithBadRouting = File(testRootDir, "bad_routing_export.zip")
+        assertTrue(repo.exportPortableProjectArchive(project.id, archiveWithBadRouting).exceptionOrNull() is CorruptedProjectRoutingException)
+        assertTrue(routingFile.exists())
+        assertEquals("", routingFile.readText(Charsets.UTF_8))
+
+        // 显式清除覆盖后恢复全局默认路由
+        assertTrue(repo.projectModelRoutingStore.clearRouting(project.id))
+        assertFalse(routingFile.exists())
+        assertEquals("global-llm", repo.resolveLlmConfigForProject(project.id).modelName)
+        assertEquals("global-img", repo.resolveImageConfigForProject(project.id).modelName)
     }
 
     // ==================== 4. ProjectModelRoutingStore ====================

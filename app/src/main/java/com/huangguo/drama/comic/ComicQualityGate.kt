@@ -13,16 +13,37 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Serializable
-enum class ComicQualityStatus { NOT_CHECKED, LOCAL_ONLY, VISION_PASSED, VISION_FAILED, VISION_ERROR }
+enum class ComicQualityStatus(val label: String) {
+    NOT_CHECKED("未检查"), LOCAL_ONLY("仅本地检查"), VISION_PASSED("视觉通过"),
+    VISION_FAILED("视觉未通过"), VISION_ERROR("视觉调用异常")
+}
 
 internal fun ComicPanel.hasReadableImage(): Boolean = status == ComicPanelStatus.READY && !isPlaceholder &&
     usedRemote != false && ComicExporter.isDecodableImage(File(imagePath))
 
-internal fun ComicPanel.isUsable(): Boolean = qualityStatus != ComicQualityStatus.VISION_ERROR &&
+internal fun ComicPanel.isUsable(): Boolean = !needsVisionReview() &&
     qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
 
 internal fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?): Boolean =
     isUsable() && (gate == null || gate.accepts(this, vision))
+
+internal fun ComicPanel.hasPassingScore(requireVision: Boolean, threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD) =
+    qualityScore >= threshold && (qualityStatus == ComicQualityStatus.VISION_PASSED ||
+        (!requireVision && qualityStatus == ComicQualityStatus.LOCAL_ONLY))
+
+/** A local file check cannot supersede an unresolved visual review, even after a model is removed. */
+internal fun ComicPanel.needsVisionReview(): Boolean = qualityStatus == ComicQualityStatus.VISION_ERROR ||
+    (qualityStatus == ComicQualityStatus.VISION_PASSED && !hasPassingScore(requireVision = true))
+
+internal fun ComicPanel.isProductionReady(enableQualityGate: Boolean, requireVision: Boolean): Boolean =
+    !needsRedraw && (!enableQualityGate || hasPassingScore(requireVision)) && isUsable()
+
+/** Inspection never authorizes the first draw of a draft or a changed brief. */
+internal fun ComicPanel.canInspectDrawing(): Boolean = !needsRedraw && when (status) {
+    ComicPanelStatus.READY -> candidates.isEmpty() || hasReadableImage()
+    ComicPanelStatus.FAILED -> candidates.isEmpty()
+    else -> false
+}
 
 typealias ComicVisionCall = suspend (AgentModelProfile, String, suspend () -> VisionInspectionResult) -> VisionInspectionResult
 
@@ -57,8 +78,13 @@ class ComicQualityGate(
     private val effectivePassThreshold: Int = passThreshold.coerceIn(0, 100)
 
     internal fun accepts(panel: ComicPanel, vision: AgentModelProfile?): Boolean =
-        panel.qualityScore >= effectivePassThreshold && (panel.qualityStatus == ComicQualityStatus.VISION_PASSED ||
-            (vision == null && panel.qualityStatus == ComicQualityStatus.LOCAL_ONLY))
+        panel.hasPassingScore(vision != null, effectivePassThreshold)
+
+    internal fun requireAvailableForDrawing(vision: AgentModelProfile?, key: String) {
+        check(vision == null || (llmBackend != null && (!vision.requiresApiKey || key.isNotBlank()))) {
+            "视觉审核不可用，请先检查视觉模型和 API Key，再开始绘制"
+        }
+    }
 
     suspend fun inspectPanel(
         panel: ComicPanel,

@@ -40,11 +40,18 @@ data class ProjectModelRoutingConfig(
             lipSyncProviderType.isNotBlank()
 }
 
+class CorruptedProjectRoutingException(
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
 /**
  * 项目级模型路由覆盖侧车存储引擎（`project_routing/routing_<safeId>.json`）。
  *
  * - 每个项目独立原子落盘，避免跨项目写放大。
  * - 内置密钥防泄漏校验，拒绝将明文 API Key / Bearer Token 写入路由覆盖文件。
+ * - 仅当覆盖文件不存在时表示“使用全局默认配置”；若文件存在但为空、损坏或不可读，则抛出
+ *   [CorruptedProjectRoutingException] 并保留原文件，阻止静默回退到全局默认配置。
  */
 class ProjectModelRoutingStore(baseDir: File) {
 
@@ -61,7 +68,8 @@ class ProjectModelRoutingStore(baseDir: File) {
     }
 
     /**
-     * 读取指定项目的路由覆盖；若尚未配置或文件损坏则返回 `null`。
+     * 读取指定项目的路由覆盖；若文件不存在则返回 `null`。
+     * 若路由文件已损坏或不可读，则抛出 [CorruptedProjectRoutingException] 并保留原文件。
      */
     fun getRouting(projectId: String): ProjectModelRoutingConfig? {
         val cleanId = projectId.trim()
@@ -148,15 +156,28 @@ class ProjectModelRoutingStore(baseDir: File) {
     }
 
     private fun readFileLocked(file: File): ProjectModelRoutingConfig? {
-        if (!file.exists() || !file.isFile) return null
-        return runCatching {
+        if (!file.exists()) return null
+        if (!file.isFile) {
+            throw CorruptedProjectRoutingException(
+                "项目模型路由文件状态异常（${file.name}），已阻止回退默认配置，请恢复或清除项目路由覆盖"
+            )
+        }
+        return try {
             val raw = file.readText(Charsets.UTF_8).trim()
             if (raw.isEmpty()) {
-                null
-            } else {
-                json.decodeFromString(ProjectModelRoutingConfig.serializer(), raw)
+                throw CorruptedProjectRoutingException(
+                    "项目模型路由文件为空（${file.name}），已阻止回退默认配置，请恢复或清除项目路由覆盖"
+                )
             }
-        }.getOrNull()
+            json.decodeFromString(ProjectModelRoutingConfig.serializer(), raw)
+        } catch (e: CorruptedProjectRoutingException) {
+            throw e
+        } catch (e: Exception) {
+            throw CorruptedProjectRoutingException(
+                "项目模型路由文件已损坏或不可读（${file.name}），已阻止回退默认配置：${e.message ?: "decode_failed"}",
+                e
+            )
+        }
     }
 
     private fun writeAtomicallyLocked(targetFile: File, config: ProjectModelRoutingConfig) {

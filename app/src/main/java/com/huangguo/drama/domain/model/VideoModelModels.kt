@@ -486,6 +486,8 @@ data class ActualCostLedgerEntry(
     val unit: String = "sec",
     val reservationId: String = "",
     val operationId: String = "",
+    // Batch ledger identity, independent from the per-step operation that produced the entry.
+    val batchOperationId: String = "",
     // A project copy retains its own remapped history, but shares the original payment.
     val historicalCopy: Boolean = false
 )

@@ -127,6 +127,7 @@ enum class ComicPanelAspect(
     val heightRatio: Float
 ) {
     WIDE_16_9("16:9", 16f, 9f),
+    ULTRAWIDE_21_9("21:9", 21f, 9f),
     STANDARD_4_3("4:3", 4f, 3f),
     SQUARE_1_1("1:1", 1f, 1f),
     PORTRAIT_3_4("3:4", 3f, 4f),
@@ -197,7 +198,19 @@ data class ComicSpeechBubble(
     val normalizedY: Float = anchor.defaultY,
     val tailTowardX: Float? = null,
     val tailTowardY: Float? = null,
-    val fontScale: Float = 1.0f
+    val fontScale: Float = 1.0f,
+    val verticalTextOverride: Boolean? = null
+)
+
+@Serializable
+data class ComicPanelCandidate(
+    val id: String,
+    val imagePath: String,
+    val seed: Long? = null,
+    val qualityScore: Int = 0,
+    val qualityStatus: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
+    val summary: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -205,7 +218,7 @@ data class ComicPanel(
     val id: String,
     val panelIndex: Int,
     val pageIndex: Int = 0,
-    val aspect: ComicPanelAspect = ComicPanelAspect.PORTRAIT_3_4,
+    val aspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
     val visualPrompt: String,
     val safeZoneHint: String = "top 25% clean background",
     val cameraAngle: String = "medium shot",
@@ -226,7 +239,17 @@ data class ComicPanel(
     val originalScore: Int? = null,
     val repairPrompt: String = "",
     val recheckResult: ComicPanelQualityReport? = null,
-    val failureReason: String = ""
+    val failureReason: String = "",
+    val needsRedraw: Boolean = false,
+    val candidates: List<ComicPanelCandidate> = emptyList(),
+    val sourceRange: ComicSourceRange? = null
+)
+
+/** An earlier drawing or score cannot certify a changed drawing brief. Bubble edits are independent. */
+internal fun ComicPanel.invalidateDrawing(): ComicPanel = copy(
+    candidates = emptyList(), renderedPath = "", needsRedraw = needsRedraw || imagePath.isNotBlank(),
+    qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED, originalScore = null,
+    recheckResult = null, repairPrompt = ""
 )
 
 internal fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicPanel {
@@ -236,9 +259,15 @@ internal fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel
         check(live == before || live == after) { "同一字段已被修改，请重新打开分格" }
         return after
     }
-    return copy(cameraAngle = merge(cameraAngle, expected.cameraAngle, draft.cameraAngle),
+    val merged = copy(
+        visualPrompt = merge(visualPrompt, expected.visualPrompt, draft.visualPrompt),
+        cameraAngle = merge(cameraAngle, expected.cameraAngle, draft.cameraAngle),
         characterNames = merge(characterNames, expected.characterNames, draft.characterNames),
-        aspect = merge(aspect, expected.aspect, draft.aspect), bubbles = merge(bubbles, expected.bubbles, draft.bubbles))
+        aspect = merge(aspect, expected.aspect, draft.aspect),
+        bubbles = merge(bubbles, expected.bubbles, draft.bubbles)
+    )
+    return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
+        merged.characterNames != characterNames || merged.aspect != aspect) merged.invalidateDrawing() else merged
 }
 
 @Serializable
@@ -246,7 +275,13 @@ data class ComicPage(
     val pageIndex: Int,
     val layoutTemplate: ComicPageLayoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
     val panelIds: List<String> = emptyList(),
-    val renderedPagePath: String = ""
+    val renderedPagePath: String = "",
+    val isDoubleSpread: Boolean = false,
+    val borderless: Boolean = false,
+    val bleedOut: Boolean = false,
+    val customPanelWeights: List<Float> = emptyList(),
+    val gutterScale: Float = 1.0f,
+    val marginScale: Float = 1.0f
 )
 
 @Serializable
@@ -275,7 +310,24 @@ data class ComicChapter(
     val processedChars: Int = 0,
     val truncated: Boolean = false,
     val exportedCoverPath: String = "",
-    val exportOptionsKey: String = ""
+    val exportOptionsKey: String = "",
+    val includeCoverPage: Boolean = false,
+    val enableQualityGate: Boolean = false,
+    val selectedCharacterNames: List<String>? = null,
+    val sourceNovelText: String = "",
+    val sourceCharRangeLabel: String = "",
+    val parentChapterNumber: Int? = null,
+    val subEpisodeIndex: Int? = null,
+    val subEpisodeTotal: Int? = null,
+    val groupId: String = "",
+    val editionLabel: String = "",
+    val isPrimaryEdition: Boolean = true,
+    val defaultAspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
+    val continuityNotes: String = "",
+    // Original production target. Manual splits and merges do not change it.
+    val requestedPanelCount: Int? = null,
+    // Written atomically with the content, so a crash before the next batch checkpoint is recoverable.
+    val lastProductionBatchId: String = ""
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 
@@ -292,7 +344,12 @@ data class ComicChapter(
     }.filter { it.isNotBlank() }
 
     internal fun mediaPaths(): List<String> = buildList {
-        panels.forEach { add(it.imagePath); add(it.renderedPath); addAll(it.historyImagePaths) }
+        panels.forEach {
+            add(it.imagePath)
+            add(it.renderedPath)
+            addAll(it.historyImagePaths)
+            it.candidates.forEach { cand -> add(cand.imagePath) }
+        }
         pages.forEach { add(it.renderedPagePath) }
         add(exportedCoverPath)
         addAll(exportedStripPaths)
@@ -309,7 +366,7 @@ data class ComicChapter(
             result.all { it.panelIds.size in 1..it.layoutTemplate.panelCount }) { "漫画分页缺格、重复或超出模板容量" }
         return result
     }
-    fun toSummary(): ComicChapterSummary = ComicChapterSummary(
+    fun toSummary(requireVision: Boolean = false): ComicChapterSummary = ComicChapterSummary(
         id = id,
         projectId = projectId,
         chapterNumber = chapterNumber,
@@ -317,8 +374,11 @@ data class ComicChapter(
         format = format,
         artStyle = artStyle,
         panelCount = panels.size,
-        readyPanelCount = panels.count { it.isUsable() },
-        updatedAtMs = updatedAtMs
+        readyPanelCount = panels.count { it.isProductionReady(enableQualityGate, requireVision) },
+        updatedAtMs = updatedAtMs,
+        parentChapterNumber = parentChapterNumber,
+        subEpisodeIndex = subEpisodeIndex,
+        contentVersion = contentVersion
     )
 }
 
@@ -332,5 +392,149 @@ data class ComicChapterSummary(
     val artStyle: ComicArtStyle,
     val panelCount: Int,
     val readyPanelCount: Int,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val parentChapterNumber: Int? = null,
+    val subEpisodeIndex: Int? = null,
+    val contentVersion: Long = 0
+)
+
+/**
+ * 多版本管理的版本组键：按阅读槽位（原章号/父章号 + 子话序号）分组，
+ * 与发行主稿分组、阅读排序及 `NovelAgentComicTools` 主版本导出保持一致；
+ * 同一槽位的历史分支稿无论是否填写显式 groupId 都归为同一主稿组。
+ * 非拆分子话（subEpisodeIndex == null）与显式子话序号分开，避免与导出分组错位。
+ */
+fun ComicChapter.editionGroupKey(): String {
+    val slot = parentChapterNumber ?: chapterNumber
+    val sub = subEpisodeIndex?.let { "sub$it" } ?: "main"
+    return "slot:$slot:$sub"
+}
+
+enum class ComicRetryCategory(val label: String) {
+    FAILED("实际失败"),
+    PENDING_REVIEW("待审"),
+    UNSELECTED("未选"),
+    NEEDS_REDRAW("待重绘")
+}
+
+/** 全书问题分格分类：只有 FAILED 属于默认可付费重试目标。 */
+fun ComicPanel.retryCategory(): ComicRetryCategory? {
+    if (needsRedraw) return ComicRetryCategory.NEEDS_REDRAW
+    val readable = runCatching { hasReadableImage() }.getOrDefault(false)
+    if (!readable && candidates.isNotEmpty()) return ComicRetryCategory.UNSELECTED
+    if (status == ComicPanelStatus.PENDING || status == ComicPanelStatus.RENDERING) return ComicRetryCategory.PENDING_REVIEW
+    if (status == ComicPanelStatus.FAILED ||
+        qualityStatus == ComicQualityStatus.VISION_FAILED ||
+        (status == ComicPanelStatus.READY && !readable)
+    ) {
+        return ComicRetryCategory.FAILED
+    }
+    if (needsVisionReview() || qualityScore in 1 until ComicQualityGate.DEFAULT_PASS_THRESHOLD)
+        return ComicRetryCategory.PENDING_REVIEW
+    return null
+}
+
+fun ComicPanel.retryCategoryReason(category: ComicRetryCategory): String = when (category) {
+    ComicRetryCategory.FAILED -> failureReason.ifBlank {
+        errorMessage.ifBlank {
+            when {
+                qualityStatus == ComicQualityStatus.VISION_FAILED -> "视觉质检未通过"
+                status == ComicPanelStatus.FAILED -> "生图失败"
+                else -> "成图缺失或损坏"
+            }
+        }
+    }
+    ComicRetryCategory.NEEDS_REDRAW -> "提示词已修改，需重绘"
+    ComicRetryCategory.UNSELECTED -> "已有 ${candidates.size} 张候选图待选定"
+    ComicRetryCategory.PENDING_REVIEW -> {
+        val usable = runCatching { isUsable() }.getOrDefault(false)
+        when {
+            !usable && qualityStatus == ComicQualityStatus.VISION_ERROR -> "视觉质检异常，待复审"
+            !usable && (status == ComicPanelStatus.PENDING || status == ComicPanelStatus.RENDERING) -> "草稿待审，尚未成图"
+            !usable -> "成图待复核"
+            qualityStatus == ComicQualityStatus.NOT_CHECKED -> "尚未质检"
+            qualityStatus == ComicQualityStatus.LOCAL_ONLY && qualityScore >= ComicQualityGate.DEFAULT_PASS_THRESHOLD -> "仅本地检查，待视觉复核"
+            else -> "画质评分偏低（${qualityScore}分）"
+        }
+    }
+}
+
+data class ComicRetryItem(
+    val chapterId: String,
+    val chapterNumber: Int,
+    val chapterTitle: String,
+    val panelId: String,
+    val panelIndex: Int,
+    val category: ComicRetryCategory,
+    val reason: String
+)
+
+data class ComicBookRetryPlan(
+    val items: List<ComicRetryItem> = emptyList(),
+    val versions: Map<String, Pair<Long, Long>> = emptyMap()
+) {
+    val failedItems: List<ComicRetryItem> get() = items.filter { it.category == ComicRetryCategory.FAILED }
+    fun itemsOf(category: ComicRetryCategory): List<ComicRetryItem> = items.filter { it.category == category }
+    fun count(category: ComicRetryCategory): Int = items.count { it.category == category }
+    fun hasDefaultTargets(): Boolean = items.any { it.category == ComicRetryCategory.FAILED }
+    fun defaultTargetPanelIdsByChapter(): Map<String, Set<String>> =
+        failedItems.groupBy { it.chapterId }.mapValues { (_, rows) -> rows.map { it.panelId }.toSet() }
+}
+
+fun buildComicBookRetryPlan(chapters: List<ComicChapter>, requireVision: Boolean = false): ComicBookRetryPlan {
+    val items = mutableListOf<ComicRetryItem>()
+    chapters.sortedWith(comicReadingOrder).forEach { chapter ->
+        chapter.panels.sortedBy { it.panelIndex }.forEach panelLoop@{ panel ->
+            val category = panel.retryCategory() ?: if (chapter.enableQualityGate && !panel.hasPassingScore(requireVision)) {
+                ComicRetryCategory.PENDING_REVIEW
+            } else return@panelLoop
+            items += ComicRetryItem(
+                chapterId = chapter.id,
+                chapterNumber = chapter.chapterNumber,
+                chapterTitle = chapter.title,
+                panelId = panel.id,
+                panelIndex = panel.panelIndex,
+                category = category,
+                reason = panel.retryCategoryReason(category)
+            )
+        }
+    }
+    val targets = items.filter { it.category == ComicRetryCategory.FAILED }.map { it.chapterId }.toSet()
+    return ComicBookRetryPlan(items, chapters.filter { it.id in targets }.associate { it.id to (it.createdAtMs to it.contentVersion) })
+}
+
+/** 全书重试结束后的逐项核对结果：成功 / 失败 / 跳过，以及未复核的剩余失败格数。 */
+data class ComicBookRetryReport(
+    val attemptedPanels: Int = 0,
+    val succeededPanels: Int = 0,
+    val failedPanels: Int = 0,
+    val skippedPanels: Int = 0,
+    val skippedByCategory: Map<ComicRetryCategory, Int> = emptyMap(),
+    val failureMessages: List<String> = emptyList(),
+    val succeededPanelIds: List<String> = emptyList(),
+    val failedPanelIds: List<String> = emptyList(),
+    val remainingFailedPanels: Int = 0,
+    val timestampMs: Long = System.currentTimeMillis()
+) {
+    fun summaryText(): String = buildString {
+        append("成功 ${succeededPanels} 格，失败 ${failedPanels} 格，跳过 ${skippedPanels} 格")
+        if (remainingFailedPanels > 0) append("；重试后仍剩 ${remainingFailedPanels} 格实际失败")
+    }
+}
+
+@Serializable
+internal data class ComicOmnibusSource(
+    val chapterId: String,
+    val createdAtMs: Long,
+    val contentVersion: Long,
+    val exportPaths: List<String>
+)
+
+@Serializable
+internal data class ComicOmnibusManifest(
+    val projectId: String,
+    val sources: List<ComicOmnibusSource>,
+    val pageCount: Int,
+    val fileNames: List<String>,
+    val frontMatterPageCount: Int = 0
 )

@@ -529,4 +529,46 @@ class ComicMotionAndBatchTest {
         assertTrue(finalState.failedChapterNumbers.isEmpty())
         assertEquals("已取消", finalState.currentStage)
     }
+
+    @Test
+    fun prepareBatchManifestListsIncompleteBatchesAndDiscardsCleanly() = runTest {
+        val inputs = listOf(
+            ComicBatchChapterInput(1, "第一章", "正文1"),
+            ComicBatchChapterInput(2, "第二章", "正文2")
+        )
+        val meta = ComicBatchJobMetadata(
+            projectId = "proj_batch_ui",
+            projectTitle = "测试漫画",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.BW_MANGA_TONE,
+            readingDirection = ComicReadingDirection.RTL,
+            enableQualityGate = true,
+            chapters = inputs
+        )
+        val batchesDir = File(temp.root, "comic_batches").apply { mkdirs() }
+        val manifestFile = ComicBatchCoordinator.prepareBatchManifestFile(
+            filesDir = temp.root,
+            legacyFile = File(batchesDir, "proj_batch_ui_00000000-0000-0000-0000-000000000001.json"),
+            metadata = meta
+        )
+        val listedBefore = ComicBatchCoordinator.listIncompleteBatches(temp.root, "proj_batch_ui")
+        assertEquals(1, listedBefore.size)
+        assertEquals(0, listedBefore.first().completedChapters)
+        assertEquals(2, listedBefore.first().totalChapters)
+
+        val error = runCatching {
+            ComicBatchCoordinator(manifestFile).runBatchChapters(inputs, metadata = meta) { input, _ ->
+                if (input.chapterNumber == 2) throw IllegalStateException("network drop")
+                input.chapterId
+            }
+        }
+        val listedMid = ComicBatchCoordinator.listIncompleteBatches(temp.root, "proj_batch_ui")
+        assertEquals(1, listedMid.size)
+        assertEquals(1, listedMid.first().completedChapters)
+        assertEquals(setOf(1), listedMid.first().completedChapterNumbers)
+        assertEquals(ComicArtStyle.BW_MANGA_TONE, listedMid.first().metadata.artStyle)
+        assertTrue(ComicBatchCoordinator.discardBatchManifest(temp.root, manifestFile))
+        assertTrue(ComicBatchCoordinator.listIncompleteBatches(temp.root, "proj_batch_ui").isEmpty())
+        assertTrue(error.isSuccess)
+    }
 }

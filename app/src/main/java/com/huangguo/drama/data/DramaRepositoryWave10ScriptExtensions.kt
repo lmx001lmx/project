@@ -351,15 +351,33 @@ suspend fun DramaRepository.reorderEpisodes(
     require(cleanOrderedIds.all { it in episodeById }) {
         "重排章节列表包含未知章节 ID，与项目现有章节集合不一致"
     }
+    val newNumberByOld = cleanOrderedIds.withIndex().associate { (idx, epId) ->
+        episodeById.getValue(epId).episodeNumber to (idx + 1)
+    }
 
-    requireRoomTransaction {
+    withChapterEdit { files ->
         check(dao.getEpisodeSummaries(cleanProjectId).map { it.id to it.episodeNumber } ==
             existingEpisodes.map { it.id to it.episodeNumber }) {
             "重排期间章节已变更，请刷新重试"
         }
         cleanOrderedIds.forEachIndexed { idx, epId ->
-            if (episodeById.getValue(epId).episodeNumber != idx + 1) {
-                check(dao.renumberEpisode(cleanProjectId, epId, idx + 1) == 1)
+            val targetNumber = idx + 1
+            if (episodeById.getValue(epId).episodeNumber != targetNumber) {
+                check(dao.renumberEpisode(cleanProjectId, epId, targetNumber) == 1)
+                dao.getTheaterEpisode("te_user_$epId")?.let { published ->
+                    if (published.episodeNumber != targetNumber) {
+                        dao.upsertTheaterEpisode(published.copy(episodeNumber = targetNumber))
+                    }
+                }
+            }
+        }
+        shiftContinuity(cleanProjectId, files) { entry ->
+            val mappedStart = newNumberByOld[entry.startEpisodeIndex] ?: entry.startEpisodeIndex
+            val mappedEnd = entry.endEpisodeIndex?.let { newNumberByOld[it] ?: it }
+            if (mappedEnd != null && mappedEnd < mappedStart) {
+                entry.copy(startEpisodeIndex = mappedEnd, endEpisodeIndex = mappedStart)
+            } else {
+                entry.copy(startEpisodeIndex = mappedStart, endEpisodeIndex = mappedEnd)
             }
         }
     }

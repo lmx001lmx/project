@@ -22,6 +22,20 @@ import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.huangguo.drama.HuangguoApp
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.ComicCallBudget
+import com.huangguo.drama.comic.ComicBatchCoordinator
+import com.huangguo.drama.comic.ComicBatchJobMetadata
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.comicRouteDigest
+import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.normalizeComicBatchId
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicQualityGate
+import com.huangguo.drama.comic.ComicScriptAdapter
+import com.huangguo.drama.comic.ComicExporter
+import com.huangguo.drama.comic.comicBatchFile
+import com.huangguo.drama.comic.isUsable
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.EpisodeAssemblyOptions
 import com.huangguo.drama.data.renderEpisode
@@ -36,12 +50,15 @@ import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.UnconfirmedVideoSubmission
 import com.huangguo.drama.data.BatchCostLimit
+import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.requireProductionAllowed
+import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,8 +120,38 @@ data class WorkerCheckpoint(
     // newly recorded charges into the pre-migration checkpoint balance.
     val carriedCostCny: Double? = null,
     val requestId: String = "",
-    val assembly: EpisodeAssemblyOptions? = null
+    val assembly: EpisodeAssemblyOptions? = null,
+    val comicManifestPath: String = "",
+    // Persistent batch ledger identity (comic manifests and comic worker checkpoints share it).
+    val batchId: String = "",
+    val comicChapterCount: Int = 0,
+    val pauseReason: String = "",
+    val pauseRefillable: Boolean = false,
+    val comicRouteDigest: String = "",
+    val comicAuthOpCapCny: Double? = null,
+    val comicAuthProjectCapCny: Double? = null
 ) {
+    companion object {
+        const val PAUSE_REASON_MANUAL = "manual"
+        const val PAUSE_REASON_TIMEOUT = "timeout"
+        const val PAUSE_REASON_BATCH_BUDGET = "batch_budget"
+        const val PAUSE_REASON_HARD_BUDGET = "hard_budget"
+    }
+
+    fun requiresBudgetRefill(): Boolean {
+        if (pauseReason.isNotBlank()) return pauseReason == PAUSE_REASON_BATCH_BUDGET
+        if (pauseRefillable) return true
+        return lastStage.contains("预算熔断") ||
+            (mode == BatchGenerationWorker.MODE_BATCH_COMIC && lastStage.contains("批次预算上限"))
+    }
+
+    internal fun requireComicResumeBudget(cap: Double, spent: Double) {
+        require(cap.isFinite() && cap >= maxBudgetCny && spent.isFinite() && spent >= 0.0 &&
+            (!requiresBudgetRefill() || cap > maxOf(maxBudgetCny, spent))) {
+            "批次预算不足，请提高累计上限再继续"
+        }
+    }
+
     fun toJobSpec(): BackgroundJobSpec = BackgroundJobSpec(
         mode = mode,
         episodeId = episodeId,
@@ -115,7 +162,13 @@ data class WorkerCheckpoint(
         enableAutoLipSync = enableAutoLipSync,
         maxBudgetCny = maxBudgetCny,
         targetShotCount = targetShotCount.coerceAtLeast(1),
-        batchId = workName.substringAfterLast("_run_", "").takeIf { it.matches(Regex("[a-f0-9]{32}")) }.orEmpty()
+        batchId = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC && workName == "batch_comic_$projectId") ""
+            else workName.substringAfterLast("_run_", "").takeIf { it.matches(Regex("[a-f0-9]{32}")) }.orEmpty(),
+        legacyComicLedgerId = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC && workName == "batch_comic_$projectId") batchId else "",
+        comicManifestPath = comicManifestPath,
+        comicRouteDigest = comicRouteDigest,
+        comicAuthOpCapCny = comicAuthOpCapCny,
+        comicAuthProjectCapCny = comicAuthProjectCapCny
     )
 
     fun remainingEpisodeIds(): List<String> {
@@ -165,6 +218,15 @@ internal fun atomicWriteUtf8(target: File, content: String) {
         tmp.delete()
         throw e
     }
+}
+
+internal fun Data.comicBudget(manifestCap: Double): Double {
+    val key = BatchGenerationWorker.KEY_MAX_BUDGET_CNY
+    val requested = if (key in keyValueMap) getDouble(key, Double.NaN) else manifestCap
+    require(manifestCap.isFinite() && manifestCap >= 0.0 && requested.isFinite() && requested >= manifestCap) {
+        "漫画批次预算无效"
+    }
+    return requested
 }
 
 class WorkerCheckpointStore(
@@ -220,6 +282,31 @@ class WorkerCheckpointStore(
         loadUnlocked(workName)
     }
 
+    /** Resolve both new run-scoped checkpoints and the older project-scoped checkpoint. */
+    internal fun comicCheckpoint(file: File, meta: ComicBatchJobMetadata): WorkerCheckpoint? = lock.withLock {
+        val id = requireNotNull(normalizeComicBatchId(meta.batchId))
+        val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = meta.projectId, batchId = id)
+        for (name in listOf(spec.workName, spec.uniqueWorkName)) {
+            val cp = loadUnlocked(name)
+            check(cp != null || !checkpointFile(name).exists()) { "漫画队列断点损坏，无法核实累计费用" }
+            if (cp == null) continue
+            if (cp.mode != spec.mode || cp.projectId != meta.projectId ||
+                File(cp.comicManifestPath).canonicalFile != file.canonicalFile ||
+                (cp.batchId.isNotBlank() && normalizeComicBatchId(cp.batchId) != id)) {
+                check(name != spec.workName) { "漫画断点与批次身份不符" }
+                continue
+            }
+            return@withLock cp
+        }
+        null
+    }
+
+    internal fun removeCompletedComicCheckpoint(expected: WorkerCheckpoint) = lock.withLock {
+        if (expected.mode == BatchGenerationWorker.MODE_BATCH_COMIC && loadUnlocked(expected.workName) == expected) {
+            checkpointFile(expected.workName).delete()
+        } else false
+    }
+
     /**
      * 原子读-改-写断点检查点；在目录级互斥锁下执行，防止后台进度回写覆盖外部并发写入的 `paused = true` 标志。
      */
@@ -236,15 +323,76 @@ class WorkerCheckpointStore(
         writeUnlocked(normalized, existing).second
     }
 
-    // The scheduler and the worker can both acknowledge the same enqueue. A later pause wins.
+    // Non-comic jobs can acknowledge enqueue immediately. Comics must first verify the priced routes and ledger.
     internal fun confirmResume(workName: String, version: Long, budget: Double, requestId: String = workerId): WorkerCheckpoint? = lock.withLock {
         require(budget.isFinite() && budget >= 0.0)
         val current = loadUnlocked(workName) ?: return@withLock null
+        if (current.mode == BatchGenerationWorker.MODE_BATCH_COMIC) return@withLock null
         if (current.updatedAtMs != version) return@withLock current.takeIf {
             requestId.isNotEmpty() && it.requestId == requestId && !it.paused && it.maxBudgetCny == budget
         }
         writeUnlocked(current.copy(maxBudgetCny = budget, paused = false,
+            pauseReason = "", pauseRefillable = false,
             requestId = requestId, lastStage = "准备从断点恢复执行"), current).second
+    }
+
+    /** Always take the manifest lock before the queue lock, including during foreground admission. */
+    internal fun admitComicWork(
+        file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double,
+        recorded: Double, approvedRoutes: String, liveRoutes: String,
+        authOpCap: Double? = null, authProjCap: Double? = null,
+        loadChapter: ((String) -> ComicChapter?)? = null
+    ): Pair<ComicBatchJobMetadata, Double> = synchronized(ComicBatchCoordinator) {
+        lock.withLock {
+            check(workerId.isNotBlank())
+            val current = comicCheckpoint(file, meta)
+            check(current == loadUnlocked(name) && (current != null || !checkpointFile(name).exists())) {
+                "漫画队列断点与任务不匹配"
+            }
+            val scoped = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = meta.projectId, batchId = meta.batchId)
+            check(name == scoped.workName || name == scoped.uniqueWorkName) { "漫画任务名称与批次不匹配" }
+            val retry = current != null && current.requestId == workerId && !current.paused && current.maxBudgetCny == cap
+            check(when {
+                version >= 0 -> current?.updatedAtMs == version || retry
+                else -> current == null || retry || (!current.paused && current.requestId.isBlank())
+            }) { "漫画队列断点已变化，请重新核对任务" }
+            val routes = approvedRoutes.ifBlank { current?.comicRouteDigest.orEmpty() }
+            val effectiveOpCap = authOpCap ?: current?.comicAuthOpCapCny
+            val effectiveProjCap = authProjCap ?: current?.comicAuthProjectCapCny
+            check((effectiveOpCap == null && effectiveProjCap == null) || routes.isNotBlank()) {
+                "漫画模型计价摘要缺失，请从漫画创建页重新确认费用"
+            }
+            check(routes.isBlank() || routes == liveRoutes) { "漫画模型或计价已变化，请从漫画创建页重新确认费用后续跑" }
+            val balance = current?.carriedCostCny ?: ((current?.accumulatedCostCny ?: 0.0) - recorded).coerceAtLeast(0.0)
+            val admission = ComicBatchCoordinator.admitBudget(file, meta, cap, recorded, balance, loadChapter) { spent ->
+                current?.requireComicResumeBudget(cap, spent)
+            }
+            val base = current ?: WorkerCheckpoint(name, scoped.mode, projectId = meta.projectId)
+            writeUnlocked(base.copy(requestId = workerId, batchId = meta.batchId, comicManifestPath = file.canonicalPath,
+                comicRouteDigest = liveRoutes, comicAuthOpCapCny = effectiveOpCap,
+                comicAuthProjectCapCny = effectiveProjCap, comicChapterCount = meta.chapters.size,
+                carriedCostCny = admission.second, accumulatedCostCny = admission.second + recorded, maxBudgetCny = cap,
+                paused = false, pauseReason = "", pauseRefillable = false,
+                lastStage = if (retry) base.lastStage else "准备执行漫画批次"), current)
+            admission
+        }
+    }
+
+    /** Android 15 can exhaust its quota before runGeneration even starts. A queued refill is still unapproved. */
+    internal fun pauseComicOnTimeout(name: String, spec: BackgroundJobSpec?, version: Long): WorkerCheckpoint? = lock.withLock {
+        val current = loadUnlocked(name)
+        if (current == null && (version >= 0 || checkpointFile(name).exists() || spec == null)) return@withLock null
+        if (current != null) {
+            if (current.mode != BatchGenerationWorker.MODE_BATCH_COMIC) return@withLock null
+            if (current.paused) return@withLock current
+            if (current.requestId != workerId && current.updatedAtMs != version) return@withLock null
+        } else if (spec?.mode != BatchGenerationWorker.MODE_BATCH_COMIC || spec.workName != name) return@withLock null
+        val base = current ?: checkNotNull(spec).let {
+            WorkerCheckpoint(name, it.mode, projectId = it.projectId, maxBudgetCny = it.maxBudgetCny,
+                batchId = it.ledgerId, comicManifestPath = it.comicManifestPath, comicRouteDigest = it.comicRouteDigest)
+        }
+        writeUnlocked(base.copy(paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
+            pauseRefillable = false, lastStage = "后台运行时间已用完，请打开应用从断点恢复"), current).second
     }
 
     fun markPaused(workName: String, paused: Boolean = true): WorkerCheckpoint? = update(workName) { existing ->
@@ -252,7 +400,9 @@ class WorkerCheckpointStore(
             paused = paused,
             lastStage = if (paused) "已手动暂停并保存断点" else "准备从断点恢复执行",
             updatedAtMs = System.currentTimeMillis(),
-            transientFailureCount = if (paused) existing.transientFailureCount else 0
+            transientFailureCount = if (paused) existing.transientFailureCount else 0,
+            pauseReason = if (paused) WorkerCheckpoint.PAUSE_REASON_MANUAL else "",
+            pauseRefillable = false
         )
     }
 
@@ -652,6 +802,12 @@ class BatchGenerationWorker(
                 return result
             }
             val spec = BackgroundJobSpec.fromTags(tags)
+            if (mode == MODE_BATCH_COMIC) {
+                val checkpoint = store.pauseComicOnTimeout(name, spec, inputData.getLong(KEY_RESUME_VERSION, -1L))
+                    ?: return Result.failure(workDataOf(KEY_WORK_NAME to name, KEY_ERROR_MESSAGE to "漫画断点已变化，无法记录超时"))
+                return Result.success(workDataOf(KEY_WORK_NAME to name, KEY_STAGE to STAGE_PAUSED,
+                    KEY_PROGRESS_PERCENT to checkpoint.progressPercent))
+            }
             if (spec == null && store.load(name) == null) {
                 return Result.failure(workDataOf(KEY_WORK_NAME to name, KEY_ERROR_MESSAGE to "超时后无法还原任务范围"))
             }
@@ -667,9 +823,14 @@ class BatchGenerationWorker(
                     enableAutoLipSync = spec?.enableAutoLipSync ?: base.enableAutoLipSync,
                     maxBudgetCny = spec?.maxBudgetCny ?: base.maxBudgetCny,
                     targetShotCount = spec?.targetShotCount ?: base.targetShotCount,
+                    comicManifestPath = base.comicManifestPath.ifEmpty { spec?.comicManifestPath.orEmpty() },
+                    comicRouteDigest = spec?.comicRouteDigest ?: base.comicRouteDigest,
+                    batchId = base.batchId.ifBlank { spec?.ledgerId.orEmpty() },
                     // 运行时间用完属于让出，不是有效进展：保留既有失败计数，
                     // 否则持续失败的任务会在每次让出后重新获得完整重试额度。
                     paused = true,
+                    pauseReason = WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
+                    pauseRefillable = false,
                     transientFailureCount = base.transientFailureCount.coerceAtLeast(0),
                     lastStage = "后台运行时间已用完，请打开应用从断点恢复"
                 )
@@ -705,7 +866,19 @@ class BatchGenerationWorker(
         // consuming a resume token, yielding for power constraints or starting work.
         val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()
         val rawProjectId = inputData.getString(KEY_PROJECT_ID)?.trim().orEmpty()
-        trashedWorkOwner(repository, rawProjectId, rawEpisodeId)?.let { owner ->
+        val trashedOwner = try {
+            trashedWorkOwner(repository, rawProjectId, rawEpisodeId)
+        } catch (e: CorruptedProjectLifecycleException) {
+            return Result.failure(
+                workDataOf(
+                    KEY_PROJECT_ID to rawProjectId,
+                    KEY_EPISODE_ID to rawEpisodeId,
+                    KEY_ERROR_CATEGORY to ERROR_CATEGORY_INVALID_INPUT,
+                    KEY_ERROR_MESSAGE to (e.message ?: "项目生命周期文件已损坏，已阻止继续生产")
+                )
+            )
+        }
+        trashedOwner?.let { owner ->
             return Result.failure(workDataOf(KEY_PROJECT_ID to owner, KEY_EPISODE_ID to rawEpisodeId,
                 KEY_ERROR_MESSAGE to "项目已移入回收站，请恢复后手动继续生产"))
         }
@@ -750,16 +923,17 @@ class BatchGenerationWorker(
             return Result.failure(workDataOf(KEY_PROJECT_ID to rawProjectId, KEY_WORK_NAME to workName,
                 KEY_ERROR_MESSAGE to "章节清单丢失、损坏或与入队范围不符，请检查断点"))
         }
-        val existingCheckpoint = if (resumeVersion >= 0L) {
+        val pendingComicResume = mode == MODE_BATCH_COMIC && resumeVersion >= 0L && beforeResume?.updatedAtMs == resumeVersion
+        val existingCheckpoint = if (resumeVersion >= 0L && mode != MODE_BATCH_COMIC) {
             checkpointStore.confirmResume(workName, resumeVersion, maxBudgetCny)
                 ?: checkpointStore.load(workName)?.takeIf { it.paused }
                 ?: return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "恢复断点已丢失或已由其他请求接管"))
         } else beforeResume
-        if (existingCheckpoint != null && !existingCheckpoint.paused && existingCheckpoint.requestId.isNotEmpty() &&
+        if (!pendingComicResume && existingCheckpoint != null && !existingCheckpoint.paused && existingCheckpoint.requestId.isNotEmpty() &&
             existingCheckpoint.requestId != id.toString()) {
             return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "断点已交给其他任务"))
         }
-        if (existingCheckpoint?.paused == true) {
+        if (!pendingComicResume && existingCheckpoint?.paused == true) {
             return Result.success(
                 workDataOf(
                     KEY_PROJECT_ID to rawProjectId,
@@ -871,6 +1045,35 @@ class BatchGenerationWorker(
                 WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
             }
             return result
+        }
+
+        if (mode == MODE_BATCH_COMIC) {
+            val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
+                ?: return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "missing_project_id"))
+            val manifestPath = inputData.getString(KEY_COMIC_MANIFEST_PATH)?.trim().orEmpty()
+                .ifBlank { existingCheckpoint?.comicManifestPath.orEmpty() }
+            if (manifestPath.isBlank()) {
+                return Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId, KEY_ERROR_MESSAGE to "缺少漫画批次清单"))
+            }
+            val manifestFile = File(manifestPath)
+            val app = applicationContext as? HuangguoApp
+                ?: return Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId, KEY_ERROR_MESSAGE to "app_not_initialized"))
+            tryPromoteForeground("后台批量生成漫画中", 0, mode)
+            return try {
+                app.agentModelSlotStore.withExecutionConfig(repository.configStore) {
+                    executeBatchComicWork(app, repository, cleanProjectId, manifestFile, startedAtMs, checkpointStore, workName) { progress ->
+                        setProgress(progress)
+                        val stage = progress.getString(KEY_STAGE)?.takeIf { it.isNotBlank() } ?: "后台批量生成漫画中"
+                        val percent = progress.getInt(KEY_PROGRESS_PERCENT, 0)
+                        tryPromoteForeground(stage, percent, mode)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId,
+                    KEY_ERROR_MESSAGE to (error.message ?: "无法核实漫画批次断点或预算").take(300)))
+            }
         }
 
         if (mode == MODE_BATCH_ADAPT_CHAPTERS) {
@@ -1023,6 +1226,12 @@ class BatchGenerationWorker(
         const val MODE_ASSEMBLE_EPISODE = "assemble_episode"
         const val MODE_MERGE_LONG_FILM = "merge_long_film"
         const val MODE_BATCH_ADAPT_CHAPTERS = "batch_adapt_chapters"
+        const val MODE_BATCH_COMIC = "batch_comic"
+        const val KEY_COMIC_MANIFEST_PATH = "comic_manifest_path"
+        internal const val KEY_COMIC_BATCH_ID = "comic_batch_id"
+        internal const val KEY_COMIC_ROUTE_DIGEST = "comic_route_digest"
+        internal const val KEY_COMIC_AUTH_OP_CAP = "comic_auth_op_cap"
+        internal const val KEY_COMIC_AUTH_PROJ_CAP = "comic_auth_proj_cap"
         const val KEY_BURN_SUBTITLES = "burn_subtitles"
         const val KEY_ASSEMBLY = "episode_assembly"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
@@ -1106,6 +1315,7 @@ class BatchGenerationWorker(
             MODE_ASSEMBLE_EPISODE -> "后台合成单集成片中"
             MODE_MERGE_LONG_FILM -> "后台拼接长片成片中"
             MODE_BATCH_ADAPT_CHAPTERS -> "后台批量拆解章节中"
+            MODE_BATCH_COMIC -> "后台批量生成漫画中"
             else -> "AI短剧后台制片中"
         }
 
@@ -1145,6 +1355,7 @@ class BatchGenerationWorker(
                 normalized == MODE_ASSEMBLE_EPISODE -> MODE_ASSEMBLE_EPISODE
                 normalized == MODE_MERGE_LONG_FILM -> MODE_MERGE_LONG_FILM
                 normalized == MODE_BATCH_ADAPT_CHAPTERS -> MODE_BATCH_ADAPT_CHAPTERS
+                normalized == MODE_BATCH_COMIC -> MODE_BATCH_COMIC
                 else -> null
             }
         }
@@ -1717,6 +1928,9 @@ class BatchGenerationWorker(
                                         accumulatedCostCny = accumulatedEstimatedCostCny,
                                         carriedCostCny = current?.carriedCostCny,
                                         failedEpisodeMessages = current?.failedEpisodeMessages.orEmpty(),
+                                        pauseReason = if (current?.paused == true) current.pauseReason
+                                            else WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
+                                        pauseRefillable = if (current?.paused == true) current.pauseRefillable else false,
                                         // 安全超时只是让出执行权，不是有效进展：保留失败计数
                                         transientFailureCount = current?.transientFailureCount?.coerceAtLeast(0) ?: 0
                                     )
@@ -1757,6 +1971,8 @@ class BatchGenerationWorker(
                                         accumulatedCostCny = accumulatedEstimatedCostCny,
                                         carriedCostCny = current?.carriedCostCny,
                                         failedEpisodeMessages = current?.failedEpisodeMessages.orEmpty(),
+                                        pauseReason = WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET,
+                                        pauseRefillable = true,
                                         // 预算熔断不是有效进展：保留失败计数
                                         transientFailureCount = current?.transientFailureCount?.coerceAtLeast(0) ?: 0
                                     )
@@ -1827,6 +2043,9 @@ class BatchGenerationWorker(
                                         carriedCostCny = current?.carriedCostCny,
                                         failedEpisodeMessages = current?.failedEpisodeMessages.orEmpty() +
                                             (epId to (budgetReason ?: pausedStatusMessage).take(1000)),
+                                        pauseReason = if (batchLimit.paused) WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET
+                                            else WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET,
+                                        pauseRefillable = batchLimit.paused,
                                         transientFailureCount = current?.transientFailureCount ?: 0)
                                 }
                                 break
@@ -1893,6 +2112,8 @@ class BatchGenerationWorker(
                                     maxBudgetCny = maxBudgetCny,
                                     accumulatedCostCny = accumulatedEstimatedCostCny,
                                     carriedCostCny = current?.carriedCostCny,
+                                    pauseReason = if (current?.paused == true) current.pauseReason else "",
+                                    pauseRefillable = if (current?.paused == true) current.pauseRefillable else false,
                                     // 失败章节保留既有失败计数，让“全失败”批次最终停止重试
                                     transientFailureCount = if (episodeMadeProgress) {
                                         0
@@ -2792,6 +3013,374 @@ class BatchGenerationWorker(
             }
         }
     }
+
+    private suspend fun executeBatchComicWork(
+        app: HuangguoApp,
+        repository: DramaRepository,
+        projectId: String,
+        manifestFile: File,
+        startedAtMs: Long,
+        checkpointStore: WorkerCheckpointStore,
+        workName: String,
+        onProgress: suspend (Data) -> Unit
+    ): Result {
+        val allowedDir = File((applicationContext.applicationContext ?: applicationContext).filesDir, "comic_batches").canonicalFile
+        val canonicalManifest = manifestFile.canonicalFile
+        if (canonicalManifest.parentFile != allowedDir || !canonicalManifest.isFile) {
+            return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单不存在或路径非法"))
+        }
+        val rawMeta = ComicBatchCoordinator.readJobPayload(canonicalManifest)
+            ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单已损坏"))
+        if (rawMeta.projectId != projectId || rawMeta.chapters.isEmpty()) {
+            return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次任务与当前项目不匹配"))
+        }
+        val queuedId = inputData.getString(KEY_COMIC_BATCH_ID) ?: workName.takeIf { it != "batch_comic_$projectId" }
+            ?.substringAfterLast("_run_", "")?.let(::normalizeComicBatchId)
+        val owner = checkpointStore.load(workName)
+        if ((queuedId != null && queuedId != normalizeComicBatchId(rawMeta.batchId)) ||
+            (owner != null && (owner.projectId != projectId || owner.mode != MODE_BATCH_COMIC ||
+                File(owner.comicManifestPath).canonicalFile != canonicalManifest ||
+                (owner.batchId.isNotBlank() && owner.batchId != rawMeta.batchId)))) {
+            return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单已被替换，请重新核对任务"))
+        }
+        // Distinguish an explicit unlimited cap (0.0) from a legacy payload without the key.
+        val effectiveBudget = inputData.comicBudget(rawMeta.maxBudgetCny)
+        // The manifest owns one persistent ledger identity across foreground/background/resume.
+        val savedMeta = ComicBatchCoordinator.ensureBatchIdentity(canonicalManifest, rawMeta)
+            ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单已损坏"))
+        val batchId = normalizeComicBatchId(savedMeta.batchId)
+            ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单身份无效"))
+
+        val approvedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
+        val authOpCap = if (KEY_COMIC_AUTH_OP_CAP in inputData.keyValueMap) {
+            inputData.getDouble(KEY_COMIC_AUTH_OP_CAP, Double.NaN).also {
+                require(it.isFinite() && it >= 0.0) { "漫画批次授权操作上限无效" }
+            }
+        } else owner?.comicAuthOpCapCny
+        val authProjCap = if (KEY_COMIC_AUTH_PROJ_CAP in inputData.keyValueMap) {
+            inputData.getDouble(KEY_COMIC_AUTH_PROJ_CAP, Double.NaN).also {
+                require(it.isFinite() && it >= 0.0) { "漫画批次授权项目上限无效" }
+            }
+        } else owner?.comicAuthProjectCapCny
+        val total = savedMeta.chapters.size
+        val comicStore = app.comicBookStore
+        val pipeline = app.comicGenerationPipeline
+        val slotStore = app.agentModelSlotStore
+        val imageConfig = repository.resolveImageConfigForProject(projectId)
+        val imageCost = repository.estimateImageCallCostCny(imageConfig)
+        val scriptSlot = slotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
+            ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
+            ?: slotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
+                ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
+        val visionSlot = if (savedMeta.enableQualityGate) slotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val liveRoutes = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
+        val costs = OperationCosts(id = batchId, maxCostCny = authOpCap, projectCapCny = authProjCap)
+        var lastRecordedCost = 0.0
+        val recordedCost = try {
+            repository.batchCostCny(batchId).also {
+                require(it.isFinite() && it >= 0.0) { "批次费用记录无效" }
+                lastRecordedCost = it
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "无法读取漫画批次账本，请核实费用后续跑"))
+        }
+        currentCoroutineContext().ensureActive()
+        val (meta, carriedCost) = checkpointStore.admitComicWork(canonicalManifest, savedMeta, workName,
+            inputData.getLong(KEY_RESUME_VERSION, -1L), effectiveBudget, recordedCost, approvedRoutes, liveRoutes,
+            authOpCap = authOpCap, authProjCap = authProjCap) { cid ->
+            comicStore.loadChapter(projectId, cid)
+        }
+        val maxBudgetCny = meta.maxBudgetCny
+        var accumulatedCostCny = carriedCost + recordedCost
+        suspend fun readCumulativeCostCny(): Double {
+            val recorded = try {
+                repository.batchCostCny(batchId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                maxOf(lastRecordedCost, recordedCost + costs.amountCny())
+            }
+            require(recorded.isFinite() && recorded >= 0.0) { "批次费用记录无效" }
+            lastRecordedCost = recorded
+            return carriedCost + recorded
+        }
+        val batchLimit = BatchCostLimit(batchId, maxBudgetCny, carriedCost)
+        var previousContinuity = ""
+
+        return try {
+            val budget = ComicCallBudget(repository, projectId, { !isStopped })
+            withContext(budget + costs + batchLimit) {
+                    budget.verify()
+                    repository.requireProductionAllowed(projectId)
+                    val allChars = repository.observeCharacters(projectId).first().filter { it.projectId == projectId }
+                    val scenes = repository.observeScenes(projectId).first().filter { it.projectId == projectId }
+                    val creationCtx = ComicGenerationPipeline.buildCreationContextMaps(
+                        characters = allChars,
+                        scenes = scenes,
+                        selectedCharacterNames = meta.selectedCharacterNames
+                    )
+                    val gate = if (meta.enableQualityGate) ComicQualityGate(llmBackend = app.novelAgentClient) else null
+
+                    lateinit var coordinator: ComicBatchCoordinator
+                    coordinator = ComicBatchCoordinator(
+                        manifestFile = canonicalManifest,
+                        loadChapter = { cid -> comicStore.loadChapter(projectId, cid) },
+                        isChapterComplete = { cid ->
+                            ComicGenerationPipeline.isBatchChapterComplete(
+                                chapter = comicStore.loadChapter(projectId, cid),
+                                meta = meta,
+                                gate = gate,
+                                visionProfile = visionSlot?.first
+                            )
+                        }
+                    )
+
+                    val batchProgress = try {
+                        coordinator.runBatchChapters(
+                            chapters = meta.chapters,
+                            metadata = meta,
+                            onStageUpdate = { chNum, stage ->
+                                val doneNow = coordinator.progress.value.completedChapters
+                                val pct = ((doneNow.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 99)
+                                onProgress(
+                                    workDataOf(
+                                        KEY_PROJECT_ID to projectId,
+                                        KEY_STAGE to "第${chNum}话：$stage",
+                                        KEY_PROGRESS_PERCENT to pct,
+                                        KEY_OK_COUNT to doneNow
+                                    )
+                                )
+                            }
+                        ) { input, reportStage ->
+                            currentCoroutineContext().ensureActive()
+                            if (isStopped) throw CancellationException("后台漫画任务已停止")
+                            val doneNow = coordinator.progress.value.completedChapters
+                            if (isSafeTimeoutExceeded(startedAtMs)) {
+                                accumulatedCostCny = try {
+                                    readCumulativeCostCny()
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                    accumulatedCostCny
+                                }
+                                checkpointStore.update(workName) { current ->
+                                    val base = current ?: WorkerCheckpoint(
+                                        workName = workName,
+                                        mode = MODE_BATCH_COMIC,
+                                        projectId = projectId,
+                                        comicManifestPath = canonicalManifest.absolutePath
+                                    )
+                                    base.copy(
+                                        projectId = base.projectId.ifBlank { projectId },
+                                        currentIndex = doneNow,
+                                        progressPercent = ((doneNow.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 99),
+                                        lastStage = if (base.paused) base.lastStage else STAGE_TIMEOUT_CHECKPOINT,
+                                        pauseReason = if (base.paused) base.pauseReason else WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
+                                        pauseRefillable = if (base.paused) base.pauseRefillable else false,
+                                        maxBudgetCny = maxBudgetCny,
+                                        accumulatedCostCny = accumulatedCostCny,
+                                        carriedCostCny = base.carriedCostCny ?: carriedCost,
+                                        comicManifestPath = canonicalManifest.absolutePath,
+                                        batchId = batchId
+                                    )
+                                }
+                                throw CancellationException(STAGE_TIMEOUT_CHECKPOINT)
+                            }
+                            if (checkpointStore.load(workName)?.paused == true) {
+                                throw CancellationException("后台漫画任务已暂停")
+                            }
+                            budget.verify()
+                            repository.requireProductionAllowed(projectId)
+                            if (maxBudgetCny > 0.0) {
+                                val existingChapter = comicStore.loadChapter(projectId, input.chapterId)
+                                val chapterEst = ComicGenerationPipeline.estimateBatchComicCostCny(
+                                    chapters = listOf(input),
+                                    meta = meta,
+                                    characters = allChars,
+                                    scenes = scenes,
+                                    scriptProfile = scriptSlot?.first,
+                                    scriptApiKey = scriptSlot?.second.orEmpty(),
+                                    imageCostCny = imageCost,
+                                    visionProfile = visionSlot?.first,
+                                    visionApiKey = visionSlot?.second.orEmpty(),
+                                    existingChapters = existingChapter?.let { mapOf(it.id to it) }.orEmpty()
+                                )
+                                accumulatedCostCny = readCumulativeCostCny()
+                                if (accumulatedCostCny + chapterEst > maxBudgetCny + 1e-9) {
+                                    batchLimit.paused = true
+                                    throw BudgetExceededException("已触达漫画批次预算上限（¥${String.format(java.util.Locale.US, "%.2f", maxBudgetCny)}），已保存断点")
+                                }
+                            }
+
+                            val resultChapter = pipeline.executeBatchChapterLifecycle(
+                                projectId = projectId,
+                                input = input,
+                                meta = meta,
+                                characters = allChars,
+                                scenes = scenes,
+                                creationCtx = creationCtx,
+                                scriptSlot = scriptSlot,
+                                visionSlot = visionSlot,
+                                gate = gate,
+                                imageCostCny = imageCost,
+                                modelDisplayLabel = imageConfig.modelName,
+                                previousContinuity = previousContinuity,
+                                reportStage = reportStage
+                            ) { _, _, _, _, block -> block() }
+
+                            accumulatedCostCny = readCumulativeCostCny()
+                            previousContinuity = ComicScriptAdapter.summarizePreviousChapterContinuity(resultChapter)
+                            val updatedDone = (coordinator.progress.value.completedChapters + 1).coerceAtMost(total)
+                            val pct = ((updatedDone.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                            checkpointStore.update(workName) { current ->
+                                val base = current ?: WorkerCheckpoint(
+                                    workName = workName,
+                                    mode = MODE_BATCH_COMIC,
+                                    projectId = projectId,
+                                    comicManifestPath = canonicalManifest.absolutePath
+                                )
+                                base.copy(
+                                    projectId = base.projectId.ifBlank { projectId },
+                                    currentIndex = updatedDone,
+                                    progressPercent = pct,
+                                    lastStage = if (base.paused) base.lastStage else "已完成第${input.chapterNumber}话 ($updatedDone/$total)",
+                                    pauseReason = if (base.paused) base.pauseReason else "",
+                                    pauseRefillable = if (base.paused) base.pauseRefillable else false,
+                                    maxBudgetCny = maxBudgetCny,
+                                    accumulatedCostCny = accumulatedCostCny,
+                                    carriedCostCny = base.carriedCostCny ?: carriedCost,
+                                    comicManifestPath = canonicalManifest.absolutePath,
+                                    batchId = batchId
+                                )
+                            }
+                            resultChapter.id
+                        }
+                    } catch (budgetErr: BudgetExceededException) {
+                        accumulatedCostCny = try {
+                            readCumulativeCostCny()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            accumulatedCostCny
+                        }
+                        val doneNow = coordinator.progress.value.completedChapters
+                        val pausedPct = ((doneNow.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 99)
+                        val msg = budgetErr.message?.takeIf { it.isNotBlank() } ?: "已触达漫画预算上限，已保存断点"
+                        // A batch-cap pause can resume after raising the batch cap. Project/monthly/single-request
+                        // hard stops and project lifecycle guards cannot be cleared by a higher batch budget.
+                        val refillable = batchLimit.paused
+                        checkpointStore.update(workName) { current ->
+                            val base = current ?: WorkerCheckpoint(
+                                workName = workName,
+                                mode = MODE_BATCH_COMIC,
+                                projectId = projectId,
+                                comicManifestPath = canonicalManifest.absolutePath
+                            )
+                            base.copy(
+                                projectId = base.projectId.ifBlank { projectId },
+                                currentIndex = doneNow,
+                                progressPercent = pausedPct,
+                                lastStage = if (base.paused) base.lastStage else msg,
+                                paused = true,
+                                pauseReason = if (base.paused) base.pauseReason else if (refillable) WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET
+                                    else WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET,
+                                pauseRefillable = if (base.paused) base.pauseRefillable else refillable,
+                                maxBudgetCny = maxBudgetCny,
+                                accumulatedCostCny = accumulatedCostCny,
+                                carriedCostCny = base.carriedCostCny ?: carriedCost,
+                                comicManifestPath = canonicalManifest.absolutePath,
+                                batchId = batchId
+                            )
+                        }
+                        return@withContext Result.success(
+                            workDataOf(
+                                KEY_PROJECT_ID to projectId,
+                                KEY_WORK_NAME to workName,
+                                KEY_STAGE to STAGE_PAUSED,
+                                KEY_PROGRESS_PERCENT to pausedPct,
+                                KEY_OK_COUNT to doneNow,
+                                KEY_ERROR_MESSAGE to msg
+                            )
+                        )
+                    }
+
+                    val pausedCheckpoint = checkpointStore.load(workName)
+                    if (pausedCheckpoint?.paused == true) {
+                        Result.success(
+                            workDataOf(
+                                KEY_PROJECT_ID to projectId,
+                                KEY_WORK_NAME to workName,
+                                KEY_STAGE to STAGE_PAUSED,
+                                KEY_PROGRESS_PERCENT to ((batchProgress.completedChapters.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100),
+                                KEY_OK_COUNT to batchProgress.completedChapters,
+                                KEY_STATUS_MESSAGE to pausedCheckpoint.lastStage
+                            )
+                        )
+                    } else if (batchProgress.failedChapterNumbers.isNotEmpty()) {
+                        Result.failure(
+                            workDataOf(
+                                KEY_PROJECT_ID to projectId,
+                                KEY_OK_COUNT to batchProgress.completedChapters,
+                                KEY_FAIL_COUNT to batchProgress.failedChapterNumbers.size,
+                                KEY_ERROR_MESSAGE to "部分漫画话次生成失败：第${batchProgress.failedChapterNumbers.joinToString("、")}话（已保存断点）"
+                            )
+                        )
+                    } else {
+                        if (checkpointStore.deleteIfNotPaused(workName)) {
+                            ComicBatchCoordinator.removeFinishedManifest(canonicalManifest, batchId)
+                        }
+                        Result.success(
+                            workDataOf(
+                                KEY_PROJECT_ID to projectId,
+                                KEY_STAGE to STAGE_COMPLETED,
+                                KEY_PROGRESS_PERCENT to 100,
+                                KEY_OK_COUNT to batchProgress.completedChapters
+                            )
+                        )
+                    }
+            }
+        } catch (ce: CancellationException) {
+            if (checkpointStore.load(workName)?.lastStage == STAGE_TIMEOUT_CHECKPOINT) {
+                return Result.retry()
+            }
+            throw ce
+        } catch (err: Exception) {
+            val (errorCategory, isRetryable) = classifyWorkerError(err)
+            val currentCp = checkpointStore.load(workName)
+            val attempt = (currentCp?.transientFailureCount ?: 0) + 1
+            if (isRetryable && attempt <= MAX_RETRY_ATTEMPTS) {
+                checkpointStore.update(workName) { current ->
+                    val base = current ?: WorkerCheckpoint(
+                        workName,
+                        MODE_BATCH_COMIC,
+                        projectId = projectId,
+                        maxBudgetCny = maxBudgetCny,
+                        carriedCostCny = carriedCost,
+                        accumulatedCostCny = accumulatedCostCny,
+                        comicManifestPath = canonicalManifest.absolutePath,
+                        batchId = batchId
+                    )
+                    base.copy(
+                        transientFailureCount = attempt,
+                        lastStage = if (base.paused) base.lastStage else "网络波动，准备自动重试 ($attempt/$MAX_RETRY_ATTEMPTS)",
+                        pauseReason = if (base.paused) base.pauseReason else "",
+                        pauseRefillable = if (base.paused) base.pauseRefillable else false
+                    )
+                }
+                Result.retry()
+            } else {
+                Result.failure(
+                    workDataOf(
+                        KEY_PROJECT_ID to projectId,
+                        KEY_ERROR_CATEGORY to errorCategory,
+                        KEY_ERROR_MESSAGE to (err.message ?: "batch_comic_failed")
+                    )
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -2810,8 +3399,16 @@ data class BackgroundJobSpec(
     val maxBudgetCny: Double = 0.0,
     val targetShotCount: Int = 8,
     val batchId: String = "",
-    val assembly: EpisodeAssemblyOptions? = null
+    val assembly: EpisodeAssemblyOptions? = null,
+    val comicManifestPath: String = "",
+    val comicRouteDigest: String = "",
+    val comicAuthOpCapCny: Double? = null,
+    val comicAuthProjectCapCny: Double? = null,
+    // A legacy project-scoped work name must not change when its ledger receives a persistent ID.
+    val legacyComicLedgerId: String = ""
 ) {
+
+    internal val ledgerId: String get() = batchId.ifBlank { legacyComicLedgerId }
 
     // Keep WorkManager's admission key stable while isolating each batch's files and progress.
     val workName: String
@@ -2824,6 +3421,7 @@ data class BackgroundJobSpec(
             BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "assemble_ep_$episodeId"
             BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "merge_long_film_$projectId"
             BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "batch_adapt_$projectId"
+            BatchGenerationWorker.MODE_BATCH_COMIC -> "batch_comic_$projectId"
             else -> "batch_ep_$episodeId"
         }
 
@@ -2832,6 +3430,7 @@ data class BackgroundJobSpec(
     fun toTags(manifestRef: String?): Set<String> = buildSet {
         add(workName)
         if (batchId.isNotEmpty()) add("$TAG_PREFIX_BATCH$batchId")
+        if (legacyComicLedgerId.isNotBlank()) add("$TAG_PREFIX_COMIC_LEDGER$legacyComicLedgerId")
         add(BatchGenerationWorker::class.java.name)
         add("$TAG_PREFIX_MODE$mode")
         if (episodeId.isNotEmpty()) add("$TAG_PREFIX_EPISODE$episodeId")
@@ -2851,6 +3450,10 @@ data class BackgroundJobSpec(
         add("$TAG_PREFIX_LIP_SYNC${if (enableAutoLipSync) 1 else 0}")
         if (maxBudgetCny > 0.0) add("$TAG_PREFIX_BUDGET$maxBudgetCny")
         add("$TAG_PREFIX_TARGET_SHOT_COUNT${targetShotCount.coerceAtLeast(1)}")
+        if (comicManifestPath.isNotEmpty()) add("$TAG_PREFIX_COMIC_MANIFEST$comicManifestPath")
+        if (comicRouteDigest.isNotBlank()) add("$TAG_PREFIX_COMIC_ROUTES$comicRouteDigest")
+        comicAuthOpCapCny?.takeIf { it.isFinite() && it >= 0.0 }?.let { add("$TAG_PREFIX_COMIC_AUTH_OP$it") }
+        comicAuthProjectCapCny?.takeIf { it.isFinite() && it >= 0.0 }?.let { add("$TAG_PREFIX_COMIC_AUTH_PROJ$it") }
     }
 
     companion object {
@@ -2860,6 +3463,11 @@ data class BackgroundJobSpec(
         const val TAG_PREFIX_PROJECT = "hg_project="
         const val TAG_PREFIX_EPISODES = "hg_episodes="
         const val TAG_PREFIX_EPISODES_MANIFEST = "hg_episodes_manifest="
+        const val TAG_PREFIX_COMIC_MANIFEST = "hg_comic_manifest="
+        private const val TAG_PREFIX_COMIC_ROUTES = "hg_comic_routes="
+        private const val TAG_PREFIX_COMIC_AUTH_OP = "hg_comic_auth_op="
+        private const val TAG_PREFIX_COMIC_AUTH_PROJ = "hg_comic_auth_proj="
+        private const val TAG_PREFIX_COMIC_LEDGER = "hg_comic_ledger="
         const val TAG_EXPLICIT_SCOPE = "hg_explicit_scope"
         private const val TAG_PREFIX_SCOPE_HASH = "hg_scope_sha256="
 
@@ -2896,6 +3504,7 @@ data class BackgroundJobSpec(
                 explicitMode == BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> BatchGenerationWorker.MODE_ASSEMBLE_EPISODE
                 explicitMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM -> BatchGenerationWorker.MODE_MERGE_LONG_FILM
                 explicitMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
+                explicitMode == BatchGenerationWorker.MODE_BATCH_COMIC -> BatchGenerationWorker.MODE_BATCH_COMIC
                 explicitMode == BatchGenerationWorker.MODE_SHOTS_ONLY -> BatchGenerationWorker.MODE_SHOTS_ONLY
                 tags.any { it.startsWith("auto_produce_project_") || it.startsWith("auto_project_") } ->
                     BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
@@ -2903,13 +3512,15 @@ data class BackgroundJobSpec(
                 tags.any { it.startsWith("assemble_ep_") } -> BatchGenerationWorker.MODE_ASSEMBLE_EPISODE
                 tags.any { it.startsWith("merge_long_film_") } -> BatchGenerationWorker.MODE_MERGE_LONG_FILM
                 tags.any { it.startsWith("batch_adapt_") } -> BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
+                tags.any { it.startsWith("batch_comic_") } -> BatchGenerationWorker.MODE_BATCH_COMIC
                 tags.any { it.startsWith("batch_ep_") } -> BatchGenerationWorker.MODE_SHOTS_ONLY
                 else -> return null
             }
 
             val isProjectScoped = resolvedMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
                 resolvedMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
-                resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
+                resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
+                resolvedMode == BatchGenerationWorker.MODE_BATCH_COMIC
 
             val fallbackTargetId = when (resolvedMode) {
                 BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> tags.firstOrNull {
@@ -2923,6 +3534,8 @@ data class BackgroundJobSpec(
                     tags.firstOrNull { it.startsWith("merge_long_film_") }?.removePrefix("merge_long_film_").orEmpty()
                 BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ->
                     tags.firstOrNull { it.startsWith("batch_adapt_") }?.removePrefix("batch_adapt_").orEmpty()
+                BatchGenerationWorker.MODE_BATCH_COMIC ->
+                    tags.firstOrNull { it.startsWith("batch_comic_") }?.removePrefix("batch_comic_").orEmpty()
                 else -> tags.firstOrNull { it.startsWith("batch_ep_") }?.removePrefix("batch_ep_").orEmpty()
             }
 
@@ -2956,9 +3569,19 @@ data class BackgroundJobSpec(
             }
             val budget = if (rawBudget == null) 0.0 else rawBudget.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && it >= 0 } ?: return null
+            val legacyLedger = value(TAG_PREFIX_COMIC_LEDGER).orEmpty()
+            if (legacyLedger.isNotEmpty() && (resolvedMode != BatchGenerationWorker.MODE_BATCH_COMIC ||
+                value(TAG_PREFIX_BATCH) != null || normalizeComicBatchId(legacyLedger) != legacyLedger)) return null
+            val rawAuthOpCap = value(TAG_PREFIX_COMIC_AUTH_OP)
+            val comicAuthOpCap = if (rawAuthOpCap == null) null else rawAuthOpCap.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+            val rawAuthProjCap = value(TAG_PREFIX_COMIC_AUTH_PROJ)
+            val comicAuthProjCap = if (rawAuthProjCap == null) null else rawAuthProjCap.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
             return BackgroundJobSpec(
                 mode = resolvedMode,
                 batchId = value(TAG_PREFIX_BATCH).orEmpty(),
+                legacyComicLedgerId = legacyLedger,
                 episodeId = resolvedEpisodeId,
                 projectId = resolvedProjectId,
                 episodeIds = resolvedEpisodeIds,
@@ -2966,13 +3589,18 @@ data class BackgroundJobSpec(
                 assembly = assembly,
                 enableAutoLipSync = value(TAG_PREFIX_LIP_SYNC) == "1",
                 maxBudgetCny = budget,
-                targetShotCount = value(TAG_PREFIX_TARGET_SHOT_COUNT)?.toIntOrNull()?.coerceAtLeast(1) ?: 8
+                targetShotCount = value(TAG_PREFIX_TARGET_SHOT_COUNT)?.toIntOrNull()?.coerceAtLeast(1) ?: 8,
+                comicManifestPath = value(TAG_PREFIX_COMIC_MANIFEST).orEmpty(),
+                comicRouteDigest = value(TAG_PREFIX_COMIC_ROUTES).orEmpty(),
+                comicAuthOpCapCny = comicAuthOpCap,
+                comicAuthProjectCapCny = comicAuthProjCap
             )
         }
     }
 }
 
 object BatchGenerationScheduler {
+    private const val TAG_COMIC_RESUME_VERSION = "hg_comic_resume_version="
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduling = Mutex()
 
@@ -3158,6 +3786,84 @@ object BatchGenerationScheduler {
         )
     }
 
+    suspend fun activeComicManifestPaths(
+        context: Context,
+        projectId: String? = null
+    ): Set<String> = withContext(Dispatchers.IO) {
+        val manager = WorkManager.getInstance(context)
+        val infos = manager.getWorkInfosByTag(BatchGenerationWorker::class.java.name).get()
+        infos.asSequence()
+            .filterNot { it.state.isFinished }
+            .mapNotNull { BackgroundJobSpec.fromTags(it.tags) }
+            .filter { spec ->
+                spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC &&
+                    (projectId == null || spec.projectId == projectId) &&
+                    spec.comicManifestPath.isNotBlank()
+            }
+            .mapNotNull { runCatching { File(it.comicManifestPath).canonicalPath }.getOrNull() }
+            .toSet()
+    }
+
+    suspend fun enqueueBatchComicGeneration(
+        context: Context,
+        projectId: String,
+        manifestFile: File,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false,
+        maxBudgetCny: Double? = null,
+        expectedBatchId: String? = null,
+        routeDigest: String = "",
+        authorizedOperationCapCny: Double? = null,
+        authorizedProjectCapCny: Double? = null
+    ): String {
+        val cleanProjectId = projectId.trim()
+        require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
+        authorizedOperationCapCny?.let { require(it.isFinite() && it >= 0.0) { "漫画授权操作预算无效" } }
+        authorizedProjectCapCny?.let { require(it.isFinite() && it >= 0.0) { "漫画授权项目预算无效" } }
+        val appFilesDir = (context.applicationContext ?: context).filesDir
+        val allowedDir = File(appFilesDir, "comic_batches").canonicalFile
+        val canonicalManifest = manifestFile.canonicalFile
+        require(canonicalManifest.parentFile == allowedDir && canonicalManifest.isFile) {
+            "漫画批次断点路径无效或不存在"
+        }
+        val initialPayload = ComicBatchCoordinator.ensureBatchIdentity(canonicalManifest)
+        require(initialPayload != null && initialPayload.projectId == cleanProjectId && initialPayload.chapters.isNotEmpty()) {
+            "漫画批次任务清单缺失或已损坏"
+        }
+        val effectiveMaxBudget = (maxBudgetCny ?: initialPayload.maxBudgetCny).also {
+            require(it.isFinite() && it >= 0.0) { "批次预算无效" }
+        }
+        val batchId = normalizeComicBatchId(initialPayload.batchId)
+            ?: error("漫画批次任务清单身份无效")
+        check((expectedBatchId == null || expectedBatchId == batchId) && effectiveMaxBudget >= initialPayload.maxBudgetCny) {
+            "漫画批次清单已变化，请重新核对任务"
+        }
+        val checkpoint = WorkerCheckpointStore(context).comicCheckpoint(canonicalManifest, initialPayload)
+        val workBatchId = checkpoint?.toJobSpec()?.batchId ?: batchId
+        val spec = BackgroundJobSpec(
+            mode = BatchGenerationWorker.MODE_BATCH_COMIC,
+            batchId = workBatchId,
+            legacyComicLedgerId = if (workBatchId.isBlank()) batchId else "",
+            projectId = cleanProjectId,
+            maxBudgetCny = effectiveMaxBudget,
+            comicRouteDigest = routeDigest.ifBlank { checkpoint?.comicRouteDigest.orEmpty() },
+            comicAuthOpCapCny = authorizedOperationCapCny,
+            comicAuthProjectCapCny = authorizedProjectCapCny,
+            comicManifestPath = canonicalManifest.absolutePath
+        )
+        // A comic manifest may have been paused in the background and then resumed in the
+        // foreground (or re-enqueued with a raised cap). Its paused checkpoint belongs to the
+        // same persistent batch ID, so continuing this manifest is an explicit resume.
+        return enqueue(
+            context = context,
+            spec = spec,
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits,
+            existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+            resumeFrom = checkpoint
+        )
+    }
+
     /**
      * 以统一约束策略入队后台任务；[ignorePowerLimits] 为 true 时仅放开充电与电量约束，
      * 网络策略仍然生效。
@@ -3213,8 +3919,32 @@ object BatchGenerationScheduler {
             BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
             BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
             BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
-            BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits
-        )
+            BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits,
+            BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
+            BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest
+        ).let { baseData ->
+            val extra = buildList {
+                spec.comicAuthOpCapCny?.let { add(BatchGenerationWorker.KEY_COMIC_AUTH_OP_CAP to it) }
+                spec.comicAuthProjectCapCny?.let { add(BatchGenerationWorker.KEY_COMIC_AUTH_PROJ_CAP to it) }
+            }
+            if (extra.isEmpty()) baseData else workDataOf(
+                BatchGenerationWorker.KEY_WORK_NAME to workName,
+                BatchGenerationWorker.KEY_MODE to spec.mode,
+                BatchGenerationWorker.KEY_EPISODE_ID to spec.episodeId,
+                BatchGenerationWorker.KEY_PROJECT_ID to spec.projectId,
+                BatchGenerationWorker.KEY_EPISODE_IDS to if (manifestPath != null) "" else cleanedEpisodeIds.joinToString(","),
+                BatchGenerationWorker.KEY_EPISODE_IDS_MANIFEST to manifestPath.orEmpty(),
+                BatchGenerationWorker.KEY_BURN_SUBTITLES to spec.burnSubtitles,
+                BatchGenerationWorker.KEY_ASSEMBLY to spec.assembly?.let { Json.encodeToString(it) }.orEmpty(),
+                BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
+                BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
+                BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
+                BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits,
+                BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
+                BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest,
+                *extra.toTypedArray()
+            )
+        }
         return data to manifestPath
     }
 
@@ -3223,10 +3953,11 @@ object BatchGenerationScheduler {
         spec: BackgroundJobSpec,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
         ignorePowerLimits: Boolean = false,
-        existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP
+        existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+        resumeFrom: WorkerCheckpoint? = null
     ): String = withContext(Dispatchers.IO) {
         scheduling.withLock {
-            enqueueAndAwait(context, spec, policy, ignorePowerLimits, existingWorkPolicy)
+            enqueueAndAwait(context, spec, policy, ignorePowerLimits, existingWorkPolicy, resumeFrom)
         }
     }
 
@@ -3260,12 +3991,15 @@ object BatchGenerationScheduler {
         var previous: WorkerCheckpoint? = null
         val updated = store.update(cleanName) { existing ->
             previous = existing
-            if (existing?.paused == true) return@update null
+            // A queued comic refill has not consumed the pause yet. Invalidate its version before cancellation.
+            if (existing?.paused == true) return@update existing.takeIf { it.mode == BatchGenerationWorker.MODE_BATCH_COMIC }
             when {
                 existing != null -> existing.copy(
                     paused = true,
                     lastStage = "已手动暂停并保存断点",
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = System.currentTimeMillis(),
+                    pauseReason = WorkerCheckpoint.PAUSE_REASON_MANUAL,
+                    pauseRefillable = false
                 )
                 fallbackSpec != null -> WorkerCheckpoint(
                     workName = cleanName,
@@ -3279,7 +4013,12 @@ object BatchGenerationScheduler {
                     assembly = fallbackSpec.assembly,
                     enableAutoLipSync = fallbackSpec.enableAutoLipSync,
                     maxBudgetCny = fallbackSpec.maxBudgetCny,
-                    targetShotCount = fallbackSpec.targetShotCount.coerceAtLeast(1)
+                    targetShotCount = fallbackSpec.targetShotCount.coerceAtLeast(1),
+                    comicManifestPath = fallbackSpec.comicManifestPath,
+                    comicRouteDigest = fallbackSpec.comicRouteDigest,
+                    batchId = fallbackSpec.ledgerId,
+                    pauseReason = WorkerCheckpoint.PAUSE_REASON_MANUAL,
+                    pauseRefillable = false
                 )
                 else -> null
             }
@@ -3290,10 +4029,57 @@ object BatchGenerationScheduler {
                 active.forEach { manager.cancelWorkById(it.id).result.awaitOperation() }
             }
         } catch (error: Exception) {
-            store.update(cleanName) { if (it == updated) previous ?: updated.copy(paused = false, lastStage = "暂停失败") else null }
+            store.update(cleanName) {
+                if (it == updated) previous ?: updated.copy(
+                    paused = false,
+                    lastStage = "暂停失败",
+                    pauseReason = "",
+                    pauseRefillable = false
+                ) else null
+            }
             throw error
         }
         updated
+    }
+
+    /**
+     * Latest known cumulative batch spend for resume validation. Falls back to the checkpoint
+     * when the app repository or ledger is unavailable.
+     */
+    internal suspend fun latestCumulativeSpendCny(context: Context, checkpoint: WorkerCheckpoint, strict: Boolean = false): Double {
+        fun fallback(): Double {
+            check(!strict) { "无法读取漫画批次账本，请核实费用后续跑" }
+            return checkpoint.accumulatedCostCny
+        }
+        val repository = ((context.applicationContext ?: context) as? HuangguoApp)?.getRepositoryOrNull()
+            ?: return fallback()
+        val ledgerId = when (checkpoint.mode) {
+            BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "batch:${checkpoint.workName}"
+            BatchGenerationWorker.MODE_BATCH_COMIC -> {
+                val manifestId = checkpoint.comicManifestPath.trim().takeIf { it.isNotEmpty() }?.let { path ->
+                    runCatching {
+                        ComicBatchCoordinator.readJobPayload(File(path))?.batchId
+                    }.getOrNull()?.let(::normalizeComicBatchId)
+                }
+                normalizeComicBatchId(checkpoint.batchId)
+                    ?: normalizeComicBatchId(checkpoint.toJobSpec().batchId)
+                    ?: manifestId
+            }
+            else -> null
+        } ?: return fallback()
+        val recorded = try {
+            repository.batchCostCny(ledgerId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return fallback()
+        }
+        if (!recorded.isFinite() || recorded < 0.0) return fallback()
+        val frozen = if (checkpoint.mode == BatchGenerationWorker.MODE_BATCH_COMIC) runCatching {
+            ComicBatchCoordinator.carriedCost(File(checkpoint.comicManifestPath), ledgerId)
+        }.getOrNull() else null
+        val carried = frozen ?: checkpoint.carriedCostCny ?: (checkpoint.accumulatedCostCny - recorded).coerceAtLeast(0.0)
+        return carried + recorded
     }
 
     /**
@@ -3314,10 +4100,20 @@ object BatchGenerationScheduler {
         val manager = WorkManager.getInstance(context)
         val active = withContext(Dispatchers.IO) { manager.getWorkInfosForUniqueWork(checkpoint.toJobSpec().uniqueWorkName).get() }
         check(active.none { !it.state.isFinished }) { "已有任务正在执行，无法重复恢复" }
-        val budgetPaused = checkpoint.lastStage.contains("预算熔断")
+        val budgetPaused = checkpoint.requiresBudgetRefill()
         val resolvedBudget = maxBudgetCnyOverride?.takeIf { it.isFinite() && it >= 0.0 }
-        if (budgetPaused && (resolvedBudget == null || resolvedBudget <= checkpoint.accumulatedCostCny)) return null
+        if (budgetPaused && resolvedBudget == null) return null
         if (maxBudgetCnyOverride != null && resolvedBudget == null) return null
+        if (resolvedBudget != null && resolvedBudget <= latestCumulativeSpendCny(context, checkpoint)) return null
+        if (checkpoint.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
+            val file = File(checkpoint.comicManifestPath).canonicalFile
+            if (file.parentFile != File(context.filesDir, "comic_batches").canonicalFile || ComicBatchCoordinator.isRunning(file)) return null
+            val meta = ComicBatchCoordinator.readJobPayload(file) ?: return null
+            val id = checkpoint.batchId.ifBlank { checkpoint.toJobSpec().batchId }
+            if (meta.projectId != checkpoint.projectId || (id.isNotBlank() && id != meta.batchId)) return null
+            if (budgetPaused && (resolvedBudget ?: 0.0) <= checkpoint.maxBudgetCny) return null
+            if ((resolvedBudget ?: checkpoint.maxBudgetCny) < meta.maxBudgetCny) return null
+        }
         val spec = checkpoint.toJobSpec().copy(maxBudgetCny = resolvedBudget ?: checkpoint.maxBudgetCny)
         withContext(NonCancellable + Dispatchers.IO) {
             enqueueAndAwait(context, spec, policy, ignorePowerLimits, ExistingWorkPolicy.KEEP, checkpoint)
@@ -3361,14 +4157,34 @@ object BatchGenerationScheduler {
         val manifestStore = WorkerPayloadManifestStore(context)
         // Keep the previous manifest usable if WorkManager rejects the replacement.
         val (inputData, manifestPath) = buildInputDataAndManifestRef(spec, ignorePowerLimits, manifestStore)
-        val requestData = if (checkpoint == null) inputData else Data.Builder().putAll(inputData)
-            .putLong(BatchGenerationWorker.KEY_RESUME_VERSION, checkpoint.updatedAtMs).build()
+        var queuedSpec = spec
+        val requestData = Data.Builder().putAll(inputData).apply {
+            if (checkpoint != null) putLong(BatchGenerationWorker.KEY_RESUME_VERSION, checkpoint.updatedAtMs)
+            if (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
+                val file = File(spec.comicManifestPath).canonicalFile
+                check(file.parentFile == File(context.filesDir, "comic_batches").canonicalFile) { "漫画批次路径无效" }
+                val meta = checkNotNull(ComicBatchCoordinator.ensureBatchIdentity(file)) { "漫画批次断点已变化或正在执行" }
+                check(meta.projectId == spec.projectId && spec.maxBudgetCny >= meta.maxBudgetCny &&
+                    (spec.ledgerId.isBlank() || spec.ledgerId == meta.batchId) &&
+                    (checkpoint == null || (File(checkpoint.comicManifestPath).canonicalFile == file &&
+                        (checkpoint.batchId.isBlank() || checkpoint.batchId == meta.batchId)))) { "漫画批次已被替换" }
+                if (checkpoint != null) {
+                    checkpoint.requireComicResumeBudget(spec.maxBudgetCny,
+                        latestCumulativeSpendCny(context, checkpoint, strict = true))
+                }
+                putString(BatchGenerationWorker.KEY_COMIC_BATCH_ID, meta.batchId)
+                if (spec.batchId.isBlank()) queuedSpec = spec.copy(legacyComicLedgerId = meta.batchId)
+            }
+        }.build()
         val builder = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
             .setInputData(requestData)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
             .setConstraints(resolveConstraintsForSpec(spec, policy, ignorePowerLimits))
         builder.addTag(TAG_GENERATION_WORK)
-        spec.copy(episodeIds = normalizedSelection(spec.episodeIds)).toTags(manifestPath).forEach(builder::addTag)
+        if (checkpoint != null && spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
+            builder.addTag("$TAG_COMIC_RESUME_VERSION${checkpoint.updatedAtMs}")
+        }
+        queuedSpec.copy(episodeIds = normalizedSelection(spec.episodeIds)).toTags(manifestPath).forEach(builder::addTag)
         if (ignorePowerLimits) builder.addTag(TAG_IGNORE_POWER_LIMITS)
         val request = builder.build()
         withContext(NonCancellable) {
@@ -3382,7 +4198,9 @@ object BatchGenerationScheduler {
                 WorkerPayloadManifestStore.deleteManifestAtPath(manifestPath)
                 error("任务未入队，请检查是否已有同类任务")
             }
-            if (checkpoint != null) store.confirmResume(workName, checkpoint.updatedAtMs, spec.maxBudgetCny, request.id.toString())
+            if (checkpoint != null && spec.mode != BatchGenerationWorker.MODE_BATCH_COMIC) {
+                store.confirmResume(workName, checkpoint.updatedAtMs, spec.maxBudgetCny, request.id.toString())
+            }
         }
         return workName
     }
@@ -3416,11 +4234,15 @@ object BatchGenerationScheduler {
             val spec = checkNotNull(BackgroundJobSpec.fromTags(latest.tags)) { "无法还原任务参数或章节清单，请检查断点" }
             val runNow = latest.state == WorkInfo.State.ENQUEUED
             val checkpoint = WorkerCheckpointStore(context).load(spec.workName)
-            check(checkpoint == null || checkpoint.requestId.isEmpty() || checkpoint.requestId == latest.id.toString()) {
+            val version = latest.tags.singleOrNull { it.startsWith(TAG_COMIC_RESUME_VERSION) }
+                ?.removePrefix(TAG_COMIC_RESUME_VERSION)?.toLongOrNull()
+            val pending = checkpoint?.takeIf { spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC && it.updatedAtMs == version }
+            check(pending != null || (version == null && (checkpoint == null || checkpoint.requestId.isEmpty())) ||
+                checkpoint?.requestId == latest.id.toString()) {
                 "该任务已有更新的执行记录，请从最新断点恢复"
             }
             enqueueAndAwait(context, spec, policy, runNow || TAG_IGNORE_POWER_LIMITS in latest.tags,
-                if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP)
+                if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending)
         }
     }
 
@@ -3429,6 +4251,18 @@ object BatchGenerationScheduler {
             require(workName.isNotBlank())
             val jobs = WorkManager.getInstance(context).getWorkInfosByTag(workName).get()
             check(jobs.all { it.state.isFinished }) { "任务仍在运行，无法丢弃断点" }
+            val checkpoint = WorkerCheckpointStore(context).load(workName)
+            if (checkpoint?.mode == BatchGenerationWorker.MODE_BATCH_COMIC && checkpoint.comicManifestPath.isNotBlank()) {
+                val file = File(checkpoint.comicManifestPath).canonicalFile
+                if (file.parentFile == File(context.filesDir, "comic_batches").canonicalFile) {
+                    val meta = ComicBatchCoordinator.readJobPayload(file)
+                    val id = checkpoint.batchId.ifBlank { checkpoint.toJobSpec().batchId }
+                    if (meta != null && meta.projectId == checkpoint.projectId && meta.batchId == id) {
+                        check(ComicBatchCoordinator.discardBatchManifest(context.filesDir, file,
+                            activeComicManifestPaths(context, checkpoint.projectId), meta)) { "漫画断点已变化或正在执行" }
+                    }
+                }
+            }
             check(WorkerPayloadManifestStore(context).delete(workName)) { "章节清单删除失败" }
             check(WorkerCheckpointStore(context).delete(workName)) { "断点删除失败" }
         }

@@ -37,6 +37,7 @@ object ComicMotionBridge {
         episodeNumber: Int,
         defaultShotDurationSec: Int = 4,
         targetKeyframesDir: File? = null,
+        allowStaleArtwork: Boolean = false,
         checkActive: () -> Unit = {}
     ): Pair<Episode, List<StoryboardShot>> {
         require(projectId.isNotBlank() && projectId == chapter.projectId && chapter.id.isNotBlank())
@@ -50,6 +51,9 @@ object ComicMotionBridge {
             sortedPanels.mapIndexed { orderIndex, panel ->
                 checkActive()
                 val keyframe = if (targetKeyframesDir == null || panel.status != ComicPanelStatus.READY) "" else {
+                    if (!allowStaleArtwork && panel.needsRedraw) {
+                        throw IllegalStateException("第 ${panel.panelIndex + 1} 格描述已改但尚未重绘，请先重绘或确认沿用旧图后再转动态漫")
+                    }
                     if (!panel.isUsable()) throw IOException("漫画分格无法转换：${panel.id}")
                     val source = File(panel.imagePath)
                     val extension = ComicExporter.imageExtension(source) ?: throw IOException("未知的漫画图片格式")

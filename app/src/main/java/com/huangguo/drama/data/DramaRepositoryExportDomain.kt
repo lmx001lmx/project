@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.CharacterVisualVariant
@@ -445,20 +446,17 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             .takeIf { it.isNotEmpty() }
             ?.let { EpisodeSnapshotStore.encodeSnapshotsJson(it) }
 
-        val modelRoutingJson = runCatching {
-            projectModelRoutingStore.getRouting(projectId)
-                ?.takeIf { it.hasAnyOverride() }
-                ?.let { repoJson.encodeToString(it) }
-        }.getOrNull()
+        val modelRoutingJson = projectModelRoutingStore.getRouting(projectId)
+            ?.takeIf { it.hasAnyOverride() }
+            ?.let { repoJson.encodeToString(it) }
 
         val sidecarCandidateDirs = listOf(sidecarRootDir, primarySidecarStoreDir())
             .distinctBy { it.absolutePath }
 
-        val lifecycleRecordJson = runCatching {
-            sidecarCandidateDirs
-                .firstNotNullOfOrNull { dir -> ProjectLifecycleStore.inDirectory(dir).getRecord(projectId) }
-                ?.let { repoJson.encodeToString(it) }
-        }.getOrNull()
+        val lifecycleRecordJson = sidecarCandidateDirs
+            .mapNotNull { dir -> ProjectLifecycleStore.inDirectory(dir).getRecord(projectId) }
+            .firstOrNull()
+            ?.let { repoJson.encodeToString(it) }
 
         val characterVariantsJson = run {
             val mergedVariants = LinkedHashMap<String, CharacterVisualVariant>()
@@ -505,6 +503,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
         }.toMap()
         SidecarExportBundle(
             comicChapters = ComicBookStore(primarySidecarStoreDir()).archiveChapters(projectId),
+            comicBible = ComicBibleStore(primarySidecarStoreDir()).archiveBible(projectId),
             filmPlansJson = plans.takeIf { it.isNotEmpty() }?.let { repoJson.encodeToString(it) },
             glossaryJson = glossaryJson,
             lockedShotIds = lockedShotIds,
@@ -701,9 +700,10 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 it.projectId == imported.project.id && episodeByShot[it.shotId] == it.episodeId
             }) { "导入的分镜批注不属于当前工程" }
         }
+        val hasComicRestore = imported.sidecar.comicChapters.isNotEmpty() || imported.sidecar.comicBible != null
         val journalState = PortableImportJournal(
             imported.project.id, journalEpisodes, journalShots, journalCharacters, ledgerLines,
-            presets, hasComics = imported.sidecar.comicChapters.isNotEmpty()
+            presets, hasComics = hasComicRestore
         )
         val importedEpisodes = withContext(Dispatchers.IO) {
             imported.episodes.map { ep ->
@@ -729,7 +729,12 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 val comicStore = if (journalState.hasComics) ComicBookStore(primarySidecarStoreDir()) else null
                 comicStore?.requireImportDestination(imported.project.id)
                 atomicWriteText(journal, repoJson.encodeToString(journalState))
-                comicStore?.installArchive(imported.project.id, imported.sidecar.comicChapters, assetsTargetDir)
+                comicStore?.installArchive(
+                    imported.project.id,
+                    imported.sidecar.comicChapters,
+                    assetsTargetDir,
+                    imported.sidecar.comicBible
+                )
                 if (!imported.sidecar.isEmpty()) {
                     if (imported.sidecar.lockedShotIds.isNotEmpty()) {
                         persistLockedShotIds(getLockedShotIds() + imported.sidecar.lockedShotIds)

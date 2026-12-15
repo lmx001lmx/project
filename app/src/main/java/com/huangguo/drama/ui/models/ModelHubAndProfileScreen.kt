@@ -365,6 +365,22 @@ fun ModelHubAndProfileScreen(
                                             val backups = videoConfigs.filter {
                                                 it.providerType.id != primaryVideo.providerType.id
                                             }
+                                            val effectiveImage = routing?.imageModelName?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?.let { imageConfig.copy(modelName = it) } ?: imageConfig
+                                            val effectiveLlm = routing?.llmModelName?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?.let { llmConfig.copy(modelName = it) } ?: llmConfig
+                                            val effectiveTts = routing?.ttsProviderType?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                                                val resolvedType = TtsProviderType.entries.firstOrNull {
+                                                    it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+                                                } ?: error("项目配音路由已失效：$raw")
+                                                if (resolvedType == ttsConfig.providerType) ttsConfig else TtsModelConfig(resolvedType)
+                                            } ?: ttsConfig
+                                            val effectiveLipSync = routing?.lipSyncProviderType?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                                                val resolvedType = LipSyncProviderType.entries.firstOrNull {
+                                                    it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+                                                } ?: error("项目对口型路由已失效：$raw")
+                                                if (resolvedType == lipSyncConfig.providerType) lipSyncConfig else LipSyncModelConfig(resolvedType)
+                                            } ?: lipSyncConfig
                                             val episodeEntities = activeEpisodes.map { ep ->
                                                 EpisodeEntity(
                                                     id = ep.id,
@@ -389,11 +405,11 @@ fun ModelHubAndProfileScreen(
                                             val report = preflightChecker.runPreflightCheck(
                                                 videoConfig = primaryVideo,
                                                 backupVideoConfigs = backups,
-                                                imageConfig = imageConfig,
-                                                ttsConfig = ttsConfig,
-                                                lipSyncConfig = lipSyncConfig,
+                                                imageConfig = effectiveImage,
+                                                ttsConfig = effectiveTts,
+                                                lipSyncConfig = effectiveLipSync,
                                                 imageHostConfig = imageHostConfig,
-                                                llmConfig = llmConfig,
+                                                llmConfig = effectiveLlm,
                                                 probeRemote = true,
                                                 project = activeProject,
                                                 episodes = episodeEntities,

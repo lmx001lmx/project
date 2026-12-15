@@ -1610,6 +1610,8 @@ object NovelChapterParser {
                 }
                 if (bestCut > start) {
                     end = bestCut
+                } else if (end > start && Character.isSurrogatePair(paragraph[end - 1], paragraph[end])) {
+                    end++
                 }
             }
             val slice = paragraph.substring(start, end).trim()

@@ -534,6 +534,9 @@ class AgentSkillStore(
                 body = """
                     # 全自动小说转漫画流水线
 
+                    用户只要分镜时，完成 `adapt_comic_chapter` 就停下，按 `chapter_ids` 顺序汇报所有子话。只画第 3、5 格时，调用 `render_comic_panels` 并传 `panel_indices: [3,5]`。同一格试画多个版本时，指定单格和 `candidate_count`，等用户选定后再用 `edit_comic_structure` 的 `select_candidate`。不得扩大付费范围。
+                    拆格、合格、撤销、重做分别用 `split_panel`、`merge_with_next`、`undo`、`redo`。修复对白前从 `get_comic_chapter` 读取当前 `fidelity_issues`，逐条使用 `repair_fidelity` 与 `issue_id`，每次修复后重新读取。仅装订主稿时向 `export_comic_omnibus` 传 `primary_only: true`，省略话次列表。
+
                     执行小说章节改编漫画（竖屏条漫 Webtoon 或传统页漫）任务时，严格按以下 7 步闭环 SOP 推进，并恪守「纯画面无字生图 + 质检闭环定点自愈 + 矢量气泡与结构零费用微调」铁律：
 
                     1. **漫画进度盘点与章目读取**：先调用 `list_comic_chapters` 盘点当前工程各漫画话的改编状态、分格数、出图进度与导出产物；需要查看具体分格画面、提示词、气泡坐标或排版详情时，调用 `get_comic_chapter` 读取该话完整结构，并核对故事圣经与角色定妆照（锁脸锚点）是否已就绪。
@@ -543,6 +546,7 @@ class AgentSkillStore(
                     5. **矢量气泡精确零费用微调**：需要修改台词文案、增删对话气泡、修正说话人归属，或精调气泡位置（`normalized_x`/`normalized_y`）与尾巴指向（`tail_toward_x`/`tail_toward_y`）时，必须优先调用 `edit_comic_panel_bubbles` 直接编辑矢量气泡层（0 费用、即时生效），**严禁为了改字、调气泡或修文案而重绘图片**。
                     6. **漫画结构零重绘编辑与章节清理**：需要调整话名或分格结构时，调用 `edit_comic_structure` 执行 `rename_chapter`、`delete_panel`、`reorder_panels` 或 `update_page_layout`，所有结构调整均复用已有底图、无需重绘图片；当用户明确要求移除废弃漫画话时，指定准确的 `chapter_id` 调用 `delete_comic_chapter` 并等待用户审批。改编默认新建版本，禁止擅自覆盖。删除或覆盖仅限已获批准的版本；预算审批后按原参数继续一次，禁止重复付费生产。
                     7. **成稿复核与 PDF/CBZ 导出**：确认全话分格画面、矢量气泡与排版结构无误后，调用 `export_comic_chapter` 合成并导出目标格式的成品漫画（PDF 或 CBZ），核对导出文件存在且非空后再向用户交付。
+                    用户要求补格时，使用 `edit_comic_structure` 的 `insert_panel` 创建待绘制分格，再按需单格生图；要求恢复旧图时，先用 `get_comic_chapter` 查询历史图片及编号，再执行 `restore_panel_image`，恢复后重新质检。禁止用重新生图代替历史回退。封面与署名通过 `update_publication` 保存，阅读方向通过 `update_reading_direction`（`LTR`/`RTL`）切换，随后重新导出。多话装订时调用 `export_comic_omnibus`，使用准确且不重复的 `chapter_ids` 按用户指定顺序导出（可选开启 `include_cover_and_toc` 生成封面与目录页）；合集只做本地排版，不额外生图。
                 """.trimIndent(),
                 enabled = true,
                 builtIn = true

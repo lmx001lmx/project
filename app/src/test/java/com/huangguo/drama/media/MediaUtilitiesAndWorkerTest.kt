@@ -1,15 +1,27 @@
 package com.huangguo.drama.media
 
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
 import android.graphics.Color
+import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import androidx.work.ListenableWorker
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -25,7 +37,13 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -275,6 +293,205 @@ class MediaUtilitiesAndWorkerTest {
             fail("Expected IllegalArgumentException for blank episodeId")
         } catch (_: IllegalArgumentException) {
             // expected
+        }
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun saveToPublicMoviesCancelsMidCopyWithoutPublishingAndCleansPendingEntry() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val backingDir = File(context.cacheDir, "media_provider_backing").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val provider = RecordingMediaProvider(backingDir)
+        provider.attachInfo(context, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, provider)
+
+        val src = File(context.cacheDir, "blocking_video.mp4").apply {
+            writeBytes(ByteArray(128 * 1024) { idx -> (idx % 127).toByte() })
+        }
+        val assembler = EpisodeVideoAssembler(context)
+        val firstChunkRead = CountDownLatch(1)
+        val gateSecondChunk = CountDownLatch(1)
+        val extraChunksRead = AtomicInteger(0)
+
+        var caught: Throwable? = null
+        val job = launch(Dispatchers.Main) {
+            try {
+                assembler.saveToPublicMoviesWithInput(src, "cancel_mid_copy") { _ ->
+                    var callCount = 0
+                    object : InputStream() {
+                        override fun read(): Int = -1
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            callCount++
+                            if (callCount == 1) {
+                                java.util.Arrays.fill(b, off, off + minOf(64 * 1024, len), 7.toByte())
+                                firstChunkRead.countDown()
+                                return 64 * 1024
+                            }
+                            if (callCount == 2) {
+                                gateSecondChunk.await(5, TimeUnit.SECONDS)
+                                extraChunksRead.incrementAndGet()
+                                return -1
+                            }
+                            extraChunksRead.incrementAndGet()
+                            return -1
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                caught = t
+            }
+        }
+
+        assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        gateSecondChunk.countDown()
+        job.join()
+
+        assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+        assertEquals(1, provider.insertedCount.get())
+        assertEquals(0, provider.publishedCount.get())
+        assertEquals(1, provider.deletedCount.get())
+        assertTrue(provider.activeUris.isEmpty())
+        assertTrue(extraChunksRead.get() <= 1)
+
+        // Publishing boundary cancellation: if cancel triggers right as publish runs, pending item is cleaned up.
+        val boundaryProvider = RecordingMediaProvider(backingDir)
+        boundaryProvider.attachInfo(context, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, boundaryProvider)
+
+        var boundaryCaught: Throwable? = null
+        var boundaryJob: Job? = null
+        boundaryProvider.onBeforeUpdate = { boundaryJob?.cancel() }
+        val activeBoundaryJob = launch(Dispatchers.Main, start = CoroutineStart.LAZY) {
+            try {
+                assembler.saveToPublicMovies(src, "cancel_at_publish")
+            } catch (t: Throwable) {
+                boundaryCaught = t
+            }
+        }
+        boundaryJob = activeBoundaryJob
+        activeBoundaryJob.start()
+        activeBoundaryJob.join()
+
+        assertTrue("Expected CancellationException at publish boundary, got $boundaryCaught", boundaryCaught is CancellationException)
+        assertEquals(1, boundaryProvider.insertedCount.get())
+        assertEquals(1, boundaryProvider.deletedCount.get())
+        assertTrue(boundaryProvider.activeUris.isEmpty())
+
+        src.delete()
+        backingDir.deleteRecursively()
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun saveToPublicMoviesLegacyPreQCancelsMidCopyAndCleansTempFile() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val src = File(context.cacheDir, "legacy_blocking_video.mp4").apply {
+            writeBytes(ByteArray(128 * 1024) { 3 })
+        }
+        val assembler = EpisodeVideoAssembler(context)
+        val firstChunkRead = CountDownLatch(1)
+        val gateSecondChunk = CountDownLatch(1)
+
+        var caught: Throwable? = null
+        val job = launch(Dispatchers.Main) {
+            try {
+                assembler.saveToPublicMoviesWithInput(src, "legacy_cancel") { _ ->
+                    var callCount = 0
+                    object : InputStream() {
+                        override fun read(): Int = -1
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            callCount++
+                            if (callCount == 1) {
+                                firstChunkRead.countDown()
+                                return 64 * 1024
+                            }
+                            gateSecondChunk.await(5, TimeUnit.SECONDS)
+                            return 64 * 1024
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                caught = t
+            }
+        }
+
+        assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        gateSecondChunk.countDown()
+        job.join()
+
+        assertTrue(caught is CancellationException)
+        val moviesDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(context.filesDir, Environment.DIRECTORY_MOVIES),
+            "HuangguoDrama"
+        )
+        assertFalse(File(moviesDir, "legacy_cancel.mp4").exists())
+        assertTrue(moviesDir.listFiles()?.none { it.name.startsWith(".tmp_") } ?: true)
+        src.delete()
+    }
+
+    private class RecordingMediaProvider(private val backingDir: File) : ContentProvider() {
+        val insertedCount = AtomicInteger(0)
+        val publishedCount = AtomicInteger(0)
+        val deletedCount = AtomicInteger(0)
+        val activeUris = linkedMapOf<Uri, File>()
+        var onBeforeUpdate: ((Uri) -> Unit)? = null
+
+        override fun onCreate(): Boolean = true
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor? = null
+
+        override fun getType(uri: Uri): String? = "video/mp4"
+
+        override fun insert(uri: Uri, values: ContentValues?): Uri {
+            val id = insertedCount.incrementAndGet()
+            val target = Uri.parse("content://${MediaStore.AUTHORITY}/external/video/media/$id")
+            val backing = File(backingDir, "media_$id.mp4").apply { createNewFile() }
+            synchronized(activeUris) { activeUris[target] = backing }
+            return target
+        }
+
+        override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor? {
+            val backing = synchronized(activeUris) { activeUris[uri] } ?: return null
+            val pfd = ParcelFileDescriptor.open(
+                backing,
+                ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+            )
+            return AssetFileDescriptor(pfd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+        }
+
+        override fun update(
+            uri: Uri,
+            values: ContentValues?,
+            selection: String?,
+            selectionArgs: Array<out String>?
+        ): Int {
+            onBeforeUpdate?.invoke(uri)
+            val present = synchronized(activeUris) { uri in activeUris }
+            if (!present) return 0
+            if (values?.getAsInteger(MediaStore.Video.Media.IS_PENDING) == 0) {
+                publishedCount.incrementAndGet()
+            }
+            return 1
+        }
+
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+            val removed = synchronized(activeUris) { activeUris.remove(uri) }
+            if (removed != null) {
+                deletedCount.incrementAndGet()
+                removed.delete()
+                return 1
+            }
+            return 0
         }
     }
 }

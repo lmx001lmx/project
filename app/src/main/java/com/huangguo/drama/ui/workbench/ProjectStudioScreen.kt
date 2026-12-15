@@ -567,6 +567,7 @@ fun ProjectStudioScreen(
     modifier: Modifier = Modifier,
     wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
     projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
+    isRoutingCorrupted: Boolean = false,
     jumpToEpisodeAndShot: Pair<String, String>? = null,
     onConsumedJumpTarget: () -> Unit = {},
     onEnqueueBackgroundBatchAdapt: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
@@ -741,6 +742,7 @@ fun ProjectStudioScreen(
             tabs = tabs,
             selectedTab = selectedTab,
             projectRoutingConfig = projectRoutingConfig,
+            isRoutingCorrupted = isRoutingCorrupted,
             onOpenGlobalSearch = { wave8Actions.onOpenGlobalSearch() },
             onOpenProjectModelRouting = { wave8Actions.onOpenProjectModelRouting(project.id) },
             onOpenProducerDashboard = onOpenProducerDashboard,
@@ -1052,6 +1054,7 @@ private fun ProjectStudioTopChrome(
     tabs: List<String>,
     selectedTab: Int,
     projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
+    isRoutingCorrupted: Boolean = false,
     onOpenGlobalSearch: () -> Unit = {},
     onOpenProjectModelRouting: () -> Unit = {},
     onOpenProducerDashboard: (() -> Unit)? = null,
@@ -1125,7 +1128,8 @@ private fun ProjectStudioTopChrome(
         ProjectRoutingStatusBadge(
             routingConfig = projectRoutingConfig,
             onClick = onOpenProjectModelRouting,
-            modifier = Modifier.padding(end = 6.dp)
+            modifier = Modifier.padding(end = 6.dp),
+            isCorrupted = isRoutingCorrupted
         )
         Text(
             text = "模型设置",

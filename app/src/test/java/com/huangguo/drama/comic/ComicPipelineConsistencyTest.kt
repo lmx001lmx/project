@@ -7,6 +7,8 @@ import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentToolSpec
 import com.huangguo.drama.agent.VisionInspectionResult
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -480,6 +482,91 @@ class ComicPipelineConsistencyTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun visionOutageRetainsTheFirstDrawingAndResumesWithInspectionOnly() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = createChapterWithPanels(store, panels = listOf(ComicPanel("p", 0, visualPrompt = "雨夜")))
+        var draws = 0
+        var reviews = 0
+        val gate = ComicQualityGate(object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected planning")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult {
+                if (++reviews == 1) error("审核服务暂不可用")
+                return VisionInspectionResult(true, 89, "通过")
+            }
+        })
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, file ->
+            Result.success(writeValidPng(file, ++draws))
+        })
+        suspend fun render(key: String, vision: AgentModelProfile? = testVisionProfile()) =
+            pipeline.renderChapterPanels(chapter.projectId, chapter.id, qualityGate = gate,
+                qualityLlmProfile = vision, qualityApiKey = key, autoHealFailedPanels = true).panels.single()
+        assertTrue(runCatching { render("") }.isFailure)
+        assertEquals(0, draws)
+        val pending = render("test")
+        assertEquals(ComicQualityStatus.VISION_ERROR, pending.qualityStatus)
+        assertEquals(ComicRetryCategory.PENDING_REVIEW, pending.retryCategory())
+        assertTrue(pending.hasReadableImage())
+        assertFalse(pending.isProductionReady(true, true))
+        assertEquals(pending, render("", null))
+        val reviewed = render("test")
+        assertEquals(pending.imagePath, reviewed.imagePath)
+        assertTrue(reviewed.isProductionReady(true, true))
+        assertTrue(reviewed.failureReason.isEmpty())
+        assertEquals(1, draws)
+        assertEquals(2, reviews)
+    }
+
+    @Test
+    fun budgetStopDuringFirstOrRepairInspectionKeepsPublishedImagesForReviewOnly() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        for (stopAt in 1..2) {
+            val chapter = createChapterWithPanels(store, chapterId = "stop_$stopAt",
+                panels = listOf(ComicPanel("p", 0, visualPrompt = "深夜的桥")))
+            var draws = 0
+            var reviews = 0
+            val gate = ComicQualityGate(object : AgentLlmBackend {
+                override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                    messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("不应调用编剧")
+                override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                    imageFile: File, expectedDescription: String): VisionInspectionResult {
+                    if (++reviews == stopAt) throw BudgetExceededException("检查暂停")
+                    if (reviews < stopAt) return VisionInspectionResult(false, 30, "有水印")
+                    if (reviews > stopAt + 1) error("重绘检查失败")
+                    return VisionInspectionResult(true, 92, "通过")
+                }
+            })
+            val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, file ->
+                Result.success(writeValidPng(file, ++draws))
+            })
+            suspend fun render() = pipeline.renderChapterPanels(chapter.projectId, chapter.id, qualityGate = gate,
+                qualityLlmProfile = testVisionProfile(), qualityApiKey = "test", autoHealFailedPanels = true).panels.single()
+            assertTrue(runCatching { render() }.exceptionOrNull() is BudgetExceededException)
+            val pending = checkNotNull(ComicBookStore(tempFolder.root).loadChapter(chapter.projectId, chapter.id)).panels.single()
+            assertTrue(pending.hasReadableImage())
+            assertEquals(ComicRetryCategory.PENDING_REVIEW, pending.retryCategory())
+            assertEquals(stopAt - 1, pending.historyImagePaths.size)
+            assertTrue(pending.historyImagePaths.all { it != pending.imagePath && ComicExporter.isDecodableImage(File(it)) })
+            val approved = render()
+            assertEquals(stopAt, draws)
+            assertEquals(stopAt + 1, reviews)
+            assertEquals(pending.imagePath, approved.imagePath)
+            assertEquals(pending.historyImagePaths, approved.historyImagePaths)
+            assertTrue(approved.isProductionReady(true, true))
+            val failed = pipeline.regenerateSinglePanel(chapter.projectId, chapter.id, approved.id,
+                promptOverride = "新的画面", qualityGate = gate, qualityLlmProfile = testVisionProfile(),
+                qualityApiKey = "test").panels.single()
+            assertEquals(approved.imagePath, failed.imagePath)
+            assertEquals(approved.visualPrompt, failed.visualPrompt)
+            assertEquals(approved.revision, failed.revision)
+            assertEquals(approved.qualityScore, failed.qualityScore)
+            assertTrue(failed.isProductionReady(true, true))
+            assertTrue(failed.failureReason.contains("重绘检查失败"))
+        }
+    }
+
+    @Test
     fun gateUpgradeInspectsExistingImagesOnceAndStoppedRepairNeverPublishesItsCandidate() = runTest {
         val store = ComicBookStore(tempFolder.root)
         val old = writeValidPng(tempFolder.newFile("existing.png"), 3)
@@ -794,7 +881,9 @@ class ComicPipelineConsistencyTest {
                 ComicExporter.exportImagesToPdf(files, output).also { store.renameChapter(projectId, "ch_01", "edited") }
             })
         assertTrue(runCatching { interrupted.composeOmnibusExport(projectId, omnibus.chapterIds, "new") }.isFailure)
-        assertEquals(setOf(pdfFile, cbzFile), pdfFile.parentFile?.listFiles()?.toSet())
+        val manifest = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.json")
+        assertTrue(manifest.isFile)
+        assertEquals(setOf(pdfFile, cbzFile, manifest), pdfFile.parentFile?.listFiles()?.toSet())
     }
 
     @Test
@@ -907,5 +996,123 @@ class ComicPipelineConsistencyTest {
             assertEquals(if (index == 0) result else null, store.loadChapter(chapter.projectId, chapter.id))
         }
         assertFalse(File(tempFolder.root, "agent_comics/${chapter.projectId}/${chapter.id}").exists())
+    }
+
+    @Test
+    fun adaptChapterInjectsPreviousChapterContinuityAndPersistsQualityFlags() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val capturedPrompts = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(
+                profile: AgentModelProfile,
+                apiKey: String,
+                messages: List<AgentLlmMessage>,
+                tools: List<AgentToolSpec>
+            ): AgentLlmTurnResult {
+                capturedPrompts += messages.joinToString("\n") { it.content.orEmpty() }
+                return AgentLlmTurnResult(
+                    content = """{"chapter_title":"第二话","panels":[{"aspect":"WIDE_16_9","camera_angle":"中景","visual_prompt":"雨夜废墟走廊主角持刀前进","safe_zone_hint":"顶部留白","characters":["主角"],"scene":"古城废墟","bubbles":[]}]}"""
+                )
+            }
+
+            override suspend fun inspectImageWithVision(
+                profile: AgentModelProfile,
+                apiKey: String,
+                imageFile: File,
+                expectedDescription: String
+            ): VisionInspectionResult = VisionInspectionResult(passed = true, score = 90, summary = "ok")
+        }
+        val pipeline = ComicGenerationPipeline(store, llmBackend = backend, panelImageGenerator = { _, _, _, out ->
+            Result.success(writeValidPng(out))
+        })
+
+        store.saveChapter(
+            ComicChapter(
+                id = "ch1",
+                projectId = "proj_cont",
+                chapterNumber = 1,
+                title = "初入废墟",
+                panels = listOf(
+                    ComicPanel(
+                        id = "p1",
+                        panelIndex = 0,
+                        visualPrompt = "风雪停歇，黑袍染血的少年站在残破石门前",
+                        sceneName = "古城废墟",
+                        characterNames = listOf("主角"),
+                        cameraAngle = "远景仰拍"
+                    )
+                )
+            )
+        )
+
+        val ch2 = pipeline.adaptChapter(
+            projectId = "proj_cont",
+            chapterId = "ch2",
+            chapterTitle = "第二话",
+            chapterText = "「我们继续往前走。」主角低声说道。",
+            llmProfile = testVisionProfile().copy(providerKind = AgentProviderKind.LOCAL_BUILTIN, baseUrl = ""),
+            chapterNumber = 2,
+            enableQualityGate = true,
+            selectedCharacterNames = listOf("主角", "女主")
+        )
+
+        assertTrue(capturedPrompts.isNotEmpty())
+        val prompt = capturedPrompts.first()
+        assertTrue("提示词应注入上一话承接上下文", prompt.contains("【上一话视觉与剧情承接"))
+        assertTrue("应包含上一话章节标题与场景", prompt.contains("初入废墟") && prompt.contains("古城废墟"))
+        assertTrue(ch2.enableQualityGate)
+        assertEquals(listOf("主角", "女主"), ch2.selectedCharacterNames)
+    }
+
+    @Test
+    fun buildCreationContextMapsAndSuggestedRepairPromptInheritCreationSettings() {
+        val chars = listOf(
+            CharacterAsset(
+                id = "c1",
+                projectId = "p",
+                name = "沈砚",
+                roleTag = "男主",
+                appearancePrompt = "黑发冷峻右眉疤",
+                wardrobePrompt = "玄色风衣",
+                referenceImageUrl = "/tmp/char_1.png",
+                outfitState = "左臂缠绷带"
+            ),
+            CharacterAsset(
+                id = "c2",
+                projectId = "p",
+                name = "路人",
+                roleTag = "配角",
+                appearancePrompt = "灰色短发",
+                wardrobePrompt = "西装",
+                referenceImageUrl = "/tmp/char_2.png"
+            )
+        )
+        val scenes = listOf(
+            SceneAsset(
+                id = "s1",
+                projectId = "p",
+                name = "雨夜天台",
+                environmentPrompt = "积水天台与霓虹灯牌",
+                localImagePath = "/tmp/scene_local.png",
+                referenceImageUrl = "https://example.com/scene.png"
+            )
+        )
+
+        val ctx = ComicGenerationPipeline.buildCreationContextMaps(chars, scenes, listOf("沈砚"))
+        assertEquals(mapOf("沈砚" to "/tmp/char_1.png"), ctx.characterPortraitMap)
+        assertEquals(mapOf("雨夜天台" to "/tmp/scene_local.png"), ctx.sceneReferenceMap)
+        assertEquals(mapOf("沈砚" to "黑发冷峻右眉疤，玄色风衣，左臂缠绷带"), ctx.characterAppearanceAnchors)
+
+        val panelFromRecheck = ComicPanel(
+            id = "p1",
+            panelIndex = 0,
+            visualPrompt = "雨夜持伞站立",
+            recheckResult = ComicPanelQualityReport("p1", 0, false, 45, "人物衣着走样", suggestedPromptFix = "强调玄色风衣与右眉疤")
+        )
+        val suggestion = ComicGenerationPipeline.suggestedRepairPromptFor(panelFromRecheck)
+        assertTrue(suggestion != null && suggestion.contains("雨夜持伞站立") && suggestion.contains("Quality fix: 强调玄色风衣与右眉疤"))
+
+        val panelFromRepair = ComicPanel(id = "p2", panelIndex = 1, visualPrompt = "旧描述", repairPrompt = "手工修复Prompt")
+        assertEquals("手工修复Prompt", ComicGenerationPipeline.suggestedRepairPromptFor(panelFromRepair))
     }
 }

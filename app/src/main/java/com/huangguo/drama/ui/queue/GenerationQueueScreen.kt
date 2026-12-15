@@ -86,19 +86,23 @@ data class BatchCheckpointUiItem(
     val updatedAtMs: Long = 0L,
     val accumulatedCostCny: Double = 0.0,
     val budgetOverride: Double? = null,
-    val failedEpisodeMessages: Map<String, String> = emptyMap()
+    val failedEpisodeMessages: Map<String, String> = emptyMap(),
+    val pauseReason: String = "",
+    val canTopUpBudget: Boolean = false,
+    val previousComicCapCny: Double = 0.0
 )
 
 typealias BatchCheckpointSummary = BatchCheckpointUiItem
 
 internal fun BatchCheckpointUiItem.withResumeBudget(input: String): BatchCheckpointUiItem? {
-    val amount = input.toDoubleOrNull()?.takeIf { it.isFinite() && it > accumulatedCostCny } ?: return null
+    val amount = input.toDoubleOrNull()?.takeIf { it.isFinite() && it > maxOf(accumulatedCostCny, previousComicCapCny) } ?: return null
     return copy(budgetOverride = amount)
 }
 
 fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpointUiItem {
-    val total = episodeIds.size.coerceAtLeast(if (episodeId.isNotBlank()) 1 else 0)
-    val completed = if (total > 0) {
+    val comic = mode == BatchGenerationWorker.MODE_BATCH_COMIC
+    val total = if (comic) comicChapterCount.coerceAtLeast(0) else episodeIds.size.coerceAtLeast(if (episodeId.isNotBlank()) 1 else 0)
+    val completed = if (comic && total > 0) currentIndex.coerceIn(0, total) else if (total > 0) {
         completedEpisodeIds.size.coerceIn(0, total)
     } else {
         completedEpisodeIds.size.coerceAtLeast(0)
@@ -116,7 +120,10 @@ fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpoin
         paused = paused,
         updatedAtMs = updatedAtMs,
         accumulatedCostCny = accumulatedCostCny,
-        failedEpisodeMessages = failedEpisodeMessages
+        failedEpisodeMessages = failedEpisodeMessages,
+        pauseReason = pauseReason,
+        canTopUpBudget = requiresBudgetRefill(),
+        previousComicCapCny = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC) maxBudgetCny else 0.0
     )
 }
 
@@ -128,6 +135,7 @@ fun formatWorkModeLabel(workMode: String, fallback: String = "后台批处理"):
         BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "后台单集成片"
         BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "后台长片合集"
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编"
+        BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画"
         else -> fallback.trim().ifEmpty { "后台批处理" }
     }
 }
@@ -211,11 +219,16 @@ private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = "")
             accentColor = HuangguoColors.FlameOrange,
             softBg = HuangguoColors.WarningSoftBg
         )
+        BatchGenerationWorker.MODE_BATCH_COMIC -> QueueModeBadgeStyle(
+            accentColor = HuangguoColors.MangoAmber,
+            softBg = HuangguoColors.AccentSoftBg
+        )
         else -> when (modeLabel) {
             "全书后台多章连制" -> QueueModeBadgeStyle(HuangguoColors.MangoGold, HuangguoColors.AccentSoftBg)
             "后台单集成片" -> QueueModeBadgeStyle(HuangguoColors.EmeraldDone, HuangguoColors.SuccessSoftBg)
             "后台长片合集" -> QueueModeBadgeStyle(HuangguoColors.MangoAmber, HuangguoColors.AccentSoftBg)
             "后台批量改编" -> QueueModeBadgeStyle(HuangguoColors.FlameOrange, HuangguoColors.WarningSoftBg)
+            "后台批量漫画" -> QueueModeBadgeStyle(HuangguoColors.MangoAmber, HuangguoColors.AccentSoftBg)
             else -> QueueModeBadgeStyle(HuangguoColors.SkyProcessing, HuangguoColors.InfoSoftBg)
         }
     }
@@ -234,6 +247,8 @@ internal fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): St
             title.contains("后台长片合集") -> "后台长片合集"
         normalized == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
             title.contains("后台批量改编") -> "后台批量改编"
+        normalized == BatchGenerationWorker.MODE_BATCH_COMIC ||
+            title.contains("后台批量漫画") -> "后台批量漫画"
         else -> null
     }
 }
@@ -1096,7 +1111,7 @@ fun GenerationQueueScreen(
                                 .background(HuangguoColors.AccentSoftBg)
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                 .clickable {
-                                    if (checkpoint.lastStage.contains("预算熔断")) {
+                                    if (checkpoint.canTopUpBudget) {
                                         budgetCheckpoint = checkpoint
                                         budgetInput = ""
                                     } else onResumeCheckpoint(checkpoint)
@@ -1106,7 +1121,7 @@ fun GenerationQueueScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (checkpoint.lastStage.contains("预算熔断")) "输入新预算" else "继续执行",
+                                text = if (checkpoint.canTopUpBudget) "输入新预算" else "继续执行",
                                 color = HuangguoColors.MangoGold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -1325,7 +1340,8 @@ fun GenerationQueueScreen(
             title = { Text("提高任务预算") },
             text = {
                 Column {
-                    Text("已累计支出 ¥${String.format(Locale.US, "%.2f", checkpoint.accumulatedCostCny)}，请输入高于该金额的新预算。")
+                    val minimum = maxOf(checkpoint.accumulatedCostCny, checkpoint.previousComicCapCny)
+                    Text("已累计支出 ¥${String.format(Locale.US, "%.2f", checkpoint.accumulatedCostCny)}，请输入高于 ¥${String.format(Locale.US, "%.2f", minimum)} 的累计预算上限。")
                     OutlinedTextField(
                         value = budgetInput,
                         onValueChange = { budgetInput = it },

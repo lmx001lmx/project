@@ -1,14 +1,17 @@
 package com.huangguo.drama.comic
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -43,6 +46,7 @@ object ComicShareHelper {
     private const val MIME_WEBP = "image/webp"
     private const val MIME_PDF = "application/pdf"
     private const val MIME_CBZ = "application/vnd.comicbook+zip"
+    private const val MIME_ZIP = "application/zip"
     private const val MIME_OCTET_STREAM = "application/octet-stream"
 
     private val invalidFileNameChars = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]+")
@@ -60,12 +64,17 @@ object ComicShareHelper {
         projectTitle: String,
         chapterNumber: Int,
         suffix: String,
-        extension: String
+        extension: String,
+        chapterTagOverride: String? = null
     ): String {
         val safeTitle = sanitizeFileSegment(projectTitle, MAX_TITLE_CHARS)
             .ifEmpty { DEFAULT_PROJECT_TITLE }
         val safeChapter = chapterNumber.coerceAtLeast(0)
-        val chapterTag = String.format(Locale.ROOT, "第%02d话", safeChapter)
+        val defaultTag = String.format(Locale.ROOT, "第%02d话", safeChapter)
+        val chapterTag = chapterTagOverride
+            ?.let { sanitizeFileSegment(it, MAX_TITLE_CHARS) }
+            ?.ifEmpty { defaultTag }
+            ?: defaultTag
         val safeSuffix = sanitizeFileSegment(suffix, MAX_SUFFIX_CHARS)
         val safeExt = sanitizeExtension(extension)
 
@@ -85,6 +94,23 @@ object ComicShareHelper {
         return "$boundedStem$extSuffix"
     }
 
+    /** Builds a collision-free chapter tag incorporating sub-episode index and branch edition label. */
+    fun buildChapterExportTag(chapter: ComicChapter): String {
+        val baseNum = (chapter.parentChapterNumber ?: chapter.chapterNumber).coerceAtLeast(0)
+        val subTag = chapter.subEpisodeIndex?.let {
+            String.format(Locale.ROOT, "第%02d话-分%02d", baseNum, it.coerceAtLeast(1))
+        } ?: String.format(Locale.ROOT, "第%02d话", baseNum)
+        if (chapter.isPrimaryEdition && chapter.editionLabel.isBlank()) return subTag
+        val branch = sanitizeFileSegment(chapter.editionLabel.ifBlank { chapter.id.takeLast(6) }, 12)
+            .ifEmpty { chapter.id.takeLast(6) }
+        return "${subTag}_${branch}"
+    }
+
+    fun hasLegacyPublicStoragePermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+
     /**
      * 解析漫画导出文件的 MIME 类型：
      * - `.png` -> `image/png`
@@ -92,6 +118,7 @@ object ComicShareHelper {
      * - `.webp` -> `image/webp`
      * - `.pdf` -> `application/pdf`
      * - `.cbz` -> `application/vnd.comicbook+zip`
+     * - `.zip` -> `application/zip`
      * - 其他兜底 -> `application/octet-stream`
      */
     fun resolveComicMimeType(fileNameOrPath: String): String {
@@ -110,16 +137,33 @@ object ComicShareHelper {
             "webp" -> MIME_WEBP
             "pdf" -> MIME_PDF
             "cbz" -> MIME_CBZ
+            "zip" -> MIME_ZIP
             else -> MIME_OCTET_STREAM
         }
     }
 
     /**
-     * 只允许当前章节清单中的成品，或明确选择并重新排字的单格图。
+     * 只允许当前章节清单中的成品、来源版本仍有效的合集，或明确选择并重新排字的单格图。
      */
     fun isSafeExportFile(file: File): Boolean = runCatching {
         val source = file.canonicalFile
         if (!source.isFile || !source.canRead() || source.length() <= 0 || file.name != source.name) return@runCatching false
+        if (source.parentFile?.name == "omnibus") {
+            val root = source.parentFile?.parentFile?.parentFile ?: return@runCatching false
+            if (root.name != "agent_comics") return@runCatching false
+            val count = ComicBookStore(checkNotNull(root.parentFile)).currentOmnibusPageCount(source) ?: return@runCatching false
+            return@runCatching isValidDocument(source, count)
+        }
+        if (source.parentFile?.name == "exports_center") {
+            val project = source.parentFile?.parentFile ?: return@runCatching false
+            val root = project.parentFile ?: return@runCatching false
+            if (root.name != "agent_comics") return@runCatching false
+            if (resolveComicMimeType(source.name) != MIME_ZIP) return@runCatching false
+            val store = ComicBookStore(checkNotNull(root.parentFile))
+            return@runCatching ComicPublishManifest.isValidExportZip(source, project.name) { projectId, chapterId ->
+                store.loadChapter(projectId, chapterId)
+            }
+        }
         val exports = generateSequence(source.parentFile) { it.parentFile }.firstOrNull { it.name == "exports" }
             ?: return@runCatching false
         val folder = exports.parentFile ?: return@runCatching false
@@ -136,6 +180,12 @@ object ComicShareHelper {
         when (resolveComicMimeType(source.name)) {
             MIME_PNG, MIME_JPEG, MIME_WEBP -> ComicExporter.imageExtension(source) ==
                 source.extension.lowercase().replace("jpeg", "jpg") && ComicExporter.isDecodableImage(source)
+            MIME_PDF, MIME_CBZ -> isValidDocument(source, chapter.renderedImagePaths().size)
+            else -> false
+        }
+    }.getOrDefault(false)
+
+    private fun isValidDocument(source: File, pageCount: Int): Boolean = when (resolveComicMimeType(source.name)) {
             MIME_PDF -> java.io.RandomAccessFile(source, "r").use { input ->
                 val start = input.readLine().orEmpty()
                 val end = ByteArray(16)
@@ -144,7 +194,7 @@ object ComicShareHelper {
                 start.startsWith("%PDF-") && String(end, Charsets.US_ASCII).trimEnd().endsWith("%%EOF")
             }
             MIME_CBZ -> ZipFile(source).use { zip ->
-                val count = chapter.renderedImagePaths().size
+                val count = pageCount
                 count > 0 && zip.size() == count + 1 && zip.getEntry("ComicInfo.xml") != null && (1..count).all { page ->
                     listOf("png", "jpg", "webp").any { ext ->
                         (zip.getEntry(String.format(Locale.ROOT, "%03d.%s", page, ext))?.size ?: 0L) > 0
@@ -152,8 +202,7 @@ object ComicShareHelper {
                 }
             }
             else -> false
-        }
-    }.getOrDefault(false)
+    }
 
     private fun requireCurrentExport(context: Context, file: File): File {
         val root = File(context.filesDir, "agent_comics").canonicalFile.toPath()
@@ -171,8 +220,10 @@ object ComicShareHelper {
         context: Context,
         imageFile: File,
         albumSubDir: String = "HuangguoComic",
-        displayName: String = imageFile.name
+        displayName: String = imageFile.name,
+        checkActive: () -> Unit = {}
     ): Result<String> = runCatching {
+        checkActive()
         requireCurrentExport(context, imageFile)
         require(resolveComicMimeType(imageFile.name).startsWith("image/"))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, imageFile.name)
@@ -198,7 +249,7 @@ object ComicShareHelper {
                 val written = resolver.openOutputStream(itemUri)?.use { rawOut ->
                     BufferedInputStream(FileInputStream(imageFile), STREAM_BUFFER_SIZE).use { input ->
                         BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { output ->
-                            copyStream(input, output)
+                            copyStream(input, output, checkActive)
                         }
                     }
                 } ?: error("无法打开系统相册输出流: $itemUri")
@@ -225,7 +276,8 @@ object ComicShareHelper {
                 baseDir = baseDir,
                 cleanSubDir = cleanSubDir,
                 safeDisplayName = safeDisplayName,
-                tempPrefix = ".tmp_img_"
+                tempPrefix = ".tmp_img_",
+                checkActive = checkActive
             )
             runCatching {
                 MediaScannerConnection.scanFile(
@@ -240,7 +292,7 @@ object ComicShareHelper {
     }
 
     /**
-     * 将漫画文档（PDF / CBZ）保存到系统下载目录 `Download/<subDir>`。
+     * 将漫画文档（PDF / CBZ / 发布 ZIP）保存到系统下载目录 `Download/<subDir>`。
      * - Android 10+（API 29+）：使用 `MediaStore.Downloads` 配合 `IS_PENDING` 原子写入，失败自动删除残留记录。
      * - Android 9 及以下：写入公共 Downloads 目录。
      */
@@ -248,10 +300,12 @@ object ComicShareHelper {
         context: Context,
         docFile: File,
         subDir: String = "HuangguoComic",
-        displayName: String = docFile.name
+        displayName: String = docFile.name,
+        checkActive: () -> Unit = {}
     ): Result<String> = runCatching {
+        checkActive()
         requireCurrentExport(context, docFile)
-        require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ))
+        require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ, MIME_ZIP))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, docFile.name)
         val cleanSubDir = validateRelativeSubDir(subDir, "下载子目录")
         val mimeType = resolveComicMimeType(safeDisplayName).let { candidate ->
@@ -277,7 +331,7 @@ object ComicShareHelper {
                 val written = resolver.openOutputStream(itemUri)?.use { rawOut ->
                     BufferedInputStream(FileInputStream(docFile), STREAM_BUFFER_SIZE).use { input ->
                         BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { output ->
-                            copyStream(input, output)
+                            copyStream(input, output, checkActive)
                         }
                     }
                 } ?: error("无法打开系统下载目录输出流: $itemUri")
@@ -304,7 +358,8 @@ object ComicShareHelper {
                 baseDir = baseDir,
                 cleanSubDir = cleanSubDir,
                 safeDisplayName = safeDisplayName,
-                tempPrefix = ".tmp_doc_"
+                tempPrefix = ".tmp_doc_",
+                checkActive = checkActive
             )
             destFile.absolutePath
         }
@@ -478,6 +533,9 @@ object ComicShareHelper {
         if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.isDirectory && publicDir.canWrite()) {
             return publicDir
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyPublicStoragePermission(context)) {
+            throw SecurityException("缺少存储写入权限 (WRITE_EXTERNAL_STORAGE)，请授予存储权限后重试保存至 $fallbackDirName")
+        }
         error("公共目录 $fallbackDirName 不可写，未保存文件")
     }
 
@@ -486,8 +544,10 @@ object ComicShareHelper {
         baseDir: File,
         cleanSubDir: String,
         safeDisplayName: String,
-        tempPrefix: String
+        tempPrefix: String,
+        checkActive: () -> Unit = {}
     ): File {
+        checkActive()
         val targetDir = if (cleanSubDir.isNotEmpty()) File(baseDir, cleanSubDir) else baseDir
         require(targetDir.canonicalFile.toPath().startsWith(baseDir.canonicalFile.toPath())) {
             "目标子目录超出允许目录范围: $cleanSubDir"
@@ -506,10 +566,11 @@ object ComicShareHelper {
         try {
             BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
                 BufferedOutputStream(FileOutputStream(tmpFile), STREAM_BUFFER_SIZE).use { output ->
-                    val written = copyStream(input, output)
+                    val written = copyStream(input, output, checkActive)
                     check(written > 0L) { "写入目标文件失败，字节数为 0" }
                 }
             }
+            checkActive()
             check(isSafeExportFile(sourceFile) && tmpFile.length() == sourceFile.length()) { "漫画成品已变更" }
             check(tmpFile.renameTo(destFile)) { "无法原子发布到公共目录" }
             return destFile
@@ -520,10 +581,15 @@ object ComicShareHelper {
         }
     }
 
-    private fun copyStream(input: BufferedInputStream, output: BufferedOutputStream): Long {
+    private fun copyStream(
+        input: BufferedInputStream,
+        output: BufferedOutputStream,
+        checkActive: () -> Unit = {}
+    ): Long {
         val buffer = ByteArray(STREAM_BUFFER_SIZE)
         var totalBytes = 0L
         while (true) {
+            checkActive()
             val read = input.read(buffer)
             if (read <= 0) break
             output.write(buffer, 0, read)

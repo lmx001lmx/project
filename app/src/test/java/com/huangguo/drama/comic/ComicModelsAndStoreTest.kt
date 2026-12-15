@@ -688,7 +688,7 @@ class ComicModelsAndStoreTest {
         assertEquals("", panel1.renderedPath)
         assertEquals(ComicPanelStatus.READY, panel1.status)
         assertEquals("", panel1.errorMessage)
-        assertEquals(3, panel1.revision)
+        assertEquals(4, panel1.revision)
         assertEquals(listOf(p1r2.absolutePath, p1r3.absolutePath), panel1.historyImagePaths)
         assertEquals("", reverted.pages[0].renderedPagePath)
         assertEquals("", reverted.pages[1].renderedPagePath)

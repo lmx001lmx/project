@@ -28,15 +28,25 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -305,58 +315,164 @@ class EpisodeVideoAssembler(private val context: Context) {
         }
     }
 
-    suspend fun saveToPublicMovies(sourceFile: File, displayName: String): String = withContext(Dispatchers.IO) {
-        require(sourceFile.exists() && sourceFile.isFile && sourceFile.length() > 0L) {
-            "源视频文件不存在或为空: ${sourceFile.absolutePath}"
-        }
-        val safeBaseName = sanitizeDisplayName(displayName)
-        val fileName = "$safeBaseName.mp4"
-        val spaceCheckDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
-            ?: context.filesDir
-        StorageSpaceGuard.requireAvailableBytes(
-            targetDir = spaceCheckDir,
-            requiredBytes = sourceFile.length()
-        ).getOrThrow()
+    suspend fun saveToPublicMovies(sourceFile: File, displayName: String): String =
+        saveToPublicMoviesWithInput(sourceFile, displayName, ::FileInputStream)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/HuangguoDrama")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+    internal suspend fun saveToPublicMoviesWithInput(
+        sourceFile: File,
+        displayName: String,
+        openInputStream: (File) -> InputStream = ::FileInputStream
+    ): String {
+        val fileName = withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            require(sourceFile.exists() && sourceFile.isFile && sourceFile.length() > 0L) {
+                "源视频文件不存在或为空: ${sourceFile.absolutePath}"
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("保存到相册失败：MediaStore 未能创建视频记录")
+            val safeBaseName = sanitizeDisplayName(displayName)
+            val spaceCheckDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                ?: context.filesDir
+            StorageSpaceGuard.requireAvailableBytes(
+                targetDir = spaceCheckDir,
+                requiredBytes = sourceFile.length()
+            ).getOrThrow()
+            "$safeBaseName.mp4"
+        }
+
+        var pendingMediaUri: Uri? = null
+        var tempDestFile: File? = null
+        var createdDestFile: File? = null
+        var delivered = false
+
+        try {
+            val result = withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
+                val expectedBytes = sourceFile.length()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/HuangguoDrama")
+                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("保存到相册失败：MediaStore 未能创建视频记录")
+                    pendingMediaUri = uri
+                    val outStream = resolver.openOutputStream(uri)
+                        ?: error("保存到相册失败：无法打开媒体库输出流（$uri）")
+                    val copiedBytes = outStream.use { out ->
+                        openInputStream(sourceFile).use { input ->
+                            copyStreamCancellably(input, out)
+                        }
+                    }
+                    check(copiedBytes == expectedBytes && copiedBytes > 0L) {
+                        "保存到相册失败：视频写入不完整（$copiedBytes/$expectedBytes）"
+                    }
+                    currentCoroutineContext().ensureActive()
+                    values.clear()
+                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    val updatedRows = resolver.update(uri, values, null, null)
+                    check(updatedRows > 0) { "保存到相册失败：无法发布媒体库条目（$uri）" }
+                    currentCoroutineContext().ensureActive()
+                    uri.toString()
+                } else {
+                    val baseMoviesDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                        ?: File(context.filesDir, Environment.DIRECTORY_MOVIES)
+                    val moviesDir = File(baseMoviesDir, "HuangguoDrama")
+                    moviesDir.mkdirs()
+                    val dest = File(moviesDir, fileName)
+                    val sameFile = runCatching { sourceFile.canonicalFile == dest.canonicalFile }.getOrDefault(false)
+                    if (!sameFile) {
+                        val existedBefore = dest.exists()
+                        val tempFile = File(moviesDir, ".tmp_${UUID.randomUUID().toString().take(8)}_$fileName")
+                        tempDestFile = tempFile
+                        val copiedBytes = tempFile.outputStream().use { out ->
+                            openInputStream(sourceFile).use { input ->
+                                copyStreamCancellably(input, out)
+                            }
+                        }
+                        check(copiedBytes == expectedBytes && copiedBytes > 0L) {
+                            "保存到相册失败：视频写入不完整（$copiedBytes/$expectedBytes）"
+                        }
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            Files.move(
+                                tempFile.toPath(),
+                                dest.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING,
+                                StandardCopyOption.ATOMIC_MOVE
+                            )
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(
+                                tempFile.toPath(),
+                                dest.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING
+                            )
+                        }
+                        tempDestFile = null
+                        if (!existedBefore) createdDestFile = dest
+                        currentCoroutineContext().ensureActive()
+                    }
+                    dest.absolutePath
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            delivered = true
+            return result
+        } finally {
+            if (!delivered) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    pendingMediaUri?.let { uri -> runCatching { context.contentResolver.delete(uri, null, null) } }
+                    tempDestFile?.let { file -> if (file.exists()) runCatching { file.delete() } }
+                    createdDestFile?.let { file -> if (file.exists()) runCatching { file.delete() } }
+                }
+            }
+        }
+    }
+
+    private suspend fun copyStreamCancellably(input: InputStream, output: OutputStream): Long = coroutineScope {
+        val copyDone = AtomicBoolean(false)
+        val closeOnCancel = launch(start = CoroutineStart.ATOMIC) {
             try {
-                val outStream = resolver.openOutputStream(uri)
-                if (outStream == null) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    error("保存到相册失败：无法打开媒体库输出流（$uri）")
+                awaitCancellation()
+            } finally {
+                if (!copyDone.get()) {
+                    runCatching { input.close() }
+                    runCatching { output.close() }
                 }
-                outStream.use { out ->
-                    FileInputStream(sourceFile).use { input -> input.copyTo(out) }
+            }
+        }
+        try {
+            val ctx = currentCoroutineContext()
+            val buffer = ByteArray(64 * 1024)
+            var totalBytes = 0L
+            while (true) {
+                ctx.ensureActive()
+                val read = try {
+                    input.read(buffer)
+                } catch (e: IOException) {
+                    ctx.ensureActive()
+                    throw e
                 }
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                val updatedRows = resolver.update(uri, values, null, null)
-                check(updatedRows > 0) { "保存到相册失败：无法发布媒体库条目（$uri）" }
-                uri.toString()
-            } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
-                throw t
+                if (read < 0) break
+                ctx.ensureActive()
+                if (read > 0) {
+                    try {
+                        output.write(buffer, 0, read)
+                    } catch (e: IOException) {
+                        ctx.ensureActive()
+                        throw e
+                    }
+                    totalBytes += read
+                }
             }
-        } else {
-            val baseMoviesDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
-                ?: File(context.filesDir, Environment.DIRECTORY_MOVIES)
-            val moviesDir = File(baseMoviesDir, "HuangguoDrama")
-            moviesDir.mkdirs()
-            val dest = File(moviesDir, fileName)
-            val sameFile = runCatching { sourceFile.canonicalFile == dest.canonicalFile }.getOrDefault(false)
-            if (!sameFile) {
-                sourceFile.copyTo(dest, overwrite = true)
-            }
-            dest.absolutePath
+            ctx.ensureActive()
+            output.flush()
+            copyDone.set(true)
+            totalBytes
+        } finally {
+            copyDone.set(true)
+            closeOnCancel.cancel()
         }
     }
 

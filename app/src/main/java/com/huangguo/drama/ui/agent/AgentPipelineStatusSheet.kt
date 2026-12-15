@@ -933,9 +933,9 @@ private fun BudgetCostCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (hasCap) {
-                            "/ 上限 ${String.format(Locale.US, "¥%.2f", budgetCapCny)}"
+                            "/ 项目累计上限 ${String.format(Locale.US, "¥%.2f", budgetCapCny)}"
                         } else {
-                            "/ 未设预算上限"
+                            "/ 未设主动阈值（每次收费确认）"
                         },
                         fontSize = 12.sp,
                         color = HuangguoColors.TextMuted,
@@ -987,7 +987,7 @@ private fun BudgetCostCard(
                     color = HuangguoColors.TextMuted
                 )
                 Text(
-                    text = if (pauseOnBudgetLimit) "超预算自动暂停：已开启" else "超预算自动暂停：未开启",
+                    text = if (pauseOnBudgetLimit) "项目累计超阈值暂停：已开启" else "项目累计超阈值暂停：未开启（硬熔断仍独立生效）",
                     fontSize = 11.5.sp,
                     color = HuangguoColors.TextMuted
                 )

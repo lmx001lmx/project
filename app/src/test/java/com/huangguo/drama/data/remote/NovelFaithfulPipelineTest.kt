@@ -13,6 +13,8 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -446,5 +448,68 @@ class NovelFaithfulPipelineTest {
             narration = ""
         )
         assertTrue(existingCharacters.first().id in charIds)
+    }
+
+    @Test
+    fun `ordinary cancellation persists validated chunk before next paid request and write failure blocks continuation`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
+        val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
+        fun response(name: String): MockResponse {
+            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
+            return MockResponse().setBody("""{"choices":[{"message":{"content":${JsonPrimitive(payload)}}}]}""")
+        }
+
+        // 1. 第一片段完成后立即落盘，第二片段触发普通取消后，重建生成器可零重复计费续跑第一片段
+        server.enqueue(response("甲"))
+        server.enqueue(response("乙"))
+        server.enqueue(response("丙"))
+        var budgetCalls = 0
+        var cancelHook: (() -> Unit)? = null
+        val job = launch {
+            withContext(ScriptRequestBudget(tempDir) { _, _, _, send ->
+                if (++budgetCalls == 2) {
+                    val savedFiles = File(tempDir, "script_resume").listFiles()?.filter { it.extension == "json" }.orEmpty()
+                    assertEquals("第一片段完成后应在下一次付费请求前落盘断点", 1, savedFiles.size)
+                    cancelHook?.invoke()
+                    throw CancellationException("user cancelled before chunk 2")
+                }
+                send()
+            }) {
+                generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "旧雨", text, budgetGate = { _, _ -> })
+            }
+        }
+        cancelHook = { job.cancel() }
+        job.join()
+        assertEquals(1, server.requestCount)
+        val persistedAfterCancel = File(tempDir, "script_resume").listFiles()?.filter { it.extension == "json" }.orEmpty()
+        assertEquals(1, persistedAfterCancel.size)
+
+        val resumed = withContext(ScriptRequestBudget(tempDir) { _, _, _, send ->
+            budgetCalls++
+            send()
+        }) {
+            LlmScriptGenerator(support).adaptNovelChapterFaithfully(
+                config, widescreenNovelProject, 1, "旧雨", text, budgetGate = { _, _ -> }
+            )
+        }
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf("画面甲", "画面乙"), resumed.shots.map { it.visualPrompt })
+        assertTrue(File(tempDir, "script_resume").listFiles()?.none { it.extension == "json" } == true)
+
+        // 2. 若断点落盘路径不可写（同名普通文件占住目录），保存失败必须保留内存结果并阻止发出下一个付费片段
+        val blockedRoot = File(tempDir, "blocked_ckpt_root").apply { mkdirs() }
+        File(blockedRoot, "script_resume").writeText("blocker")
+        server.enqueue(response("甲二"))
+        server.enqueue(response("乙二"))
+        val blockedRequestsBefore = server.requestCount
+        val err = runCatching {
+            withContext(ScriptRequestBudget(blockedRoot) { _, _, _, send -> send() }) {
+                LlmScriptGenerator(support).adaptNovelChapterFaithfully(
+                    config, widescreenNovelProject, 2, "新雪", text, budgetGate = { _, _ -> }
+                )
+            }
+        }.exceptionOrNull()
+        assertTrue("断点落盘失败应抛出 BudgetExceededException 阻止续跑", err is BudgetExceededException)
+        assertEquals("写入断点失败后不得再发出第 2 片段请求", blockedRequestsBefore + 1, server.requestCount)
     }
 }

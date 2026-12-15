@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.domain.ParsedNovelBook
 import kotlinx.coroutines.flow.updateAndGet
@@ -64,7 +65,10 @@ class NovelAgentCore(
         val text: String,
         val attachedNovelTitle: String?,
         val attachedNovelText: String?,
-        val attachedBook: ParsedNovelBook?
+        val attachedBook: ParsedNovelBook?,
+        val targetSessionId: String,
+        val targetProjectId: String,
+        val targetEpoch: Long
     )
 
     private val json = Json {
@@ -75,6 +79,7 @@ class NovelAgentCore(
     private val persistMutex = Mutex()
     private val controlLock = Any()
     private val runGeneration = AtomicLong(0L)
+    private val sessionEpoch = AtomicLong(0L)
     private var activeLoopJob: Job? = null
     private var queueOwner: Any? = null
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
@@ -137,7 +142,9 @@ class NovelAgentCore(
         text: String,
         attachedNovelTitle: String? = null,
         attachedNovelText: String? = null,
-        attachedBook: ParsedNovelBook? = null
+        attachedBook: ParsedNovelBook? = null,
+        expectedSessionId: String? = null,
+        expectedProjectId: String? = null
     ) {
         val cleanText = text.trim()
         val cleanNovel = attachedNovelText?.trim().orEmpty()
@@ -145,7 +152,24 @@ class NovelAgentCore(
 
         val owner = Any()
         synchronized(controlLock) {
-            pendingMessageQueue.addLast(QueuedUserMessage(cleanText, attachedNovelTitle, cleanNovel.ifEmpty { null }, attachedBook))
+            val active = _sessionState.value
+            if (expectedSessionId != null &&
+                (active.sessionId != expectedSessionId ||
+                    (expectedProjectId != null && active.projectId != expectedProjectId))
+            ) {
+                throw IllegalStateException("会话或项目已切换，请在新会话中重新发送")
+            }
+            pendingMessageQueue.addLast(
+                QueuedUserMessage(
+                    text = cleanText,
+                    attachedNovelTitle = attachedNovelTitle,
+                    attachedNovelText = cleanNovel.ifEmpty { null },
+                    attachedBook = attachedBook,
+                    targetSessionId = active.sessionId,
+                    targetProjectId = active.projectId,
+                    targetEpoch = sessionEpoch.get()
+                )
+            )
             _queuedMessageCount.value = pendingMessageQueue.size
             if (queueOwner != null) return
             queueOwner = owner
@@ -198,10 +222,21 @@ class NovelAgentCore(
                 }
                 val next = pendingMessageQueue.removeFirst()
                 _queuedMessageCount.value = pendingMessageQueue.size
+                val activeState = _sessionState.value
+                if (activeState.sessionId != next.targetSessionId ||
+                    activeState.projectId != next.targetProjectId ||
+                    sessionEpoch.get() != next.targetEpoch
+                ) {
+                    return@synchronized next to -1L
+                }
                 next to runGeneration.incrementAndGet()
             }
+            if (runGen < 0L) {
+                if (shouldContinueMessageQueue(owner)) continue
+                return
+            }
 
-            val currentSessionId = _sessionState.value.sessionId
+            val currentSessionId = item.targetSessionId
             val cleanText = item.text.trim()
             val cleanNovel = item.attachedNovelText?.trim().orEmpty()
             val titleLabel = item.attachedNovelTitle?.trim().orEmpty().ifBlank { "未命名小说" }
@@ -250,6 +285,9 @@ class NovelAgentCore(
             try {
                 currentCoroutineContext().ensureActive()
                 updateAndPersistForGeneration(runGen) { current ->
+                check(current.sessionId == item.targetSessionId && current.projectId == item.targetProjectId) {
+                    "会话或项目已切换，已取消写入原消息"
+                }
                 val cleanedMessages = if (hasStaleApproval) {
                     convergeWaitingApprovalInvocations(current.messages, now)
                 } else {
@@ -480,6 +518,11 @@ class NovelAgentCore(
     }
 
     private fun activate(state: AgentSessionState) {
+        synchronized(controlLock) {
+            sessionEpoch.incrementAndGet()
+            pendingMessageQueue.clear()
+            _queuedMessageCount.value = 0
+        }
         _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
     }
 
@@ -537,8 +580,16 @@ class NovelAgentCore(
     }
 
     suspend fun sessionHistory(query: String): List<AgentSessionSummary> =
-        sessionStore.listSessionSummaries(query).filterNot {
-            it.projectId.isNotBlank() && budgetRepository?.isProjectTrashed(it.projectId) == true
+        sessionStore.listSessionSummaries(query).filterNot { summary ->
+            if (summary.projectId.isBlank()) {
+                false
+            } else {
+                try {
+                    budgetRepository?.isProjectTrashed(summary.projectId) == true
+                } catch (_: CorruptedProjectLifecycleException) {
+                    true
+                }
+            }
         }
 
     suspend fun deleteSessions(ids: List<String>) {
@@ -1680,6 +1731,53 @@ class NovelAgentCore(
         if (result.approvalRequest != null) throw BudgetExceededException(result.summary)
         check(result.ok) { result.summary }
         return checkNotNull(output)
+    }
+
+    internal data class ComicBatchBudgetAuth(
+        val operationCapCny: Double?,
+        val projectCapCny: Double?,
+        val approvedByUser: Boolean
+    )
+
+    internal suspend fun requestComicBatchApproval(
+        projectId: String,
+        label: String,
+        estimate: Double,
+        confirm: suspend (AgentApprovalRequest) -> Boolean
+    ): ComicBatchBudgetAuth {
+        val owner = checkNotNull(toolExecutor as? RepositoryNovelToolExecutor)
+        val live = checkNotNull(currentCoroutineContext()[ComicCallBudget])
+        val session = _sessionState.value.sessionId
+        val scope = UUID.randomUUID().toString()
+        var capturedAuth: ComicBatchBudgetAuth? = null
+        suspend fun runCheck(approved: Boolean): AgentToolExecutionResult {
+            live.verify()
+            val context = ToolExecutionContext(
+                session, projectId, modelSlotStore.approvalPolicyState.value,
+                _sessionState.value.spentCny, approvedBudgetEpisodeId = scope.takeIf { approved },
+                approvedBudgetToolName = NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS.takeIf { approved },
+                approvedBudgetEstimatedCostCny = estimate.takeIf { approved }
+            )
+            return owner.runBudgeted(
+                projectId, scope, NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS, label, estimate, context
+            ) {
+                val opCosts = currentCoroutineContext()[com.huangguo.drama.data.OperationCosts]
+                capturedAuth = ComicBatchBudgetAuth(
+                    operationCapCny = opCosts?.maxCostCny,
+                    projectCapCny = opCosts?.projectCapCny,
+                    approvedByUser = approved
+                )
+                AgentToolExecutionResult(true, label, "{}")
+            }
+        }
+        val initial = runCheck(false)
+        val finalResult = initial.approvalRequest?.let { request ->
+            if (!confirm(request)) throw CancellationException("已取消后台漫画入队")
+            runCheck(true)
+        } ?: initial
+        if (finalResult.approvalRequest != null) throw BudgetExceededException(finalResult.summary)
+        check(finalResult.ok) { finalResult.summary }
+        return checkNotNull(capturedAuth) { "未能取得后台漫画预算授权" }
     }
 
     private suspend fun recordOperationCost(session: String, operation: String, delta: Double, invocation: String? = null) {

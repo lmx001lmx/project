@@ -148,7 +148,7 @@ internal fun remapContinuity(
 }
 
 // Files do not participate in Room rollback. Compensate only our own writes, not later edits.
-private class ChapterSidecars(private val repository: DramaRepository) {
+internal class ChapterSidecars(private val repository: DramaRepository) {
     private val undo = mutableListOf<suspend () -> Unit>()
 
     fun onRollback(action: suspend () -> Unit) { undo += action }
@@ -185,7 +185,7 @@ private class ChapterSidecars(private val repository: DramaRepository) {
     }
 }
 
-private suspend fun <T> DramaRepository.withChapterEdit(block: suspend (ChapterSidecars) -> T): T {
+internal suspend fun <T> DramaRepository.withChapterEdit(block: suspend (ChapterSidecars) -> T): T {
     val files = ChapterSidecars(this)
     return try {
         withScriptEditTransaction { block(files) }
@@ -195,7 +195,7 @@ private suspend fun <T> DramaRepository.withChapterEdit(block: suspend (ChapterS
     }
 }
 
-private fun DramaRepository.shiftContinuity(
+internal fun DramaRepository.shiftContinuity(
     projectId: String, files: ChapterSidecars? = null, remap: (ContinuityEntry) -> ContinuityEntry
 ) {
     val entries = continuityStateStore.entriesForArchive(projectId)
@@ -595,15 +595,18 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
     }
     val previousLastShot = previousShots?.maxByOrNull { it.shotIndex }
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val continuation = withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
-        config = llmCfg,
-        project = project,
-        previousEpisodes = previousEpisodes,
-        characters = characters,
-        scenes = scenes,
-        previousLastShot = previousLastShot,
-        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    ) }
+    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
+    val continuation = withContext(checkpointCommit) {
+        withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
+            config = llmCfg,
+            project = project,
+            previousEpisodes = previousEpisodes,
+            characters = characters,
+            scenes = scenes,
+            previousLastShot = previousLastShot,
+            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+        ) }
+    }
     val maxExistingNumber = episodeSummaries.maxOfOrNull { it.episodeNumber } ?: 0
     val rawEpisodes = listOf(continuation.episode)
     require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新剧集" }
@@ -691,6 +694,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
     }
     appendScript(project, episodeSummaries, normalizedEpisodes, normalizedShots, characters, scenes,
         newCharactersToInsert, newScenesToInsert, previousEpisodes, previousShots)
+    checkpointCommit.markCommitted()
     primaryNewEpisode
 }
 
@@ -708,15 +712,18 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
 
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val generatedResults = withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
-        config = llmCfg,
-        project = project,
-        novelText = cleanNovel,
-        targetEpisodeCount = safeTargetCount,
-        characters = existingChars,
-        scenes = existingScenes,
-        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    ) }
+    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
+    val generatedResults = withContext(checkpointCommit) {
+        withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
+            config = llmCfg,
+            project = project,
+            novelText = cleanNovel,
+            targetEpisodeCount = safeTargetCount,
+            characters = existingChars,
+            scenes = existingScenes,
+            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+        ) }
+    }
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何剧集" }
 
     val charNameToId = mutableMapOf<String, String>()
@@ -810,6 +817,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
 
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, existingChars, existingScenes,
         newCharactersToInsert, newScenesToInsert)
+    checkpointCommit.markCommitted()
     normalizedEpisodes
 }
 
@@ -944,25 +952,28 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     if (onlyIfEmpty && beforeRequest.isNotEmpty()) return emptyList()
     check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
         originalShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "章节或分镜已变更，已取消拆解" }
-    val bundle = withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
-        config = llmConfig,
-        project = if (revisionFeedback.isBlank()) project else project.copy(
-            storyBibleNotes = listOf(
-                project.storyBibleNotes.trim(),
-                "【第 ${episode.episodeNumber} 章分镜修订意见】${revisionFeedback.trim()}"
-            ).filter { it.isNotBlank() }.joinToString("\n")
-        ),
-        chapterNumber = episode.episodeNumber,
-        chapterTitle = episode.title,
-        chapterText = chapterText,
-        existingCharacters = existingChars,
-        existingScenes = existingScenes,
-        previousChapterSummary = previousSummary,
-        targetShotCount = resolvedTargetShotCount,
-        budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
-        arcContextBlock = arcContextBlock,
-        continuityDirectiveBlock = continuityDirectiveBlock
-    ) }
+    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
+    val bundle = withContext(checkpointCommit) {
+        withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
+            config = llmConfig,
+            project = if (revisionFeedback.isBlank()) project else project.copy(
+                storyBibleNotes = listOf(
+                    project.storyBibleNotes.trim(),
+                    "【第 ${episode.episodeNumber} 章分镜修订意见】${revisionFeedback.trim()}"
+                ).filter { it.isNotBlank() }.joinToString("\n")
+            ),
+            chapterNumber = episode.episodeNumber,
+            chapterTitle = episode.title,
+            chapterText = chapterText,
+            existingCharacters = existingChars,
+            existingScenes = existingScenes,
+            previousChapterSummary = previousSummary,
+            targetShotCount = resolvedTargetShotCount,
+            budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
+            arcContextBlock = arcContextBlock,
+            continuityDirectiveBlock = continuityDirectiveBlock
+        ) }
+    }
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
     val charNameToId = mutableMapOf<String, String>()
@@ -1084,7 +1095,11 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             true
         }
     }
-    if (!committed) return emptyList()
+    if (!committed) {
+        checkpointCommit.markCommitted()
+        return emptyList()
+    }
+    checkpointCommit.markCommitted()
     if (!bundle.usedRemoteLlm || "本地兜底" in bundle.note) {
         adaptationFallbacks[episode.id] = bundle.note.ifBlank { "本章使用本地拆解" }
     } else {
@@ -1507,15 +1522,18 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
 
         val characters = if (enrichPromptsWithLlm) dao.getCharacters(projectId).map { it.toDomain() } else null
         val scenes = if (enrichPromptsWithLlm) dao.getScenes(projectId).map { it.toDomain() } else null
+        val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
         val finalShots = if (enrichPromptsWithLlm) {
-            tryEnrichAudioFirstShotPrompts(
-                project = project,
-                episodeNumber = nextEpisodeNumber,
-                episodeTitle = resolvedTitle,
-                shots = splitResult.shots,
-                characters = characters.orEmpty(),
-                scenes = scenes.orEmpty()
-            )
+            withContext(checkpointCommit) {
+                tryEnrichAudioFirstShotPrompts(
+                    project = project,
+                    episodeNumber = nextEpisodeNumber,
+                    episodeTitle = resolvedTitle,
+                    shots = splitResult.shots,
+                    characters = characters.orEmpty(),
+                    scenes = scenes.orEmpty()
+                )
+            }
         } else {
             splitResult.shots
         }
@@ -1530,6 +1548,7 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
         )
 
         appendScript(project, existingSummaries, listOf(episode), finalShots, characters, scenes)
+        checkpointCommit.markCommitted()
         episode
     } catch (failure: Throwable) {
         // Cancellation can arrive just after Room committed. Never remove that chapter's media.

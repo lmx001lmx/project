@@ -2,17 +2,25 @@ package com.huangguo.drama.work
 
 import android.content.Context
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Android 15 shares time between all workers of one service type. Count overlapping runs once. */
 internal class ForegroundTimeBudget(
     private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
-    private val wallClock: () -> Long = System::currentTimeMillis
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val monitorDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
@@ -20,26 +28,54 @@ internal class ForegroundTimeBudget(
         val shared = ForegroundTimeBudget()
     }
     private val active = mutableMapOf<Int, Int>()
+    private val resetGenerations = mutableMapOf<Int, MutableStateFlow<Long>>()
     private val processSessionId = UUID.randomUUID().toString()
+
+    @Synchronized
+    private fun resetFlowLocked(type: Int): MutableStateFlow<Long> =
+        resetGenerations.getOrPut(type) { MutableStateFlow(0L) }
 
     /** Android 15 resets the service-type allowance when the user brings the app to the foreground. */
     @Synchronized
     fun onForeground(context: Context, type: Int) {
         update(context, type, reset = true)
+        resetFlowLocked(type).value += 1L
     }
 
     suspend fun <T : Any> runWithinBudget(context: Context, type: Int, run: suspend () -> T): T? {
-        val remaining = begin(context, type)
+        val initialRemaining = begin(context, type)
+        if (initialRemaining <= 0L) {
+            end(context, type)
+            return null
+        }
+        val resetFlow = synchronized(this) { resetFlowLocked(type) }
+        val expired = AtomicBoolean(false)
         try {
-            return withTimeoutOrNull(remaining) {
-                coroutineScope {
-                    val heartbeat = launch(Dispatchers.IO) {
-                        while (true) {
-                            delay(CHECKPOINT_MS)
-                            checkpoint(context, type)
+            return coroutineScope {
+                val work = async { run() }
+                val monitor = launch(monitorDispatcher) {
+                    while (work.isActive) {
+                        val (remaining, seenGeneration) = synchronized(this@ForegroundTimeBudget) {
+                            update(context, type) to resetFlow.value
+                        }
+                        if (remaining <= 0L) {
+                            expired.set(true)
+                            work.cancel(CancellationException("foreground_time_budget_exhausted"))
+                            break
+                        }
+                        val waitDuration = remaining.coerceAtMost(CHECKPOINT_MS)
+                        withTimeoutOrNull(waitDuration) {
+                            resetFlow.first { it != seenGeneration }
                         }
                     }
-                    try { run() } finally { heartbeat.cancel() }
+                }
+                try {
+                    work.await()
+                } catch (ce: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (expired.get()) null else throw ce
+                } finally {
+                    monitor.cancel()
                 }
             }
         } finally {

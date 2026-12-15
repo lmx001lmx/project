@@ -1710,7 +1710,9 @@ internal suspend fun <T> DramaRepository.withMediaBudgetReservation(
         withContext(NonCancellable) {
             val linkedEntry = entry.copy(
                 reservationId = reservation?.id.orEmpty(),
-                operationId = currentCoroutineContext()[OperationCosts]?.id ?: entry.operationId
+                operationId = currentCoroutineContext()[OperationCosts]?.id ?: entry.operationId,
+                batchOperationId = currentCoroutineContext()[BatchCostLimit]?.operationId?.takeIf { it.isNotBlank() }
+                    ?: entry.batchOperationId
             )
             if (!actualCostLedger.appendWithStatus(linkedEntry)) appendFailed = true
         }
@@ -1893,7 +1895,8 @@ internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int =
                         id = entry.id, timestamp = entry.timestamp, projectId = project,
                         shotId = if (project.isBlank()) entry.shotId else "", providerId = "", providerName = "",
                         modelName = "", action = BUDGET_CARRY, durationSeconds = 0, amountCny = entry.amountCny,
-                        operationId = entry.operationId, historicalCopy = entry.historicalCopy
+                        operationId = entry.operationId, batchOperationId = entry.batchOperationId,
+                        historicalCopy = entry.historicalCopy
                     )
                     appendLine(kotlinx.serialization.json.Json.encodeToString(ActualCostLedgerEntry.serializer(), row))
                 }

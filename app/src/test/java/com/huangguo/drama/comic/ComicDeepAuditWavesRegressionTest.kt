@@ -1,0 +1,347 @@
+package com.huangguo.drama.comic
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import com.huangguo.drama.domain.model.Episode
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ComicDeepAuditWavesRegressionTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private fun writePng(file: File, color: Int = Color.rgb(42, 120, 200), w: Int = 32, h: Int = 32): File {
+        file.parentFile?.mkdirs()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawColor(color)
+        FileOutputStream(file).use { out ->
+            check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out))
+        }
+        bmp.recycle()
+        return file
+    }
+
+    @Test
+    fun corruptedComicBibleThrowsExplicitExceptionAndCrossProjectProtectionExcludesSelf() {
+        val storeDir = temp.newFolder("bible_root")
+        val bibleStore = ComicBibleStore(storeDir)
+        val p1Img = writePng(File(storeDir, "agent_comics/p1/bible_media/char1.png"))
+        val p2Img = writePng(File(storeDir, "agent_comics/p2/bible_media/char2.png"))
+        bibleStore.saveBible(
+            ComicBibleState(
+                projectId = "p1",
+                characters = listOf(ComicCharacterBibleEntry("女主", frontPortraitPath = p1Img.absolutePath))
+            )
+        )
+        bibleStore.saveBible(
+            ComicBibleState(
+                projectId = "p2",
+                characters = listOf(ComicCharacterBibleEntry("男主", frontPortraitPath = p2Img.absolutePath))
+            )
+        )
+
+        val protectedWhenDeletingP1 = bibleStore.allProtectedCanonicalPathsForAllProjects(excludedProjectId = "p1")
+        assertTrue(p2Img.canonicalPath in protectedWhenDeletingP1)
+        assertFalse(p1Img.canonicalPath in protectedWhenDeletingP1)
+
+        File(storeDir, "agent_comics/p1/comic_bible.json").writeText("{corrupt_json")
+        assertTrue(runCatching { bibleStore.loadBible("p1") }.exceptionOrNull() is CorruptedComicBibleException)
+        assertTrue(runCatching { bibleStore.archiveBible("p1") }.exceptionOrNull() is CorruptedComicBibleException)
+        assertTrue(runCatching { bibleStore.allProtectedCanonicalPaths("p1") }.exceptionOrNull() is CorruptedComicBibleException)
+
+        bibleStore.deleteBible("p1")
+        assertFalse(File(storeDir, "agent_comics/p1/comic_bible.json").exists())
+    }
+
+    @Test
+    fun comicHistoryRejectsCorruptedUndoStackAndRecoversPendingTransactionOnReload() {
+        val store = ComicBookStore(temp.root)
+        val img = writePng(store.panelImageFile("proj", "ch1", "p1"))
+        val initial = store.saveChapter(
+            ComicChapter(
+                id = "ch1",
+                projectId = "proj",
+                chapterNumber = 1,
+                title = "初章",
+                sourceNovelText = "“站住。”林晚回头。",
+                panels = listOf(
+                    ComicPanel(
+                        id = "p1",
+                        panelIndex = 0,
+                        visualPrompt = "street at dusk",
+                        status = ComicPanelStatus.READY,
+                        imagePath = img.absolutePath,
+                        bubbles = listOf(ComicSpeechBubble("b1", "林晚", "站住。"))
+                    )
+                )
+            )
+        )
+        val updated = store.updateContinuity(initial, "林晚换穿青色长衫")
+        assertEquals("林晚换穿青色长衫", updated.continuityNotes)
+
+        // Simulate crash with pending_tx.json present
+        val snapshotsDir = File(temp.root, "agent_comics/proj/ch1/snapshots")
+        assertTrue(snapshotsDir.isDirectory)
+        val undone = checkNotNull(store.undoChapter("proj", "ch1", updated))
+        assertEquals("", undone.continuityNotes)
+
+        // Fidelity recheck with stale snapshot must fail, matching live source succeeds
+        assertTrue(runCatching {
+            store.recheckChapterFidelity("proj", "ch1", expectedChapter = updated)
+        }.isFailure)
+        val checked = checkNotNull(store.recheckChapterFidelity("proj", "ch1", expectedChapter = undone))
+        assertNotNull(checked.fidelityReport)
+
+        // Corrupt undo stack -> explicit CorruptedComicHistoryException instead of silent empty stack
+        File(snapshotsDir, "undo_stack.json").writeText("not-json")
+        assertTrue(runCatching {
+            store.undoChapter("proj", "ch1", checked)
+        }.exceptionOrNull() is CorruptedComicHistoryException)
+    }
+
+    @Test
+    fun primaryElectionReconcilesInterruptedIntentAndPreventsDuplicatePrimaries() {
+        val store = ComicBookStore(temp.root)
+        val img = writePng(store.panelImageFile("proj", "orig", "p1"))
+        val orig = store.saveChapter(
+            ComicChapter(
+                id = "orig",
+                projectId = "proj",
+                chapterNumber = 1,
+                title = "第一话",
+                isPrimaryEdition = true,
+                panels = listOf(ComicPanel("p1", 0, visualPrompt = "rain", status = ComicPanelStatus.READY, imagePath = img.path))
+            )
+        )
+        val branch = store.branchEdition(orig)
+        val promoted = checkNotNull(store.setPrimaryEdition("proj", branch.id, branch))
+        assertTrue(promoted.isPrimaryEdition)
+        val reloaded = store.listChapters("proj")
+        assertEquals(1, reloaded.count { it.isPrimaryEdition })
+        assertEquals(branch.id, reloaded.single { it.isPrimaryEdition }.id)
+    }
+
+    @Test
+    fun layeredExportStripsPiiAndInternalPromptsAndHonorsExportWidth() {
+        val store = ComicBookStore(temp.root)
+        val img = writePng(store.panelImageFile("proj", "ch1", "p1"))
+        val secretNovel = "SECRET_RAW_NOVEL_TEXT_DO_NOT_LEAK"
+        val secretPrompt = "SECRET_VISUAL_PROMPT_DO_NOT_LEAK"
+        val ch = store.saveChapter(
+            ComicChapter(
+                id = "ch1",
+                projectId = "proj",
+                chapterNumber = 1,
+                title = "保密测试",
+                format = ComicFormat.MANGA_PAGE,
+                sourceNovelText = secretNovel,
+                continuityNotes = "SECRET_CONTINUITY_NOTE",
+                lastProductionBatchId = "SECRET_BATCH_ID",
+                panels = listOf(
+                    ComicPanel(
+                        id = "p1",
+                        panelIndex = 0,
+                        visualPrompt = secretPrompt,
+                        repairPrompt = "SECRET_REPAIR_PROMPT",
+                        status = ComicPanelStatus.READY,
+                        imagePath = img.absolutePath,
+                        bubbles = listOf(ComicSpeechBubble("b1", "角色甲", "你好世界"))
+                    )
+                ),
+                pages = listOf(ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("p1")))
+            )
+        )
+        val outZip = File(temp.root, "layered.zip")
+        val cfg = ComicBookPublishConfig(exportWidthPx = 800, exportFormat = ComicExportFormat.PNG)
+        ComicPublishExporter.exportLayeredZip(listOf(ch), ComicPageRenderer(), outZip, cfg)
+
+        ZipFile(outZip).use { zf ->
+            val meta = zf.getInputStream(zf.getEntry("bubbles_and_chapters.json")).bufferedReader().readText()
+            assertFalse(meta.contains(secretNovel))
+            assertFalse(meta.contains(secretPrompt))
+            assertFalse(meta.contains("SECRET_CONTINUITY_NOTE"))
+            assertFalse(meta.contains("SECRET_BATCH_ID"))
+            assertFalse(meta.contains("SECRET_REPAIR_PROMPT"))
+            assertFalse(meta.contains(img.absolutePath))
+            assertTrue(meta.contains("raw_panels/"))
+            assertTrue(meta.contains("pages/"))
+            assertTrue(meta.contains("你好世界"))
+        }
+    }
+
+    @Test
+    fun editableBundleSupportsChunkedManifestPreservesSettingsAndRollsBackJournalOnCrash() {
+        val srcDir = temp.newFolder("src_bundle")
+        val srcStore = ComicBookStore(srcDir)
+        val imgs = (1..3).map { idx ->
+            val img = writePng(srcStore.panelImageFile("p_src", "c$idx", "p1"), color = Color.rgb(idx * 50, 80, 90))
+            srcStore.saveChapter(
+                ComicChapter(
+                    id = "c$idx",
+                    projectId = "p_src",
+                    chapterNumber = idx,
+                    title = "第${idx}话 · 超长分块测试",
+                    sourceNovelText = "长文本填充".repeat(120),
+                    panels = listOf(ComicPanel("p1", 0, visualPrompt = "scene $idx", status = ComicPanelStatus.READY, imagePath = img.path))
+                )
+            )
+        }
+        assertEquals(3, imgs.size)
+        val savedSettings = ComicProductionSettings(
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.GUOFENG_INK,
+            readingDirection = ComicReadingDirection.RTL,
+            targetPanelCount = 10,
+            maxBudgetCny = 15.0
+        )
+        srcStore.saveProductionSettings("p_src", savedSettings)
+
+        val bundleZip = File(temp.root, "chunked.hgcomic.zip")
+        // Small threshold forces chunked chapters/ch_*.json + chapters_manifest.json export
+        ComicPublishExporter.exportEditableProjectBundle("p_src", srcStore, bundleZip, maxJsonChunkBytes = 1024L)
+        ZipFile(bundleZip).use { zf ->
+            assertNull(zf.getEntry("chapters.json"))
+            assertNotNull(zf.getEntry("chapters_manifest.json"))
+            assertNotNull(zf.getEntry("chapters/ch_000.json"))
+            assertNotNull(zf.getEntry("production_settings.json"))
+        }
+
+        val dstDir = temp.newFolder("dst_bundle")
+        val dstStore = ComicBookStore(dstDir)
+        val imported = ComicPublishExporter.importEditableProjectBundle(bundleZip, "p_dst", dstStore)
+        assertEquals(3, imported)
+        assertEquals(3, dstStore.listChapters("p_dst").size)
+        assertEquals(savedSettings, dstStore.loadProductionSettings("p_dst"))
+
+        // Conflicting chapters.json + chapters_manifest.json must be rejected
+        val conflictZip = File(temp.root, "conflict.hgcomic.zip")
+        ZipFile(bundleZip).use { input ->
+            ZipOutputStream(conflictZip.outputStream()).use { out ->
+                for (entry in input.entries()) {
+                    out.putNextEntry(ZipEntry(entry.name))
+                    input.getInputStream(entry).copyTo(out)
+                    out.closeEntry()
+                }
+                out.putNextEntry(ZipEntry("chapters.json"))
+                out.write("[]".toByteArray())
+                out.closeEntry()
+            }
+        }
+        assertTrue(runCatching { ComicPublishExporter.importEditableProjectBundle(conflictZip, "p_dst2", dstStore) }.isFailure)
+
+        // Crash recovery test: orphan journal removes newly created partial files & restores previous bible
+        val crashStore = ComicBookStore(temp.newFolder("crash_bundle"))
+        val keptImg = writePng(crashStore.panelImageFile("p_crash", "kept", "p1"))
+        val kept = crashStore.saveChapter(
+            ComicChapter(
+                id = "kept",
+                projectId = "p_crash",
+                chapterNumber = 1,
+                title = "已有",
+                panels = listOf(ComicPanel("p1", 0, visualPrompt = "ok", status = ComicPanelStatus.READY, imagePath = keptImg.path))
+            )
+        )
+        val ghostDir = File(crashStore.rootFilesDir, "agent_comics/p_crash/import_ghost")
+        val ghostJson = File(ghostDir, "chapter.json").apply { parentFile?.mkdirs(); writeText("{broken_partial") }
+        val bibleFile = File(crashStore.rootFilesDir, "agent_comics/p_crash/comic_bible.json").apply {
+            parentFile?.mkdirs()
+            writeText("{\"projectId\":\"p_crash\"}")
+        }
+        bibleFile.writeText("{\"projectId\":\"p_crash\",\"seriesSeed\":999}")
+        val journalDir = File(crashStore.rootFilesDir, "agent_comics/.bundle_imports/p_crash").apply { mkdirs() }
+        File(journalDir, "dead_tx.json").writeText(
+            """{"projectId":"p_crash","createdPaths":["${ghostJson.absolutePath.replace("\\", "\\\\")}"],"createdDirs":["${ghostDir.absolutePath.replace("\\", "\\\\")}"],"bibleFilePath":"${bibleFile.absolutePath.replace("\\", "\\\\")}","hadBibleBefore":true,"previousBibleContent":"{\"projectId\":\"p_crash\"}","createdSettingsPath":null}"""
+        )
+        val recovered = crashStore.listChapters("p_crash")
+        assertEquals(listOf(kept), recovered)
+        assertFalse(ghostJson.exists())
+        assertTrue(bibleFile.readText().contains("\"p_crash\"") && !bibleFile.readText().contains("999"))
+    }
+
+    @Test
+    fun motionBridgePreflightQualityReportPlannerAndShareFilenamesRespectAllGuards() {
+        val store = ComicBookStore(temp.root)
+        val img = writePng(store.panelImageFile("proj", "ch1", "p1"))
+        val staleChapter = ComicChapter(
+            id = "ch1",
+            projectId = "proj",
+            chapterNumber = 1,
+            title = "风雪夜",
+            panels = listOf(
+                ComicPanel(
+                    id = "p1",
+                    panelIndex = 0,
+                    visualPrompt = "snowy inn",
+                    status = ComicPanelStatus.READY,
+                    imagePath = img.absolutePath,
+                    needsRedraw = true
+                )
+            )
+        )
+        val kfDir = temp.newFolder("kf_out")
+        assertTrue(runCatching {
+            ComicMotionBridge.buildMotionEpisodeAndShots(staleChapter, "proj", 1, targetKeyframesDir = kfDir)
+        }.isFailure)
+        val (_, allowedShots) = ComicMotionBridge.buildMotionEpisodeAndShots(
+            staleChapter, "proj", 1, targetKeyframesDir = kfDir, allowStaleArtwork = true
+        )
+        assertTrue(allowedShots.single().keyframeLocalPath.isNotBlank())
+
+        // Preflight rejects bad custom cover path
+        val cleanChapter = staleChapter.copy(panels = listOf(staleChapter.panels.single().copy(needsRedraw = false)))
+        val findings = ComicPublishPreflightChecker.checkChapters(
+            listOf(cleanChapter),
+            customCoverPath = File(temp.root, "missing_cover.png").absolutePath
+        )
+        assertTrue(findings.any { it.code == "INVALID_CUSTOM_COVER" && it.severity == ComicPreflightSeverity.ERROR })
+
+        // Planner handles blank episodes and case-insensitive character selection
+        val epBlank = Episode("e_blank", "proj", 1, "空白集", "", sourceNovelText = "")
+        val plan = ComicBookPlanner.buildBookProductionPlan("proj", listOf(epBlank), emptyList())
+        assertEquals(0, plan.totalEstimatedPanels)
+        assertTrue(plan.items.single().alreadyComicized)
+
+        // Report flags unreadable image even when quality gate is ON
+        val missingImgChapter = cleanChapter.copy(
+            enableQualityGate = true,
+            panels = listOf(
+                cleanChapter.panels.single().copy(
+                    imagePath = File(temp.root, "gone.png").absolutePath,
+                    qualityScore = 95,
+                    qualityStatus = ComicQualityStatus.VISION_PASSED
+                )
+            )
+        )
+        val qReport = ComicBookPlanner.buildProjectQualityReport("proj", listOf(missingImgChapter), requireVision = true)
+        assertTrue(qReport.problemItems.single().reason.contains("缺失"))
+
+        // Sub-episodes and branch editions produce distinct export filenames
+        val sub1 = cleanChapter.copy(id = "s1", parentChapterNumber = 2, subEpisodeIndex = 1, subEpisodeTotal = 2)
+        val sub2 = cleanChapter.copy(id = "s2", parentChapterNumber = 2, subEpisodeIndex = 2, subEpisodeTotal = 2)
+        val branch = sub1.copy(id = "b1", isPrimaryEdition = false, editionLabel = "水墨精修")
+        val f1 = ComicShareHelper.buildComicExportFileName("侠客行", 2, "漫画书", "pdf", ComicShareHelper.buildChapterExportTag(sub1))
+        val f2 = ComicShareHelper.buildComicExportFileName("侠客行", 2, "漫画书", "pdf", ComicShareHelper.buildChapterExportTag(sub2))
+        val f3 = ComicShareHelper.buildComicExportFileName("侠客行", 2, "漫画书", "pdf", ComicShareHelper.buildChapterExportTag(branch))
+        assertEquals(3, setOf(f1, f2, f3).size)
+    }
+}

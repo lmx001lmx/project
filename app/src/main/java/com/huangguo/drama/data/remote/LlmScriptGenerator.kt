@@ -199,6 +199,10 @@ class LlmScriptGenerator(
     private val checkpoints = ChapterCheckpoints()
     var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
 
+    internal suspend fun clearCheckpointsForProject(rootDir: java.io.File?, projectId: String) {
+        checkpoints.clearProject(rootDir, projectId)
+    }
+
     internal suspend fun scriptRequestBody(
         config: LlmModelConfig,
         temperature: Double = config.temperature.toDouble(),
@@ -1092,7 +1096,9 @@ class LlmScriptGenerator(
             if (config.apiKey.isBlank() || config.baseUrl.isBlank()) return work()
             return checkpoints.resume(
                 "chapter", project.id, config.baseUrl, config.modelName, config.temperature.toString(),
-                safeChapterNumber.toString(), resolvedTitle, safeShotCount.toString(), trimmedChapter, work = work
+                safeChapterNumber.toString(), resolvedTitle, safeShotCount.toString(),
+                previousChapterSummary, arcContextBlock, continuityDirectiveBlock, project.storyBibleNotes,
+                trimmedChapter, work = work
             )
         }
 
@@ -1638,9 +1644,10 @@ class LlmScriptGenerator(
         // hit to the rolling story memory, character and scene inputs, prompt and model settings.
         val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
         val requestKey = if (checkpoint == null) "" else body.encodeUtf8().sha256().hex()
-        val (bundle, wasTruncated) = checkpoint?.responses?.get(requestKey)
-            ?: fetchChapterResponse(budgetGate, config, endpoint, body, chapterNumber).also {
-                checkpoint?.responses?.put(requestKey, it)
+        val cachedResponse = checkpoint?.let { cp -> synchronized(cp.responses) { cp.responses[requestKey] } }
+        val (bundle, wasTruncated) = cachedResponse
+            ?: fetchChapterResponse(budgetGate, config, endpoint, body, chapterNumber).also { response ->
+                checkpoint?.record(requestKey, response)
             }
         val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
 

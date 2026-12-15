@@ -16,6 +16,8 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.huangguo.drama.comic.ComicRegionEditMode
+import com.huangguo.drama.comic.ComicRegionMaskCompositor
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
@@ -51,7 +53,13 @@ import kotlin.coroutines.coroutineContext
 data class GeneratedKeyframeResult(
     val localFile: File,
     val remoteUrl: String = "",
-    val usedRemote: Boolean = false
+    val usedRemote: Boolean = false,
+    val editMode: String = "",
+    val maskApplied: Boolean = false,
+    val outsideMaskPreserved: Boolean = false,
+    val compositeApplied: Boolean = false,
+    val fullFrameRefinement: Boolean = false,
+    val editNotice: String = ""
 )
 
 typealias ImageGenerationResult = GeneratedKeyframeResult
@@ -61,6 +69,7 @@ internal fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     "3:4" -> "768x1024"
     "1:1" -> "1024x1024"
     "16:9" -> "1280x720"
+    "21:9" -> "1344x576"
     "9:16" -> "720x1280"
     else -> null
 }
@@ -354,6 +363,17 @@ class ImageGenerationService(
     private var comicStaging = false
     internal fun forComicStaging(directory: File) = ImageGenerationService(support, directory).also { it.comicStaging = true }
 
+    private fun keyframeOutputFile(outputName: String): File {
+        keyframesDir.mkdirs()
+        val safeName = outputName.trim()
+            .replace(Regex("""[/\\:*?"<>|]+"""), "_")
+            .replace("..", "_")
+            .trim('_')
+            .ifBlank { "keyframe_${System.currentTimeMillis()}" }
+        val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
+        return File(keyframesDir, fileName)
+    }
+
     suspend fun generateKeyframe(
         config: ImageModelConfig,
         prompt: String,
@@ -366,14 +386,7 @@ class ImageGenerationService(
         seed: Long? = null,
         negativePrompt: String = ""
     ): GeneratedKeyframeResult {
-        keyframesDir.mkdirs()
-        val safeName = outputName.trim()
-            .replace(Regex("""[/\\:*?"<>|]+"""), "_")
-            .replace("..", "_")
-            .trim('_')
-            .ifBlank { "keyframe_${System.currentTimeMillis()}" }
-        val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
-        val outputFile = File(keyframesDir, fileName)
+        val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
         val effectiveSize = if (comicStaging) requireNotNull(comicImageSize(aspectRatio.orEmpty()))
             else resolveEffectiveSize(config, aspectRatio)
@@ -428,6 +441,363 @@ class ImageGenerationService(
                     GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
                 }
             }
+        }
+    }
+
+    /**
+     * 局部区域重绘：按模型能力优先走蒙版原生编辑（OpenAI 兼容 `/images/edits` multipart），
+     * 不支持时诚实回退到参考引导重绘，并尝试按蒙版对齐/合成保留选区外像素。
+     */
+    suspend fun editPanelRegion(
+        config: ImageModelConfig,
+        originalReferenceUrl: String,
+        maskReferenceUrl: String?,
+        editInstruction: String,
+        outputName: String,
+        aspectRatio: String? = null,
+        seed: Long? = null,
+        negativePrompt: String = "",
+        originalImageFile: File? = null,
+        maskImageFile: File? = null,
+        referenceImageUrls: List<String> = emptyList(),
+        referenceFallbackBlockedReason: String? = null
+    ): GeneratedKeyframeResult {
+        val cleanInstruction = editInstruction.trim()
+        require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
+        val outputFile = keyframeOutputFile(outputName)
+        val effectiveSize = editRegionEffectiveSize(config, aspectRatio)
+        val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
+        val localOriginal = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
+        val localMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
+        val maskRatio = localMask?.let { ComicRegionMaskCompositor.maskSelectionRatio(it) }
+        val fullFrame = maskRatio != null && maskRatio <= 0f
+        val maskNativeCapable = effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT &&
+            effectiveConfig.apiKey.isNotBlank() &&
+            localOriginal != null &&
+            localMask != null &&
+            maskRatio != null &&
+            maskRatio > 0f
+        val combinedPrompt = buildString {
+            append("Regional inpaint edit on the original frame: ")
+            append(cleanInstruction)
+            append(". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity.")
+            val cleanNegative = negativePrompt.trim()
+            if (cleanNegative.isNotEmpty()) append(" Avoid: $cleanNegative")
+        }
+        var maskNativeFallbackReason = ""
+        if (maskNativeCapable) {
+            val native: GeneratedKeyframeResult? = withRedactedErrors(effectiveConfig.apiKey) {
+                try {
+                    generateViaOpenAiCompatEdit(
+                        config = effectiveConfig,
+                        prompt = combinedPrompt,
+                        outputFile = outputFile,
+                        originalImageFile = localOriginal!!,
+                        maskImageFile = localMask!!,
+                        seed = seed
+                    )
+                } catch (_: MaskEditUnsupportedException) {
+                    null
+                }
+            }
+            if (native != null) {
+                return finishRegionEdit(
+                    result = native,
+                    mode = ComicRegionEditMode.MASK_NATIVE,
+                    maskNativeSupported = true,
+                    originalFile = localOriginal,
+                    maskFile = localMask,
+                    fullFrame = false,
+                    fallbackReason = ""
+                )
+            }
+            maskNativeFallbackReason = "蒙版原生编辑不可用，已回退参考重绘"
+        } else {
+            maskNativeFallbackReason = when {
+                fullFrame -> "未检测到有效涂抹选区，按整图重绘处理"
+                effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT -> "当前模型仅支持参考图引导重绘"
+                localOriginal == null || localMask == null -> "缺少本地原图或蒙版，使用参考图重绘"
+                maskRatio == null -> "蒙版无法解码，使用参考图重绘"
+                else -> "当前模型未启用蒙版原生编辑，使用参考图重绘"
+            }
+        }
+
+        if (!referenceFallbackBlockedReason.isNullOrBlank()) {
+            throw AdapterException(0, referenceFallbackBlockedReason)
+        }
+        val originalRef = originalReferenceUrl.trim().takeIf { it.isNotEmpty() }
+            ?: throw AdapterException(0, "缺少原图参考地址，未执行参考重绘，请检查图床配置")
+
+        val refs = buildList {
+            add(originalRef)
+            maskReferenceUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            addAll(referenceImageUrls)
+        }.distinct()
+        val referenceResult = generateKeyframe(
+            config = effectiveConfig,
+            prompt = combinedPrompt,
+            shotLabel = "局部重绘",
+            outputName = outputName,
+            referenceImageUrls = refs,
+            aspectRatio = aspectRatio,
+            seed = seed,
+            negativePrompt = negativePrompt
+        )
+        return finishRegionEdit(
+            result = referenceResult,
+            mode = ComicRegionEditMode.REFERENCE_REDRAW,
+            maskNativeSupported = false,
+            originalFile = localOriginal,
+            maskFile = localMask,
+            fullFrame = fullFrame,
+            fallbackReason = maskNativeFallbackReason
+        )
+    }
+
+    private fun editRegionEffectiveSize(config: ImageModelConfig, aspectRatio: String?): String {
+        if (comicStaging) {
+            comicImageSize(aspectRatio.orEmpty())?.let { return it }
+        }
+        return resolveEffectiveSize(config, aspectRatio)
+    }
+
+    private fun finishRegionEdit(
+        result: GeneratedKeyframeResult,
+        mode: ComicRegionEditMode,
+        maskNativeSupported: Boolean,
+        originalFile: File?,
+        maskFile: File?,
+        fullFrame: Boolean,
+        fallbackReason: String
+    ): GeneratedKeyframeResult {
+        if (fullFrame) {
+            return result.copy(
+                editMode = mode.name,
+                maskApplied = false,
+                outsideMaskPreserved = false,
+                compositeApplied = false,
+                fullFrameRefinement = true,
+                editNotice = fallbackReason.ifBlank { "未检测到有效涂抹选区，按整图重绘处理" }
+            )
+        }
+        if (originalFile == null || maskFile == null || !result.localFile.isFile) {
+            val notice = listOfNotNull(
+                fallbackReason.takeIf { it.isNotBlank() },
+                "缺少原图或蒙版，未能校验选区外像素"
+            ).joinToString("；")
+            return result.copy(
+                editMode = mode.name,
+                maskApplied = mode == ComicRegionEditMode.MASK_NATIVE,
+                outsideMaskPreserved = false,
+                compositeApplied = false,
+                fullFrameRefinement = false,
+                editNotice = notice
+            )
+        }
+        val composite = ComicRegionMaskCompositor.composite(
+            originalFile = originalFile,
+            generatedFile = result.localFile,
+            maskFile = maskFile,
+            outputFile = result.localFile
+        )
+        if (composite.fullFrameRefinement) {
+            return result.copy(
+                editMode = mode.name,
+                maskApplied = false,
+                outsideMaskPreserved = false,
+                compositeApplied = false,
+                fullFrameRefinement = true,
+                editNotice = composite.reason
+            )
+        }
+        val notice = if (composite.applied) {
+            when (mode) {
+                ComicRegionEditMode.MASK_NATIVE -> listOfNotNull(
+                    "蒙版原生编辑完成，已按蒙版在本地保留选区外像素",
+                    fallbackReason.takeIf { it.isNotBlank() }
+                ).joinToString("；")
+                ComicRegionEditMode.REFERENCE_REDRAW -> listOfNotNull(
+                    "参考重绘完成，已按蒙版在本地合成保留选区外像素",
+                    fallbackReason.takeIf { it.isNotBlank() }
+                ).joinToString("；")
+            }
+        } else {
+            when (mode) {
+                ComicRegionEditMode.MASK_NATIVE -> listOf(
+                    "蒙版原生编辑已完成，但未能在本地保留选区外像素",
+                    composite.reason.ifBlank { "未执行选区外像素合成" }
+                ).joinToString("；")
+                ComicRegionEditMode.REFERENCE_REDRAW -> listOfNotNull(
+                    fallbackReason.takeIf { it.isNotBlank() },
+                    composite.reason.ifBlank { "未执行选区外像素合成" }
+                ).joinToString("；")
+            }
+        }
+        return result.copy(
+            editMode = mode.name,
+            maskApplied = maskNativeSupported,
+            outsideMaskPreserved = composite.outsideMaskPreserved,
+            compositeApplied = composite.applied,
+            fullFrameRefinement = false,
+            editNotice = notice
+        )
+    }
+
+    private class MaskEditUnsupportedException(message: String) : Exception(message)
+
+    private fun openAiImagesEndpoint(normalizedBase: String, leaf: String): String {
+        val cleanBase = normalizedBase.trimEnd('/')
+        val generationSuffix = "/images/generations"
+        val editSuffix = "/images/edits"
+        val root = when {
+            cleanBase.endsWith(generationSuffix, ignoreCase = true) ->
+                cleanBase.dropLast(generationSuffix.length)
+            cleanBase.endsWith(editSuffix, ignoreCase = true) ->
+                cleanBase.dropLast(editSuffix.length)
+            else -> cleanBase
+        }
+        return "$root/images/$leaf"
+    }
+
+    private suspend fun postMultipartForResult(
+        url: String,
+        headers: Map<String, String>,
+        body: MultipartBody
+    ): HttpCallResult = withContext(Dispatchers.IO) {
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .post(body)
+                .apply {
+                    headers.forEach { (key, value) ->
+                        if (key.isNotBlank()) header(key.trim(), value.trim())
+                    }
+                }
+                .build()
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "OpenAI 兼容局部重绘接口地址或鉴权头无效")
+        }
+        support.executeCancellable(request) { resp ->
+            val raw = resp.body?.boundedText().orEmpty()
+            val bodyText = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *SecretRedactor.credentials(headers))
+            HttpCallResult(
+                code = resp.code,
+                isSuccessful = resp.isSuccessful,
+                body = bodyText,
+                parsedJson = JsonPathExtractor.parseOrNull(bodyText),
+                retryAfterMs = HttpAdapterSupport.parseRetryAfterMs(resp.header("Retry-After"))
+            )
+        }
+    }
+
+    private suspend fun generateViaOpenAiCompatEdit(
+        config: ImageModelConfig,
+        prompt: String,
+        outputFile: File,
+        originalImageFile: File,
+        maskImageFile: File,
+        seed: Long? = null
+    ): GeneratedKeyframeResult {
+        val normalizedBase = support.normalizeBaseUrl(
+            config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
+        )
+        val endpoint = openAiImagesEndpoint(normalizedBase, "edits")
+        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
+        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
+        val parent = outputFile.parentFile ?: keyframesDir
+        parent.mkdirs()
+        var preparedMask: File? = null
+        try {
+            val prepared = runCatching {
+                val temp = File.createTempFile(".mask_native_", ".png", parent)
+                val created = ComicRegionMaskCompositor.prepareOpenAiMask(originalImageFile, maskImageFile, temp)
+                if (created == null) {
+                    runCatching { temp.delete() }
+                }
+                created
+            }.getOrNull() ?: throw MaskEditUnsupportedException("无法生成符合尺寸的蒙版原生编辑文件")
+            preparedMask = prepared
+            val maskToSend = prepared
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", model)
+                .addFormDataPart("prompt", prompt)
+                .addFormDataPart("size", size)
+                .addFormDataPart("n", "1")
+                .apply {
+                    if (seed != null) addFormDataPart("seed", seed.toString())
+                }
+                .addFormDataPart(
+                    "image",
+                    originalImageFile.name,
+                    originalImageFile.asRequestBody(imageUploadMime(originalImageFile).toMediaType())
+                )
+                .addFormDataPart(
+                    "mask",
+                    maskToSend.name,
+                    maskToSend.asRequestBody("image/png".toMediaType())
+                )
+                .build()
+            val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            val resp = try {
+                postMultipartForResult(endpoint, headers, multipart)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "OpenAI 兼容局部重绘接口地址或鉴权头无效")
+            }
+            if (resp.code in listOf(400, 404, 405, 422, 501)) {
+                throw MaskEditUnsupportedException(support.extractErrorMessage(resp))
+            }
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            }
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "OpenAI 兼容局部重绘返回非 JSON 对象响应", resp.body)
+            val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
+            if (imageUrl.isNotBlank()) {
+                downloadImageToFile(imageUrl, outputFile, config.baseUrl)
+                return GeneratedKeyframeResult(
+                    localFile = outputFile,
+                    remoteUrl = imageUrl,
+                    usedRemote = true
+                )
+            }
+            val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
+            if (b64Json.isNotBlank()) {
+                val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
+                val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
+                    .getOrElse { e ->
+                        throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
+                    }
+                if (decodedBytes.isEmpty()) {
+                    throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
+                }
+                withContext(Dispatchers.IO) {
+                    outputFile.parentFile?.mkdirs()
+                    val tmpFile = File.createTempFile(".image_edit_", ".tmp", outputFile.parentFile ?: keyframesDir)
+                    try {
+                        tmpFile.writeBytes(decodedBytes)
+                        moveFileAtomically(tmpFile, outputFile)
+                    } catch (ce: CancellationException) {
+                        runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                        throw ce
+                    } catch (t: Throwable) {
+                        runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                        throw t
+                    }
+                }
+                return GeneratedKeyframeResult(
+                    localFile = outputFile,
+                    remoteUrl = "",
+                    usedRemote = true
+                )
+            }
+            throw AdapterException(
+                resp.code,
+                "OpenAI 兼容局部重绘响应缺少 data[0].url 或 data[0].b64_json",
+                resp.body
+            )
+        } finally {
+            runCatching { preparedMask?.delete() }
         }
     }
 

@@ -33,6 +33,11 @@ data class ProjectLifecycleRecord(
         get() = deletedAtMs != null && deletedAtMs > 0L
 }
 
+class CorruptedProjectLifecycleException(
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
 /**
  * 项目生命周期原子侧车存储引擎（`project_lifecycle.json`）。
  *
@@ -42,7 +47,8 @@ data class ProjectLifecycleRecord(
  * - 项目冷归档（[setArchived]）
  * - 项目置顶与多标签管理（[setPinned] / [setTags]）
  *
- * 读写使用进程内互斥锁与同目录 `.tmp` + `fsync` + 原子重命名，损坏 JSON 自动降级为空表。
+ * 读写使用进程内互斥锁与同目录 `.tmp` + `fsync` + 原子重命名。
+ * 仅在侧车文件不存在时视为空表；若文件存在但内容为空、损坏或不可读，则抛出 [CorruptedProjectLifecycleException] 并保留原文件。
  */
 class ProjectLifecycleStore(storagePath: File) {
 
@@ -293,17 +299,30 @@ class ProjectLifecycleStore(storagePath: File) {
     }
 
     private fun readAllLocked(): Map<String, ProjectLifecycleRecord> {
-        if (!storageFile.exists() || !storageFile.isFile) return emptyMap()
-        return runCatching {
+        if (!storageFile.exists()) return emptyMap()
+        if (!storageFile.isFile) {
+            throw CorruptedProjectLifecycleException(
+                "项目生命周期文件状态异常（${storageFile.name}），已阻止读取与覆盖写入"
+            )
+        }
+        return try {
             val raw = storageFile.readText(Charsets.UTF_8).trim()
             if (raw.isEmpty()) {
-                emptyMap()
-            } else {
-                json.decodeFromString(mapSerializer, raw)
-                    .filterKeys { it.isNotBlank() }
-                    .mapValues { (k, v) -> if (v.projectId.isBlank()) v.copy(projectId = k) else v }
+                throw CorruptedProjectLifecycleException(
+                    "项目生命周期文件为空（${storageFile.name}），已阻止按空表处理与覆盖写入"
+                )
             }
-        }.getOrDefault(emptyMap())
+            json.decodeFromString(mapSerializer, raw)
+                .filterKeys { it.isNotBlank() }
+                .mapValues { (k, v) -> if (v.projectId.isBlank()) v.copy(projectId = k) else v }
+        } catch (e: CorruptedProjectLifecycleException) {
+            throw e
+        } catch (e: Exception) {
+            throw CorruptedProjectLifecycleException(
+                "项目生命周期文件已损坏或不可读（${storageFile.name}），已阻止生产与覆盖写入：${e.message ?: "decode_failed"}",
+                e
+            )
+        }
     }
 
     private fun writeAllAtomicallyLocked(records: Map<String, ProjectLifecycleRecord>) {

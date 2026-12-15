@@ -3,8 +3,10 @@ package com.huangguo.drama.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.media.MediaMetadataRetriever
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecretCipher
@@ -96,8 +98,19 @@ class DramaRepositoryAndStoreTest {
 
     @After
     fun tearDown() {
+        ShadowMediaMetadataRetriever.reset()
         db.close()
         testRootDir.deleteRecursively()
+    }
+
+    private fun createPlayableStubMp4(name: String, durationMs: Long = 5_000L): File {
+        val file = File(testRootDir, name).apply {
+            writeBytes(ByteArray(64).apply { "ftypisom".toByteArray().copyInto(this, 4) })
+        }
+        ShadowMediaMetadataRetriever.addMetadata(file.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, durationMs.toString())
+        ShadowMediaMetadataRetriever.addMetadata(file.absolutePath, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "1280")
+        ShadowMediaMetadataRetriever.addMetadata(file.absolutePath, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "720")
+        return file
     }
 
     private fun buildRepository(
@@ -465,7 +478,7 @@ class DramaRepositoryAndStoreTest {
         assertFalse(takeVid.exists())
 
         // 3) Publish episode then deleteProject cleans up exported video & published theater drama
-        val exportedFile = File(testRootDir, "exported_ep1.mp4").apply { writeText("exported_mp4_content_1234") }
+        val exportedFile = createPlayableStubMp4("exported_ep1.mp4")
         dao.upsertEpisode(ep.copy(exportedVideoPath = exportedFile.absolutePath,
             exportedAt = checkNotNull(dao.getShot(shot2.id)).updatedAt + 1).toEntity())
         val pubRes = repo.publishEpisodeToTheater(project.id, ep.id)
@@ -488,7 +501,7 @@ class DramaRepositoryAndStoreTest {
         val dao = db.dramaDao()
         val project = repo.createProject("横屏", DramaGenre.AI_COMIC, "开场", "写实", "local_demo")
         repo.updateProjectMetadata(project.id, project.title, project.genre, "16:9").getOrThrow()
-        val file = File(testRootDir, "published.mp4").apply { writeText("rendered") }
+        val file = createPlayableStubMp4("published.mp4")
         val episode = Episode("published", project.id, 1, "开篇", "旧稿", exportedVideoPath = file.path, exportedAt = 100L)
         val shot = StoryboardShot("published_shot", episode.id, project.id, 1, visualPrompt = "城市", dialogue = "",
             updatedAt = 50L)
@@ -516,7 +529,7 @@ class DramaRepositoryAndStoreTest {
         val repo = buildRepository()
         val dao = db.dramaDao()
         val project = repo.createProject("旅途", DramaGenre.AI_COMIC, "开场", "写实", "local_demo")
-        val film = File(testRootDir, "published_user.mp4").apply { writeBytes(ByteArray(2048)) }
+        val film = createPlayableStubMp4("published_user.mp4")
         val episode = Episode("published_user", project.id, 1, "开篇", "雨夜", exportedVideoPath = film.path, exportedAt = 100L)
         dao.upsertEpisode(episode.toEntity())
         repo.publishEpisodeToTheater(project.id, episode.id).getOrThrow()
@@ -537,8 +550,8 @@ class DramaRepositoryAndStoreTest {
         val dao = db.dramaDao()
 
         val project = repo.createProject("逆袭短剧", DramaGenre.GOD_OF_WAR, "高燃反转", "电影感", "local_demo")
-        val ep1Video = File(testRootDir, "pub_ep1.mp4").apply { writeText("mp4_content_ep1_data") }
-        val ep2Video = File(testRootDir, "pub_ep2.mp4").apply { writeText("mp4_content_ep2_data") }
+        val ep1Video = createPlayableStubMp4("pub_ep1.mp4")
+        val ep2Video = createPlayableStubMp4("pub_ep2.mp4")
         val ep1 = Episode("ep_pub_1", project.id, 1, "第1集", "开篇", exportedVideoPath = ep1Video.absolutePath)
         val ep2 = Episode("ep_pub_2", project.id, 2, "第2集", "高潮", exportedVideoPath = ep2Video.absolutePath)
         dao.upsertEpisodes(listOf(ep1.toEntity(), ep2.toEntity()))

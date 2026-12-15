@@ -1,11 +1,13 @@
 package com.huangguo.drama.ui.comic
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -94,21 +97,26 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -116,23 +124,31 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicPage
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
+import com.huangguo.drama.comic.ComicPageRenderer
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicPublicationSelection
 import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.ComicExporter
-import com.huangguo.drama.comic.isUsable
+import com.huangguo.drama.comic.isProductionReady
+import com.huangguo.drama.comic.needsVisionReview
+import com.huangguo.drama.comic.hasPassingScore
+import com.huangguo.drama.comic.ComicScriptAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -187,9 +203,16 @@ fun ComicReaderScreen(
     onDeletePanel: (panelId: String) -> Unit = {},
     onReplacePanelImage: ((panelId: String) -> Unit)? = null,
     onSharePanel: (panelId: String) -> Unit = {},
+    onPublicationSettings: (ComicChapter, String, Boolean) -> Unit = { _, _, _ -> },
+    onInsertPanel: (ComicChapter, ComicPanel, Int) -> Unit = { _, _, _ -> },
+    onRestorePanelImage: (ComicChapter, String, String) -> Unit = { _, _, _ -> },
+    onExportOmnibus: (List<String>, String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onToggleReadingDirection: (ComicReadingDirection) -> Unit = {},
+    onInspectChapterQuality: (autoHeal: Boolean, panelId: String?) -> Unit = { _, _ -> },
+    studioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
     modifier: Modifier = Modifier
 ) {
-    var editingPanelId by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf<String?>(null) }
+    var editingPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) { mutableStateOf<String?>(null) }
     var viewingPanelId by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf<String?>(null) }
     var isImmersive by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var activePageIndex by remember(chapter.projectId, chapter.id, chapter.format) { mutableIntStateOf(chapter.lastReadPageIndex) }
@@ -203,12 +226,36 @@ fun ComicReaderScreen(
         }
     }
     var showExportMenu by remember { mutableStateOf(false) }
+    var publicationChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
+    var insertChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
+    var showOmnibus by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
+    var showDraftWorkbench by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    var showProof by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    var showFidelityDialog by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    var showBibleSheet by remember(chapter.projectId) { mutableStateOf(false) }
+    var showWorksHub by remember(chapter.projectId) { mutableStateOf(false) }
+    var publicationSelection by remember(chapter.projectId) { mutableStateOf<ComicPublicationSelection?>(null) }
+    var inpaintTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<Pair<String, Int>?>(null) }
+    var showSnapshotsDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
+    val history by produceState<Pair<List<com.huangguo.drama.comic.ComicBookStore.ComicSnapshotEntry>, Boolean>?>(
+        null, chapter.projectId, chapter.id, chapter.updatedAtMs, chapter.contentVersion
+    ) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            runCatching { studioCallbacks.loadSnapshots(chapter.id) to studioCallbacks.canRedo(chapter.id) }.getOrNull()
+        }
+    }
+    var showAspectDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
+    var showAdvancedLayoutDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
 
-    var measuredReady by remember(chapter.projectId, chapter.id) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(chapter.projectId, chapter.id, chapter.panels) {
-        measuredReady = withContext(Dispatchers.IO) { chapter.panels.count { it.isUsable() } }
+    val requireVision = studioCallbacks.requireVisionForPublication()
+    var measuredReady by remember(chapter.projectId, chapter.id, chapter.contentVersion, requireVision) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(chapter.projectId, chapter.id, chapter.panels, chapter.contentVersion, chapter.enableQualityGate, requireVision) {
+        measuredReady = withContext(Dispatchers.IO) {
+            chapter.panels.count { it.isProductionReady(chapter.enableQualityGate, requireVision) }
+        }
     }
     val readyCount = measuredReady?.coerceAtMost(chapter.panels.size)
     val missingCount = chapter.panels.size - (readyCount ?: chapter.panels.size)
@@ -335,6 +382,34 @@ fun ComicReaderScreen(
                             )
                         }
 
+                        // 右侧：撤销 / 重做（如有历史快照）与条漫/页漫切换
+                        val hasUndo = !history?.first.isNullOrEmpty()
+                        val hasRedo = history?.second == true
+                        if (hasUndo || hasRedo) {
+                            if (hasUndo) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.SandContainer)
+                                        .clickable(enabled = !isBusy) { studioCallbacks.onUndo() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("撤销", fontSize = 11.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (hasRedo) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.SandContainer)
+                                        .clickable(enabled = !isBusy) { studioCallbacks.onRedo() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("重做", fontSize = 11.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
                         // 右侧：条漫/页漫切换胶囊
                         val nextFormat = if (chapter.format == ComicFormat.WEBTOON_STRIP) {
                             ComicFormat.MANGA_PAGE
@@ -379,6 +454,90 @@ fun ComicReaderScreen(
                                 onDismissRequest = { showExportMenu = false },
                                 containerColor = HuangguoColors.SurfaceCard
                             ) {
+                                DropdownMenuItem(text = { Text("封面与署名") }, enabled = !isBusy,
+                                    onClick = { showExportMenu = false; publicationChapter = chapter })
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isRightToLeft) "阅读方向：右→左（切回左→右）" else "阅读方向：左→右（切为右→左）",
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    enabled = !isBusy,
+                                    onClick = {
+                                        showExportMenu = false
+                                        onToggleReadingDirection(
+                                            if (isRightToLeft) ComicReadingDirection.LTR else ComicReadingDirection.RTL
+                                        )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "一键视觉质检并自愈",
+                                            color = HuangguoColors.MangoGold,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    enabled = !isBusy && chapter.panels.isNotEmpty(),
+                                    onClick = {
+                                        showExportMenu = false
+                                        onInspectChapterQuality(true, null)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "仅画质体检（不重绘）",
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    enabled = !isBusy && chapter.panels.isNotEmpty(),
+                                    onClick = {
+                                        showExportMenu = false
+                                        onInspectChapterQuality(false, null)
+                                    }
+                                )
+                                DropdownMenuItem(text = { Text("分镜预审工作台 (选格渲染/拆分/合并)", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold) },
+                                    enabled = !isBusy && chapter.panels.isNotEmpty(),
+                                    onClick = { showExportMenu = false; showDraftWorkbench = true })
+                                DropdownMenuItem(text = { Text("整页校样与切条预览") },
+                                    enabled = !isBusy && chapter.panels.isNotEmpty(),
+                                    onClick = { showExportMenu = false; showProof = true })
+                                DropdownMenuItem(text = { Text("原著对比与对白修复") },
+                                    enabled = !isBusy,
+                                    onClick = { showExportMenu = false; showFidelityDialog = true })
+                                DropdownMenuItem(text = { Text("作品架 · 全书计划与质检总览") },
+                                    onClick = { showExportMenu = false; showWorksHub = true })
+                                DropdownMenuItem(text = { Text("角色与场景视觉圣经") },
+                                    onClick = { showExportMenu = false; showBibleSheet = true })
+                                DropdownMenuItem(text = { Text("发布预检与多平台导出中心", color = HuangguoColors.MangoGold, fontWeight = FontWeight.SemiBold) },
+                                    enabled = !isBusy && chapters.isNotEmpty(),
+                                    onClick = {
+                                        showExportMenu = false
+                                        publicationSelection = ComicPublicationSelection(listOf(chapter))
+                                    })
+                                DropdownMenuItem(text = { Text("历史快照版本 (${history?.first?.size ?: "…"})") },
+                                    enabled = !isBusy && history != null,
+                                    onClick = { showExportMenu = false; showSnapshotsDialog = true })
+                                DropdownMenuItem(text = { Text("统一切换本话分格画幅") },
+                                    enabled = !isBusy && chapter.panels.isNotEmpty(),
+                                    onClick = { showExportMenu = false; showAspectDialog = true })
+                                if (chapter.format == ComicFormat.MANGA_PAGE && chapter.pages.isNotEmpty()) {
+                                    DropdownMenuItem(text = { Text("当前页高级版式（跨页/无边框/留白）") },
+                                        enabled = !isBusy,
+                                        onClick = { showExportMenu = false; showAdvancedLayoutDialog = true })
+                                }
+                                HorizontalDivider(color = HuangguoColors.BorderSubtle, thickness = 1.dp)
+                                DropdownMenuItem(text = { Text("插入新分格") }, enabled = !isBusy,
+                                    onClick = { showExportMenu = false; insertChapter = chapter })
+                                DropdownMenuItem(text = { Text("导出多话合集…") }, enabled = !isBusy && chapters.isNotEmpty(),
+                                    onClick = { showExportMenu = false; showOmnibus = true })
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -611,6 +770,15 @@ fun ComicReaderScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val currentChapterIndex = remember(chapters, chapter.id) {
+                chapters.indexOfFirst { it.id == chapter.id }
+            }
+            val prevChapterSummary = remember(chapters, currentChapterIndex) {
+                if (currentChapterIndex > 0) chapters[currentChapterIndex - 1] else null
+            }
+            val nextChapterSummary = remember(chapters, currentChapterIndex) {
+                if (currentChapterIndex in 0 until chapters.lastIndex) chapters[currentChapterIndex + 1] else null
+            }
             androidx.compose.runtime.key(chapter.projectId, chapter.id, chapter.format) {
             when (chapter.format) {
                 ComicFormat.WEBTOON_STRIP -> {
@@ -620,12 +788,16 @@ fun ComicReaderScreen(
                         missingCount = missingCount,
                         isBusy = isBusy,
                         initialPanelIndex = restoredPanelIndex,
+                        previousChapter = prevChapterSummary,
+                        nextChapter = nextChapterSummary,
+                        onSelectChapter = onSelectChapter,
                         onActivePageChanged = ::showPage,
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onPanelPreviewClick = { viewingPanelId = it.id },
                         onPanelEditClick = { editingPanelId = it.id },
+                        onReviewPanel = { onInspectChapterQuality(false, it) },
                         onRenderMissingPanels = onRenderMissingPanels,
-                        onRegeneratePanel = { panelId -> onRegeneratePanel(panelId, null) }
+                        onRegeneratePanel = onRegeneratePanel
                     )
                 }
 
@@ -639,6 +811,10 @@ fun ComicReaderScreen(
                         isRightToLeft = isRightToLeft,
                         bookmarkedPages = bookmarkedPages,
                         initialPanelIndex = restoredPanelIndex,
+                        previousChapter = prevChapterSummary,
+                        nextChapter = nextChapterSummary,
+                        onSelectChapter = onSelectChapter,
+                        onToggleReadingDirection = onToggleReadingDirection,
                         onActivePageChanged = ::showPage,
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onToggleBookmark = onToggleBookmark,
@@ -704,6 +880,7 @@ fun ComicReaderScreen(
             canMoveDown = editingPanelIndex in 0 until chapter.panels.lastIndex,
             onDismiss = { editingPanelId = null },
             onSave = onSavePanel,
+            onReview = { onInspectChapterQuality(false, editingPanel.id) },
             onRegenerate = { promptOverride ->
                 onRegeneratePanel(editingPanel.id, promptOverride)
                 editingPanelId = null
@@ -716,8 +893,336 @@ fun ComicReaderScreen(
                 onDeletePanel(targetId)
             },
             onReplacePanelImage = onReplacePanelImage?.let { replace -> { replace(editingPanel.id) } },
-            onSharePanel = { onSharePanel(editingPanel.id) }
+            onRestoreImage = { path ->
+                onRestorePanelImage(chapter, editingPanel.id, path)
+                editingPanelId = null
+            },
+            onSharePanel = { onSharePanel(editingPanel.id) },
+            artStyle = chapter.artStyle,
+            verticalTextDefault = isRightToLeft,
+            onOpenInpaintOrCandidates = { pId, tab ->
+                editingPanelId = null
+                inpaintTarget = pId to tab
+            },
+            onApplyBubbleStyleToChapter = studioCallbacks.onApplyBubbleStyleToChapter
         )
+    }
+
+    if (showProof) ComicProofDialog(chapter) { showProof = false }
+
+    if (showDraftWorkbench) {
+        val sourceNumber = chapter.parentChapterNumber ?: chapter.chapterNumber
+        val novel = studioCallbacks.chapterTextProvider(sourceNumber)
+        val latestSource by produceState("", novel, chapter.id, chapter.subEpisodeIndex) {
+            value = if (chapter.subEpisodeIndex == null) novel else withContext(Dispatchers.Default) {
+                ComicScriptAdapter.splitChapterIntoEpisodes(sourceNumber, chapter.title, novel)
+                    .singleOrNull { it.subEpisodeIndex == chapter.subEpisodeIndex && it.subEpisodeTotal == chapter.subEpisodeTotal }
+                    ?.text.orEmpty()
+            }
+        }
+        ComicStoryboardDraftSheet(
+            chapter = chapter,
+            latestSource = latestSource,
+            onRevisePanelSource = studioCallbacks.onRevisePanelSource,
+            estimatedCostPerPanelCny = studioCallbacks.estimatedCostPerPanelCny,
+            onDismiss = { showDraftWorkbench = false },
+            onSavePanelDraft = onSavePanel,
+            onRenderSelectedPanels = { ids ->
+                showDraftWorkbench = false
+                studioCallbacks.onRenderSelectedPanels(ids)
+            },
+            onTestRenderSinglePanel = { pId ->
+                showDraftWorkbench = false
+                onRegeneratePanel(pId, null)
+            },
+            onSplitPanel = studioCallbacks.onSplitPanel,
+            onMergeWithNextPanel = studioCallbacks.onMergeAdjacentPanels,
+            onMovePanelUp = onMovePanelUp,
+            onMovePanelDown = onMovePanelDown
+        )
+    }
+
+    if (showFidelityDialog) {
+        ComicFidelityDialog(
+            chapter = chapter,
+            novelFallbackText = studioCallbacks.chapterTextProvider(chapter.parentChapterNumber ?: chapter.chapterNumber),
+            onDismiss = { showFidelityDialog = false },
+            onJumpToPanel = { pId ->
+                showFidelityDialog = false
+                editingPanelId = pId
+            },
+            onFixIssue = studioCallbacks.onFixFidelityIssue,
+            onRecheckFidelity = studioCallbacks.onRecheckFidelity
+        )
+    }
+
+    if (showBibleSheet) {
+        ComicLibraryData(chapter.projectId, onDismiss = { showBibleSheet = false },
+            load = { checkNotNull(studioCallbacks.loadComicBible()) { "无法读取角色和场景设定" } }) { bibleState ->
+            ComicBibleSheet(
+                initialState = bibleState,
+                onDismiss = { showBibleSheet = false },
+                onSave = { updated ->
+                    studioCallbacks.onSaveComicBible(updated)
+                    showBibleSheet = false
+                },
+                onPickImageForTarget = studioCallbacks.onPickAssetImage
+            )
+        }
+    }
+
+    if (showWorksHub) {
+        ComicLibraryData(chapter.projectId, chapters, chapter.contentVersion, requireVision, onDismiss = { showWorksHub = false },
+            load = {
+                val book = studioCallbacks.loadAllProjectChapters()
+                ComicWorksHubData(
+                    chapters = book,
+                    requireVision = requireVision,
+                    productionPlan = studioCallbacks.loadBookProductionPlan(book),
+                    qualityReport = studioCallbacks.loadProjectQualityReport(book),
+                    trashBatches = studioCallbacks.loadRecoverableDeleteBatches()
+                )
+            }) { data ->
+        ComicWorksHubSheet(
+            chapters = data.chapters,
+            isBusy = isBusy,
+            retryPlan = data.retryPlan,
+            readyCounts = data.readyCounts,
+            onBranchEdition = studioCallbacks.onBranchEdition,
+            productionPlan = data.productionPlan,
+            qualityReport = data.qualityReport,
+            onDismiss = { showWorksHub = false },
+            onOpenChapter = { cid ->
+                showWorksHub = false
+                onSelectChapter(cid)
+            },
+            onOpenDraftWorkbench = { cid ->
+                showWorksHub = false
+                if (cid == chapter.id) showDraftWorkbench = true else onSelectChapter(cid)
+            },
+            onOpenPublishCenter = { selected, allPrimaries ->
+                showWorksHub = false
+                publicationSelection = ComicPublicationSelection(selected, allPrimaries)
+            },
+            onCreateNew = {
+                showWorksHub = false
+                onCreateNewChapter()
+            },
+            onOpenBible = {
+                showWorksHub = false
+                showBibleSheet = true
+            },
+            onStartPlannedBatch = { nums, bg ->
+                showWorksHub = false
+                data.productionPlan?.let { studioCallbacks.onStartPlannedBatch(nums, bg, it) }
+            },
+            onRetryAllBookFailedPanels = studioCallbacks.onRetryAllBookFailedPanels,
+            onDeleteChaptersRecoverably = studioCallbacks.onDeleteChaptersRecoverably,
+            trashBatches = data.trashBatches,
+            onRestoreDeletedChapters = studioCallbacks.onRestoreDeletedChapters,
+            batchDeleteResult = studioCallbacks.batchDeleteResult,
+            onClearBatchDeleteResult = studioCallbacks.onClearBatchDeleteResult,
+            batchRestoreResult = studioCallbacks.batchRestoreResult,
+            onClearBatchRestoreResult = studioCallbacks.onClearBatchRestoreResult,
+            onSetPrimaryEdition = studioCallbacks.onSetPrimaryEdition,
+            onUpdateEditionLabel = studioCallbacks.onUpdateEditionLabel,
+            onNormalizePrimaryEditions = studioCallbacks.onNormalizePrimaryEditions,
+            estimateBookRetryCostCny = studioCallbacks.estimateBookRetryCostCny,
+            bookRetryReport = studioCallbacks.bookRetryReport,
+            onClearBookRetryReport = studioCallbacks.onClearBookRetryReport,
+        )
+        }
+    }
+
+    publicationSelection?.let { selection ->
+        ComicLibraryData(chapter.projectId, chapters, chapter.contentVersion, selection,
+            onDismiss = { publicationSelection = null }, load = {
+                selection.resolve(studioCallbacks.loadAllProjectChapters())
+            }) { allChapters ->
+        ComicPublishCenterDialog(
+            projectTitle = chapter.title.ifBlank { "漫画发行包" },
+            chapters = allChapters,
+            requireVision = studioCallbacks.requireVisionForPublication,
+            isBusy = isBusy,
+            onDismiss = { publicationSelection = null },
+            onPickCustomCover = studioCallbacks.onPickAssetImage,
+            onImportEditableBundle = studioCallbacks.onImportEditableBundleWithPolicy,
+            onExportBundle = { action, config ->
+                studioCallbacks.onExportPublishBundle(selection, action, config)
+                publicationSelection = null
+            }
+        )
+        }
+    }
+
+    inpaintTarget?.let { (panelId, initialTab) ->
+        val targetPanel = chapter.panels.firstOrNull { it.id == panelId }
+        if (targetPanel != null) {
+            ComicInpaintAndCandidatesDialog(
+                panel = targetPanel,
+                initialTab = initialTab,
+                isBusy = isBusy,
+                onDismiss = { inpaintTarget = null },
+                onSubmitRegionInpaint = { pId, mask, instr, hint ->
+                    inpaintTarget = null
+                    studioCallbacks.onSubmitRegionInpaint(pId, mask, instr, hint)
+                },
+                onGenerateCandidates = studioCallbacks.onGeneratePanelCandidates,
+                onSelectCandidate = { pId, candId ->
+                    inpaintTarget = null
+                    studioCallbacks.onSelectPanelCandidate(pId, candId)
+                }
+            )
+        }
+    }
+
+    if (showSnapshotsDialog) {
+        val snaps = history?.first.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showSnapshotsDialog = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = { Text("历史快照恢复", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (snaps.isEmpty()) {
+                        Text("暂无历史操作快照（编辑对白、画幅、删格拆格时自动备份）。", fontSize = 12.5.sp, color = HuangguoColors.TextMuted)
+                    } else {
+                        snaps.take(8).forEach { snap ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.InsetSurface)
+                                    .clickable {
+                                        showSnapshotsDialog = false
+                                        studioCallbacks.onRestoreSnapshot(snap.snapshotId)
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${snap.label}（${snap.panelCount}格）", modifier = Modifier.weight(1f), fontSize = 12.5.sp)
+                                Text("恢复", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSnapshotsDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (showAspectDialog) {
+        AlertDialog(
+            onDismissRequest = { showAspectDialog = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = { Text("统一切换本话分格画幅", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ComicPanelAspect.entries.forEach { aspect ->
+                        val active = chapter.defaultAspect == aspect
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface)
+                                .clickable {
+                                    showAspectDialog = false
+                                    studioCallbacks.onUpdateChapterAspect(aspect, null)
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = aspect.ratioLabel + when (aspect) {
+                                    ComicPanelAspect.WIDE_16_9 -> "（标准宽屏默认）"
+                                    ComicPanelAspect.ULTRAWIDE_21_9 -> "（电影极宽银幕）"
+                                    ComicPanelAspect.TALL_9_16 -> "（竖屏高冲击）"
+                                    else -> ""
+                                },
+                                color = if (active) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAspectDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (showAdvancedLayoutDialog) {
+        val page = chapter.pages.getOrNull(activePageIndex)
+        if (page != null) {
+            var tpl by remember(page) { mutableStateOf(page.layoutTemplate) }
+            var doubleSpread by remember(page) { mutableStateOf(page.isDoubleSpread) }
+            var borderless by remember(page) { mutableStateOf(page.borderless) }
+            var bleedOut by remember(page) { mutableStateOf(page.bleedOut) }
+            var gutterScale by remember(page) { mutableFloatStateOf(page.gutterScale) }
+            var marginScale by remember(page) { mutableFloatStateOf(page.marginScale) }
+            AlertDialog(
+                onDismissRequest = { showAdvancedLayoutDialog = false },
+                containerColor = HuangguoColors.SurfaceCard,
+                title = { Text("第 ${page.pageIndex + 1} 页高级版式设计", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ComicPageLayoutTemplate.entries.forEach { t ->
+                                WarmSelectablePill(label = t.label, selected = tpl == t, onClick = { tpl = t })
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WarmSelectablePill(label = "双页跨页连幅", selected = doubleSpread, onClick = { doubleSpread = !doubleSpread })
+                            WarmSelectablePill(label = "无边框通透", selected = borderless, onClick = { borderless = !borderless })
+                            WarmSelectablePill(label = "全出血铺满", selected = bleedOut, onClick = { bleedOut = !bleedOut })
+                        }
+                        Text("分格槽间距比例：${String.format(Locale.US, "%.1fx", gutterScale)}", fontSize = 12.sp)
+                        Slider(value = gutterScale, onValueChange = { gutterScale = it }, valueRange = 0f..2.0f, colors = warmPaperSliderColors())
+                        Text("外页边距比例：${String.format(Locale.US, "%.1fx", marginScale)}", fontSize = 12.sp)
+                        Slider(value = marginScale, onValueChange = { marginScale = it }, valueRange = 0f..2.0f, colors = warmPaperSliderColors())
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showAdvancedLayoutDialog = false
+                            studioCallbacks.onUpdatePageAdvancedLayout(
+                                page.pageIndex, tpl, doubleSpread, borderless, bleedOut,
+                                page.customPanelWeights, gutterScale, marginScale
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
+                    ) { Text("应用排版", color = Color.White) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAdvancedLayoutDialog = false }) { Text("取消") }
+                }
+            )
+        }
+    }
+
+    publicationChapter?.let { expected ->
+        ComicPublicationDialog(expected, isBusy, onDismiss = { publicationChapter = null },
+            onConfirm = { author, cover ->
+                onPublicationSettings(expected, author, cover)
+                publicationChapter = null
+            })
+    }
+    insertChapter?.let { expected ->
+        ComicInsertPanelDialog(expected, isBusy, onDismiss = { insertChapter = null },
+            onConfirm = { panel, index ->
+                onInsertPanel(expected, panel, index)
+                insertChapter = null
+            })
+    }
+    if (showOmnibus) {
+        ComicOmnibusDialog(chapters, isBusy, onDismiss = { showOmnibus = false },
+            onConfirm = { ids, title, pdf, cbz, includeCoverAndToc ->
+                onExportOmnibus(ids, title, pdf, cbz, includeCoverAndToc)
+                showOmnibus = false
+            })
     }
 
     // 重命名章节弹窗
@@ -870,12 +1375,16 @@ private fun WebtoonStripReaderView(
     missingCount: Int,
     isBusy: Boolean,
     initialPanelIndex: Int?,
+    previousChapter: ComicChapterSummary? = null,
+    nextChapter: ComicChapterSummary? = null,
+    onSelectChapter: (String) -> Unit = {},
     onActivePageChanged: (Int) -> Unit,
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    onReviewPanel: (String) -> Unit,
     onRenderMissingPanels: () -> Unit,
-    onRegeneratePanel: (String) -> Unit
+    onRegeneratePanel: (String, String?) -> Unit
 ) {
     if (panels.isEmpty()) {
         Box(
@@ -970,7 +1479,7 @@ private fun WebtoonStripReaderView(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "还有 $missingCount 格待绘制",
+                                text = "还有 $missingCount 格待绘制或质检",
                                 color = HuangguoColors.WarningInk,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -1014,9 +1523,23 @@ private fun WebtoonStripReaderView(
                         }
                     },
                     onEditClick = { onPanelEditClick(panel) },
+                    onReview = { onReviewPanel(panel.id) },
                     onRenderMissingPanels = onRenderMissingPanels,
-                    onRegenerateSingle = { onRegeneratePanel(panel.id) }
+                    onRegenerateSingle = { onRegeneratePanel(panel.id, null) },
+                    onRepairWithSuggestion = { repairPrompt ->
+                        onRegeneratePanel(panel.id, repairPrompt)
+                    }
                 )
+            }
+
+            if (previousChapter != null || nextChapter != null) {
+                item(key = "webtoon_chapter_nav") {
+                    ChapterNavigationFooterBar(
+                        previousChapter = previousChapter,
+                        nextChapter = nextChapter,
+                        onSelectChapter = onSelectChapter
+                    )
+                }
             }
 
             item(key = "webtoon_bottom_spacer") {
@@ -1032,8 +1555,10 @@ private fun WebtoonPanelCard(
     isBusy: Boolean,
     onImageClick: () -> Unit,
     onEditClick: () -> Unit,
+    onReview: () -> Unit,
     onRenderMissingPanels: () -> Unit,
-    onRegenerateSingle: () -> Unit
+    onRegenerateSingle: () -> Unit,
+    onRepairWithSuggestion: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val imagePath = panel.imagePath
@@ -1119,6 +1644,64 @@ private fun WebtoonPanelCard(
                     )
                 }
             }
+
+            // 右上角 AI 画质状态浮标
+            PanelQualityBadge(
+                panel = panel,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            )
+        }
+
+        // Review outages should never turn the recovery action into another paid drawing.
+        val repairSuggestion = remember(panel) { ComicGenerationPipeline.suggestedRepairPromptFor(panel) }
+        val reviewOnly = panel.needsVisionReview() && !panel.needsRedraw && panel.status == ComicPanelStatus.READY
+        val showQualityWarning = panel.qualityStatus == ComicQualityStatus.VISION_FAILED ||
+            reviewOnly ||
+            (panel.failureReason.isNotBlank() && panel.qualityStatus != ComicQualityStatus.VISION_PASSED)
+        if (showQualityWarning) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(HuangguoColors.WarningSoftBg)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (reviewOnly) "底图已保留，待视觉补检" else panel.failureReason.ifBlank {
+                        panel.recheckResult?.summary.orEmpty()
+                    }.ifBlank { "质检未通过，建议按 AI 修复意见重绘" },
+                    color = HuangguoColors.WarningInk,
+                    fontSize = 11.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (!isBusy) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                        .clickable(enabled = !isBusy) {
+                            if (reviewOnly) {
+                                onReview()
+                            } else if (repairSuggestion != null) {
+                                onRepairWithSuggestion(repairSuggestion)
+                            } else {
+                                onRegenerateSingle()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (reviewOnly) "仅补检此格" else if (repairSuggestion != null) "按建议重绘" else "重新绘制",
+                        color = if (!isBusy) Color.White else HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         // 底部轻信息条（镜头 / 气泡数量 / 点击编辑提示）
@@ -1185,11 +1768,13 @@ private fun WarmPaperPanelPlaceholder(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val (badgeBg, badgeInk, badgeText) = when (panel.status) {
-            ComicPanelStatus.PENDING -> Triple(HuangguoColors.SandContainer, HuangguoColors.TextSecondary, "待生成")
-            ComicPanelStatus.RENDERING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "正在绘制…")
-            ComicPanelStatus.READY -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已就绪")
-            ComicPanelStatus.FAILED -> Triple(HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk, "生成失败")
+        val (badgeBg, badgeInk, badgeText) = when {
+            panel.needsRedraw && panel.status == ComicPanelStatus.READY ->
+                Triple(HuangguoColors.WarningSoftBg, HuangguoColors.MangoGold, "提示词已改·待重绘")
+            panel.status == ComicPanelStatus.PENDING -> Triple(HuangguoColors.SandContainer, HuangguoColors.TextSecondary, "待生成")
+            panel.status == ComicPanelStatus.RENDERING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "正在绘制…")
+            panel.status == ComicPanelStatus.READY -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已就绪")
+            else -> Triple(HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk, "生成失败")
         }
 
         Box(
@@ -1376,6 +1961,10 @@ private fun MangaPageReaderView(
     isRightToLeft: Boolean,
     bookmarkedPages: Set<Int>,
     initialPanelIndex: Int?,
+    previousChapter: ComicChapterSummary? = null,
+    nextChapter: ComicChapterSummary? = null,
+    onSelectChapter: (String) -> Unit = {},
+    onToggleReadingDirection: (ComicReadingDirection) -> Unit = {},
     onActivePageChanged: (Int) -> Unit,
     onToggleImmersive: () -> Unit,
     onToggleBookmark: (Int) -> Unit,
@@ -1533,8 +2122,12 @@ private fun MangaPageReaderView(
                 page = page,
                 rightToLeft = isRightToLeft,
                 displayPageNumber = pagePos + 1,
+                totalPages = effectivePages.size,
                 pagePanels = pagePanels,
                 isBusy = isBusy,
+                previousChapter = previousChapter,
+                nextChapter = nextChapter,
+                onSelectChapter = onSelectChapter,
                 zoom = if (pagePos == safePageIdx) activeZoom else remember(pagePos) { mutableFloatStateOf(1f) },
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
@@ -1606,20 +2199,24 @@ private fun MangaPageReaderView(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (isRightToLeft) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(HuangguoColors.AccentSoftBg)
-                                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = "右→左",
-                                        color = HuangguoColors.MangoGold,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(HuangguoColors.AccentSoftBg)
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !isBusy) {
+                                        onToggleReadingDirection(
+                                            if (isRightToLeft) ComicReadingDirection.LTR else ComicReadingDirection.RTL
+                                        )
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isRightToLeft) "右→左" else "左→右",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                             Icon(
                                 imageVector = Icons.Rounded.Star,
@@ -1688,8 +2285,12 @@ private fun MangaSinglePageContent(
     page: ComicPage,
     rightToLeft: Boolean,
     displayPageNumber: Int,
+    totalPages: Int,
     pagePanels: List<ComicPanel>,
     isBusy: Boolean,
+    previousChapter: ComicChapterSummary? = null,
+    nextChapter: ComicChapterSummary? = null,
+    onSelectChapter: (String) -> Unit = {},
     zoom: MutableFloatState,
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
@@ -1910,6 +2511,13 @@ private fun MangaSinglePageContent(
                 }
             }
         }
+        if ((displayPageNumber == totalPages || displayPageNumber == 1) && (previousChapter != null || nextChapter != null)) {
+            ChapterNavigationFooterBar(
+                previousChapter = if (displayPageNumber == 1 || totalPages == 1) previousChapter else null,
+                nextChapter = if (displayPageNumber == totalPages) nextChapter else null,
+                onSelectChapter = onSelectChapter
+            )
+        }
     }
 }
 
@@ -1976,6 +2584,12 @@ private fun MangaGridPreviewCell(
                     fontWeight = FontWeight.Bold
                 )
             }
+            PanelQualityBadge(
+                panel = panel,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            )
         }
 
         Row(
@@ -2277,7 +2891,13 @@ fun ComicPanelEditorDialog(
     onMoveDown: () -> Unit = {},
     onDeletePanel: () -> Unit = {},
     onReplacePanelImage: (() -> Unit)? = null,
-    onSharePanel: () -> Unit = {}
+    onRestoreImage: (String) -> Unit = {},
+    onSharePanel: () -> Unit = {},
+    artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+    verticalTextDefault: Boolean = false,
+    onOpenInpaintOrCandidates: ((panelId: String, initialTab: Int) -> Unit)? = null,
+    onApplyBubbleStyleToChapter: ((bubble: ComicSpeechBubble) -> Unit)? = null,
+    onReview: (() -> Unit)? = null
 ) {
     val expected = remember(panel.id) { panel }
     val scope = rememberCoroutineScope()
@@ -2290,14 +2910,24 @@ fun ComicPanelEditorDialog(
     var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
     var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
 
-    var promptDraft by remember(panel.id, panel.visualPrompt) { mutableStateOf(panel.visualPrompt) }
+    var promptDraft by remember(panel.id) { mutableStateOf(panel.visualPrompt) }
     var cameraAngleDraft by remember(panel.id) { mutableStateOf(panel.cameraAngle) }
     var charactersDraft by remember(panel.id) {
         mutableStateOf(panel.characterNames.joinToString(", "))
     }
     var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
+    val parsedCharacters = remember(charactersDraft) {
+        charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val trimmedPrompt = promptDraft.trim().ifBlank { expected.visualPrompt }
+    val trimmedCamera = cameraAngleDraft.trim()
+    val drawingChanged = trimmedPrompt != expected.visualPrompt || trimmedCamera != expected.cameraAngle ||
+        parsedCharacters != expected.characterNames || aspectDraft != expected.aspect
+    var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
+    var dragTailMode by remember(panel.id) { mutableStateOf(false) }
 
     val allAnchors = remember { ComicBubbleAnchor.entries.toList() }
+    val repairSuggestion = remember(panel) { ComicGenerationPipeline.suggestedRepairPromptFor(panel) }
 
     Dialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -2378,6 +3008,18 @@ fun ComicPanelEditorDialog(
                         enabled = true,
                         onClick = onSharePanel
                     )
+                    if (onOpenInpaintOrCandidates != null) {
+                        PanelActionChip(
+                            label = "局部重绘",
+                            enabled = !isBusy && !saving && panel.imagePath.isNotBlank(),
+                            onClick = { onOpenInpaintOrCandidates(panel.id, 0) }
+                        )
+                        PanelActionChip(
+                            label = "多方案抽卡",
+                            enabled = !isBusy && !saving,
+                            onClick = { onOpenInpaintOrCandidates(panel.id, 1) }
+                        )
+                    }
                     PanelActionChip(
                         label = "删格",
                         enabled = !isBusy && !saving,
@@ -2397,6 +3039,157 @@ fun ComicPanelEditorDialog(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (panel.qualityStatus != ComicQualityStatus.NOT_CHECKED || panel.failureReason.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (panel.hasPassingScore(requireVision = true)) {
+                                        HuangguoColors.SuccessSoftBg
+                                    } else {
+                                        HuangguoColors.WarningSoftBg
+                                    }
+                                )
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = when (panel.qualityStatus) {
+                                        ComicQualityStatus.VISION_PASSED -> if (panel.needsVisionReview()) "待视觉复核 · ${panel.qualityScore} 分"
+                                            else "AI 视觉质检通过 · ${panel.qualityScore} 分"
+                                        ComicQualityStatus.VISION_FAILED -> "AI 视觉质检未通过 · ${panel.qualityScore} 分"
+                                        ComicQualityStatus.VISION_ERROR -> "AI 视觉质检异常"
+                                        ComicQualityStatus.LOCAL_ONLY -> "本地基础校验 · ${panel.qualityScore} 分"
+                                        ComicQualityStatus.NOT_CHECKED -> "质检状态"
+                                    },
+                                    color = if (panel.hasPassingScore(requireVision = true)) {
+                                        HuangguoColors.EmeraldDone
+                                    } else {
+                                        HuangguoColors.WarningInk
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                PanelQualityBadge(panel = panel)
+                            }
+                            val feedback = panel.failureReason.ifBlank {
+                                if (panel.needsVisionReview()) "请补做视觉质检，沿用当前底图" else panel.recheckResult?.summary.orEmpty()
+                            }
+                            if (feedback.isNotBlank()) {
+                                Text(
+                                    text = feedback,
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            if (onReview != null && (panel.needsVisionReview() ||
+                                    panel.qualityStatus == ComicQualityStatus.NOT_CHECKED) &&
+                                !panel.needsRedraw && panel.status == ComicPanelStatus.READY) {
+                                if (drawingChanged) {
+                                    Text("画面指令已修改，请先保存或撤回修改后再补检。", color = HuangguoColors.WarningInk)
+                                } else {
+                                    TextButton(onClick = onReview, enabled = !isBusy && !saving) { Text("仅补检此格，不重绘") }
+                                }
+                            } else if (repairSuggestion != null) {
+                                Button(
+                                    onClick = { onRegenerate(repairSuggestion) },
+                                    enabled = !isBusy && !saving,
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = HuangguoColors.MangoGold,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "按 AI 修复建议重绘此格",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (editableBubbles.isNotEmpty() || panel.imagePath.isNotBlank()) {
+                        val draftForCheck = remember(panel.id, aspectDraft, editableBubbles.toList(), verticalTextDefault) {
+                            ComicChapter(
+                                id = "check",
+                                projectId = "check",
+                                chapterNumber = 1,
+                                title = "",
+                                readingDirection = if (verticalTextDefault) ComicReadingDirection.RTL else ComicReadingDirection.LTR,
+                                panels = listOf(panel.copy(aspect = aspectDraft, bubbles = editableBubbles.toList()))
+                            )
+                        }
+                        val typoWarnings = remember(draftForCheck) {
+                            ComicLayoutEngine.inspectBubbleTypographyAndCollisions(draftForCheck)
+                        }
+                        if (typoWarnings.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(HuangguoColors.WarningSoftBg)
+                                    .border(1.dp, HuangguoColors.DecisionStroke, RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "排版防碰撞诊断（${typoWarnings.size} 条）",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                typoWarnings.take(3).forEach { w ->
+                                    Text(
+                                        text = "• ${w.message}",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                        InteractiveBubbleCanvas(
+                            panel = panel,
+                            aspect = aspectDraft,
+                            bubbles = editableBubbles,
+                            selectedIndex = selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0)),
+                            dragTailMode = dragTailMode,
+                            artStyle = artStyle,
+                            verticalTextDefault = verticalTextDefault,
+                            onToggleDragTailMode = { dragTailMode = it },
+                            onSelectBubble = { selectedBubbleIdx = it },
+                            onUpdateBubble = { idx, updated ->
+                                if (idx in editableBubbles.indices) {
+                                    editableBubbles[idx] = updated
+                                }
+                            }
+                        )
+                    }
+
+                    if (panel.historyImagePaths.isNotEmpty()) {
+                        Text("历史成图 · 点击恢复可复用旧图（0 费用）", color = HuangguoColors.TextSecondary)
+                        Text("仅恢复底图，保留当前气泡与画面描述；恢复后需重新质检。", color = HuangguoColors.TextMuted)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(panel.historyImagePaths.distinct(), key = { it }) { path ->
+                                Column(modifier = Modifier.width(140.dp)) {
+                                    AsyncImage(model = resolveComicImageModel(path), contentDescription = "历史成图",
+                                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(120.dp))
+                                    TextButton(enabled = !isBusy && !saving,
+                                        onClick = { onRestoreImage(path) }) { Text("恢复此图") }
+                                }
+                            }
+                        }
+                    }
                     if (editableBubbles.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -2420,8 +3213,19 @@ fun ComicPanelEditorDialog(
                                 index = idx,
                                 bubble = bubble,
                                 anchors = allAnchors,
-                                onUpdate = { updated -> editableBubbles[idx] = updated },
-                                onDelete = { editableBubbles.removeAt(idx) }
+                                isSelected = idx == selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0)),
+                                onSelect = { selectedBubbleIdx = idx },
+                                onUpdate = { updated ->
+                                    selectedBubbleIdx = idx
+                                    editableBubbles[idx] = updated
+                                },
+                                onDelete = {
+                                    editableBubbles.removeAt(idx)
+                                    selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
+                                },
+                                onApplyStyleToChapter = onApplyBubbleStyleToChapter?.let { apply ->
+                                    { apply(bubble) }
+                                }
                             )
                         }
                     }
@@ -2676,13 +3480,13 @@ fun ComicPanelEditorDialog(
                     Button(
                         onClick = {
                             if (saving || isBusy) return@Button
-                            val parsedCharacters = charactersDraft
-                                .split(",", "，")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                            val trimmedCamera = cameraAngleDraft.trim()
-                            val draft = expected.copy(cameraAngle = trimmedCamera, characterNames = parsedCharacters,
-                                aspect = aspectDraft, bubbles = editableBubbles.filter { it.text.isNotBlank() })
+                            val draft = expected.copy(
+                                visualPrompt = trimmedPrompt,
+                                cameraAngle = trimmedCamera,
+                                characterNames = parsedCharacters,
+                                aspect = aspectDraft,
+                                bubbles = editableBubbles.filter { it.text.isNotBlank() }
+                            )
                             saving = true
                             scope.launch {
                                 try {
@@ -2803,15 +3607,23 @@ private fun BubbleEditorCard(
     index: Int,
     bubble: ComicSpeechBubble,
     anchors: List<ComicBubbleAnchor>,
+    isSelected: Boolean = false,
+    onSelect: () -> Unit = {},
     onUpdate: (ComicSpeechBubble) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onApplyStyleToChapter: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .border(
+                width = if (isSelected) 1.5.dp else 1.dp,
+                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onSelect)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2959,21 +3771,40 @@ private fun BubbleEditorCard(
             }
         }
 
-        // 字号缩放滑块（0.75f..1.5f）
+        // 字号缩放滑块（0.75f..1.5f）与文字排版方向
         val clampedFontScale = bubble.fontScale.coerceIn(0.75f, 1.5f)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = String.format(Locale.US, "字号缩放：%.2fx", clampedFontScale),
-                color = HuangguoColors.TextMuted,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = String.format(Locale.US, "字号缩放：%.2fx", clampedFontScale),
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onApplyStyleToChapter != null) {
+                    TextButton(
+                        onClick = onApplyStyleToChapter,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("字号样式同步全话", fontSize = 11.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             Slider(
                 value = clampedFontScale,
                 onValueChange = { onUpdate(bubble.copy(fontScale = it.coerceIn(0.75f, 1.5f))) },
                 valueRange = 0.75f..1.5f,
                 colors = warmPaperSliderColors()
             )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WarmSelectablePill(label = "横排文字", selected = bubble.verticalTextOverride == false,
+                    onClick = { onUpdate(bubble.copy(verticalTextOverride = false)) })
+                WarmSelectablePill(label = "日漫竖排", selected = bubble.verticalTextOverride == true,
+                    onClick = { onUpdate(bubble.copy(verticalTextOverride = true)) })
+                WarmSelectablePill(label = "随话设置", selected = bubble.verticalTextOverride == null,
+                    onClick = { onUpdate(bubble.copy(verticalTextOverride = null)) })
+            }
         }
 
         // 尾针方向预设胶囊（无尾针 / 左下 / 中下 / 右下 / 左中 / 右中）
@@ -3051,6 +3882,397 @@ private fun warmPaperFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = HuangguoColors.ObsidianBg,
     unfocusedContainerColor = HuangguoColors.InsetSurface
 )
+
+@Composable
+private fun InteractiveBubbleCanvas(
+    panel: ComicPanel,
+    aspect: ComicPanelAspect,
+    bubbles: List<ComicSpeechBubble>,
+    selectedIndex: Int,
+    dragTailMode: Boolean,
+    artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+    verticalTextDefault: Boolean = false,
+    onToggleDragTailMode: (Boolean) -> Unit,
+    onSelectBubble: (Int) -> Unit,
+    onUpdateBubble: (Int, ComicSpeechBubble) -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val safeSelectedIdx = selectedIndex.coerceIn(0, (bubbles.size - 1).coerceAtLeast(0))
+    val selectedBubble = bubbles.getOrNull(safeSelectedIdx)
+    var showRenderedProof by remember(panel.id) { mutableStateOf(false) }
+    var proofBitmap by remember(panel.id) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(showRenderedProof, panel.id, panel.imagePath, aspect, bubbles.toList(), artStyle, verticalTextDefault) {
+        if (!showRenderedProof) {
+            proofBitmap = null
+            return@LaunchedEffect
+        }
+        val rendered = withContext(Dispatchers.IO) {
+            runCatching {
+                ComicPageRenderer().renderPanelWithBubbles(
+                    panel = panel.copy(aspect = aspect, bubbles = bubbles.toList()),
+                    targetWidth = 720,
+                    monochrome = artStyle.isMonochrome,
+                    artStyle = artStyle,
+                    verticalText = verticalTextDefault
+                )
+            }.getOrNull()
+        }
+        proofBitmap = rendered
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = when {
+                    showRenderedProof -> "真实成图合成样张（1:1 对齐导出）"
+                    dragTailMode -> "点击/拖动设置尾针指向"
+                    else -> "画板直接拖动调整气泡"
+                },
+                color = HuangguoColors.TextPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                WarmSelectablePill(
+                    label = if (showRenderedProof) "交互编辑" else "真图样张",
+                    selected = showRenderedProof,
+                    onClick = { showRenderedProof = !showRenderedProof }
+                )
+                if (!showRenderedProof && selectedBubble != null) {
+                    WarmSelectablePill(
+                        label = "移气泡",
+                        selected = !dragTailMode,
+                        onClick = { onToggleDragTailMode(false) }
+                    )
+                    WarmSelectablePill(
+                        label = "指尾针",
+                        selected = dragTailMode,
+                        onClick = { onToggleDragTailMode(true) }
+                    )
+                }
+            }
+        }
+
+        if (bubbles.size > 1) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(bubbles.indices.toList(), key = { bubbles[it].id }) { idx ->
+                    WarmSelectablePill(
+                        label = "气泡 ${idx + 1}",
+                        selected = idx == safeSelectedIdx,
+                        onClick = { onSelectBubble(idx) }
+                    )
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val ratio = aspect.aspectRatio.coerceIn(0.45f, 2.35f)
+            val fittedW = minOf(maxWidth, maxHeight * ratio)
+            val fittedH = fittedW / ratio
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .width(fittedW)
+                    .height(fittedH)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+            ) {
+                val canvasW = maxWidth
+                val canvasH = maxHeight
+                val wPx = with(density) { canvasW.toPx() }.coerceAtLeast(1f)
+                val hPx = with(density) { canvasH.toPx() }.coerceAtLeast(1f)
+                val latestBubbles by rememberUpdatedState(bubbles)
+                val latestIdx by rememberUpdatedState(safeSelectedIdx)
+                val latestTailMode by rememberUpdatedState(dragTailMode)
+
+                if (showRenderedProof && proofBitmap != null) {
+                    Image(
+                        bitmap = proofBitmap!!.asImageBitmap(),
+                        contentDescription = "真实渲染样张",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (panel.imagePath.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(resolveComicImageModel(panel.imagePath))
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = "分格画板预览",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // 尾针交互层（处于“指尾针”模式时生效）
+                if (!showRenderedProof && dragTailMode && selectedBubble != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(selectedBubble.id, dragTailMode) {
+                                detectTapGestures { offset ->
+                                    val live = latestBubbles.getOrNull(latestIdx) ?: return@detectTapGestures
+                                    onUpdateBubble(
+                                        latestIdx,
+                                        live.copy(
+                                            tailTowardX = (offset.x / wPx).coerceIn(0.05f, 0.95f),
+                                            tailTowardY = (offset.y / hPx).coerceIn(0.05f, 0.95f)
+                                        )
+                                    )
+                                }
+                            }
+                            .pointerInput(selectedBubble.id, dragTailMode, "drag_tail") {
+                                detectDragGestures { change, _ ->
+                                    change.consume()
+                                    val live = latestBubbles.getOrNull(latestIdx) ?: return@detectDragGestures
+                                    onUpdateBubble(
+                                        latestIdx,
+                                        live.copy(
+                                            tailTowardX = (change.position.x / wPx).coerceIn(0.05f, 0.95f),
+                                            tailTowardY = (change.position.y / hPx).coerceIn(0.05f, 0.95f)
+                                        )
+                                    )
+                                }
+                            }
+                    )
+                }
+
+                val resolvedRects = remember(bubbles, wPx, hPx) {
+                    ComicLayoutEngine.resolveBubbleRects(bubbles, wPx, hPx)
+                }
+                if (!showRenderedProof) bubbles.forEachIndexed { idx, bubble ->
+                    val rect = resolvedRects.getOrNull(idx)
+                    val isSelected = idx == safeSelectedIdx
+                    val (xOff, yOff, boxW) = if (rect != null) {
+                        Triple(
+                            with(density) { rect.left.toDp() },
+                            with(density) { rect.top.toDp() },
+                            with(density) { rect.width.coerceAtLeast(36f).toDp() }
+                        )
+                    } else {
+                        val bx = if (bubble.anchor == ComicBubbleAnchor.CUSTOM) bubble.normalizedX else bubble.anchor.defaultX
+                        val by = if (bubble.anchor == ComicBubbleAnchor.CUSTOM) bubble.normalizedY else bubble.anchor.defaultY
+                        val bw = (canvasW * 0.42f).coerceIn(72.dp, canvasW * 0.65f)
+                        Triple(
+                            (canvasW * bx.coerceIn(0.1f, 0.9f) - bw / 2f).coerceIn(2.dp, (canvasW - bw - 2.dp).coerceAtLeast(2.dp)),
+                            (canvasH * by.coerceIn(0.1f, 0.9f) - 18.dp).coerceIn(2.dp, (canvasH - 36.dp).coerceAtLeast(2.dp)),
+                            bw
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = xOff, y = yOff)
+                            .widthIn(max = boxW)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelected) HuangguoColors.SurfaceCard.copy(alpha = 0.96f)
+                                else HuangguoColors.SurfaceCard.copy(alpha = 0.85f)
+                            )
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .pointerInput(bubble.id, dragTailMode) {
+                                detectTapGestures(onTap = { onSelectBubble(idx) })
+                            }
+                            .pointerInput(bubble.id, dragTailMode, "drag_bubble") {
+                                detectDragGestures(
+                                    onDragStart = { onSelectBubble(idx) }
+                                ) { change, dragAmount ->
+                                    if (latestTailMode) return@detectDragGestures
+                                    change.consume()
+                                    val live = latestBubbles.getOrNull(idx) ?: return@detectDragGestures
+                                    val startX = if (live.anchor == ComicBubbleAnchor.CUSTOM) live.normalizedX else live.anchor.defaultX
+                                    val startY = if (live.anchor == ComicBubbleAnchor.CUSTOM) live.normalizedY else live.anchor.defaultY
+                                    val nx = (startX + dragAmount.x / wPx).coerceIn(0.1f, 0.9f)
+                                    val ny = (startY + dragAmount.y / hPx).coerceIn(0.1f, 0.9f)
+                                    onUpdateBubble(
+                                        idx,
+                                        live.copy(
+                                            anchor = ComicBubbleAnchor.CUSTOM,
+                                            normalizedX = nx,
+                                            normalizedY = ny
+                                        )
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = bubble.text.ifBlank { "气泡 ${idx + 1}" },
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // 尾针目标落点标记
+                val tx = selectedBubble?.tailTowardX
+                val ty = selectedBubble?.tailTowardY
+                if (!showRenderedProof && tx != null && ty != null) {
+                    val txDp = canvasW * tx.coerceIn(0.05f, 0.95f)
+                    val tyDp = canvasH * ty.coerceIn(0.05f, 0.95f)
+                    Box(
+                        modifier = Modifier
+                            .offset(
+                                x = (txDp - 9.dp).coerceIn(0.dp, (canvasW - 18.dp).coerceAtLeast(0.dp)),
+                                y = (tyDp - 9.dp).coerceIn(0.dp, (canvasH - 18.dp).coerceAtLeast(0.dp))
+                            )
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(HuangguoColors.MangoGold.copy(alpha = 0.92f))
+                            .border(2.dp, Color.White, CircleShape)
+                    )
+                }
+            }
+        }
+
+        if (selectedBubble?.tailTowardX != null || selectedBubble?.tailTowardY != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "尾针指向：X=%.0f%%  Y=%.0f%%",
+                        (selectedBubble.tailTowardX ?: 0.5f) * 100f,
+                        (selectedBubble.tailTowardY ?: 0.5f) * 100f
+                    ),
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = "清除尾针",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            onUpdateBubble(
+                                safeSelectedIdx,
+                                selectedBubble.copy(tailTowardX = null, tailTowardY = null)
+                            )
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelQualityBadge(
+    panel: ComicPanel,
+    modifier: Modifier = Modifier
+) {
+    val badge = when (panel.qualityStatus) {
+        ComicQualityStatus.VISION_PASSED -> if (panel.needsVisionReview()) Triple(HuangguoColors.WarningInk, Color.White, "待复核 ${panel.qualityScore}")
+            else Triple(HuangguoColors.EmeraldDone, Color.White, "✓ ${panel.qualityScore}")
+        ComicQualityStatus.VISION_FAILED -> Triple(HuangguoColors.CrimsonHot, Color.White, "待修 ${panel.qualityScore}")
+        ComicQualityStatus.VISION_ERROR -> Triple(HuangguoColors.WarningInk, Color.White, "质检异常")
+        ComicQualityStatus.LOCAL_ONLY -> Triple(HuangguoColors.SandContainer, HuangguoColors.TextPrimary, "本地 ${panel.qualityScore}")
+        ComicQualityStatus.NOT_CHECKED -> null
+    } ?: return
+    val (bg, fg, label) = badge
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg.copy(alpha = 0.92f))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ChapterNavigationFooterBar(
+    previousChapter: ComicChapterSummary?,
+    nextChapter: ComicChapterSummary?,
+    onSelectChapter: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (previousChapter != null) {
+            OutlinedButton(
+                onClick = { onSelectChapter(previousChapter.id) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HuangguoColors.SurfaceCard,
+                    contentColor = HuangguoColors.TextPrimary
+                )
+            ) {
+                Text(
+                    text = "← 上一话：第${previousChapter.chapterNumber}话",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (nextChapter != null) {
+            Button(
+                onClick = { onSelectChapter(nextChapter.id) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = HuangguoColors.MangoGold,
+                    contentColor = Color.White
+                )
+            ) {
+                Text(
+                    text = "下一话：第${nextChapter.chapterNumber}话 →",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
 
 private fun resolveComicImageModel(path: String): Any {
     val trimmed = path.trim()

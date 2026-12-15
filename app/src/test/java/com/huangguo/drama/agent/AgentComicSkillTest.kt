@@ -16,7 +16,7 @@ class AgentComicSkillTest {
 
     private fun newRootDir(): File = File(tempFolder.root, "comic_skills_${System.nanoTime()}")
 
-    private val allTenComicTools = listOf(
+    private val allComicTools = listOf(
         "list_comic_chapters",
         "get_comic_chapter",
         "adapt_comic_chapter",
@@ -26,7 +26,8 @@ class AgentComicSkillTest {
         "regenerate_comic_panel",
         "edit_comic_structure",
         "delete_comic_chapter",
-        "export_comic_chapter"
+        "export_comic_chapter",
+        "export_comic_omnibus"
     )
 
     @Test
@@ -69,16 +70,16 @@ class AgentComicSkillTest {
     }
 
     @Test
-    fun body_referencesAllTenComicToolsAndMandatoryGuardrails() {
+    fun body_referencesAllComicToolsAndMandatoryGuardrails() {
         val store = AgentSkillStore(newRootDir())
         val skill = requireNotNull(store.getSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE))
         val body = skill.body
 
-        for (toolName in allTenComicTools) {
+        for (toolName in allComicTools) {
             assertTrue("技能正文缺少工具引用: $toolName", body.contains(toolName))
         }
 
-        assertEquals(allTenComicTools.toSet(), NovelAgentComicTools.TOOL_NAMES)
+        assertEquals(allComicTools.toSet(), NovelAgentComicTools.TOOL_NAMES)
         assertTrue(body.contains("chapter_id") && body.contains("等待用户审批") && body.contains("默认新建版本"))
 
         // Closed-loop quality inspection & targeted regeneration
@@ -145,8 +146,8 @@ class AgentComicSkillTest {
         assertEquals(factoryDefault.body, reloadedAfterReset?.body)
         assertEquals(true, reloadedAfterReset?.enabled)
         assertEquals(true, reloadedAfterReset?.builtIn)
-        for (toolName in allTenComicTools) {
-            assertTrue("重置持久化后应包含全部 10 个漫画工具: $toolName", reloadedAfterReset!!.body.contains(toolName))
+        for (toolName in allComicTools) {
+            assertTrue("重置持久化后应包含全部漫画工具: $toolName", reloadedAfterReset!!.body.contains(toolName))
         }
     }
 }

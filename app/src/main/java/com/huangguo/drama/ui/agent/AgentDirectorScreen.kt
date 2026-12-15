@@ -102,14 +102,18 @@ import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.ComicIncompleteBatch
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.ui.comic.ComicThumbnail
 import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.ui.comic.ComicBibleSheet
 import com.huangguo.drama.ui.comic.ComicChatResultCard
 import com.huangguo.drama.ui.comic.ComicCreationDialog
+import com.huangguo.drama.ui.comic.ComicLibraryData
 import com.huangguo.drama.ui.comic.ComicCreationRequest
+import com.huangguo.drama.ui.comic.ComicStudioCallbacks
 import com.huangguo.drama.ui.comic.parseComicCardSummaryFromToolPayload
 import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.agent.AgentSessionState
@@ -238,6 +242,17 @@ fun AgentDirectorScreen(
     onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingComicPanels: () -> Unit = {},
     onExportComic: (chapterId: String?, exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _, _ -> },
+    onComicPublicationSettings: (ComicChapter, String, Boolean) -> Unit = { _, _, _ -> },
+    onInsertComicPanel: (ComicChapter, ComicPanel, Int) -> Unit = { _, _, _ -> },
+    onRestoreComicPanelImage: (ComicChapter, String, String) -> Unit = { _, _, _ -> },
+    onExportComicOmnibus: (List<String>, String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onReplaceComicPanelImage: ((panelId: String) -> Unit)? = null,
+    onToggleComicReadingDirection: (ComicReadingDirection) -> Unit = {},
+    onInspectComicQuality: (autoHeal: Boolean, panelId: String?) -> Unit = { _, _ -> },
+    incompleteComicBatches: List<ComicIncompleteBatch> = emptyList(),
+    onResumeIncompleteComicBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
+    onDiscardIncompleteComicBatch: ((ComicIncompleteBatch) -> Unit)? = null,
+    comicStudioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
     onUpdatePolicyAndRespondApproval: (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
@@ -259,6 +274,7 @@ fun AgentDirectorScreen(
     val composerText = drafts[draftKey]
     var showPlusMenuDialog by remember { mutableStateOf(false) }
     var showComicCreationDialog by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
+    var showComicBibleFromDirector by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
     var initialComicTarget by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf<ComicThumbnail?>(null) }
 
     val openModelSettings: () -> Unit = {
@@ -779,6 +795,14 @@ fun AgentDirectorScreen(
                     onMovePanelDown = onMoveComicPanelDown,
                     onDeletePanel = { onDeleteComicPanel(activeComicChapter, it) },
                     onSharePanel = onShareComicPanel,
+                    onPublicationSettings = onComicPublicationSettings,
+                    onInsertPanel = onInsertComicPanel,
+                    onRestorePanelImage = onRestoreComicPanelImage,
+                    onExportOmnibus = onExportComicOmnibus,
+                    onReplacePanelImage = onReplaceComicPanelImage,
+                    onToggleReadingDirection = onToggleComicReadingDirection,
+                    onInspectChapterQuality = onInspectComicQuality,
+                    studioCallbacks = comicStudioCallbacks,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -831,15 +855,34 @@ fun AgentDirectorScreen(
                             if (isComicBusy) {
                                 TextButton(onClick = onCancelComicBusy) { Text("取消漫画任务") }
                             } else {
-                                Button(
-                                    onClick = { showComicCreationDialog = true },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = HuangguoColors.MangoGold,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(12.dp)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("新建漫画章节")
+                                    if (incompleteComicBatches.isNotEmpty() && onResumeIncompleteComicBatch != null) {
+                                        val latestBatch = incompleteComicBatches.first()
+                                        OutlinedButton(
+                                            onClick = { onResumeIncompleteComicBatch(latestBatch, false) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, HuangguoColors.MangoGold)
+                                        ) {
+                                            Text(
+                                                text = "继续未完成任务 (${latestBatch.completedChapters}/${latestBatch.totalChapters} 话)",
+                                                color = HuangguoColors.MangoGold,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { showComicCreationDialog = true },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = HuangguoColors.MangoGold,
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("新建漫画章节")
+                                    }
                                 }
                             }
                         }
@@ -861,6 +904,25 @@ fun AgentDirectorScreen(
             availableCharacterNames = remember(characters, sessionState.projectId) {
                 characters.filter { it.projectId == sessionState.projectId }.map { it.name }.filter { it.isNotBlank() }
             },
+            incompleteBatches = incompleteComicBatches,
+            loadTrash = comicStudioCallbacks.loadRecoverableDeleteBatches,
+            onImportEditableBundle = comicStudioCallbacks.onImportEditableBundle,
+            onRestoreBatch = { id ->
+                showComicCreationDialog = false
+                comicStudioCallbacks.onRestoreDeletedChapters(id)
+                activeSubPage = AgentSubPage.COMIC_READER
+            },
+            chapterTextPreviewProvider = comicStudioCallbacks.chapterTextProvider,
+            estimatedImageCostPerPanelCny = comicStudioCallbacks.estimatedCostPerPanelCny,
+            onOpenComicBible = { showComicBibleFromDirector = true },
+            onResumeIncompleteBatch = onResumeIncompleteComicBatch?.let { resume ->
+                { batch, background ->
+                    showComicCreationDialog = false
+                    resume(batch, background)
+                    if (!background) activeSubPage = AgentSubPage.COMIC_READER
+                }
+            },
+            onDiscardIncompleteBatch = onDiscardIncompleteComicBatch,
             onDismiss = { showComicCreationDialog = false },
             onConfirm = { chapterNumber, format, artStyle ->
                 showComicCreationDialog = false
@@ -877,6 +939,21 @@ fun AgentDirectorScreen(
                 null
             }
         )
+    }
+
+    if (showComicBibleFromDirector) {
+        ComicLibraryData(sessionState.projectId, onDismiss = { showComicBibleFromDirector = false },
+            load = { checkNotNull(comicStudioCallbacks.loadComicBible()) { "无法读取角色和场景设定" } }) { bibleState ->
+            ComicBibleSheet(
+                initialState = bibleState,
+                onDismiss = { showComicBibleFromDirector = false },
+                onSave = { updated ->
+                    comicStudioCallbacks.onSaveComicBible(updated)
+                    showComicBibleFromDirector = false
+                },
+                onPickImageForTarget = comicStudioCallbacks.onPickAssetImage
+            )
+        }
     }
 
     if (showBibleSheet) {

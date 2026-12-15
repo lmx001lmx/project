@@ -8,6 +8,7 @@ import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
@@ -16,6 +17,96 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlin.concurrent.withLock
+
+class CorruptedComicHistoryException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** 批量可恢复删除的单项失败信息。 */
+data class ComicBatchDeleteFailure(
+    val chapterId: String,
+    val title: String = "",
+    val reason: String
+)
+
+/** 批量可恢复删除的结果：成功项移入回收站，失败项保留并逐条说明原因。 */
+data class ComicBatchDeleteResult(
+    val requested: Int = 0,
+    val succeededIds: List<String> = emptyList(),
+    val failures: List<ComicBatchDeleteFailure> = emptyList(),
+    val trashBatchId: String = ""
+) {
+    val successCount: Int get() = succeededIds.size
+    val failureCount: Int get() = failures.size
+    val allSucceeded: Boolean get() = failures.isEmpty() && succeededIds.size == requested
+}
+
+/** 回收站批次恢复结果。 */
+data class ComicBatchRestoreResult(
+    val batchId: String = "",
+    val restoredIds: List<String> = emptyList(),
+    val failures: List<ComicBatchDeleteFailure> = emptyList()
+) {
+    val restoredCount: Int get() = restoredIds.size
+    val failureCount: Int get() = failures.size
+}
+
+/** 项目可恢复删除批次摘要（用于作品架回收站入口）。 */
+data class ComicTrashBatchInfo(
+    val batchId: String,
+    val projectId: String,
+    val chapterIds: List<String>,
+    val createdAtMs: Long
+)
+
+private data class FidelityExpectedDialogue(
+    val dialogue: String,
+    val speaker: String,
+    val line: String
+)
+
+private data class FidelityRawNorm(
+    val raw: String,
+    val norm: String,
+    val rawIndexAtNorm: List<Int>?,
+    val fallbackOffset: Int
+) {
+    fun rawBoundary(offset: Int): Int {
+        if (offset <= 0) return 0
+        if (offset >= norm.length) return raw.length
+        val map = rawIndexAtNorm
+        if (map != null && offset < map.size) {
+            return map[offset].coerceIn(1, (raw.length - 1).coerceAtLeast(1))
+        }
+        return (fallbackOffset + offset).coerceIn(1, (raw.length - 1).coerceAtLeast(1))
+    }
+}
+
+private data class FidelitySlot(
+    val panelId: String,
+    val bubbleIndex: Int,
+    val bubble: ComicSpeechBubble,
+    val rawNorm: FidelityRawNorm
+)
+
+private class FidelityStream(
+    val text: String,
+    val speakers: List<String>,
+    val panelIdsAt: List<String>,
+    val slotStarts: IntArray,
+    val slotEnds: IntArray,
+    val slots: List<FidelitySlot>
+)
+
+private class FidelitySimulation(
+    val matches: List<IntRange?>,
+    val cursorBefore: List<Int>
+)
+
+private class FidelityWorkingBubble(
+    val panelId: String,
+    val bubble: ComicSpeechBubble,
+    val origStart: Int?,
+    val origEnd: Int?
+)
 
 /**
  * 漫画章节与媒体资产文件存储层。
@@ -31,7 +122,7 @@ import kotlin.concurrent.withLock
  * - 使用 [ReentrantLock] 保证多线程读写与局部更新一致。
  */
 class ComicBookStore(
-    private val rootFilesDir: File
+    internal val rootFilesDir: File
 ) {
     private val comicsRootDir: File = File(rootFilesDir, ROOT_DIR_NAME)
     private val lock = rootLocks.computeIfAbsent(comicsRootDir.canonicalPath) { ReentrantLock() }
@@ -43,11 +134,46 @@ class ComicBookStore(
         prettyPrint = true
     }
 
+    fun saveProductionSettings(projectId: String, settings: ComicProductionSettings) = lock.withLock {
+        require(settings.maxBudgetCny.isFinite() && settings.maxBudgetCny >= 0)
+        val file = safeChild(projectDir(projectId), "production_settings.json")
+        writeFileAtomically(file, json.encodeToString(ComicProductionSettings.serializer(), settings), null)
+    }
+
+    fun loadProductionSettings(projectId: String): ComicProductionSettings? = lock.withLock {
+        val file = safeChild(projectDir(projectId), "production_settings.json")
+        if (Files.notExists(file.toPath())) return@withLock null
+        json.decodeFromString(ComicProductionSettings.serializer(), file.readText()).also {
+            check(it.maxBudgetCny.isFinite() && it.maxBudgetCny >= 0) { "漫画制作预算无效，请重新设置" }
+        }
+    }
+
+    fun updateContinuity(expected: ComicChapter, notes: String): ComicChapter = lock.withLock {
+        require(notes.length <= 200) { "承接设定请控制在 200 字以内" }
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画话次已删除" }
+        check(matchesExpectedChapter(live, expected)) { "漫画版本已变化，请重新核对承接设定" }
+        if (live.continuityNotes == notes.trim()) return@withLock live
+        pushUndoAndWriteLocked(file, live, live.copy(continuityNotes = notes.trim(), updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), "修改章末承接设定")
+    }
+
+    fun revisePanelSource(expected: ComicChapter, panelId: String, replacement: String): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画话次已删除" }
+        check(matchesExpectedChapter(live, expected)) { "漫画已修改，请重新核对原文" }
+        val revised = ComicSourceMap.revise(live, panelId, replacement)
+        pushUndoAndWriteLocked(file, live, revised.copy(updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), "按修订原文重新改编一格")
+    }
+
     fun saveChapter(chapter: ComicChapter): ComicChapter = lock.withLock {
         val targetFile = chapterJsonFile(chapter.projectId, chapter.id)
         val existing = readChapterLocked(targetFile)
         require(existing == null || chapter.contentVersion == existing.contentVersion) { "漫画已修改，请重新加载" }
-        writeChapterLocked(targetFile, chapter)
+        if (existing != null) {
+            clearRedoAndWriteLocked(targetFile, chapter)
+        } else {
+            writeChapterLocked(targetFile, chapter)
+        }
     }
 
     // Candidates stay outside the committed chapter until their owner wins the compare-and-set.
@@ -56,12 +182,18 @@ class ComicBookStore(
     }
 
     internal fun beginTask(projectId: String, chapterId: String, create: Boolean = false, job: Job? = null,
-                           batch: ComicBatchGuard? = null): Task = lock.withLock {
+                           batch: ComicBatchGuard? = null, expectedChapter: ComicChapter? = null,
+                           verifyInitial: (ComicChapter?) -> Unit = {}): Task = lock.withLock {
         val file = chapterJsonFile(projectId, chapterId).canonicalFile
         val initial = readChapterLocked(file)
         check(create || initial != null) { "找不到漫画章节 $chapterId" }
+        check(expectedChapter == null || (initial != null && matchesExpectedChapter(initial, expectedChapter))) {
+            "漫画已变更，请重新确认"
+        }
         batch?.verify(initial)
         if (create && batch != null && initial != null) throw ComicResumeConflict()
+        job?.ensureActive()
+        verifyInitial(initial)
         Task(file, initial, job, batch).also { tasks.put(file, it)?.job?.cancel(CancellationException("漫画任务已替换")) }
     }
 
@@ -86,8 +218,17 @@ class ComicBookStore(
 
     internal fun commitAdaptation(task: Task, chapter: ComicChapter): ComicChapter = lock.withLock {
         checkOwner(task)
-        check(readChapterLocked(task.file) == task.initial) { "改编期间章节已变更" }
-        writeChapterLocked(task.file, chapter, task = task)
+        val initial = task.initial
+        check(readChapterLocked(task.file) == initial) { "改编期间章节已变更" }
+        val alreadyAssigned = initial == null && listChapters(chapter.projectId).any {
+            it.isPrimaryEdition && it.editionGroupKey() == chapter.editionGroupKey()
+        }
+        val target = if (alreadyAssigned) chapter.copy(isPrimaryEdition = false) else chapter
+        if (initial != null) {
+            pushUndoAndWriteLocked(task.file, initial, target, "更新漫画编排或版式", task = task)
+        } else {
+            writeChapterLocked(task.file, target, task = task)
+        }
     }
 
     internal fun verifyPanel(task: Task, original: ComicPanel): ComicChapter = lock.withLock {
@@ -121,6 +262,7 @@ class ComicBookStore(
                 candidate.revision == panel.revision && candidate.status == ComicPanelStatus.READY) {
                 panel.copy(qualityStatus = candidate.qualityStatus, qualityScore = candidate.qualityScore,
                     failureReason = candidate.failureReason, errorMessage = candidate.errorMessage,
+                    repairPrompt = candidate.repairPrompt.ifBlank { panel.repairPrompt },
                     originalScore = candidate.originalScore, recheckResult = candidate.recheckResult)
             } else if (candidate.status == ComicPanelStatus.READY) {
                 val history = panel.historyImagePaths.toMutableList()
@@ -128,6 +270,7 @@ class ComicBookStore(
                 candidate.historyImagePaths.forEach { history.add(publish(it, candidate.revision - 1)) }
                 candidate.copy(imagePath = publish(candidate.imagePath, candidate.revision), renderedPath = "", bubbles = panel.bubbles,
                     panelIndex = panel.panelIndex, pageIndex = panel.pageIndex,
+                    candidates = if (panel.visualPrompt == candidate.visualPrompt) panel.candidates else emptyList(),
                     historyImagePaths = history.distinct())
             } else if (panel.hasReadableImage()) {
                 // A failed redraw must not replace an accepted image, prompt, seed or quality score.
@@ -139,7 +282,7 @@ class ComicBookStore(
                 qualityScore = candidate.qualityScore, qualityStatus = candidate.qualityStatus)
             val panels = live.panels.toMutableList().apply { set(index, result) }
             checkOwner(task)
-            writeChapterLocked(task.file, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), task = task)
+            clearRedoAndWriteLocked(task.file, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), task = task)
             result
         } catch (error: Throwable) {
             published.forEach { it.delete() }
@@ -185,15 +328,24 @@ class ComicBookStore(
         safeChild(comicsRootDir, ".staging/${UUID.randomUUID()}").also(::ensureDirectory)
     }
 
-    internal fun publishOmnibus(projectId: String, chapters: List<ComicChapter>, files: List<File>, job: Job?): List<File> = lock.withLock {
+    internal fun publishOmnibus(
+        projectId: String,
+        chapters: List<ComicChapter>,
+        files: List<File>,
+        job: Job?,
+        frontMatterPageCount: Int = 0,
+        wholeBook: ComicPublicationSelection? = null
+    ): List<File> = lock.withLock {
         job?.ensureActive()
+        val primaries = wholeBook?.reload(this, projectId)?.associateBy { it.id }
         for (source in chapters) {
-            val live = loadChapter(projectId, source.id)
+            val live = if (primaries == null) loadChapter(projectId, source.id) else primaries[source.id]
             check(live != null && live.createdAtMs == source.createdAtMs && live.contentVersion == source.contentVersion &&
                 live.exportPaths() == source.exportPaths()) { "合集导出期间章节已变更：${source.id}" }
         }
         val directory = safeChild(projectDir(projectId), "omnibus").also(::ensureDirectory)
         val published = mutableListOf<File>()
+        val manifestFile = safeChild(directory, "${files.first().nameWithoutExtension}.json")
         try {
             for (file in files) {
                 job?.ensureActive()
@@ -203,11 +355,46 @@ class ComicBookStore(
                 published += destination
             }
             job?.ensureActive()
+            val manifest = ComicOmnibusManifest(
+                projectId = projectId,
+                sources = chapters.map {
+                    ComicOmnibusSource(it.id, it.createdAtMs, it.contentVersion, it.exportPaths())
+                },
+                pageCount = chapters.sumOf { it.renderedImagePaths().size },
+                fileNames = published.map { it.name },
+                frontMatterPageCount = frontMatterPageCount.coerceAtLeast(0)
+            )
+            writeFileAtomically(manifestFile, json.encodeToString(ComicOmnibusManifest.serializer(), manifest), task = null)
+            job?.ensureActive()
             published
         } catch (error: Throwable) {
             published.forEach { it.delete() }
+            manifestFile.delete()
             throw error
         }
+    }
+
+    /** A bundle is deliverable only while every source still matches its published version. */
+    internal fun currentOmnibusPageCount(file: File): Int? = lock.withLock {
+        val source = file.canonicalFile
+        val project = source.parentFile?.takeIf { it.name == "omnibus" }?.parentFile ?: return@withLock null
+        if (project.parentFile != comicsRootDir.canonicalFile) return@withLock null
+        val directory = safeChild(projectDir(project.name), "omnibus").canonicalFile
+        if (source.parentFile != directory) return@withLock null
+        val manifestFile = safeChild(directory, "${source.nameWithoutExtension}.json")
+        if (!manifestFile.isFile) return@withLock null
+        val manifest = json.decodeFromString(ComicOmnibusManifest.serializer(), manifestFile.readText())
+        if (manifest.projectId != project.name || source.name !in manifest.fileNames || manifest.sources.isEmpty() ||
+            manifest.sources.map { it.chapterId }.distinct().size != manifest.sources.size || manifest.pageCount <= 0) return@withLock null
+        var pages = 0
+        for (expected in manifest.sources) {
+            val live = loadChapter(project.name, expected.chapterId) ?: return@withLock null
+            if (live.createdAtMs != expected.createdAtMs || live.contentVersion != expected.contentVersion ||
+                live.exportPaths() != expected.exportPaths || live.exportedVersion != live.contentVersion) return@withLock null
+            pages += live.renderedImagePaths().size
+        }
+        if (manifest.pageCount != pages) return@withLock null
+        pages + manifest.frontMatterPageCount.coerceAtLeast(0)
     }
 
     internal fun commitExport(task: Task, staging: File, images: List<File>, pdf: File?, cbz: File?,
@@ -243,7 +430,7 @@ class ComicBookStore(
         }
         // Reclaim only directories created by this publisher and only after the new index is durable.
         if (protectedPaths != null) runCatching {
-            val keep = protectedPaths + allMediaPaths()
+            val keep = protectedPaths + allMediaPaths(includeTrash = true)
             val parent = destination.parentFile ?: return@runCatching
             parent.listFiles()?.filter { dir -> dir != destination && dir.isDirectory &&
                 dir.name.matches(Regex("v[0-9]+_[a-f0-9-]{36}")) && !Files.isSymbolicLink(dir.toPath())
@@ -259,6 +446,8 @@ class ComicBookStore(
     }
 
     fun loadChapter(projectId: String, chapterId: String): ComicChapter? = lock.withLock {
+        recoverBundleInstallsLocked(projectId)
+        reconcilePrimaryIntentsLocked(projectId)
         val targetFile = chapterJsonFile(projectId, chapterId)
         readChapterLocked(targetFile)
     }
@@ -269,6 +458,8 @@ class ComicBookStore(
     internal fun archiveChapters(projectId: String): List<ComicChapter> = scanChapters(projectId) { _, error -> throw error }
 
     internal fun scanChapters(projectId: String, onDamaged: (String, IOException) -> Unit): List<ComicChapter> = lock.withLock {
+        recoverBundleInstallsLocked(projectId)
+        reconcilePrimaryIntentsLocked(projectId)
         val projectDir = projectDir(projectId)
         val children = projectDir.listFiles() ?: if (Files.notExists(projectDir.toPath())) return@withLock emptyList()
             else throw IOException("无法读取漫画目录：$projectId")
@@ -284,38 +475,79 @@ class ComicBookStore(
                     null
                 }
             }
-            .sortedWith(
-                compareBy<ComicChapter>(
-                    { it.chapterNumber },
-                    { it.createdAtMs },
-                    { it.id }
-                )
-            )
+            .sortedWith(comicReadingOrder)
             .toList()
     }
 
-    fun listChapterSummaries(projectId: String): List<ComicChapterSummary> =
-        listChapters(projectId).map { it.toSummary() }
+    // UI summaries only. Actual rendering, approval and publication revalidate each source file.
+    private data class PreviewStamp(val path: String, val length: Long, val modified: Long)
+    private data class CachedSummary(val created: Long, val media: List<PreviewStamp>, val summary: ComicChapterSummary,
+                                     val requireVision: Boolean)
+    private val summaryCache = object : LinkedHashMap<Pair<String, String>, CachedSummary>(128, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, CachedSummary>): Boolean = size > 256
+    }
+
+    fun listChapterSummaries(projectId: String, requireVision: Boolean = false,
+                             onDamaged: (String, IOException) -> Unit = { _, _ -> }): List<ComicChapterSummary> =
+        scanChapters(projectId, onDamaged).map { chapter ->
+            val key = projectId to chapter.id
+            val stamps = chapter.panels.mapNotNull { panel ->
+                if (panel.imagePath.isBlank()) null else File(panel.imagePath).let {
+                    PreviewStamp(panel.imagePath, it.length(), it.lastModified())
+                }
+            }
+            val cached = synchronized(summaryCache) { summaryCache[key] }
+            if (cached != null && cached.created == chapter.createdAtMs && cached.requireVision == requireVision &&
+                cached.summary.contentVersion == chapter.contentVersion && cached.media == stamps) {
+                cached.summary.copy(updatedAtMs = chapter.updatedAtMs)
+            } else chapter.toSummary(requireVision).also {
+                synchronized(summaryCache) { summaryCache[key] = CachedSummary(chapter.createdAtMs, stamps, it, requireVision) }
+            }
+        }
 
     internal fun requireImportDestination(projectId: String) = lock.withLock {
         check(Files.notExists(projectDir(projectId).toPath())) { "漫画导入目录已存在" }
     }
 
     /** Publish the verified extraction in one rename. The import journal owns it until Room commits. */
-    internal fun installArchive(projectId: String, chapters: List<ComicChapter>, assetsDir: File) = lock.withLock {
+    internal fun installArchive(
+        projectId: String,
+        chapters: List<ComicChapter>,
+        assetsDir: File,
+        bible: ComicBibleState? = null
+    ) = lock.withLock {
         requireImportDestination(projectId)
         val staging = File(assetsDir, COMIC_MEDIA_PREFIX).canonicalFile
         val destination = projectDir(projectId)
+        if (bible != null || chapters.isNotEmpty()) ensureDirectory(staging)
         for (chapter in chapters) {
             require(chapter.projectId == projectId)
             val finalDir = chapterDir(projectId, chapter.id)
             val stagedDir = File(staging, chapter.id)
-            val restored = chapter.mapArchiveMedia { path, folder ->
+            val restored = chapter.asRestoredEdition().mapArchiveMedia { path, folder ->
                 val asset = File(path).canonicalFile
                 require(asset.parentFile == File(stagedDir, folder) && asset.isFile) { "漫画素材未完整解压" }
                 File(File(finalDir, folder), asset.name).absolutePath
             }
             writeFileAtomically(File(stagedDir, CHAPTER_FILE_NAME), json.encodeToString(ComicChapter.serializer(), restored), null)
+        }
+        if (bible != null) {
+            require(bible.projectId == projectId) { "导入的角色视觉圣经归属不匹配" }
+            val bibleStaged = File(assetsDir, COMIC_BIBLE_MEDIA_PREFIX).canonicalFile
+            val finalBibleMediaDir = File(destination, "bible_media")
+            val stagedBibleMediaDir = File(staging, "bible_media")
+            val moved = mutableMapOf<File, File>()
+            val restoredBible = bible.mapArchiveMedia { path ->
+                val asset = File(path).canonicalFile
+                require(asset.parentFile == bibleStaged && asset.isFile) { "角色视觉圣经素材未完整解压" }
+                moved.getOrPut(asset) {
+                    val stagedTarget = File(stagedBibleMediaDir, asset.name)
+                    ensureDirectory(stagedBibleMediaDir)
+                    publishNewMedia(asset, stagedTarget)
+                    File(finalBibleMediaDir, asset.name)
+                }.absolutePath
+            }
+            writeFileAtomically(File(staging, "comic_bible.json"), json.encodeToString(ComicBibleState.serializer(), restoredBible), null)
         }
         ensureDirectory(comicsRootDir)
         publishNewMedia(staging, destination)
@@ -324,6 +556,93 @@ class ComicBookStore(
 
     internal fun rollbackArchive(projectId: String) = lock.withLock {
         check(projectDir(projectId).deleteRecursively()) { "无法回滚导入的漫画" }
+    }
+
+    /** Publish only after every chapter and reference has been checked. Roll back only our own new files. */
+    internal fun installEditableBundle(
+        projectId: String, chapters: List<ComicChapter>, media: Map<File, File>, bible: ComicBibleState?,
+        checkActive: () -> Unit, productionSettings: ComicProductionSettings? = null
+    ) = lock.withLock {
+        recoverBundleInstallsLocked(projectId)
+        val root = projectDir(projectId).canonicalFile.toPath()
+        chapters.checkArchive(projectId)
+        val primary = archiveChapters(projectId).filter { it.isPrimaryEdition }.mapTo(mutableSetOf()) { it.editionGroupKey() }
+        val records = chapters.map { chapter ->
+            val file = chapterJsonFile(projectId, chapter.id)
+            check(Files.notExists(file.toPath()) && !tasks.containsKey(file)) { "目标漫画已变化，请重新导入" }
+            check(!chapter.isPrimaryEdition || primary.add(chapter.editionGroupKey())) { "主稿已变化，请重新导入" }
+            file to chapter.asRestoredEdition()
+        }
+        val destinations = media.keys.map { dest ->
+            val canonical = dest.canonicalFile
+            require(canonical.toPath().startsWith(root)) { "工程素材目标路径无效" }
+            check(Files.notExists(canonical.toPath())) { "工程包素材目标文件已存在：${canonical.name}" }
+            canonical
+        }
+        val bibleFile = if (bible != null) safeChild(projectDir(projectId), "comic_bible.json") else null
+        val hadBibleBefore = bibleFile != null && Files.exists(bibleFile.toPath())
+        if (hadBibleBefore && bibleFile != null) {
+            require(bibleFile.isFile) { "角色视觉圣经目标路径异常：${bibleFile.name}" }
+        }
+        val previousBibleContent = if (hadBibleBefore && bibleFile != null) bibleFile.readText(Charsets.UTF_8) else null
+        val settingsFile = if (productionSettings != null) safeChild(projectDir(projectId), "production_settings.json") else null
+        val shouldWriteSettings = settingsFile != null && Files.notExists(settingsFile.toPath())
+        val plannedFiles = buildList {
+            destinations.forEach { add(it.absolutePath) }
+            records.forEach { (file, _) -> add(file.absolutePath) }
+        }
+        val projectRootCanonical = projectDir(projectId).canonicalFile
+        val plannedNewDirs = buildSet {
+            val allParents = destinations.mapNotNull { it.parentFile } +
+                records.mapNotNull { it.first.parentFile } +
+                listOfNotNull(if (shouldWriteSettings) settingsFile?.parentFile else null, bibleFile?.parentFile)
+            for (parent in allParents) {
+                var cur: File? = parent.canonicalFile
+                while (cur != null && cur != comicsRootDir.canonicalFile && cur.toPath().startsWith(comicsRootDir.canonicalFile.toPath())) {
+                    if (Files.notExists(cur.toPath())) add(cur.absolutePath)
+                    if (cur == projectRootCanonical) break
+                    cur = cur.parentFile
+                }
+            }
+        }.sortedByDescending { it.length }
+        val journalDir = bundleImportJournalDir(projectId).also(::ensureDirectory)
+        val journalFile = File(journalDir, "${UUID.randomUUID()}.json")
+        val journal = EditableBundleInstallJournal(
+            projectId = projectId,
+            createdPaths = plannedFiles,
+            createdDirs = plannedNewDirs,
+            bibleFilePath = bibleFile?.absolutePath,
+            hadBibleBefore = hadBibleBefore,
+            previousBibleContent = previousBibleContent,
+            createdSettingsPath = if (shouldWriteSettings) settingsFile?.absolutePath else null
+        )
+        writeFileAtomically(journalFile, json.encodeToString(EditableBundleInstallJournal.serializer(), journal), null)
+        try {
+            media.forEach { (destination, staged) ->
+                checkActive()
+                ensureDirectory(checkNotNull(destination.parentFile))
+                publishNewMedia(staged, destination)
+            }
+            records.forEach { (file, chapter) ->
+                checkActive()
+                writeChapterLocked(file, chapter)
+            }
+            if (shouldWriteSettings && settingsFile != null && productionSettings != null) {
+                checkActive()
+                writeFileAtomically(settingsFile, json.encodeToString(ComicProductionSettings.serializer(), productionSettings), null)
+            }
+            // Last cancellation point: the atomic bible merge commits the installation.
+            checkActive()
+            if (bible != null) ComicBibleStore(rootFilesDir).mergeImportedBible(bible)
+            check(Files.deleteIfExists(journalFile.toPath()) || !journalFile.exists()) {
+                "无法清理工程包导入事务日志"
+            }
+            cleanupEmptyBundleJournalDirLocked(journalDir)
+        } catch (error: Throwable) {
+            runCatching { rollbackBundleInstallJournalLocked(journalFile, journal, journalDir) }
+                .exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
     }
 
     internal fun trackProjectJob(projectId: String, job: Job) {
@@ -350,6 +669,10 @@ class ComicBookStore(
         // A cancelled batch can persist its final checkpoint in finally. Never join while holding the store lock.
         uiJobs.joinAll()
         lock.withLock {
+            listRecoverableBatches(projectId).forEach { batch ->
+                val recycled = safeChild(comicsRootDir, "$TRASH_DIR_NAME/${batch.batchId}/$projectId")
+                check(recycled.deleteRecursively()) { "无法清理已删除项目的漫画回收站" }
+            }
             val batches = File(rootFilesDir, "comic_batches")
             val suffix = Regex("[0-9a-fA-F-]{36}(?:_[0-9a-fA-F-]{36})?\\.json")
             if (!Files.notExists(batches.toPath())) {
@@ -370,6 +693,15 @@ class ComicBookStore(
 
     /** Only sweep the deleted project's own directory. Other projects may still share individual files. */
     internal fun purgeDeletedMedia(projectId: String, retained: Set<String>) = lock.withLock {
+        runCatching {
+            safeChild(comicsRootDir, ".adapt_resume/${validateSegment(projectId, "projectId")}").deleteRecursively()
+        }
+        runCatching {
+            safeChild(comicsRootDir, ".candidate_resume/${validateSegment(projectId, "projectId")}").deleteRecursively()
+        }
+        runCatching {
+            bundleImportJournalDir(projectId).deleteRecursively()
+        }
         val dir = projectDir(projectId)
         if (Files.notExists(dir.toPath())) return@withLock
         Files.walk(dir.toPath()).use { paths ->
@@ -381,6 +713,19 @@ class ComicBookStore(
                 } else if (file.canonicalPath !in retained) Files.deleteIfExists(path)
             }
         }
+    }
+
+    internal fun adaptationResumeFile(projectId: String, chapterId: String): File {
+        val safeProj = validateSegment(projectId, "projectId")
+        val safeChapter = validateSegment(chapterId, "chapterId")
+        return safeChild(comicsRootDir, ".adapt_resume/$safeProj/$safeChapter.json")
+    }
+
+    internal fun candidateResumeDir(projectId: String, chapterId: String, panelId: String): File {
+        val safeProj = validateSegment(projectId, "projectId")
+        val safeChapter = validateSegment(chapterId, "chapterId")
+        val safePanel = validateSegment(panelId, "panelId")
+        return safeChild(comicsRootDir, ".candidate_resume/$safeProj/$safeChapter/$safePanel")
     }
 
     fun renameChapter(
@@ -395,32 +740,92 @@ class ComicBookStore(
         val existing = readChapterLocked(targetFile) ?: return@withLock null
         check(expectedChapter == null || (existing.createdAtMs == expectedChapter.createdAtMs &&
             existing.title == expectedChapter.title)) { "标题已修改，请刷新" }
+        if (existing.title == trimmedTitle) return@withLock existing
         val updated = existing.copy(
             title = trimmedTitle,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "重命名漫画标题")
     }
 
     fun updatePanel(
         projectId: String,
         chapterId: String,
         panelId: String,
+        expectedCreatedAtMs: Long? = null,
         transform: (ComicPanel) -> ComicPanel
     ): ComicChapter? = lock.withLock {
         validateSegment(panelId, "panelId")
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedCreatedAtMs == null || existing.createdAtMs == expectedCreatedAtMs) { "漫画版本已替换，请重新打开分格" }
         val panelIndex = existing.panels.indexOfFirst { it.id == panelId }
         if (panelIndex < 0) return@withLock null
 
         val updatedPanels = existing.panels.toMutableList()
         updatedPanels[panelIndex] = transform(updatedPanels[panelIndex])
+        if (updatedPanels == existing.panels) return@withLock existing
         val updated = existing.copy(
             panels = updatedPanels,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "修改第 ${panelIndex + 1} 格属性")
+    }
+
+    /** Apply one inspection to the exact edition that was quoted, or leave every score intact. */
+    internal fun saveQualityReports(expected: ComicChapter, reports: Map<String, ComicPanelQualityReport>): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "质检期间漫画已删除" }
+        check(matchesExpectedChapter(live, expected)) { "质检期间漫画已修改，请重新质检" }
+        val panels = live.panels.map { panel ->
+            val report = reports[panel.id] ?: return@map panel
+            panel.copy(qualityScore = report.score, qualityStatus = report.status, recheckResult = report,
+                failureReason = if (report.passed) "" else report.summary)
+        }
+        if (panels == live.panels) return@withLock live
+        pushUndoAndWriteLocked(file, live, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), "更新分格质检报告")
+    }
+
+    fun updatePublicationSettings(
+        projectId: String,
+        chapterId: String,
+        authorName: String,
+        includeCoverPage: Boolean,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) { "漫画已变化，请重新打开出版设置" }
+        val author = authorName.trim()
+        require(author.length <= 100) { "作者署名最多 100 字" }
+        if (existing.authorName == author && existing.includeCoverPage == includeCoverPage) return@withLock existing
+        val updated = existing.copy(
+            authorName = author,
+            includeCoverPage = includeCoverPage,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "更新出版设置")
+    }
+
+    fun updateReadingDirection(
+        projectId: String,
+        chapterId: String,
+        readingDirection: ComicReadingDirection,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || (matchesExpectedChapter(existing, expectedChapter) &&
+            existing.readingDirection == expectedChapter.readingDirection)) {
+            "漫画已变化，请刷新后再切换阅读方向"
+        }
+        if (existing.readingDirection == readingDirection) return@withLock existing
+        val updated = existing.copy(
+            readingDirection = readingDirection,
+            pages = existing.pages.map { it.copy(renderedPagePath = "") },
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "切换阅读方向", invalidate = true)
     }
 
     fun updatePanelBubbles(
@@ -440,6 +845,7 @@ class ComicBookStore(
             expectedChapter.panels.singleOrNull { it.id == panelId }?.bubbles == existing.panels[panelIndex].bubbles)) {
             "气泡已修改，请刷新"
         }
+        if (existing.panels[panelIndex].bubbles == bubbles) return@withLock existing
         val updatedPanels = existing.panels.toMutableList()
         updatedPanels[panelIndex] = updatedPanels[panelIndex].copy(bubbles = bubbles)
         val updatedPages = existing.pages.map { page ->
@@ -454,18 +860,21 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "编辑第 ${panelIndex + 1} 格对白气泡")
     }
 
     fun addPanel(
         projectId: String,
         chapterId: String,
         panel: ComicPanel,
-        insertAtIndex: Int? = null
+        insertAtIndex: Int? = null,
+        expectedChapter: ComicChapter? = null
     ): ComicChapter? = lock.withLock {
         validateSegment(panel.id, "panelId")
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) { "漫画已变化，请重新插入分格" }
+        require(insertAtIndex == null || insertAtIndex in 0..existing.panels.size) { "插入位置越界" }
         require(existing.panels.none { it.id == panel.id }) {
             "Panel id already exists: ${panel.id}"
         }
@@ -476,48 +885,21 @@ class ComicBookStore(
 
         val updatedPages: List<ComicPage> = when {
             existing.format == ComicFormat.WEBTOON_STRIP -> {
-                if (existing.pages.isEmpty()) {
-                    updatedPanels.mapIndexed { idx, p ->
-                        ComicPage(
-                            pageIndex = idx,
-                            layoutTemplate = ComicPageLayoutTemplate.STRIP_VERTICAL,
-                            panelIds = listOf(p.id),
-                            renderedPagePath = ""
-                        )
-                    }
-                } else {
-                    val pagesMutable = existing.pages
-                        .map { it.copy(renderedPagePath = "") }
-                        .toMutableList()
-                    val pageInsertIdx = insertIdx.coerceIn(0, pagesMutable.size)
-                    pagesMutable.add(
-                        pageInsertIdx,
-                        ComicPage(
-                            pageIndex = pageInsertIdx,
-                            layoutTemplate = ComicPageLayoutTemplate.STRIP_VERTICAL,
-                            panelIds = listOf(panel.id),
-                            renderedPagePath = ""
-                        )
+                // Strips follow panel order even when old pages grouped multiple panels.
+                updatedPanels.mapIndexed { idx, p ->
+                    ComicPage(
+                        pageIndex = idx,
+                        layoutTemplate = ComicPageLayoutTemplate.STRIP_VERTICAL,
+                        panelIds = listOf(p.id),
+                        renderedPagePath = ""
                     )
-                    pagesMutable.mapIndexed { idx, page ->
-                        page.copy(pageIndex = idx, renderedPagePath = "")
-                    }
                 }
             }
 
-            existing.pages.isEmpty() -> {
-                listOf(
-                    ComicPage(
-                        pageIndex = 0,
-                        layoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
-                        panelIds = updatedPanels.map { it.id },
-                        renderedPagePath = ""
-                    )
-                )
-            }
+            existing.pages.isEmpty() -> ComicScriptAdapter.autoAssignPages(updatedPanels, existing.format)
 
             else -> {
-                val pagesMutable = existing.pages
+                val pagesMutable = existing.pages.sortedBy { it.pageIndex }
                     .map { it.copy(renderedPagePath = "") }
                     .toMutableList()
                 val nextPanelId = existing.panels.getOrNull(insertIdx)?.id
@@ -552,7 +934,10 @@ class ComicBookStore(
                         )
                     }
                 }
-                pagesMutable.mapIndexed { idx, page ->
+                // Inserting into a full page creates another page of the same capacity.
+                pagesMutable.flatMap { page ->
+                    page.panelIds.chunked(page.layoutTemplate.panelCount).map { ids -> page.copy(panelIds = ids) }
+                }.mapIndexed { idx, page ->
                     page.copy(pageIndex = idx, renderedPagePath = "")
                 }
             }
@@ -564,7 +949,7 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "插入新分格")
     }
 
     private fun matchesExpectedChapter(live: ComicChapter, expected: ComicChapter): Boolean =
@@ -613,7 +998,7 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "删除分格")
     }
 
     fun reorderPanels(
@@ -694,7 +1079,7 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "调整分格顺序")
     }
 
     fun updatePageLayout(
@@ -714,6 +1099,7 @@ class ComicBookStore(
             }?.copy(renderedPagePath = ""))) { "页面分格或模板已修改，请刷新" }
 
         val updatedPages = existing.pages.toMutableList()
+        if (existing.pages[targetIdx].layoutTemplate == template) return@withLock existing
         updatedPages[targetIdx] = updatedPages[targetIdx].copy(
             layoutTemplate = template,
             renderedPagePath = ""
@@ -722,7 +1108,7 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "切换第 ${pageIndex + 1} 页版式")
     }
 
     fun invalidateRenderedPages(
@@ -781,7 +1167,8 @@ class ComicBookStore(
         projectId: String,
         chapterId: String,
         panelId: String,
-        targetImagePath: String
+        targetImagePath: String,
+        expectedChapter: ComicChapter? = null
     ): ComicChapter? = lock.withLock {
         validateSegment(panelId, "panelId")
         val trimmedTarget = targetImagePath.trim()
@@ -789,6 +1176,7 @@ class ComicBookStore(
 
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) { "漫画已变化，请重新选择历史成图" }
         val panelIndex = existing.panels.indexOfFirst { it.id == panelId }
         if (panelIndex < 0) return@withLock null
 
@@ -797,6 +1185,7 @@ class ComicBookStore(
         val isCurrent = trimmedTarget == currentPanel.imagePath
         if (!isInHistory && !isCurrent) return@withLock null
         if (!ComicExporter.isDecodableImage(File(trimmedTarget))) return@withLock null
+        if (isCurrent) return@withLock existing
 
         val updatedHistory = buildList {
             currentPanel.historyImagePaths.forEach { path ->
@@ -814,6 +1203,7 @@ class ComicBookStore(
 
         val updatedPanels = existing.panels.toMutableList()
         updatedPanels[panelIndex] = currentPanel.copy(
+            revision = currentPanel.revision + 1,
             imagePath = trimmedTarget,
             renderedPath = "",
             status = ComicPanelStatus.READY,
@@ -834,7 +1224,104 @@ class ComicBookStore(
             pages = updatedPages,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
-        writeChapterLocked(targetFile, updated)
+        pushUndoAndWriteLocked(targetFile, existing, updated, "切换第 ${panelIndex + 1} 格历史版本")
+    }
+
+    fun replacePanelImageFromFile(
+        projectId: String,
+        chapterId: String,
+        panelId: String,
+        imageFile: File,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val safePanelId = validateSegment(panelId, "panelId")
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画已变化，请重新选择图片"
+        }
+        val panelIndex = existing.panels.indexOfFirst { it.id == safePanelId }
+        if (panelIndex < 0) return@withLock null
+        check(imageFile.isFile && !Files.isSymbolicLink(imageFile.toPath()) && ComicExporter.isDecodableImage(imageFile)) {
+            "所选图片无法解码或不受支持"
+        }
+        val ext = ComicExporter.imageExtension(imageFile)
+            ?: throw IOException("不支持的图片格式：${imageFile.name}")
+        val currentPanel = existing.panels[panelIndex]
+        val nextRev = (currentPanel.revision + 1).coerceAtLeast(1)
+        val mediaDir = chapterMediaDir(projectId, chapterId)
+        val primaryTarget = safeChild(mediaDir, "${safePanelId}_r${nextRev}.$ext")
+        val destination = if (primaryTarget.exists()) {
+            safeChild(mediaDir, "${safePanelId}_r${nextRev}_${UUID.randomUUID().toString().replace("-", "").take(8)}.$ext")
+        } else {
+            primaryTarget
+        }
+        val stagedCopy = File(mediaDir, ".replace_${UUID.randomUUID()}.tmp")
+        try {
+            imageFile.inputStream().use { input ->
+                FileOutputStream(stagedCopy).use { out ->
+                    input.copyTo(out)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            check(stagedCopy.length() == imageFile.length() && ComicExporter.isDecodableImage(stagedCopy)) {
+                "复制相册图片失败或文件不完整"
+            }
+            moveFileAtomically(stagedCopy, destination)
+        } finally {
+            if (stagedCopy.exists()) stagedCopy.delete()
+        }
+
+        val updatedHistory = buildList {
+            currentPanel.historyImagePaths.forEach { path ->
+                if (path.isNotBlank() && path != destination.absolutePath && path !in this) {
+                    add(path)
+                }
+            }
+            if (currentPanel.imagePath.isNotBlank() &&
+                currentPanel.imagePath != destination.absolutePath &&
+                ComicExporter.isDecodableImage(File(currentPanel.imagePath)) &&
+                currentPanel.imagePath !in this
+            ) {
+                add(currentPanel.imagePath)
+            }
+        }
+        val updatedPanels = existing.panels.toMutableList()
+        updatedPanels[panelIndex] = currentPanel.copy(
+            revision = nextRev,
+            imagePath = destination.absolutePath,
+            renderedPath = "",
+            status = ComicPanelStatus.READY,
+            errorMessage = "",
+            historyImagePaths = updatedHistory,
+            qualityScore = 0,
+            qualityStatus = ComicQualityStatus.NOT_CHECKED,
+            repairPrompt = "",
+            originalScore = null,
+            recheckResult = null,
+            failureReason = "",
+            usedRemote = null,
+            isPlaceholder = false
+        )
+        val updatedPages = existing.pages.map { page ->
+            if (safePanelId in page.panelIds && page.renderedPagePath.isNotEmpty()) {
+                page.copy(renderedPagePath = "")
+            } else {
+                page
+            }
+        }
+        val updated = existing.copy(
+            panels = updatedPanels,
+            pages = updatedPages,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        try {
+            pushUndoAndWriteLocked(targetFile, existing, updated, "替换第 ${panelIndex + 1} 格图片")
+        } catch (error: Throwable) {
+            destination.delete()
+            throw error
+        }
     }
 
     fun cleanupOldPanelRevisions(
@@ -853,12 +1340,19 @@ class ComicBookStore(
         val protectedCanonicalPaths = mutableSetOf<String>()
         protectedCanonicalPaths += protectedPaths
         protectedCanonicalPaths += otherChapterPaths(targetFile)
+        protectedCanonicalPaths += ComicBibleStore(rootFilesDir).allProtectedCanonicalPaths(existing.projectId)
+        snapshotMediaPathsLocked(chapterDir(projectId, chapterId)).forEach { protectedCanonicalPaths += it }
         existing.panels.forEach { panel ->
             if (panel.imagePath.isNotBlank()) {
                 protectedCanonicalPaths += canonicalPathOrRaw(panel.imagePath)
             }
             if (panel.renderedPath.isNotBlank()) {
                 protectedCanonicalPaths += canonicalPathOrRaw(panel.renderedPath)
+            }
+            panel.candidates.forEach { cand ->
+                if (cand.imagePath.isNotBlank()) {
+                    protectedCanonicalPaths += canonicalPathOrRaw(cand.imagePath)
+                }
             }
             if (keepLatestCount > 0) {
                 panel.historyImagePaths
@@ -936,18 +1430,31 @@ class ComicBookStore(
         deletedCount
     }
 
-    private fun otherChapterPaths(targetFile: File): Set<String> = allMediaPaths(targetFile.canonicalFile)
+    private fun otherChapterPaths(targetFile: File): Set<String> = allMediaPaths(targetFile.canonicalFile, includeTrash = true)
 
-    internal fun allMediaPaths(exclude: File? = null): Set<String> = lock.withLock {
+    internal fun allMediaPaths(
+        exclude: File? = null,
+        includeTrash: Boolean = false,
+        excludedProjectId: String? = null
+    ): Set<String> = lock.withLock {
         val paths = mutableSetOf<String>()
+        val excluded = excludedProjectId?.trim()?.takeIf { it.isNotEmpty() }
         fun directories(parent: File): List<File> = parent.listFiles()?.filter { it.isDirectory }
             ?: if (Files.notExists(parent.toPath())) emptyList() else throw IOException("无法扫描漫画目录：$parent")
-        for (project in directories(comicsRootDir)) {
-            if (project.name == ".staging") continue
+        val projects = directories(comicsRootDir).filterNot {
+            it.name.startsWith(".") || it.name == excluded
+        }.toMutableList()
+        if (includeTrash) directories(File(comicsRootDir, TRASH_DIR_NAME)).forEach { batch ->
+            projects.addAll(directories(batch).filterNot { it.name == excluded })
+        }
+        for (project in projects) {
             for (chapter in directories(project)) {
                 val file = File(chapter, CHAPTER_FILE_NAME).canonicalFile
-                if (file != exclude) readChapterLocked(file)?.mediaPaths()?.forEach {
-                    paths += File(it.removePrefix("file://")).canonicalPath
+                if (file != exclude) {
+                    readChapterLocked(file)?.mediaPaths()?.forEach {
+                        paths += File(it.removePrefix("file://")).canonicalPath
+                    }
+                    snapshotMediaPathsLocked(chapter).forEach { paths += it }
                 }
             }
         }
@@ -972,6 +1479,12 @@ class ComicBookStore(
         if (!dir.exists()) return@withLock false
         val keep = protectedPaths + otherChapterPaths(target)
         if (!target.delete()) return@withLock false
+        runCatching { adaptationResumeFile(projectId, chapterId).delete() }
+        runCatching {
+            val safeProj = validateSegment(projectId, "projectId")
+            val safeChapter = validateSegment(chapterId, "chapterId")
+            safeChild(comicsRootDir, ".candidate_resume/$safeProj/$safeChapter").deleteRecursively()
+        }
         Files.walk(dir.toPath()).use { files ->
             files.sorted(Comparator.reverseOrder()).forEach { path ->
                 val file = path.toFile()
@@ -979,6 +1492,376 @@ class ComicBookStore(
             }
         }
         true
+    }
+
+    private fun moveDirectoryForTrashOrRestore(source: File, destination: File) {
+        ensureDirectory(destination.parentFile ?: throw IOException("目标目录缺少父目录"))
+        try {
+            Files.move(source.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall back to a regular same-volume move below.
+        } catch (_: UnsupportedOperationException) {
+            // Some Android filesystems do not support ATOMIC_MOVE; use renameTo fallback.
+        }
+        try {
+            Files.move(source.toPath(), destination.toPath())
+        } catch (error: IOException) {
+            if (!source.renameTo(destination)) throw error
+        }
+    }
+
+    // Media paths can be shared with other editions, snapshots, the visual bible and videos.
+    // Only move the chapter record and its private history. The record is the visibility boundary.
+    private fun moveChapterRecords(source: File, destination: File) {
+        val record = File(destination, CHAPTER_FILE_NAME)
+        val history = File(source, "snapshots")
+        val movedHistory = File(destination, "snapshots")
+        check(!record.exists() && !movedHistory.exists()) { "目标章节或历史已存在，未覆盖" }
+        ensureDirectory(destination)
+        val hasHistory = history.isDirectory
+        if (hasHistory) moveDirectoryForTrashOrRestore(history, movedHistory)
+        try {
+            Files.move(File(source, CHAPTER_FILE_NAME).toPath(), record.toPath())
+        } catch (error: Exception) {
+            if (hasHistory) moveDirectoryForTrashOrRestore(movedHistory, history)
+            throw error
+        }
+    }
+
+    /** 逐项校验版本，原地保留所有素材，包括尚在被其他工程使用的文件。 */
+    fun deleteChaptersRecoverably(
+        projectId: String,
+        chapterIds: List<String>,
+        protectedPaths: Set<String> = emptySet(),
+        expectedChapters: Map<String, ComicChapter>? = null
+    ): ComicBatchDeleteResult = lock.withLock {
+        val uniqueIds = chapterIds.distinct()
+        val safeProject = runCatching { validateSegment(projectId, "projectId") }.getOrNull()
+            ?: return@withLock ComicBatchDeleteResult(
+                requested = uniqueIds.size,
+                failures = uniqueIds.map { ComicBatchDeleteFailure(it, "", "项目 ID 非法") }
+            )
+        val batchId = "del_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val failures = mutableListOf<ComicBatchDeleteFailure>()
+        val succeeded = mutableListOf<String>()
+        for (rawChapterId in uniqueIds) {
+            val safeChapterId = runCatching { validateSegment(rawChapterId, "chapterId") }.getOrNull()
+            if (safeChapterId == null) {
+                failures += ComicBatchDeleteFailure(rawChapterId, "", "章节 ID 非法")
+                continue
+            }
+            val dir = chapterDir(projectId, safeChapterId)
+            val targetFile = chapterJsonFile(projectId, safeChapterId).canonicalFile
+            val existing = runCatching { readChapterLocked(targetFile) }.getOrNull()
+            if (!dir.isDirectory || existing == null) {
+                failures += ComicBatchDeleteFailure(safeChapterId, "", "章节不存在或无法读取")
+                continue
+            }
+            val expected = expectedChapters?.get(rawChapterId) ?: expectedChapters?.get(safeChapterId)
+            if (expectedChapters != null && (expected == null || !matchesExpectedChapter(existing, expected))) {
+                failures += ComicBatchDeleteFailure(safeChapterId, existing.title, "章节版本已变化，请刷新后重试")
+                continue
+            }
+            val trashRoot = safeChild(comicsRootDir, "$TRASH_DIR_NAME/$batchId")
+            val trashProjectDir = safeChild(trashRoot, safeProject)
+            val destination = safeChild(trashProjectDir, safeChapterId)
+            try {
+                if (destination.exists()) {
+                    failures += ComicBatchDeleteFailure(safeChapterId, existing.title, "回收站目标已存在")
+                    continue
+                }
+                ensureDirectory(trashProjectDir)
+                check(targetFile.path !in protectedPaths) { "章节记录正在被其他项目使用" }
+                moveChapterRecords(dir, destination)
+                tasks.remove(targetFile)?.job?.cancel(CancellationException("漫画章节已删除"))
+                succeeded += safeChapterId
+                synchronized(summaryCache) { summaryCache.remove(projectId to safeChapterId) }
+            } catch (error: Exception) {
+                failures += ComicBatchDeleteFailure(safeChapterId, existing.title, error.message ?: "移入回收站失败")
+            }
+        }
+        ComicBatchDeleteResult(
+            requested = uniqueIds.size,
+            succeededIds = succeeded,
+            failures = failures,
+            trashBatchId = if (succeeded.isEmpty()) "" else batchId
+        )
+    }
+
+    /** 恢复已删除的记录，保留删除期间用户新指定的主稿。 */
+    fun restoreDeletedChapters(projectId: String, batchId: String): ComicBatchRestoreResult = lock.withLock {
+        val safeProject = runCatching { validateSegment(projectId, "projectId") }.getOrNull()
+        val safeBatch = runCatching { validateSegment(batchId, "batchId") }.getOrNull()
+        if (safeProject == null || safeBatch == null) {
+            return@withLock ComicBatchRestoreResult(
+                batchId = batchId,
+                failures = listOf(ComicBatchDeleteFailure("", "", "回收批次无效"))
+            )
+        }
+        val trashProjectDir = safeChild(safeChild(safeChild(comicsRootDir, TRASH_DIR_NAME), safeBatch), safeProject)
+        if (!trashProjectDir.isDirectory) {
+            return@withLock ComicBatchRestoreResult(
+                batchId = batchId,
+                failures = listOf(ComicBatchDeleteFailure("", "", "回收批次不存在或已恢复"))
+            )
+        }
+        val restored = mutableListOf<String>()
+        val failures = mutableListOf<ComicBatchDeleteFailure>()
+        ensureDirectory(projectDir(projectId))
+        val children = trashProjectDir.listFiles()?.filter { File(it, CHAPTER_FILE_NAME).isFile }?.sortedBy { it.name }.orEmpty()
+        val primarySlots = listChapters(projectId).filter { it.isPrimaryEdition }.mapTo(mutableSetOf()) { it.editionGroupKey() }
+        for (child in children) {
+            val safeChapterId = runCatching { validateSegment(child.name, "chapterId") }.getOrNull()
+            if (safeChapterId == null) {
+                failures += ComicBatchDeleteFailure(child.name, "", "回收目录名称非法")
+                continue
+            }
+            val destination = chapterDir(projectId, safeChapterId)
+            if (File(destination, CHAPTER_FILE_NAME).exists()) {
+                failures += ComicBatchDeleteFailure(safeChapterId, "", "目标章节已存在，未覆盖")
+                continue
+            }
+            val record = File(child, CHAPTER_FILE_NAME)
+            val chapter = runCatching { readChapterLocked(record) }.getOrNull()
+            try {
+                checkNotNull(chapter) { "回收站章节损坏" }
+                val slot = chapter.editionGroupKey()
+                val restoredChapter = chapter.asRestoredEdition().copy(isPrimaryEdition = chapter.isPrimaryEdition && slot !in primarySlots)
+                writeFileAtomically(record, json.encodeToString(ComicChapter.serializer(), restoredChapter), null)
+                // Older recycle batches stored the entire directory, including its media.
+                if (child.list().orEmpty().any { it != CHAPTER_FILE_NAME && it != "snapshots" }) {
+                    check(!destination.exists()) { "目标目录已存在，未覆盖" }
+                    moveDirectoryForTrashOrRestore(child, destination)
+                } else moveChapterRecords(child, destination)
+                if (restoredChapter.isPrimaryEdition) primarySlots += slot
+                child.delete()
+                restored += safeChapterId
+                synchronized(summaryCache) { summaryCache.remove(projectId to safeChapterId) }
+            } catch (error: Exception) {
+                failures += ComicBatchDeleteFailure(safeChapterId, chapter?.title.orEmpty(), error.message ?: "恢复章节失败")
+            }
+        }
+        runCatching {
+            if (trashProjectDir.list()?.isEmpty() == true) trashProjectDir.delete()
+            val batchDir = trashProjectDir.parentFile
+            if (batchDir?.list()?.isEmpty() == true) batchDir.delete()
+            val trashRoot = File(comicsRootDir, TRASH_DIR_NAME)
+            if (trashRoot.list()?.isEmpty() == true) trashRoot.delete()
+        }
+        ComicBatchRestoreResult(batchId = batchId, restoredIds = restored, failures = failures)
+    }
+
+    /** 列出当前项目在回收站中的可恢复删除批次（按批次时间倒序）。 */
+    fun listRecoverableBatches(projectId: String): List<ComicTrashBatchInfo> = lock.withLock {
+        val safeProject = runCatching { validateSegment(projectId, "projectId") }.getOrNull() ?: return@withLock emptyList()
+        val trashRoot = File(comicsRootDir, TRASH_DIR_NAME)
+        if (!trashRoot.isDirectory) return@withLock emptyList()
+        trashRoot.listFiles()
+            ?.asSequence()
+            ?.filter { it.isDirectory }
+            ?.mapNotNull { batchDir ->
+                val safeBatch = runCatching { validateSegment(batchDir.name, "batchId") }.getOrNull() ?: return@mapNotNull null
+                val projectTrash = File(batchDir, safeProject)
+                if (!projectTrash.isDirectory) return@mapNotNull null
+                val chapters = projectTrash.listFiles()
+                    ?.asSequence()
+                    ?.filter { File(it, CHAPTER_FILE_NAME).isFile && SAFE_SEGMENT_REGEX.matches(it.name) }
+                    ?.map { it.name }
+                    ?.sorted()
+                    ?.toList()
+                    .orEmpty()
+                if (chapters.isEmpty()) null else ComicTrashBatchInfo(
+                    batchId = safeBatch,
+                    projectId = safeProject,
+                    chapterIds = chapters,
+                    createdAtMs = batchDir.lastModified()
+                )
+            }
+            ?.sortedWith(
+                compareByDescending<ComicTrashBatchInfo> { it.createdAtMs }
+                    .thenByDescending { it.batchId }
+            )
+            ?.toList()
+            .orEmpty()
+    }
+
+    /** Each editable branch owns its files so recycling either edition cannot break the other. */
+    fun branchEdition(expected: ComicChapter): ComicChapter = lock.withLock {
+        val source = checkNotNull(readChapterLocked(chapterJsonFile(expected.projectId, expected.id))) { "原稿已删除" }
+        check(matchesExpectedChapter(source, expected)) { "原稿有变化，请刷新后再创建分支" }
+        val id = "branch_${UUID.randomUUID()}"
+        val destination = chapterDir(source.projectId, id)
+        check(Files.notExists(destination.toPath()))
+        val media = chapterMediaDir(source.projectId, id)
+        val copies = mutableMapOf<String, String>()
+        fun duplicate(path: String): String {
+            if (path.isBlank()) return ""
+            return copies.getOrPut(path) {
+                val file = File(path.removePrefix("file://"))
+                check(file.isFile) { "原稿素材缺失：${file.name}" }
+                val ext = file.extension.lowercase().takeIf { it in setOf("png", "jpeg", "jpg", "webp") } ?: "png"
+                file.copyTo(File(media, "source_${copies.size}.$ext")).absolutePath
+            }
+        }
+        try {
+            val now = System.currentTimeMillis()
+            val branch = source.copy(id = id, groupId = source.groupId.ifBlank { source.id },
+                isPrimaryEdition = false, editionLabel = "分支稿", createdAtMs = now, updatedAtMs = now,
+                contentVersion = 0, lastReadPageIndex = 0, bookmarkedPageIndices = emptyList(),
+                panels = source.panels.map { panel -> panel.copy(imagePath = duplicate(panel.imagePath), renderedPath = "",
+                    historyImagePaths = panel.historyImagePaths.map(::duplicate),
+                    candidates = panel.candidates.map { it.copy(imagePath = duplicate(it.imagePath)) }) },
+                pages = source.pages.map { it.copy(renderedPagePath = "") }, exportedVersion = null,
+                exportedStripPaths = emptyList(), exportedCoverPath = "", exportedPdfPath = "", exportedCbzPath = "", exportOptionsKey = "")
+            writeChapterLocked(chapterJsonFile(source.projectId, id), branch)
+        } catch (error: Exception) {
+            destination.deleteRecursively()
+            throw error
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class PrimaryElectionIntent(
+        val groupKey: String,
+        val primaryChapterId: String
+    )
+
+    private fun primaryIntentFile(projectId: String, groupKey: String): File {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(groupKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+        return safeChild(projectDir(projectId), ".primary_$digest.json")
+    }
+
+    private fun applyPrimarySelectionLocked(projectId: String, groupKey: String, targetId: String): Pair<Int, ComicChapter?> {
+        val all = scanProjectChapterFilesLocked(projectId)
+        val group = all.filter { it.editionGroupKey() == groupKey }
+        if (group.isEmpty()) return 0 to null
+        val target = group.firstOrNull { it.id == targetId } ?: return 0 to null
+        var changed = 0
+        var updatedTarget: ComicChapter? = target
+        // Demote old primaries BEFORE promoting targetId so crash leaves <= 1 primary and intent finishes promotion.
+        for (peer in group) {
+            if (peer.id == targetId || !peer.isPrimaryEdition) continue
+            val file = chapterJsonFile(projectId, peer.id).canonicalFile
+            val current = readChapterLocked(file) ?: continue
+            if (current.isPrimaryEdition) {
+                writeChapterLocked(file, current.copy(isPrimaryEdition = false, updatedAtMs = nextUpdatedAtMs(current.updatedAtMs)))
+                changed++
+            }
+        }
+        val targetFile = chapterJsonFile(projectId, targetId).canonicalFile
+        val currentTarget = readChapterLocked(targetFile)
+        if (currentTarget != null && !currentTarget.isPrimaryEdition) {
+            updatedTarget = writeChapterLocked(
+                targetFile,
+                currentTarget.copy(isPrimaryEdition = true, updatedAtMs = nextUpdatedAtMs(currentTarget.updatedAtMs))
+            )
+            changed++
+        } else if (currentTarget != null) {
+            updatedTarget = currentTarget
+        }
+        return changed to updatedTarget
+    }
+
+    private fun scanProjectChapterFilesLocked(projectId: String): List<ComicChapter> {
+        val projectDir = projectDir(projectId)
+        val children = projectDir.listFiles() ?: return emptyList()
+        return children
+            .asSequence()
+            .filter { it.isDirectory && !it.name.startsWith(".") }
+            .mapNotNull { dir -> runCatching { readChapterLocked(File(dir, CHAPTER_FILE_NAME)) }.getOrNull() }
+            .sortedWith(comicReadingOrder)
+            .toList()
+    }
+
+    private fun reconcilePrimaryIntentsLocked(projectId: String) {
+        val dir = runCatching { projectDir(projectId) }.getOrNull() ?: return
+        if (!dir.isDirectory) return
+        val intents = dir.listFiles { f -> f.isFile && f.name.startsWith(".primary_") && f.name.endsWith(".json") }
+            .orEmpty()
+            .sortedBy { it.lastModified() }
+        for (intentFile in intents) {
+            val intent = runCatching {
+                json.decodeFromString(PrimaryElectionIntent.serializer(), intentFile.readText(Charsets.UTF_8))
+            }.getOrNull()
+            if (intent != null && intent.primaryChapterId.isNotBlank()) {
+                applyPrimarySelectionLocked(projectId, intent.groupKey, intent.primaryChapterId)
+            }
+            check(Files.deleteIfExists(intentFile.toPath()) || !intentFile.exists()) {
+                "无法清理主版本切换日志：${intentFile.name}"
+            }
+        }
+    }
+
+    /** 指定同一版本组内唯一主稿；其余同组版本自动取消主稿标记。 */
+    fun setPrimaryEdition(
+        projectId: String,
+        chapterId: String,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        reconcilePrimaryIntentsLocked(projectId)
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画版本已变化，请刷新后重试"
+        }
+        val groupKey = existing.editionGroupKey()
+        val intentFile = primaryIntentFile(projectId, groupKey)
+        writeFileAtomically(
+            intentFile,
+            json.encodeToString(PrimaryElectionIntent.serializer(), PrimaryElectionIntent(groupKey, existing.id)),
+            task = null
+        )
+        val (_, updatedTarget) = applyPrimarySelectionLocked(projectId, groupKey, existing.id)
+        check(Files.deleteIfExists(intentFile.toPath()) || !intentFile.exists()) {
+            "无法清理主版本切换日志：${intentFile.name}"
+        }
+        updatedTarget ?: visiblePrimarySnapshot(projectId, existing)
+    }
+
+    private fun visiblePrimarySnapshot(projectId: String, fallback: ComicChapter): ComicChapter =
+        readChapterLocked(chapterJsonFile(projectId, fallback.id)) ?: fallback
+
+    /** 修改版本展示名（如「原版」「重制版」「导演剪辑版」）。 */
+    fun updateEditionLabel(
+        projectId: String,
+        chapterId: String,
+        editionLabel: String,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画版本已变化，请刷新后重试"
+        }
+        val normalized = editionLabel.trim().take(40)
+        if (normalized == existing.editionLabel) return@withLock existing
+        pushUndoAndWriteLocked(
+            targetFile,
+            existing,
+            existing.copy(editionLabel = normalized, updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)),
+            "修改版本名称"
+        )
+    }
+
+    /** 整理全书每个版本组，确保唯一主稿；返回实际改动的章节数。 */
+    fun normalizePrimaryEditions(projectId: String, preferredChapterId: String? = null): Int = lock.withLock {
+        reconcilePrimaryIntentsLocked(projectId)
+        val all = listChapters(projectId)
+        if (all.isEmpty()) return@withLock 0
+        var changedCount = 0
+        all.groupBy { it.editionGroupKey() }.values.forEach { rawGroup ->
+            val group = rawGroup.sortedWith(comicReadingOrder)
+            val existingPrimary = group.filter { it.isPrimaryEdition }
+            val target = preferredChapterId?.let { id -> group.firstOrNull { it.id == id } }
+                ?: existingPrimary.minWithOrNull(comicReadingOrder)
+                ?: group.first()
+            changedCount += applyPrimarySelectionLocked(projectId, target.editionGroupKey(), target.id).first
+        }
+        changedCount
     }
 
     fun chapterMediaDir(projectId: String, chapterId: String): File = lock.withLock {
@@ -1028,8 +1911,16 @@ class ComicBookStore(
         return if (now >= existingUpdatedAtMs) now else existingUpdatedAtMs
     }
 
+    // A restored ID must not revive a queued approval for a deleted edition, even if the
+    // backup has exactly the same version. The artwork and its publication version are intact.
+    private fun ComicChapter.asRestoredEdition(): ComicChapter {
+        check(createdAtMs < Long.MAX_VALUE) { "漫画版本时间无效" }
+        val created = maxOf(System.currentTimeMillis(), createdAtMs + 1)
+        return copy(createdAtMs = created, updatedAtMs = maxOf(updatedAtMs, created), lastProductionBatchId = "")
+    }
+
     private fun canonicalPathOrRaw(path: String): String =
-        runCatching { File(path).canonicalPath }.getOrElse { path }
+        runCatching { File(path.removePrefix("file://")).canonicalPath }.getOrElse { path }
 
     private fun projectDir(projectId: String): File {
         val safeProjectId = validateSegment(projectId, "projectId")
@@ -1045,6 +1936,7 @@ class ComicBookStore(
         safeChild(chapterDir(projectId, chapterId), CHAPTER_FILE_NAME)
 
     private fun readChapterLocked(file: File): ComicChapter? {
+        file.parentFile?.let { recoverPendingTxIfAnyLocked(it) }
         if (Files.notExists(file.toPath())) return null
         return try {
             json.decodeFromString(ComicChapter.serializer(), file.readText(Charsets.UTF_8)).also { chapter ->
@@ -1057,8 +1949,13 @@ class ComicBookStore(
         }
     }
 
-    private fun writeChapterLocked(targetFile: File, chapter: ComicChapter, invalidate: Boolean = false,
-                                   publishing: Boolean = false, task: Task? = null): ComicChapter {
+    private fun prepareChapterWriteLocked(
+        targetFile: File,
+        chapter: ComicChapter,
+        invalidate: Boolean = false,
+        publishing: Boolean = false,
+        task: Task? = null
+    ): ComicChapter {
         val prior = readChapterLocked(targetFile)
         val overflow = chapter.pages.any { it.panelIds.size > it.layoutTemplate.panelCount }
         val pages = if (!overflow) chapter.pages else chapter.pages.sortedBy { it.pageIndex }.flatMap { page ->
@@ -1069,11 +1966,20 @@ class ComicBookStore(
                 originalScore = null, recheckResult = null, renderedPath = "") },
             pages = this.pages.map { it.copy(renderedPagePath = "") }, exportedStripPaths = emptyList(), exportOptionsKey = "",
             exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", createdAtMs = 0, updatedAtMs = 0, exportedVersion = null,
-            lastReadPageIndex = 0, bookmarkedPageIndices = emptyList(), contentVersion = 0)
+            lastReadPageIndex = 0, bookmarkedPageIndices = emptyList(), contentVersion = 0, lastProductionBatchId = "")
         val changed = invalidate || overflow || (!publishing && prior != null && prior.content() != chapter.content())
         val version = (prior?.contentVersion ?: chapter.contentVersion) + if (changed) 1 else 0
+        val basePanels = if (overflow) syncPanelIndices(chapter.panels, pages) else chapter.panels
+        val priorPanelsById = prior?.panels?.associateBy { it.id }.orEmpty()
+        fun canKeepPanelRender(panel: ComicPanel): Boolean {
+            if (invalidate || overflow || prior == null) return false
+            val before = priorPanelsById[panel.id] ?: return false
+            return before.copy(renderedPath = "") == panel.copy(renderedPath = "")
+        }
         var saved = if (changed || chapter.panels.isEmpty()) chapter.copy(
-            panels = (if (overflow) syncPanelIndices(chapter.panels, pages) else chapter.panels).map { it.copy(renderedPath = "") },
+            panels = basePanels.map { panel ->
+                if (canKeepPanelRender(panel)) panel else panel.copy(renderedPath = "")
+            },
             pages = if (chapter.panels.isEmpty()) emptyList() else pages.map { it.copy(renderedPagePath = "") },
             exportedStripPaths = emptyList(), exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", exportedVersion = null,
             contentVersion = version, exportOptionsKey = ""
@@ -1094,6 +2000,18 @@ class ComicBookStore(
                     bookmarkedPageIndices = prior.bookmarkedPageIndices.mapNotNull(::remap).distinct().sorted())
             }
         }
+        return saved.copy(lastProductionBatchId = task?.batch?.batchId
+            ?: if (changed) "" else prior?.lastProductionBatchId.orEmpty())
+    }
+
+    private fun writeChapterLocked(
+        targetFile: File,
+        chapter: ComicChapter,
+        invalidate: Boolean = false,
+        publishing: Boolean = false,
+        task: Task? = null
+    ): ComicChapter {
+        val saved = prepareChapterWriteLocked(targetFile, chapter, invalidate, publishing, task)
         writeFileAtomically(targetFile, json.encodeToString(ComicChapter.serializer(), saved), task)
         task?.batch?.saved(saved)
         return saved
@@ -1161,15 +2079,1407 @@ class ComicBookStore(
         return candidate
     }
 
+    /**
+     * 将第 [panelId] 格一分为二（均分气泡到新格，并插入紧接在后的 PENDING 格），自动更新分格索引与页码。
+     */
+    fun splitPanel(
+        projectId: String,
+        chapterId: String,
+        panelId: String,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val safePanelId = validateSegment(panelId, "panelId")
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画分镜已变化，请刷新后再拆格"
+        }
+        val ordered = existing.panels.sortedBy { it.panelIndex }
+        val targetIdx = ordered.indexOfFirst { it.id == safePanelId }
+        if (targetIdx < 0) return@withLock null
+        val target = ordered[targetIdx]
+
+        val splitAt = (target.bubbles.size + 1) / 2
+        val firstBubbles = target.bubbles.take(splitAt)
+        val secondBubbles = target.bubbles.drop(splitAt)
+
+        val secondId = "${safePanelId}_s${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val sharedRange = target.sourceRange?.copy(matchedText = false)
+        val firstUpdated = target.copy(bubbles = firstBubbles, renderedPath = "", sourceRange = sharedRange)
+        val secondPanel = ComicPanel(
+            id = secondId,
+            sourceRange = sharedRange,
+            panelIndex = target.panelIndex + 1,
+            pageIndex = target.pageIndex,
+            aspect = target.aspect,
+            visualPrompt = target.visualPrompt,
+            safeZoneHint = target.safeZoneHint,
+            cameraAngle = target.cameraAngle,
+            characterNames = target.characterNames,
+            sceneName = target.sceneName,
+            bubbles = secondBubbles.mapIndexed { idx, b -> b.copy(id = "${secondId}_b${idx + 1}") },
+            status = ComicPanelStatus.PENDING,
+            seed = target.seed
+        )
+        val rawPanels = ordered.toMutableList().apply {
+            set(targetIdx, firstUpdated)
+            add(targetIdx + 1, secondPanel)
+        }
+        val existingPages = existing.pages.sortedBy { it.pageIndex }
+        val updatedPages: List<ComicPage> = if (existingPages.isEmpty()) {
+            ComicScriptAdapter.autoAssignPages(rawPanels, existing.format)
+        } else {
+            val pagesMutable = existingPages.map { it.copy(renderedPagePath = "") }.toMutableList()
+            val targetPageIdx = pagesMutable.indexOfFirst { safePanelId in it.panelIds }
+            if (targetPageIdx < 0) {
+                ComicScriptAdapter.autoAssignPages(rawPanels, existing.format)
+            } else {
+                val page = pagesMutable[targetPageIdx]
+                val targetPos = page.panelIds.indexOf(safePanelId)
+                if (existing.format == ComicFormat.WEBTOON_STRIP && page.panelIds.size == 1) {
+                    pagesMutable.add(
+                        targetPageIdx + 1,
+                        page.copy(panelIds = listOf(secondId), renderedPagePath = "")
+                    )
+                } else {
+                    val ids = page.panelIds.toMutableList()
+                    ids.add(targetPos + 1, secondId)
+                    // Spill the last slot, never the newly inserted panel ahead of its neighbours.
+                    val capacity = page.layoutTemplate.panelCount
+                    pagesMutable[targetPageIdx] = page.copy(panelIds = ids.take(capacity), renderedPagePath = "")
+                    if (ids.size > capacity) pagesMutable.add(targetPageIdx + 1,
+                        page.copy(panelIds = ids.drop(capacity), renderedPagePath = "", isDoubleSpread = false))
+                }
+                pagesMutable.mapIndexed { idx, p -> p.copy(pageIndex = idx) }
+            }
+        }
+        val synced = syncPanelIndices(rawPanels, updatedPages)
+        val updated = existing.copy(
+            panels = synced,
+            pages = updatedPages,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "拆分第 ${targetIdx + 1} 格")
+    }
+
+    /**
+     * 合并相邻两格（[firstPanelId] 与紧随其后的 [secondPanelId]），合并画面提示词与对白气泡并重排索引。
+     */
+    fun mergeAdjacentPanels(
+        projectId: String,
+        chapterId: String,
+        firstPanelId: String,
+        secondPanelId: String,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val safeFirst = validateSegment(firstPanelId, "firstPanelId")
+        val safeSecond = validateSegment(secondPanelId, "secondPanelId")
+        require(safeFirst != safeSecond) { "不能合并同一分格" }
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画分镜已变化，请刷新后再合并"
+        }
+        val ordered = existing.panels.sortedBy { it.panelIndex }
+        val firstIdx = ordered.indexOfFirst { it.id == safeFirst }
+        val secondIdx = ordered.indexOfFirst { it.id == safeSecond }
+        if (firstIdx < 0 || secondIdx != firstIdx + 1) return@withLock null
+        val first = ordered[firstIdx]
+        val second = ordered[secondIdx]
+
+        val combinedPrompt = listOf(first.visualPrompt.trim(), second.visualPrompt.trim())
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString("；")
+        val combinedBubbles = (first.bubbles + second.bubbles).mapIndexed { idx, b ->
+            b.copy(id = "${first.id}_m${idx + 1}")
+        }
+        val mergedHistory = (first.historyImagePaths + listOfNotNull(
+            second.imagePath.takeIf { it.isNotBlank() }
+        ) + second.historyImagePaths).distinct()
+
+        val mergedPanel = first.copy(
+            sourceRange = ComicSourceMap.mergeRanges(first.sourceRange, second.sourceRange),
+            visualPrompt = combinedPrompt,
+            characterNames = (first.characterNames + second.characterNames).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            bubbles = combinedBubbles,
+            historyImagePaths = mergedHistory,
+            renderedPath = "",
+            needsRedraw = first.needsRedraw || second.needsRedraw
+        ).let { merged ->
+            if (merged.visualPrompt != first.visualPrompt || merged.characterNames != first.characterNames) {
+                merged.invalidateDrawing()
+            } else merged
+        }
+        val rawPanels = ordered.toMutableList().apply {
+            set(firstIdx, mergedPanel)
+            removeAt(secondIdx)
+        }
+        val existingPages = existing.pages.sortedBy { it.pageIndex }
+        val updatedPages: List<ComicPage> = if (existingPages.isEmpty()) {
+            ComicScriptAdapter.autoAssignPages(rawPanels, existing.format)
+        } else if (existingPages.none { safeFirst in it.panelIds }) {
+            ComicScriptAdapter.autoAssignPages(rawPanels, existing.format)
+        } else {
+            existingPages
+                .map { it.copy(renderedPagePath = "") }
+                .mapNotNull { page ->
+                    if (safeSecond !in page.panelIds) page
+                    else {
+                        val ids = page.panelIds.filterNot { it == safeSecond }
+                        if (ids.isEmpty()) null else page.copy(panelIds = ids, renderedPagePath = "")
+                    }
+                }
+                .mapIndexed { idx, p -> p.copy(pageIndex = idx) }
+        }
+        val synced = syncPanelIndices(rawPanels, updatedPages)
+        val updated = existing.copy(
+            panels = synced,
+            pages = updatedPages,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "合并相邻分格")
+    }
+
+    private fun normalizeFidelityText(text: String): String =
+        text.lowercase(Locale.ROOT).replace(FIDELITY_STRIP_REGEX, "")
+
+    private fun fidelityRawNorm(raw: String): FidelityRawNorm {
+        val normalized = normalizeFidelityText(raw)
+        if (normalized.isBlank()) {
+            val trimmed = raw.trim()
+            val offset = if (trimmed.isEmpty()) 0 else raw.indexOf(trimmed).coerceAtLeast(0)
+            return FidelityRawNorm(raw, trimmed, null, offset)
+        }
+        val built = StringBuilder()
+        val map = ArrayList<Int>(normalized.length)
+        raw.forEachIndexed { rawIdx, ch ->
+            val lower = ch.toString().lowercase(Locale.ROOT)
+            for (c in lower) {
+                if (FIDELITY_STRIP_REGEX.matches(c.toString())) continue
+                built.append(c)
+                map += rawIdx
+            }
+        }
+        if (built.toString() == normalized) {
+            return FidelityRawNorm(raw, normalized, map, 0)
+        }
+        return FidelityRawNorm(raw, normalized, null, raw.indexOf(normalized).coerceAtLeast(0))
+    }
+
+    private fun extractExpectedFidelity(sourceText: String): List<FidelityExpectedDialogue> =
+        FIDELITY_DIALOGUE_REGEX.findAll(sourceText).mapNotNull { match ->
+            val dialogue = match.groupValues[2].trim()
+            if (dialogue.isEmpty()) return@mapNotNull null
+            val end = match.range.first
+            val prefix = sourceText.substring((end - 40).coerceAtLeast(0), end)
+            val speaker = FIDELITY_EXPLICIT_SPEAKER.find(prefix)?.groupValues?.get(1)
+                ?.takeUnless { it in FIDELITY_SPEAKER_EXCLUDES }.orEmpty()
+            val line = normalizeFidelityText(dialogue).ifBlank { dialogue }
+            FidelityExpectedDialogue(dialogue = dialogue, speaker = speaker, line = line)
+        }.toList()
+
+    private fun buildFidelityStream(panels: List<ComicPanel>): FidelityStream {
+        val ordered = panels.sortedBy { it.panelIndex }
+        val text = StringBuilder()
+        val speakers = ArrayList<String>()
+        val panelIdsAt = ArrayList<String>()
+        val slots = ArrayList<FidelitySlot>()
+        val starts = ArrayList<Int>()
+        val ends = ArrayList<Int>()
+        for (panel in ordered) {
+            panel.bubbles.forEachIndexed { bubbleIndex, bubble ->
+                if (bubble.type == ComicBubbleType.NARRATION || bubble.type == ComicBubbleType.SFX) {
+                    return@forEachIndexed
+                }
+                val rawNorm = fidelityRawNorm(bubble.text)
+                starts += text.length
+                slots += FidelitySlot(panel.id, bubbleIndex, bubble, rawNorm)
+                text.append(rawNorm.norm)
+                val speaker = bubble.speaker.trim()
+                repeat(rawNorm.norm.length) {
+                    speakers += speaker
+                    panelIdsAt += panel.id
+                }
+                ends += text.length
+            }
+        }
+        return FidelityStream(
+            text = text.toString(),
+            speakers = speakers,
+            panelIdsAt = panelIdsAt,
+            slotStarts = starts.toIntArray(),
+            slotEnds = ends.toIntArray(),
+            slots = slots
+        )
+    }
+
+    private fun simulateFidelity(
+        expected: List<FidelityExpectedDialogue>,
+        stream: FidelityStream
+    ): FidelitySimulation {
+        val matches = MutableList<IntRange?>(expected.size) { null }
+        val cursorBefore = IntArray(expected.size)
+        var cursor = 0
+        for ((idx, exp) in expected.withIndex()) {
+            cursorBefore[idx] = cursor
+            val line = exp.line
+            if (line.isEmpty()) continue
+            var start = stream.text.indexOf(line, cursor)
+            while (start >= 0) {
+                var owner = exp.speaker
+                var compatible = true
+                var i = start
+                val end = start + line.length
+                while (i < end) {
+                    val sp = stream.speakers.getOrElse(i) { "" }
+                    if (owner.isBlank()) owner = sp
+                    if (sp.isNotBlank() && !sp.equals(owner, ignoreCase = true)) {
+                        compatible = false
+                        break
+                    }
+                    i++
+                }
+                if (compatible) break
+                start = stream.text.indexOf(line, start + 1)
+            }
+            if (start >= 0) {
+                matches[idx] = start until (start + line.length)
+                cursor = start + line.length
+            }
+        }
+        return FidelitySimulation(matches = matches, cursorBefore = cursorBefore.toList())
+    }
+
+    private fun resolveFidelityExpectedIndex(
+        expected: List<FidelityExpectedDialogue>,
+        issue: ComicFidelityIssue,
+        simulation: FidelitySimulation
+    ): Int? {
+        val issueLine = normalizeFidelityText(issue.dialogueText).ifBlank { issue.dialogueText.trim() }
+        val issueDialogue = issue.dialogueText.trim()
+        val issueSpeaker = issue.speaker.trim()
+        val sameLine = expected.indices.filter { idx ->
+            expected[idx].line == issueLine || expected[idx].dialogue.trim() == issueDialogue
+        }
+        if (sameLine.isEmpty()) return null
+        val sameSpeaker = sameLine.filter {
+            expected[it].speaker.trim().equals(issueSpeaker, ignoreCase = true)
+        }
+        val pool = sameSpeaker.ifEmpty { sameLine }
+        return pool.firstOrNull { simulation.matches[it] == null } ?: pool.first()
+    }
+
+    private fun fidelityOccurrences(
+        stream: FidelityStream,
+        line: String,
+        excludeSpans: List<IntRange>
+    ): List<IntRange> {
+        if (line.isEmpty()) return emptyList()
+        val result = ArrayList<IntRange>()
+        var start = stream.text.indexOf(line, 0)
+        while (start >= 0) {
+            val range = start until (start + line.length)
+            val overlaps = excludeSpans.any { other ->
+                range.first < other.last + 1 && other.first < range.last + 1
+            }
+            if (!overlaps) result += range
+            start = stream.text.indexOf(line, start + 1)
+        }
+        return result
+    }
+
+    private fun fidelitySpeakersCompatible(
+        stream: FidelityStream,
+        range: IntRange,
+        expectedSpeaker: String
+    ): Boolean {
+        if (expectedSpeaker.isBlank()) return true
+        var i = range.first
+        val end = range.last + 1
+        while (i < end) {
+            val sp = stream.speakers.getOrElse(i) { "" }
+            if (sp.isNotBlank() && !sp.equals(expectedSpeaker, ignoreCase = true)) return false
+            i++
+        }
+        return true
+    }
+
+    private fun determineFidelityOccurrence(
+        stream: FidelityStream,
+        line: String,
+        excludeSpans: List<IntRange>,
+        expectedSpeaker: String,
+        kind: ComicFidelityIssueKind,
+        cursorBefore: Int,
+        targetPanelId: String?
+    ): IntRange? {
+        val all = fidelityOccurrences(stream, line, emptyList())
+        if (all.isEmpty()) return null
+        fun prefersPanel(range: IntRange): Boolean {
+            if (targetPanelId == null) return true
+            var i = range.first
+            val end = range.last + 1
+            while (i < end) {
+                if (stream.panelIdsAt.getOrNull(i) == targetPanelId) return true
+                i++
+            }
+            return false
+        }
+        fun choose(pool: List<IntRange>): IntRange? {
+            if (pool.isEmpty()) return null
+            val scoped = if (targetPanelId != null) pool.filter(::prefersPanel).ifEmpty { pool } else pool
+            val compatible = scoped.filter { fidelitySpeakersCompatible(stream, it, expectedSpeaker) }
+            val mismatched = scoped.filterNot { fidelitySpeakersCompatible(stream, it, expectedSpeaker) }
+            return when (kind) {
+                ComicFidelityIssueKind.WRONG_SPEAKER ->
+                    mismatched.filter { it.first < cursorBefore }.firstOrNull()
+                        ?: mismatched.firstOrNull()
+                        ?: compatible.filter { it.first < cursorBefore }.firstOrNull()
+                        ?: compatible.firstOrNull()
+                        ?: scoped.first()
+                ComicFidelityIssueKind.OUT_OF_ORDER ->
+                    compatible.filter { it.first < cursorBefore }.firstOrNull()
+                        ?: mismatched.filter { it.first < cursorBefore }.firstOrNull()
+                        ?: compatible.firstOrNull()
+                        ?: mismatched.firstOrNull()
+                        ?: scoped.first()
+                ComicFidelityIssueKind.MISSING_DIALOGUE ->
+                    compatible.firstOrNull()
+                        ?: mismatched.firstOrNull()
+                        ?: scoped.first()
+            }
+        }
+        val unused = fidelityOccurrences(stream, line, excludeSpans)
+        return choose(unused)
+    }
+
+    private fun fidelityInsertionWindow(
+        simulation: FidelitySimulation,
+        targetIdx: Int
+    ): Pair<Int?, Int?> {
+        var prevEnd: Int? = null
+        for (i in targetIdx - 1 downTo 0) {
+            val match = simulation.matches[i] ?: continue
+            prevEnd = match.last + 1
+            break
+        }
+        var nextStart: Int? = null
+        for (i in targetIdx + 1 until simulation.matches.size) {
+            val match = simulation.matches[i] ?: continue
+            nextStart = match.first
+            break
+        }
+        return prevEnd to nextStart
+    }
+
+    private fun newFidelityBubbleId(): String =
+        "fb_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+
+    private fun fixFidelitySpeakers(
+        orderedPanels: List<ComicPanel>,
+        stream: FidelityStream,
+        occurrence: IntRange,
+        speaker: String
+    ): Map<String, ComicPanel> {
+        if (speaker.isBlank()) return emptyMap()
+        val working = LinkedHashMap<String, MutableList<ComicSpeechBubble>>()
+        orderedPanels.forEach { panel -> working[panel.id] = panel.bubbles.toMutableList() }
+        var changed = false
+        stream.slots.forEachIndexed { idx, slot ->
+            val start = stream.slotStarts[idx]
+            val end = stream.slotEnds[idx]
+            if (end <= start) return@forEachIndexed
+            val overlaps = start < occurrence.last + 1 && occurrence.first < end
+            if (!overlaps) return@forEachIndexed
+            val list = working[slot.panelId] ?: return@forEachIndexed
+            val current = list.getOrNull(slot.bubbleIndex) ?: return@forEachIndexed
+            if (current.speaker == speaker) return@forEachIndexed
+            list[slot.bubbleIndex] = current.copy(speaker = speaker)
+            changed = true
+        }
+        if (!changed) return emptyMap()
+        val result = LinkedHashMap<String, ComicPanel>()
+        orderedPanels.forEach { panel ->
+            val nextBubbles = working[panel.id] ?: return@forEach
+            if (nextBubbles != panel.bubbles) {
+                result[panel.id] = panel.copy(bubbles = nextBubbles, renderedPath = "")
+            }
+        }
+        return result
+    }
+
+    private fun editFidelityPanels(
+        orderedPanels: List<ComicPanel>,
+        stream: FidelityStream,
+        occurrence: IntRange?,
+        boundary: Int?,
+        expectedSpeaker: String,
+        appendText: String?,
+        targetPanelId: String?,
+        suggestedPanelIndex: Int
+    ): Map<String, ComicPanel> {
+        val cutOffsetsBySlot = mutableMapOf<Int, MutableSet<Int>>()
+        fun registerCut(globalOffset: Int) {
+            val idx = stream.slots.indices.firstOrNull { i ->
+                stream.slotStarts[i] < globalOffset && globalOffset < stream.slotEnds[i]
+            }
+            if (idx != null) {
+                cutOffsetsBySlot.getOrPut(idx) { mutableSetOf() }
+                    .add(globalOffset - stream.slotStarts[idx])
+            }
+        }
+        if (occurrence != null) {
+            registerCut(occurrence.first)
+            registerCut(occurrence.last + 1)
+        }
+        if (boundary != null) registerCut(boundary)
+
+        val slotByLocation = HashMap<Pair<String, Int>, Int>()
+        stream.slots.forEachIndexed { idx, slot -> slotByLocation[slot.panelId to slot.bubbleIndex] = idx }
+
+        val panelsWorking = LinkedHashMap<String, MutableList<FidelityWorkingBubble>>()
+        val movedParts = ArrayList<String>()
+        var movedTemplate: ComicSpeechBubble? = null
+        var movedSourceCount = 0
+        var movedReusableId: String? = null
+
+        for (panel in orderedPanels) {
+            val working = ArrayList<FidelityWorkingBubble>()
+            panel.bubbles.forEachIndexed { bubbleIndex, bubble ->
+                val slotIdx = slotByLocation[panel.id to bubbleIndex]
+                if (slotIdx == null) {
+                    working += FidelityWorkingBubble(panel.id, bubble, null, null)
+                    return@forEachIndexed
+                }
+                val slot = stream.slots[slotIdx]
+                val start = stream.slotStarts[slotIdx]
+                val end = stream.slotEnds[slotIdx]
+                val normLen = end - start
+                val cuts = cutOffsetsBySlot[slotIdx].orEmpty()
+                val offsets = (listOf(0) + cuts + listOf(normLen))
+                    .filter { it in 0..normLen }
+                    .distinct()
+                    .sorted()
+                if (normLen <= 0 || offsets.size < 2) {
+                    working += FidelityWorkingBubble(panel.id, bubble, start, end)
+                    return@forEachIndexed
+                }
+                val rawBounds = offsets.map { slot.rawNorm.rawBoundary(it) }
+                val kept = ArrayList<Triple<Int, Int, String>>()
+                var removedCount = 0
+                for (k in 0 until offsets.size - 1) {
+                    val a = offsets[k]
+                    val b = offsets[k + 1]
+                    if (b <= a) continue
+                    val gs = start + a
+                    val ge = start + b
+                    val rawText = slot.rawNorm.raw.substring(rawBounds[k], rawBounds[k + 1])
+                    val isRemoved = occurrence != null &&
+                        gs >= occurrence.first && ge <= occurrence.last + 1
+                    if (isRemoved) {
+                        if (rawText.isNotEmpty()) movedParts += rawText
+                        if (movedTemplate == null) movedTemplate = bubble
+                        removedCount++
+                    } else {
+                        kept += Triple(a, b, rawText)
+                    }
+                }
+                if (removedCount > 0) {
+                    movedSourceCount++
+                    val fullSingle = removedCount == 1 && kept.isEmpty() && offsets.size == 2 &&
+                        occurrence != null &&
+                        start >= occurrence.first && end <= occurrence.last + 1
+                    if (movedSourceCount == 1 && fullSingle) {
+                        movedReusableId = bubble.id
+                    } else {
+                        movedReusableId = null
+                    }
+                }
+                when {
+                    kept.isEmpty() -> Unit
+                    kept.size == 1 && kept[0].first == 0 && kept[0].second == normLen &&
+                        kept[0].third == bubble.text ->
+                        working += FidelityWorkingBubble(panel.id, bubble, start, end)
+                    else -> kept.forEachIndexed { idx, seg ->
+                        val id = if (idx == 0) bubble.id else newFidelityBubbleId()
+                        val copy = bubble.copy(id = id, text = seg.third)
+                        working += FidelityWorkingBubble(
+                            panel.id,
+                            copy,
+                            start + seg.first,
+                            start + seg.second
+                        )
+                    }
+                }
+            }
+            panelsWorking[panel.id] = working
+        }
+
+        val streamPieces = panelsWorking.values.flatten().filter {
+            val s = it.origStart
+            val e = it.origEnd
+            s != null && e != null && e > s
+        }
+        fun fallbackPanelId(): String {
+            val target = targetPanelId?.takeIf { id -> orderedPanels.any { it.id == id } }
+            if (target != null) return target
+            val idx = suggestedPanelIndex.coerceIn(0, orderedPanels.lastIndex)
+            return orderedPanels[idx].id
+        }
+        var anchorPanelId: String? = null
+        var insertAfter: FidelityWorkingBubble? = null
+        var insertBefore: FidelityWorkingBubble? = null
+        if (boundary != null) {
+            val before = streamPieces.lastOrNull { (it.origEnd ?: -1) <= boundary }
+            val after = streamPieces.firstOrNull { (it.origStart ?: Int.MAX_VALUE) >= boundary }
+            if (before != null) {
+                anchorPanelId = before.panelId
+                insertAfter = before
+            } else if (after != null) {
+                anchorPanelId = after.panelId
+                insertBefore = after
+            }
+        }
+        val resolvedPanelId = anchorPanelId ?: fallbackPanelId()
+        val targetList = panelsWorking.getOrPut(resolvedPanelId) { ArrayList<FidelityWorkingBubble>() }
+        val insertIndex = when {
+            insertAfter != null -> {
+                val idx = targetList.indexOfFirst { it === insertAfter }
+                if (idx >= 0) idx + 1 else targetList.size
+            }
+            insertBefore != null -> {
+                val idx = targetList.indexOfFirst { it === insertBefore }
+                if (idx >= 0) idx else targetList.size
+            }
+            else -> targetList.size
+        }
+        val insertedBubble: ComicSpeechBubble? = if (occurrence != null) {
+            val rawText = movedParts.joinToString("")
+            val template = movedTemplate
+            if (rawText.isEmpty() || template == null) {
+                null
+            } else {
+                val id = movedReusableId ?: newFidelityBubbleId()
+                template.copy(
+                    id = id,
+                    text = rawText,
+                    speaker = expectedSpeaker.ifBlank { template.speaker }
+                )
+            }
+        } else {
+            val text = appendText.orEmpty()
+            if (text.isBlank()) {
+                null
+            } else {
+                val anchor = if (targetList.isEmpty()) ComicBubbleAnchor.TOP_LEFT
+                else ComicBubbleAnchor.BOTTOM_CENTER
+                ComicSpeechBubble(
+                    id = newFidelityBubbleId(),
+                    speaker = expectedSpeaker,
+                    text = text,
+                    type = ComicBubbleType.SPEECH,
+                    anchor = anchor
+                )
+            }
+        }
+        if (insertedBubble != null) {
+            targetList.add(
+                insertIndex.coerceIn(0, targetList.size),
+                FidelityWorkingBubble(resolvedPanelId, insertedBubble, null, null)
+            )
+        }
+
+        val changedPanels = LinkedHashMap<String, ComicPanel>()
+        orderedPanels.forEach { panel ->
+            val working = panelsWorking[panel.id] ?: return@forEach
+            val nextBubbles = working.map { it.bubble }
+            if (nextBubbles != panel.bubbles) {
+                changedPanels[panel.id] = panel.copy(bubbles = nextBubbles, renderedPath = "")
+            }
+        }
+        return changedPanels
+    }
+
+    private fun legacyRepairFidelityPanels(
+        ordered: List<ComicPanel>,
+        issue: ComicFidelityIssue,
+        targetPanelId: String?
+    ): List<ComicPanel> = when (issue.kind) {
+        ComicFidelityIssueKind.WRONG_SPEAKER -> {
+            val matchPanelId = targetPanelId ?: issue.matchedPanelId
+            val normalizedTarget = issue.dialogueText.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+            ordered.map { panel ->
+                if (matchPanelId != null && panel.id != matchPanelId) {
+                    panel
+                } else {
+                    var fixed = false
+                    val nextBubbles = panel.bubbles.map { bubble ->
+                        val normBubble = bubble.text.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+                        if (!fixed && normBubble == normalizedTarget && issue.speaker.isNotBlank()) {
+                            fixed = true
+                            bubble.copy(speaker = issue.speaker)
+                        } else bubble
+                    }
+                    if (fixed) panel.copy(bubbles = nextBubbles, renderedPath = "") else panel
+                }
+            }
+        }
+        ComicFidelityIssueKind.MISSING_DIALOGUE, ComicFidelityIssueKind.OUT_OF_ORDER -> {
+            val chosenPanel = (targetPanelId?.let { id -> ordered.firstOrNull { it.id == id } }
+                ?: ordered.getOrNull(issue.suggestedInsertAfterPanelIndex.coerceIn(0, ordered.lastIndex))
+                ?: ordered.last())
+            ordered.map { panel ->
+                if (panel.id != chosenPanel.id) panel else {
+                    val bubbleId = "${panel.id}_fix_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+                    val anchor = if (panel.bubbles.isEmpty()) ComicBubbleAnchor.TOP_LEFT else ComicBubbleAnchor.BOTTOM_CENTER
+                    panel.copy(
+                        bubbles = panel.bubbles + ComicSpeechBubble(
+                            id = bubbleId,
+                            speaker = issue.speaker,
+                            text = issue.dialogueText,
+                            type = ComicBubbleType.SPEECH,
+                            anchor = anchor
+                        ),
+                        renderedPath = ""
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 一键修复原著对白核对问题（说话人错位 / 漏台词插入 / 顺序倒置移动）并自动重算忠实度报告。
+     */
+    fun repairFidelityIssue(
+        projectId: String,
+        chapterId: String,
+        issue: ComicFidelityIssue,
+        targetPanelId: String? = null,
+        novelSourceText: String? = null,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画章节已变化，请刷新后再修复对白"
+        }
+        val ordered = existing.panels.sortedBy { it.panelIndex }
+        if (ordered.isEmpty()) return@withLock existing
+
+        val sourceText = novelSourceText?.takeIf { it.isNotBlank() } ?: existing.sourceNovelText
+        val expected = if (sourceText.isNotBlank()) extractExpectedFidelity(sourceText) else emptyList()
+        val updatedPanels: List<ComicPanel> = if (sourceText.isBlank() || expected.isEmpty()) {
+            legacyRepairFidelityPanels(ordered, issue, targetPanelId)
+        } else {
+            val stream = buildFidelityStream(ordered)
+            val simulation = simulateFidelity(expected, stream)
+            val targetIdx = resolveFidelityExpectedIndex(expected, issue, simulation)
+            if (targetIdx == null) {
+                legacyRepairFidelityPanels(ordered, issue, targetPanelId)
+            } else if (simulation.matches[targetIdx] != null) {
+                existing.panels
+            } else {
+                val exp = expected[targetIdx]
+                val expectedSpeaker = exp.speaker.ifBlank { issue.speaker.trim() }
+                val otherSpans = simulation.matches.mapIndexedNotNull { idx, range ->
+                    if (idx != targetIdx) range else null
+                }
+                val targetPanelIdValid = targetPanelId?.takeIf { id -> ordered.any { it.id == id } }
+                val line = exp.line.ifBlank {
+                    normalizeFidelityText(issue.dialogueText).ifBlank { issue.dialogueText.trim() }
+                }
+                val chosen = determineFidelityOccurrence(
+                    stream = stream,
+                    line = line,
+                    excludeSpans = otherSpans,
+                    expectedSpeaker = expectedSpeaker,
+                    kind = issue.kind,
+                    cursorBefore = simulation.cursorBefore.getOrElse(targetIdx) { 0 },
+                    targetPanelId = targetPanelIdValid
+                )
+                val (prevEnd, nextStart) = fidelityInsertionWindow(simulation, targetIdx)
+                val boundary = prevEnd ?: nextStart
+                val fixedById: Map<String, ComicPanel> = when {
+                    issue.kind == ComicFidelityIssueKind.WRONG_SPEAKER &&
+                        chosen != null && expectedSpeaker.isNotBlank() ->
+                        fixFidelitySpeakers(ordered, stream, chosen, expectedSpeaker)
+                    issue.kind == ComicFidelityIssueKind.WRONG_SPEAKER -> editFidelityPanels(
+                        orderedPanels = ordered,
+                        stream = stream,
+                        occurrence = null,
+                        boundary = boundary,
+                        expectedSpeaker = expectedSpeaker,
+                        appendText = exp.dialogue.ifBlank { issue.dialogueText },
+                        targetPanelId = targetPanelIdValid,
+                        suggestedPanelIndex = issue.suggestedInsertAfterPanelIndex
+                    )
+                    chosen != null -> {
+                        val placedInWindow = (prevEnd == null || chosen.first >= prevEnd) &&
+                            (nextStart == null || chosen.last < nextStart)
+                        if (placedInWindow) {
+                            if (expectedSpeaker.isNotBlank() &&
+                                !fidelitySpeakersCompatible(stream, chosen, expectedSpeaker)
+                            ) {
+                                fixFidelitySpeakers(ordered, stream, chosen, expectedSpeaker)
+                            } else {
+                                emptyMap()
+                            }
+                        } else {
+                            editFidelityPanels(
+                                orderedPanels = ordered,
+                                stream = stream,
+                                occurrence = chosen,
+                                boundary = boundary,
+                                expectedSpeaker = expectedSpeaker,
+                                appendText = null,
+                                targetPanelId = targetPanelIdValid,
+                                suggestedPanelIndex = issue.suggestedInsertAfterPanelIndex
+                            )
+                        }
+                    }
+                    else -> editFidelityPanels(
+                        orderedPanels = ordered,
+                        stream = stream,
+                        occurrence = null,
+                        boundary = boundary,
+                        expectedSpeaker = expectedSpeaker,
+                        appendText = exp.dialogue.ifBlank { issue.dialogueText },
+                        targetPanelId = targetPanelIdValid,
+                        suggestedPanelIndex = issue.suggestedInsertAfterPanelIndex
+                    )
+                }
+                if (fixedById.isEmpty()) existing.panels
+                else existing.panels.map { panel -> fixedById[panel.id] ?: panel }
+            }
+        }
+        val draftChapter = existing.copy(panels = updatedPanels)
+        val nextReport = if (sourceText.isNotBlank()) {
+            ComicScriptAdapter.evaluateDialogueCoverage(sourceText, draftChapter)
+        } else {
+            existing.fidelityReport
+        }
+        if (updatedPanels == existing.panels &&
+            nextReport == existing.fidelityReport &&
+            sourceText == existing.sourceNovelText
+        ) {
+            return@withLock existing
+        }
+        val updated = draftChapter.copy(
+            fidelityReport = nextReport,
+            sourceNovelText = sourceText,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "修复原著对白问题")
+    }
+
+    @kotlinx.serialization.Serializable
+    data class ComicSnapshotEntry(
+        val snapshotId: String,
+        val label: String,
+        val timestampMs: Long,
+        val panelCount: Int
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class ComicChapterSnapshot(
+        val snapshotId: String,
+        val label: String,
+        val timestampMs: Long,
+        val chapter: ComicChapter
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class PendingHistoryTransaction(
+        val chapter: ComicChapter,
+        val undo: List<ComicChapterSnapshot>,
+        val redo: List<ComicChapterSnapshot>
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class EditableBundleInstallJournal(
+        val projectId: String,
+        val createdPaths: List<String> = emptyList(),
+        val createdDirs: List<String> = emptyList(),
+        val bibleFilePath: String? = null,
+        val hadBibleBefore: Boolean = false,
+        val previousBibleContent: String? = null,
+        val createdSettingsPath: String? = null
+    )
+
+    private fun bundleImportJournalDir(projectId: String): File =
+        safeChild(comicsRootDir, ".bundle_imports/${validateSegment(projectId, "projectId")}")
+
+    private fun recoverBundleInstallsLocked(projectId: String) {
+        val journalDir = bundleImportJournalDir(projectId)
+        if (!journalDir.isDirectory) return
+        val files = journalDir.listFiles()?.sortedBy { it.name } ?: return
+        for (file in files) {
+            if (!file.isFile) continue
+            if (file.name.endsWith(".tmp")) {
+                Files.deleteIfExists(file.toPath())
+                continue
+            }
+            if (!file.name.endsWith(".json")) continue
+            val journal = try {
+                json.decodeFromString(EditableBundleInstallJournal.serializer(), file.readText(Charsets.UTF_8))
+            } catch (err: Exception) {
+                throw IOException("工程包导入事务日志损坏：${file.name}", err)
+            }
+            rollbackBundleInstallJournalLocked(file, journal, journalDir)
+        }
+        cleanupEmptyBundleJournalDirLocked(journalDir)
+    }
+
+    private fun rollbackBundleInstallJournalLocked(
+        journalFile: File,
+        journal: EditableBundleInstallJournal,
+        journalDir: File
+    ) {
+        journal.createdPaths.asReversed().forEach { path ->
+            Files.deleteIfExists(File(path).toPath())
+        }
+        journal.createdSettingsPath?.takeIf { it.isNotBlank() }?.let { path ->
+            Files.deleteIfExists(File(path).toPath())
+        }
+        journal.bibleFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+            val bibleFile = File(path)
+            if (!journal.hadBibleBefore) {
+                Files.deleteIfExists(bibleFile.toPath())
+            } else if (journal.previousBibleContent != null) {
+                bibleFile.parentFile?.let(::ensureDirectory)
+                writeFileAtomically(bibleFile, journal.previousBibleContent, null)
+            }
+        }
+        journal.createdDirs.forEach { dirPath ->
+            val dir = File(dirPath)
+            if (dir.isDirectory && dir.list()?.isEmpty() == true) {
+                Files.deleteIfExists(dir.toPath())
+            }
+        }
+        check(Files.deleteIfExists(journalFile.toPath()) || !journalFile.exists()) {
+            "无法清理工程包导入事务日志：${journalFile.name}"
+        }
+        cleanupEmptyBundleJournalDirLocked(journalDir)
+    }
+
+    private fun cleanupEmptyBundleJournalDirLocked(journalDir: File) {
+        if (journalDir.isDirectory && journalDir.list()?.isEmpty() == true) {
+            Files.deleteIfExists(journalDir.toPath())
+        }
+        val rootImportDir = journalDir.parentFile
+        if (rootImportDir != null && rootImportDir.name == ".bundle_imports" &&
+            rootImportDir.isDirectory && rootImportDir.list()?.isEmpty() == true
+        ) {
+            Files.deleteIfExists(rootImportDir.toPath())
+        }
+    }
+
+    private fun snapshotsDir(projectId: String, chapterId: String): File =
+        safeChild(chapterDir(projectId, chapterId), "snapshots")
+
+    private fun undoFile(dir: File): File = File(dir, "undo_stack.json")
+    private fun redoFile(dir: File): File = File(dir, "redo_stack.json")
+    private fun pendingTxFile(dir: File): File = File(dir, "pending_tx.json")
+
+    private fun recoverPendingTxIfAnyLocked(chapterDir: File) {
+        val dir = File(chapterDir, "snapshots")
+        val pendingFile = pendingTxFile(dir)
+        if (!pendingFile.isFile) return
+        val tx = try {
+            json.decodeFromString(PendingHistoryTransaction.serializer(), pendingFile.readText(Charsets.UTF_8))
+        } catch (err: Exception) {
+            throw CorruptedComicHistoryException("漫画撤销/重做事务日志损坏：${pendingFile.path}", err)
+        }
+        applyPendingTransactionLocked(File(chapterDir, CHAPTER_FILE_NAME), dir, tx, pendingFile)
+    }
+
+    private fun applyPendingTransactionLocked(
+        targetFile: File,
+        dir: File,
+        tx: PendingHistoryTransaction,
+        pendingFile: File
+    ) {
+        writeStackLocked(undoFile(dir), tx.undo)
+        writeStackLocked(redoFile(dir), tx.redo)
+        writeFileAtomically(targetFile, json.encodeToString(ComicChapter.serializer(), tx.chapter), task = null)
+        check(Files.deleteIfExists(pendingFile.toPath()) || !pendingFile.exists()) {
+            "无法清理撤销/重做事务日志：${pendingFile.name}"
+        }
+    }
+
+    private fun readStackLocked(file: File): List<ComicChapterSnapshot> {
+        file.parentFile?.parentFile?.let { recoverPendingTxIfAnyLocked(it) }
+        if (!file.isFile) return emptyList()
+        return try {
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(ComicChapterSnapshot.serializer()),
+                file.readText(Charsets.UTF_8)
+            )
+        } catch (err: Exception) {
+            throw CorruptedComicHistoryException("漫画撤销/重做历史损坏，已阻止覆盖或清理：${file.path}", err)
+        }
+    }
+
+    private fun writeStackLocked(file: File, items: List<ComicChapterSnapshot>) {
+        if (items.isEmpty()) {
+            check(Files.deleteIfExists(file.toPath()) || !file.exists()) {
+                "无法删除空历史堆栈：${file.path}"
+            }
+            return
+        }
+        writeFileAtomically(
+            file,
+            json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(ComicChapterSnapshot.serializer()),
+                items.takeLast(MAX_SNAPSHOT_DEPTH)
+            ),
+            task = null
+        )
+    }
+
+    private fun commitChapterTransactionLocked(
+        targetFile: File,
+        dir: File,
+        preparedChapter: ComicChapter,
+        nextUndo: List<ComicChapterSnapshot>,
+        nextRedo: List<ComicChapterSnapshot>,
+        task: Task? = null
+    ): ComicChapter {
+        ensureDirectory(dir)
+        val pendingFile = pendingTxFile(dir)
+        val tx = PendingHistoryTransaction(
+            chapter = preparedChapter,
+            undo = nextUndo.takeLast(MAX_SNAPSHOT_DEPTH),
+            redo = nextRedo.takeLast(MAX_SNAPSHOT_DEPTH)
+        )
+        writeFileAtomically(pendingFile, json.encodeToString(PendingHistoryTransaction.serializer(), tx), task)
+        applyPendingTransactionLocked(targetFile, dir, tx, pendingFile)
+        task?.batch?.saved(preparedChapter)
+        return preparedChapter
+    }
+
+    private fun pushUndoAndWriteLocked(
+        targetFile: File,
+        existing: ComicChapter,
+        newChapter: ComicChapter,
+        label: String,
+        invalidate: Boolean = false,
+        task: Task? = null
+    ): ComicChapter {
+        val dir = snapshotsDir(existing.projectId, existing.id)
+        val undo = readStackLocked(undoFile(dir)).toMutableList()
+        undo += ComicChapterSnapshot(
+            snapshotId = "snap_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            label = label,
+            timestampMs = System.currentTimeMillis(),
+            chapter = existing
+        )
+        val prepared = prepareChapterWriteLocked(targetFile, newChapter, invalidate, publishing = false, task = task)
+        return commitChapterTransactionLocked(targetFile, dir, prepared, undo.takeLast(MAX_SNAPSHOT_DEPTH), emptyList(), task)
+    }
+
+    private fun clearRedoAndWriteLocked(
+        targetFile: File,
+        newChapter: ComicChapter,
+        invalidate: Boolean = false,
+        task: Task? = null
+    ): ComicChapter {
+        val dir = snapshotsDir(newChapter.projectId, newChapter.id)
+        val redo = redoFile(dir)
+        if (!redo.exists() && !pendingTxFile(dir).exists()) {
+            return writeChapterLocked(targetFile, newChapter, invalidate = invalidate, task = task)
+        }
+        val undo = readStackLocked(undoFile(dir))
+        val prepared = prepareChapterWriteLocked(targetFile, newChapter, invalidate, publishing = false, task = task)
+        return commitChapterTransactionLocked(targetFile, dir, prepared, undo, emptyList(), task)
+    }
+
+    private fun snapshotMediaPathsLocked(chapterDir: File): Set<String> {
+        recoverPendingTxIfAnyLocked(chapterDir)
+        val dir = File(chapterDir, "snapshots")
+        if (!dir.isDirectory) return emptySet()
+        val paths = mutableSetOf<String>()
+        listOf(undoFile(dir), redoFile(dir)).forEach { file ->
+            readStackLocked(file).forEach { snap ->
+                snap.chapter.mediaPaths().forEach { path ->
+                    paths += canonicalPathOrRaw(path)
+                }
+            }
+        }
+        return paths
+    }
+
+    fun canUndo(projectId: String, chapterId: String): Boolean = lock.withLock {
+        readStackLocked(undoFile(snapshotsDir(projectId, chapterId))).isNotEmpty()
+    }
+
+    fun canRedo(projectId: String, chapterId: String): Boolean = lock.withLock {
+        readStackLocked(redoFile(snapshotsDir(projectId, chapterId))).isNotEmpty()
+    }
+
+    fun listSnapshots(projectId: String, chapterId: String): List<ComicSnapshotEntry> = lock.withLock {
+        val undo = readStackLocked(undoFile(snapshotsDir(projectId, chapterId)))
+        undo.asReversed().map { ComicSnapshotEntry(it.snapshotId, it.label, it.timestampMs, it.chapter.panels.size) }
+    }
+
+    fun undoChapter(projectId: String, chapterId: String, expected: ComicChapter? = null): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expected == null || matchesExpectedChapter(existing, expected)) { "漫画已修改，请核对后再撤销" }
+        val dir = snapshotsDir(projectId, chapterId)
+        val undo = readStackLocked(undoFile(dir)).toMutableList()
+        if (undo.isEmpty()) return@withLock null
+        val restored = undo.removeAt(undo.lastIndex)
+        val redo = readStackLocked(redoFile(dir)).toMutableList()
+        redo += ComicChapterSnapshot(
+            snapshotId = "redo_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            label = "重做：${restored.label}",
+            timestampMs = System.currentTimeMillis(),
+            chapter = existing
+        )
+        val merged = restored.chapter.copy(
+            createdAtMs = existing.createdAtMs,
+            isPrimaryEdition = existing.isPrimaryEdition,
+            contentVersion = existing.contentVersion,
+            exportedVersion = null,
+            exportedPdfPath = "",
+            exportedCbzPath = "",
+            exportedCoverPath = "",
+            exportedStripPaths = emptyList(),
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        val prepared = prepareChapterWriteLocked(targetFile, merged, invalidate = true)
+        commitChapterTransactionLocked(targetFile, dir, prepared, undo, redo)
+    }
+
+    fun redoChapter(projectId: String, chapterId: String, expected: ComicChapter? = null): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expected == null || matchesExpectedChapter(existing, expected)) { "漫画已修改，请核对后再重做" }
+        val dir = snapshotsDir(projectId, chapterId)
+        val redo = readStackLocked(redoFile(dir)).toMutableList()
+        if (redo.isEmpty()) return@withLock null
+        val restored = redo.removeAt(redo.lastIndex)
+        val undo = readStackLocked(undoFile(dir)).toMutableList()
+        undo += ComicChapterSnapshot(
+            snapshotId = "undo_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            label = "撤销前状态",
+            timestampMs = System.currentTimeMillis(),
+            chapter = existing
+        )
+        val merged = restored.chapter.copy(
+            createdAtMs = existing.createdAtMs,
+            isPrimaryEdition = existing.isPrimaryEdition,
+            contentVersion = existing.contentVersion,
+            exportedVersion = null,
+            exportedPdfPath = "",
+            exportedCbzPath = "",
+            exportedCoverPath = "",
+            exportedStripPaths = emptyList(),
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        val prepared = prepareChapterWriteLocked(targetFile, merged, invalidate = true)
+        commitChapterTransactionLocked(targetFile, dir, prepared, undo, redo)
+    }
+
+    fun restoreSnapshot(projectId: String, chapterId: String, snapshotId: String, expected: ComicChapter? = null): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expected == null || matchesExpectedChapter(existing, expected)) { "漫画已修改，请核对后再恢复快照" }
+        val dir = snapshotsDir(projectId, chapterId)
+        val undo = readStackLocked(undoFile(dir))
+        val targetSnap = undo.firstOrNull { it.snapshotId == snapshotId } ?: return@withLock null
+        val merged = targetSnap.chapter.copy(
+            createdAtMs = existing.createdAtMs,
+            isPrimaryEdition = existing.isPrimaryEdition,
+            contentVersion = existing.contentVersion,
+            exportedVersion = null,
+            exportedPdfPath = "",
+            exportedCbzPath = "",
+            exportedCoverPath = "",
+            exportedStripPaths = emptyList(),
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, merged, "恢复至「${targetSnap.label}」前", invalidate = true)
+    }
+
+    /**
+     * 提交单格的多候选抽卡结果到安全媒体目录，保留原正式图不变直到用户点选替换。
+     */
+    internal fun commitPanelCandidates(
+        task: Task,
+        original: ComicPanel,
+        candidates: List<ComicPanelCandidate>
+    ): ComicChapter = lock.withLock {
+        val live = verifyPanel(task, original)
+        val idx = live.panels.indexOfFirst { it.id == original.id }
+        val panel = live.panels[idx]
+        val mediaDir = chapterMediaDir(live.projectId, live.id)
+        val published = mutableListOf<File>()
+        try {
+            val savedCandidates = candidates.map { cand ->
+                val src = File(cand.imagePath)
+                require(src.isFile && ComicExporter.isDecodableImage(src)) { "候选图损坏：${cand.id}" }
+                val dest = safeChild(mediaDir, "${panel.id}_cand_${cand.id}.png")
+                if (src.canonicalFile != dest.canonicalFile) {
+                    if (dest.exists()) dest.delete()
+                    publishNewMedia(src, dest)
+                    published += dest
+                }
+                cand.copy(imagePath = dest.absolutePath)
+            }
+            val mergedCandidates = (savedCandidates + panel.candidates)
+                .distinctBy { it.id }
+                .take(8)
+            val keptCandidateIds = mergedCandidates.mapTo(hashSetOf()) { it.id }
+            val evictedCandidates = panel.candidates.filter { it.id !in keptCandidateIds }
+            val updatedPanels = live.panels.toMutableList().apply {
+                set(idx, panel.copy(candidates = mergedCandidates))
+            }
+            checkOwner(task)
+            val savedChapter = clearRedoAndWriteLocked(
+                task.file,
+                live.copy(panels = updatedPanels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)),
+                task = task
+            )
+            if (evictedCandidates.isNotEmpty()) runCatching {
+                val keepPaths = mutableSetOf<String>()
+                keepPaths += otherChapterPaths(task.file)
+                keepPaths += snapshotMediaPathsLocked(chapterDir(savedChapter.projectId, savedChapter.id))
+                ComicBibleStore(rootFilesDir).allProtectedCanonicalPaths(savedChapter.projectId).forEach { keepPaths += it }
+                savedChapter.mediaPaths().forEach { keepPaths += canonicalPathOrRaw(it) }
+                val mediaCanonical = mediaDir.canonicalFile.toPath()
+                evictedCandidates.forEach { cand ->
+                    val candidateFile = cand.imagePath.trim().takeIf { it.isNotEmpty() }?.let(::File) ?: return@forEach
+                    val canonicalFile = candidateFile.canonicalFile
+                    if (canonicalFile.toPath().startsWith(mediaCanonical) &&
+                        canonicalFile.canonicalPath !in keepPaths
+                    ) {
+                        canonicalFile.delete()
+                    }
+                }
+            }
+            savedChapter
+        } catch (err: Throwable) {
+            published.forEach { it.delete() }
+            throw err
+        }
+    }
+
+    /**
+     * 从多候选中选定一张晋升为正式成图（将旧图压入 historyImagePaths，递增 revision）。
+     */
+    fun selectPanelCandidate(
+        projectId: String,
+        chapterId: String,
+        panelId: String,
+        candidateId: String,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val safePanelId = validateSegment(panelId, "panelId")
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画已变化，请刷新后再选定候选"
+        }
+        val idx = existing.panels.indexOfFirst { it.id == safePanelId }
+        if (idx < 0) return@withLock null
+        val panel = existing.panels[idx]
+        val chosen = panel.candidates.firstOrNull { it.id == candidateId } ?: return@withLock null
+        check(ComicExporter.isDecodableImage(File(chosen.imagePath))) { "所选候选图文件缺失或损坏" }
+
+        if (panel.imagePath == chosen.imagePath && panel.status == ComicPanelStatus.READY && !panel.needsRedraw) return@withLock existing
+        val updatedHistory = buildList {
+            addAll(panel.historyImagePaths.filter { it.isNotBlank() && it != chosen.imagePath })
+            if (panel.imagePath.isNotBlank() &&
+                panel.imagePath != chosen.imagePath &&
+                ComicExporter.isDecodableImage(File(panel.imagePath))
+            ) {
+                add(panel.imagePath)
+            }
+        }.distinct()
+        val updatedPanels = existing.panels.toMutableList().apply {
+            set(
+                idx,
+                panel.copy(
+                    imagePath = chosen.imagePath,
+                    renderedPath = "",
+                    status = ComicPanelStatus.READY,
+                    revision = panel.revision + 1,
+                    seed = chosen.seed ?: panel.seed,
+                    qualityScore = chosen.qualityScore,
+                    qualityStatus = chosen.qualityStatus,
+                    isPlaceholder = false,
+                    usedRemote = true,
+                    originalScore = null,
+                    recheckResult = null,
+                    repairPrompt = "",
+                    needsRedraw = false,
+                    failureReason = "",
+                    errorMessage = "",
+                    historyImagePaths = updatedHistory
+                )
+            )
+        }
+        val updated = existing.copy(
+            panels = updatedPanels,
+            pages = existing.pages.map { p -> if (safePanelId in p.panelIds) p.copy(renderedPagePath = "") else p },
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "选定第 ${idx + 1} 格候选方案")
+    }
+
+    /** Feature 08: 全章或单格默认画幅更新（支持 16:9 / 21:9 / 9:16 等）。 */
+    fun updateChapterAspect(
+        projectId: String,
+        chapterId: String,
+        aspect: ComicPanelAspect,
+        panelId: String? = null,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画已变化，请刷新"
+        }
+        require(panelId == null || existing.panels.any { it.id == panelId }) { "找不到待修改画幅的分格" }
+        val updatedPanels = existing.panels.map { p ->
+            if ((panelId == null || p.id == panelId) && p.aspect != aspect) p.copy(aspect = aspect).invalidateDrawing() else p
+        }
+        if (updatedPanels == existing.panels && (panelId != null || existing.defaultAspect == aspect)) return@withLock existing
+        val updated = existing.copy(
+            panels = updatedPanels,
+            defaultAspect = if (panelId == null) aspect else existing.defaultAspect,
+            pages = existing.pages.map { it.copy(renderedPagePath = "") },
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "切换分格画幅至 ${aspect.ratioLabel}", invalidate = true)
+    }
+
+    /** Feature 08: 高级页漫排版参数（跨页跨幅 / 无边框出血 / 自定义分格权重 / 留白比例）。 */
+    fun updatePageAdvancedLayout(
+        projectId: String,
+        chapterId: String,
+        pageIndex: Int,
+        template: ComicPageLayoutTemplate,
+        isDoubleSpread: Boolean = false,
+        borderless: Boolean = false,
+        bleedOut: Boolean = false,
+        customPanelWeights: List<Float> = emptyList(),
+        gutterScale: Float = 1.0f,
+        marginScale: Float = 1.0f,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        val targetIdx = existing.pages.indexOfFirst { it.pageIndex == pageIndex }
+        if (targetIdx < 0) return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画已变化，请刷新"
+        }
+        require(customPanelWeights.all { it.isFinite() }) { "分格权重无效" }
+        val safeGutter = gutterScale.takeIf { it.isFinite() }?.coerceIn(0f, 2.5f) ?: 1.0f
+        val safeMargin = marginScale.takeIf { it.isFinite() }?.coerceIn(0f, 2.5f) ?: 1.0f
+        val updatedPages = existing.pages.toMutableList()
+        updatedPages[targetIdx] = updatedPages[targetIdx].copy(
+            layoutTemplate = template,
+            isDoubleSpread = isDoubleSpread,
+            borderless = borderless,
+            bleedOut = bleedOut,
+            customPanelWeights = customPanelWeights.map { it.coerceIn(0.25f, 4.0f) },
+            gutterScale = safeGutter,
+            marginScale = safeMargin,
+            renderedPagePath = ""
+        )
+        if (updatedPages[targetIdx] == existing.pages[targetIdx].copy(renderedPagePath = "")) return@withLock existing
+        val updated = existing.copy(
+            pages = updatedPages,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "调整第 ${pageIndex + 1} 页高级版式", invalidate = true)
+    }
+
+    /** Feature 09: 将参考气泡的字号与竖排偏好批量同步到全章同类型气泡。 */
+    fun applyBubbleStyleToChapter(
+        projectId: String,
+        chapterId: String,
+        fontScale: Float,
+        verticalTextOverride: Boolean?,
+        onlySameType: ComicBubbleType? = null,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) { "漫画已变化，请重新选择气泡样式" }
+        require(fontScale.isFinite()) { "字号无效" }
+        val clampedScale = fontScale.coerceIn(0.6f, 1.8f)
+        val updatedPanels = existing.panels.map { panel ->
+            panel.copy(
+                bubbles = panel.bubbles.map { bubble ->
+                    if (onlySameType != null && bubble.type != onlySameType) bubble else {
+                        bubble.copy(fontScale = clampedScale, verticalTextOverride = verticalTextOverride)
+                    }
+                }
+            )
+        }
+        if (updatedPanels == existing.panels) return@withLock existing
+        val updated = existing.copy(
+            panels = updatedPanels,
+            pages = existing.pages.map { it.copy(renderedPagePath = "") },
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "批量应用气泡样式到全章", invalidate = true)
+    }
+
+    fun recheckChapterFidelity(
+        projectId: String,
+        chapterId: String,
+        novelSourceText: String? = null,
+        expectedChapter: ComicChapter? = null
+    ): ComicChapter? = lock.withLock {
+        val targetFile = chapterJsonFile(projectId, chapterId)
+        val existing = readChapterLocked(targetFile) ?: return@withLock null
+        check(expectedChapter == null || matchesExpectedChapter(existing, expectedChapter)) {
+            "漫画已修改，请刷新后再重新核对原著忠实度"
+        }
+        val sourceText = existing.sourceNovelText.ifBlank { novelSourceText?.trim().orEmpty() }
+        if (sourceText.isBlank()) return@withLock existing
+        val nextReport = ComicScriptAdapter.evaluateDialogueCoverage(sourceText, existing)
+        if (nextReport == existing.fidelityReport && sourceText == existing.sourceNovelText) {
+            return@withLock existing
+        }
+        val updated = existing.copy(
+            fidelityReport = nextReport,
+            sourceNovelText = sourceText,
+            updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
+        )
+        pushUndoAndWriteLocked(targetFile, existing, updated, "重新核对原著忠实度")
+    }
+
     companion object {
         private val rootLocks = ConcurrentHashMap<String, ReentrantLock>()
         private val tasks = ConcurrentHashMap<File, Task>()
         private val projectJobs = ConcurrentHashMap<File, MutableSet<Job>>()
         private const val ROOT_DIR_NAME = "agent_comics"
+        private const val MAX_SNAPSHOT_DEPTH = 15
         private const val CHAPTER_FILE_NAME = "chapter.json"
         private const val MEDIA_DIR_NAME = "media"
         private const val EXPORTS_DIR_NAME = "exports"
+        internal const val TRASH_DIR_NAME = ".trash"
+        private const val FIDELITY_SPEECH_CUE =
+            "(?:也|又|抬起头|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?" +
+                "(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)"
+        private val FIDELITY_DIALOGUE_REGEX = Regex("""([“「『"])([^”」』"]+)([”」』"])""")
+        private val FIDELITY_STRIP_REGEX = Regex("""[\s\p{P}，。！？、；：“”‘’「」『』（）【】《》…—·~～]""")
+        private val FIDELITY_EXPLICIT_SPEAKER = Regex(
+            "(?:^|[\\s，。！？、；”」』\"])([\\u4e00-\\u9fa5A-Za-z0-9]{0,8}?)(?:" +
+                FIDELITY_SPEECH_CUE + "|\\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))" +
+                "\\s*[：:,，]?\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val FIDELITY_SPEAKER_EXCLUDES = setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然")
         private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
-        private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.png$")
+        private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.(png|jpg|webp)$")
     }
 }

@@ -28,9 +28,11 @@ import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
+import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
+import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicQualityStatus
@@ -246,14 +248,14 @@ class NovelAgentComicToolsTest {
     }
 
     // -------------------------------------------------------------------------
-    // 1. 10 个工具的 toolSpecs() Schema 完整性与 supports() 路由校验
+    // 1. 工具的 toolSpecs() Schema 完整性与 supports() 路由校验
     // -------------------------------------------------------------------------
 
     @Test
-    fun toolSpecs_exposesTenValidComicSchemasAndSupportsRouting() {
+    fun toolSpecs_exposesElevenValidComicSchemasAndSupportsRouting() {
         val specs = NovelAgentComicTools.toolSpecs()
-        assertEquals(10, specs.size)
-        assertEquals(10, NovelAgentComicTools.TOOL_NAMES.size)
+        assertEquals(11, specs.size)
+        assertEquals(11, NovelAgentComicTools.TOOL_NAMES.size)
 
         val expectedNames = setOf(
             NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
@@ -265,7 +267,8 @@ class NovelAgentComicToolsTest {
             NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY,
             NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE,
             NovelAgentComicTools.TOOL_DELETE_COMIC_CHAPTER,
-            NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER
+            NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER,
+            NovelAgentComicTools.TOOL_EXPORT_COMIC_OMNIBUS
         )
         assertEquals(expectedNames, NovelAgentComicTools.TOOL_NAMES)
         assertEquals(expectedNames, specs.map { it.name }.toSet())
@@ -590,6 +593,7 @@ class NovelAgentComicToolsTest {
         val pid = context.projectId
         var draws = 0
         var inspections = 0
+        var offline = false
         var duringInspection: () -> Unit = {}
         val backend = object : AgentLlmBackend by NovelAgentClient() {
             override suspend fun inspectImage(profile: AgentModelProfile, apiKey: String,
@@ -598,6 +602,7 @@ class NovelAgentComicToolsTest {
                 assertEquals("test-vision", apiKey)
                 assertTrue(File(imagePath).isFile)
                 duringInspection()
+                if (offline) error("vision offline")
                 return when (++inspections) {
                     1 -> error("vision unavailable")
                     2 -> VisionInspectionResult(false, 30, "构图畸变", listOf("构图畸变"))
@@ -617,6 +622,12 @@ class NovelAgentComicToolsTest {
         assertTrue(executor.execute(NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL, args, context).ok)
         fun firstPanel() = checkNotNull(store.loadChapter(pid, id)).panels.minBy { it.panelIndex }
         suspend fun inspect() = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, args, context)
+        for (invalid in listOf("\"panel_index\":null", "\"panel_id\":\"\"", "\"panel_indices\":[1]",
+            "\"panel_index\":1,\"panel_id\":null")) {
+            assertFalse(executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY,
+                """{"chapter_id":"$id",$invalid,"auto_regenerate":true}""", context).ok)
+        }
+        assertEquals(0, inspections)
         val error = json.parseToJsonElement(inspect().payloadJson).jsonObject
         assertEquals(1, error["vision_error_count"]!!.jsonPrimitive.intOrNull)
         assertEquals(false, error["passed"]!!.jsonPrimitive.booleanOrNull)
@@ -629,6 +640,36 @@ class NovelAgentComicToolsTest {
         assertEquals(ComicQualityStatus.VISION_PASSED, firstPanel().qualityStatus)
         assertEquals(95, firstPanel().qualityScore)
         val panelId = firstPanel().id
+        val localOnly = NovelAgentComicToolExecutor(null, null, store, pipeline, ComicQualityGate())
+        val accepted = firstPanel()
+        val preserved = localOnly.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, args, context)
+        val retained = json.parseToJsonElement(preserved.payloadJson).jsonObject
+        assertEquals(95, retained.getValue("average_score").jsonPrimitive.intOrNull)
+        assertEquals(0, retained.getValue("local_only_count").jsonPrimitive.intOrNull)
+        assertEquals(panelId, retained.getValue("retained_visual_panel_ids").jsonArray.single().jsonPrimitive.content)
+        assertEquals(false, retained.getValue("reports").jsonArray.single().jsonObject.getValue("used_vision_backend").jsonPrimitive.booleanOrNull)
+        assertEquals(accepted, firstPanel())
+        for (score in listOf(0, ComicQualityGate.DEFAULT_PASS_THRESHOLD - 1)) {
+            val low = accepted.copy(qualityScore = score)
+            store.updatePanel(pid, id, panelId) { low }
+            val result = localOnly.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, args, context)
+            assertTrue(result.summary, result.ok)
+            val report = json.parseToJsonElement(result.payloadJson).jsonObject
+            assertEquals(0, report["passed_panels"]!!.jsonPrimitive.intOrNull)
+            assertEquals(0, report["local_only_count"]!!.jsonPrimitive.intOrNull)
+            assertTrue(report["repair_attempted_panel_ids"]!!.jsonArray.isEmpty())
+            assertEquals(low, firstPanel())
+            assertEquals(2, draws)
+            val pending = localOnly.execute(NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
+                """{"chapter_id":"$id","panel_index":1}""", context)
+            assertTrue(pending.summary, pending.ok)
+            val payload = json.parseToJsonElement(pending.payloadJson).jsonObject
+            assertEquals(panelId, payload.getValue("pending_review_panel_ids").jsonArray.single().jsonPrimitive.content)
+            assertTrue(payload.getValue("failed_panel_ids").jsonArray.isEmpty())
+            assertTrue(pending.artifactPaths.isEmpty())
+            assertEquals(2, draws)
+        }
+        store.updatePanel(pid, id, panelId) { accepted }
         duringInspection = { store.updatePanel(pid, id, panelId) { it.copy(cameraAngle = "用户新机位") } }
         assertFalse(inspect().ok)
         assertEquals("用户新机位", firstPanel().cameraAngle)
@@ -638,6 +679,24 @@ class NovelAgentComicToolsTest {
         assertNull(store.loadChapter(pid, id))
         assertEquals(5, inspections)
         assertEquals(2, draws)
+
+        // A successful first repair followed by a vision outage is recoverable without a second draw.
+        duringInspection = {}
+        offline = true
+        val missing = store.saveChapter(ComicChapter("missing", pid, 2, "断线",
+            panels = listOf(ComicPanel("p", 0, visualPrompt = "雨停", status = ComicPanelStatus.FAILED))))
+        val retry = """{"chapter_id":"${missing.id}","panel_index":1,"auto_regenerate":true}"""
+        val pending = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, retry, context)
+        assertTrue(pending.summary, pending.ok)
+        val payload = json.parseToJsonElement(pending.payloadJson).jsonObject
+        assertEquals(1, payload.getValue("vision_error_count").jsonPrimitive.intOrNull)
+        assertEquals("p", payload.getValue("pending_review_panel_ids").jsonArray.single().jsonPrimitive.content)
+        assertTrue(pending.artifactPaths.isEmpty())
+        assertEquals(3, draws)
+        offline = false
+        val reviewed = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, retry, context)
+        assertEquals(true, json.parseToJsonElement(reviewed.payloadJson).jsonObject.getValue("passed").jsonPrimitive.booleanOrNull)
+        assertEquals(3, draws)
     }
 
     @Test
@@ -769,6 +828,105 @@ class NovelAgentComicToolsTest {
     // -------------------------------------------------------------------------
     // 6. delete_comic_chapter 安全校验与删除验证
     // -------------------------------------------------------------------------
+
+    @Test
+    fun changedDrawingAfterSelectionIsRejectedBeforeTheGeneratorCanRun() = runTest {
+        val calls = AtomicInteger()
+        val (executor, store) = createExecutor(imageCalls = calls)
+        val ctx = testContext()
+        val id = executor.execute(NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            """{"custom_text":"雨停了。"}""", ctx).chapterId()
+        val first = checkNotNull(store.loadChapter(ctx.projectId, id)).panels.first()
+        val editDuringDispatch = ctx.copy(onStatusUpdate = {
+            store.updatePanel(ctx.projectId, id, first.id) { it.copy(visualPrompt = "改成晴天") }
+        })
+        val result = executor.execute(NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
+            """{"chapter_id":"$id","panel_index":1}""", editDuringDispatch)
+        assertFalse(result.ok)
+        assertEquals(0, calls.get())
+        assertEquals("改成晴天", store.loadChapter(ctx.projectId, id)!!.panels.first().visualPrompt)
+    }
+
+    @Test
+    fun agentRendersOnlyRequestedPanelsAndRejectsAmbiguousOrInvalidSelections() = runTest {
+        val calls = AtomicInteger()
+        val (executor, store) = createExecutor(imageCalls = calls)
+        val ctx = testContext()
+        val id = executor.execute(NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            """{"custom_text":"一。二。三。四。五。六。","target_panel_count":6,"aspect":"21:9","selected_character_names":[]}""", ctx).chapterId()
+        val original = checkNotNull(store.loadChapter(ctx.projectId, id))
+        assertEquals(emptyList<String>(), original.selectedCharacterNames)
+        assertTrue(original.panels.all { it.aspect.ratioLabel == "21:9" })
+        suspend fun render(selection: String) = executor.execute(NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
+            """{"chapter_id":"$id",$selection}""", ctx)
+        listOf("[]", "[0]", "[1,9]", "[1,1]", "[true]", "null").forEach {
+            assertFalse(render("\"panel_indices\":$it").ok)
+        }
+        assertFalse(render(""""panel_indices":[3],"panel_ids":["${original.panels[2].id}"]""").ok)
+        assertEquals(0, calls.get())
+        val result = render(""""panel_indices":[5,3]""")
+        assertTrue(result.summary, result.ok)
+        assertEquals(2, calls.get())
+        val saved = checkNotNull(store.loadChapter(ctx.projectId, id))
+        assertEquals(listOf(3, 5), saved.panels.filter { it.imagePath.isNotBlank() }.map { it.panelIndex + 1 })
+        assertEquals(original.panels.first(), saved.panels.first())
+        val inspected = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY,
+            """{"chapter_id":"$id","auto_regenerate":true}""", ctx)
+        assertTrue(inspected.summary, inspected.ok)
+        assertEquals(2, json.parseToJsonElement(inspected.payloadJson).jsonObject.getValue("inspected_panels").jsonPrimitive.intOrNull)
+        assertEquals(2, calls.get())
+        assertEquals(original.panels.first(), store.loadChapter(ctx.projectId, id)!!.panels.first())
+    }
+
+    @Test
+    fun longAgentDraftKeepsFinalEventAndRevisionOnlyChangesSelectedPanel() = runTest {
+        val (executor, store) = createExecutor()
+        val ctx = testContext()
+        val text = "夜雨未停。".repeat(12000) + "尾声：车站重逢。"
+        val result = executor.execute(NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            """{"chapter_number":1,"custom_text":${JsonPrimitive(text)}}""", ctx)
+        assertTrue(result.summary, result.ok)
+        val ids = json.parseToJsonElement(result.payloadJson).jsonObject.getValue("chapter_ids").jsonArray
+        val parts = ids.map { checkNotNull(store.loadChapter(ctx.projectId, it.jsonPrimitive.content)) }
+        assertTrue(parts.size > 1)
+        assertEquals(text, parts.joinToString("") { it.sourceNovelText })
+        assertFalse(parts.any { it.truncated })
+        assertEquals(parts.map { it.id }, store.listChapters(ctx.projectId).map { it.id })
+        val last = parts.last()
+        val target = last.panels.last()
+        val range = requireNotNull(target.sourceRange)
+        val revised = store.revisePanelSource(last, target.id, "列车入站。")
+        assertEquals(last.sourceNovelText.replaceRange(range.start, range.endExclusive, "列车入站。"), revised.sourceNovelText)
+        assertEquals(last.panels.first().visualPrompt, revised.panels.first().visualPrompt)
+        assertTrue(runCatching { store.revisePanelSource(last, target.id, "过期操作。") }.isFailure)
+        val undo = executor.execute(NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE,
+            """{"chapter_id":"${last.id}","action":"undo"}""", ctx)
+        assertTrue(undo.summary, undo.ok)
+        val restored = checkNotNull(store.loadChapter(ctx.projectId, last.id))
+        assertEquals(last.sourceNovelText, restored.sourceNovelText)
+        assertEquals(last.panels, restored.panels)
+    }
+
+    @Test
+    fun staleOverwriteCannotBackUpAnOldDraftOrDisplaceTheCurrentTask() = runTest {
+        val (executor, store) = createExecutor()
+        val context = testContext()
+        val adapt = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
+        val id = executor.execute(adapt, """{"custom_text":"下雨了。"}""", context).chapterId()
+        val args = """{"chapter_id":"$id","custom_text":"天气转晴。"}"""
+        val approval = context.approveMutation(executor.execute(adapt, args, context))
+        val active = store.beginTask(context.projectId, id)
+        try {
+            val result = executor.execute(adapt, args, approval.copy(onStatusUpdate = {
+                store.renameChapter(context.projectId, id, "用户已改稿")
+            }))
+            assertFalse(result.ok)
+            assertEquals("用户已改稿", store.current(active).title)
+            assertEquals(id, store.listChapters(context.projectId).single().id)
+        } finally {
+            store.finishTask(active)
+        }
+    }
 
     @Test
     fun alternateSelectorsCannotBillTheSameTurnTwiceAndApprovedOverwriteKeepsAReadableCopy() = runTest {

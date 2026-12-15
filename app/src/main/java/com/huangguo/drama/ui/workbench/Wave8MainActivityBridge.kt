@@ -38,6 +38,7 @@ import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
 import com.huangguo.drama.ui.queue.toBatchCheckpointUiItem
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.WorkerCheckpointStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -180,6 +181,14 @@ internal fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpoint
     }.getOrElse { emptyList() }
 }
 
+/** A paused comic can have accrued additional charges while continuing in the foreground. */
+internal suspend fun loadCurrentWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> =
+    WorkerCheckpointStore(context).listAll().map { cp ->
+        val item = cp.toBatchCheckpointUiItem(cp.lastStage)
+        if (cp.mode != BatchGenerationWorker.MODE_BATCH_COMIC || !cp.paused) item
+        else item.copy(accumulatedCostCny = BatchGenerationScheduler.latestCumulativeSpendCny(context, cp))
+    }
+
 /**
  * 删除指定后台任务的本地断点记录。
  */
@@ -209,6 +218,7 @@ internal fun Wave8StudioModalHost(
     onDismissSingleShotRewrite: () -> Unit,
     showModelRouting: Boolean,
     projectRoutingConfig: ProjectModelRoutingConfig,
+    routingCorruptionNotice: String? = null,
     onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit,
     onDismissModelRouting: () -> Unit,
     reviewNotesByShotId: Map<String, List<ShotReviewNote>> = emptyMap(),
@@ -297,23 +307,34 @@ internal fun Wave8StudioModalHost(
             globalDefaultVideoProviderId = globalDefaultVideoProviderId,
             globalDefaultLlmModel = llmConfig.modelName,
             globalDefaultImageModel = globalDefaultImageModel,
+            corruptionNotice = routingCorruptionNotice,
             onSaveRouting = { updated ->
                 scope.launch {
-                    val saved = withContext(Dispatchers.IO) {
-                        repo.projectModelRoutingStore(context.filesDir)
-                            .saveRouting(updated.copy(projectId = project.id))
+                    runCatchingCancellable {
+                        withContext(Dispatchers.IO) {
+                            repo.projectModelRoutingStore(context.filesDir)
+                                .saveRouting(updated.copy(projectId = project.id))
+                        }
+                    }.onSuccess { saved ->
+                        onProjectRoutingUpdated(saved)
+                        onDismissModelRouting()
+                    }.onFailure { err ->
+                        onMessage(err.message ?: "保存项目路由失败，请重试")
                     }
-                    onProjectRoutingUpdated(saved)
-                    onDismissModelRouting()
                 }
             },
             onClearRouting = {
                 scope.launch {
-                    withContext(Dispatchers.IO) {
-                        repo.projectModelRoutingStore(context.filesDir).clearRouting(project.id)
+                    runCatchingCancellable {
+                        withContext(Dispatchers.IO) {
+                            repo.projectModelRoutingStore(context.filesDir).clearRouting(project.id)
+                        }
+                    }.onSuccess {
+                        onProjectRoutingUpdated(ProjectModelRoutingConfig(projectId = project.id))
+                        onDismissModelRouting()
+                    }.onFailure { err ->
+                        onMessage(err.message ?: "清除项目路由失败，请重试")
                     }
-                    onProjectRoutingUpdated(ProjectModelRoutingConfig(projectId = project.id))
-                    onDismissModelRouting()
                 }
             },
             onDismiss = onDismissModelRouting

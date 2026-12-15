@@ -95,9 +95,11 @@ import android.media.MediaMetadataRetriever
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.media.QaVerdict
 import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.StorageSpaceGuard
+import com.huangguo.drama.media.VideoQualityInspector
 import com.huangguo.drama.media.SrtSubtitleExporter
 import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.VideoQualityInspector
@@ -243,7 +245,12 @@ internal class ActualCostLedgerWriter(
      */
     suspend fun appendWithStatus(entry: ActualCostLedgerEntry): Boolean {
         val operation = currentCoroutineContext()[OperationCosts]
-        val linked = if (operation == null) entry else entry.copy(operationId = operation.id)
+        val batchId = currentCoroutineContext()[BatchCostLimit]?.operationId?.takeIf { it.isNotBlank() }
+            ?: entry.batchOperationId
+        val linked = entry.copy(
+            operationId = operation?.id ?: entry.operationId,
+            batchOperationId = batchId
+        )
         return try {
             val writeAndBump: suspend () -> Unit = {
                 withContext(Dispatchers.IO) {
@@ -449,11 +456,15 @@ class DramaRepository(
     suspend fun importComicMotion(
         chapter: ComicChapter,
         overwrite: ComicMotionConflict? = null,
+        allowStaleArtwork: Boolean = false,
         beforeCommit: suspend () -> Unit = {}
     ): Episode = withContext(Dispatchers.IO) {
         val projectId = chapter.projectId
         requireProductionAllowed(projectId)
         require(chapter.panels.isNotEmpty()) { "本话没有可转换的分格" }
+        require(allowStaleArtwork || chapter.panels.none { it.needsRedraw }) {
+            "存在已修改描述但尚未重绘的分格，请先重绘或明确确认沿用旧图后再转动态漫"
+        }
         val store = ComicBookStore(primarySidecarStoreDir())
         fun verifySource() {
             val live = checkNotNull(store.loadChapter(projectId, chapter.id)) { "漫画已删除" }
@@ -463,7 +474,8 @@ class DramaRepository(
         verifySource()
         val caller = currentCoroutineContext()
         val (episode, shots) = ComicMotionBridge.buildMotionEpisodeAndShots(chapter, projectId,
-            chapter.chapterNumber, targetKeyframesDir = keyframesDir, checkActive = { caller.ensureActive() })
+            chapter.chapterNumber, targetKeyframesDir = keyframesDir,
+            allowStaleArtwork = allowStaleArtwork, checkActive = { caller.ensureActive() })
         var committed = false
         var snapshot: EpisodeSnapshot? = null
         try {
@@ -906,8 +918,16 @@ class DramaRepository(
         } else emptyList()
         comicStores.forEach { it.detachDeletedProject(projectId) }
         // A damaged surviving comic keeps this journal pending until its references can be verified.
-        val retained = collectAllReferencedCanonicalPathsWave7()
+        // Exclude the permanently deleted project's own bible/self-references so its exclusive media can be reclaimed.
+        val retained = collectAllReferencedCanonicalPathsWave7(
+            excludedProjectId = if (task.wholeProject) projectId else null
+        )
         comicStores.forEach { it.purgeDeletedMedia(projectId, retained) }
+        if (task.wholeProject) {
+            listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }.forEach { root ->
+                com.huangguo.drama.comic.ComicBibleStore(root).deleteBible(projectId)
+            }
+        }
         val removed = mutableSetOf<String>()
         fun remove(file: File) {
             if (file.canonicalPath in retained) return
@@ -937,6 +957,7 @@ class DramaRepository(
                 check(dir.deleteRecursively())
                 removed.add(dir.absolutePath)
             }
+            runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, id) }
         }
         _readyVideoUris.update { it - removed }
         removed.forEach { synthesisLocks.remove(it) }
@@ -960,6 +981,10 @@ class DramaRepository(
         shotReviewNoteStore.deleteNotesForProject(projectId)
         episodeSnapshotStore.deleteSnapshotsForProject(projectId)
         deleteProjectStyleControls(projectId)
+        runCatching { scriptGenerator.clearCheckpointsForProject(sidecarRootDir, projectId) }
+        appContext?.cacheDir?.let { cache ->
+            runCatching { scriptGenerator.clearCheckpointsForProject(cache, projectId) }
+        }
         task.characters.forEach { id ->
             remove(turnaroundFileFor(id))
             deleteCharacterVoiceSpeed(id)
@@ -1015,8 +1040,8 @@ class DramaRepository(
             }
         }
 
-        // Physical removal is journalled. Verify comic references after commit, before deleting any media.
-        collectAllReferencedCanonicalPathsWave7(includeComics = false)
+        // Physical removal is journalled. Verify surviving references after commit, excluding self-references.
+        collectAllReferencedCanonicalPathsWave7(includeComics = false, excludedProjectId = projectId)
         runInRoomTransaction {
             check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
                 dao.getProjectTakes(projectId) == projectTakes && dao.getCharacters(projectId) == projectCharacters &&
@@ -2164,7 +2189,10 @@ class DramaRepository(
             val hasExportedVideo = episode.exportedVideoPath.isNotBlank() && (shots.isEmpty() || episode.exportedAt > 0L) &&
                 shots.none { it.updatedAt > episode.exportedAt } &&
                 withContext(Dispatchers.IO) {
-                    File(episode.exportedVideoPath).let { it.isFile && it.length() > 0L }
+                    VideoQualityInspector.inspectExportedEpisode(
+                        File(episode.exportedVideoPath),
+                        expectedMinDurationMs = 1L
+                    ).verdict == QaVerdict.PASSED
                 }
             val videoPath = if (hasExportedVideo) {
                 episode.exportedVideoPath
@@ -2214,8 +2242,13 @@ class DramaRepository(
             )
 
             val existingEp = dao.getTheaterEpisode(theaterEpId)?.toDomain()
-            val durationMs = withContext(Dispatchers.IO) { probeLocalMediaDurationMs(File(videoPath)) }
-                .takeIf { it > 0L } ?: shots.sumOf { it.durationSeconds.coerceAtLeast(1) * 1000L }.coerceAtLeast(1000L)
+            val videoReport = withContext(Dispatchers.IO) {
+                VideoQualityInspector.inspectExportedEpisode(File(videoPath), expectedMinDurationMs = 1L)
+            }
+            check(videoReport.verified && videoReport.durationMs > 0L) {
+                "成片视频校验失败（${videoReport.summary}），请重新导出后再上架"
+            }
+            val durationMs = videoReport.durationMs
             val theaterEp = TheaterEpisodeItem(
                 id = theaterEpId,
                 dramaId = dramaId,

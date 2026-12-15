@@ -546,7 +546,7 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
             val file = File(rawPath)
             if (file.name == PORTABLE_OWNER_FILE || generateSequence(file.parentFile) { it.parentFile }
                     .any { it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport() }) continue
-            if (file.parentFile?.name == "script_resume") continue
+            if (generateSequence(file.parentFile) { it.parentFile }.any { it.name == "script_resume" }) continue
             if (!file.exists() || isRecentMediaFile(file)) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
             if (backupDir != null && isWithinDirectory(file, backupDir)) continue
@@ -727,12 +727,14 @@ private fun List<String>.absoluteMediaPaths() = map { it.trim().removePrefix("fi
 
 internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
     excludedShotId: String? = null,
-    includeComics: Boolean = true
+    includeComics: Boolean = true,
+    excludedProjectId: String? = null
 ): Set<String> {
     val referenced = HashSet<String>()
     if (includeComics) {
         for (root in listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }) {
-            referenced += com.huangguo.drama.comic.ComicBookStore(root).allMediaPaths()
+            referenced += com.huangguo.drama.comic.ComicBookStore(root).allMediaPaths(includeTrash = true, excludedProjectId = excludedProjectId)
+            referenced += com.huangguo.drama.comic.ComicBibleStore(root).allProtectedCanonicalPathsForAllProjects(excludedProjectId = excludedProjectId)
         }
     }
 
@@ -754,6 +756,7 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
 
     val projects = projectsFlow.first()
     for (project in projects) {
+        if (project.id == excludedProjectId) continue
         val episodes = dao.getEpisodeSummaries(project.id)
         episodes.forEach { episode ->
             recordIfLocal(episode.exportedVideoPath)

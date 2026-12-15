@@ -1,6 +1,9 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.ActualCostLedgerWriter
+import com.huangguo.drama.data.BatchCostLimit
+import com.huangguo.drama.data.CorruptedProjectLifecycleException
+import com.huangguo.drama.data.CorruptedProjectRoutingException
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.ProjectLifecycleStore
@@ -104,7 +107,21 @@ data class BudgetReservation(
     val videoProviderId: String = "",
     val videoModel: String = "",
     val videoInputDigest: String = "",
-    val acceptedTaskId: String = ""
+    val acceptedTaskId: String = "",
+    val batchOperationId: String = ""
+)
+
+@Serializable
+internal data class AcceptedVideoTaskRecord(
+    val projectId: String,
+    val shotId: String,
+    val taskId: String,
+    val pollEndpointHint: String = "",
+    val immediateVideoUrl: String = "",
+    val providerId: String,
+    val modelName: String = "",
+    val inputDigest: String,
+    val acceptedAtMs: Long = System.currentTimeMillis()
 )
 
 /**
@@ -153,6 +170,75 @@ object BudgetLedgerCoordinator {
 
     private fun reservationsDir(ledgerKey: String): File = File("$ledgerKey.reservations")
 
+    private fun acceptedTasksDir(ledgerKey: String): File = File("$ledgerKey.accepted_tasks")
+
+    private fun acceptedTaskFile(ledgerKey: String, shotId: String): File =
+        File(acceptedTasksDir(ledgerKey), "${shotId.encodeUtf8().sha256().hex()}.json")
+
+    internal suspend fun recordAcceptedVideoTask(ledgerFile: File, record: AcceptedVideoTaskRecord) = withLedgerLock {
+        require(record.projectId.isNotBlank() && record.shotId.isNotBlank() && record.taskId.isNotBlank())
+        val key = ledgerKey(ledgerFile)
+        withContext(Dispatchers.IO) {
+            val directory = acceptedTasksDir(key)
+            Files.createDirectories(directory.toPath())
+            val target = acceptedTaskFile(key, record.shotId)
+            val temporary = File(directory, "${target.nameWithoutExtension}.tmp")
+            try {
+                FileOutputStream(temporary).use { stream ->
+                    stream.write(journalJson.encodeToString(record).toByteArray(Charsets.UTF_8))
+                    stream.fd.sync()
+                }
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } finally {
+                temporary.delete()
+            }
+        }
+    }
+
+    internal suspend fun findAcceptedVideoTask(
+        ledgerFile: File,
+        projectId: String,
+        shotId: String
+    ): AcceptedVideoTaskRecord? = withLedgerLock {
+        val cleanShotId = shotId.trim()
+        val cleanProjectId = projectId.trim()
+        if (cleanShotId.isEmpty() || cleanProjectId.isEmpty()) return@withLedgerLock null
+        val key = ledgerKey(ledgerFile)
+        withContext(Dispatchers.IO) {
+            val target = acceptedTaskFile(key, cleanShotId)
+            if (Files.notExists(target.toPath())) return@withContext null
+            val record = Json.decodeFromString<AcceptedVideoTaskRecord>(target.readText())
+            check(record.shotId == cleanShotId && record.taskId.isNotBlank()) { "已接单任务恢复记录无效" }
+            record.takeIf { it.projectId == cleanProjectId }
+        }
+    }
+
+    internal suspend fun clearAcceptedVideoTask(
+        ledgerFile: File,
+        shotId: String,
+        expectedTaskId: String? = null
+    ) = withLedgerLock {
+        val cleanShotId = shotId.trim()
+        if (cleanShotId.isEmpty()) return@withLedgerLock
+        val key = ledgerKey(ledgerFile)
+        withContext(Dispatchers.IO) {
+            val target = acceptedTaskFile(key, cleanShotId)
+            if (Files.notExists(target.toPath())) return@withContext
+            if (!expectedTaskId.isNullOrBlank()) {
+                val record = runCatching { Json.decodeFromString<AcceptedVideoTaskRecord>(target.readText()) }.getOrNull()
+                if (record != null && record.taskId != expectedTaskId) return@withContext
+            }
+            check(Files.deleteIfExists(target.toPath()) || Files.notExists(target.toPath())) {
+                "无法清理已接单任务恢复记录"
+            }
+        }
+    }
+
     suspend fun pendingReservations(ledgerFile: File): List<BudgetReservation> = withLedgerLock {
         withContext(Dispatchers.IO) {
             val directory = reservationsDir(ledgerKey(ledgerFile))
@@ -192,6 +278,7 @@ object BudgetLedgerCoordinator {
             label = label,
             processId = processId,
             operationId = coroutineContext[OperationCosts]?.id.orEmpty(),
+            batchOperationId = coroutineContext[BatchCostLimit]?.operationId.orEmpty(),
             videoShotId = videoShotId,
             videoProviderId = videoProviderId,
             videoModel = videoModel,
@@ -511,9 +598,9 @@ class VideoGenerationCoordinator(
         enableFailover: Boolean,
         expected: StoryboardShot?
     ): Result<StoryboardShot> {
-        val shotEntity = dao.getShot(shotId)
+        var shotEntity = dao.getShot(shotId)
             ?: return Result.failure(IllegalArgumentException("未找到分镜 $shotId"))
-        val shot = shotEntity.toDomain()
+        var shot = shotEntity.toDomain()
         val plan = coroutineContext[MediaGenerationPlan]
         if ((expected != null && expected != shot) || (plan != null && shot !in plan.shots)) {
             return Result.failure(IllegalStateException("分镜已变化，请重新检查生成计划"))
@@ -538,6 +625,10 @@ class VideoGenerationCoordinator(
                 provider(shot.projectId)
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (corrupt: CorruptedProjectRoutingException) {
+                val alreadyAccepted = !forceNewSubmit && shot.hasPendingRemoteTask()
+                if (!alreadyAccepted || plan != null) return Result.failure(corrupt)
+                null
             } catch (_: Exception) {
                 null
             }
@@ -546,7 +637,64 @@ class VideoGenerationCoordinator(
         if (automated && forceNewSubmit && shot.hasPendingRemoteTask()) {
             return Result.failure(IllegalStateException("分镜已有云端任务，请先续接原任务"))
         }
-        val resuming = !forceNewSubmit && shot.hasPendingRemoteTask()
+        var resuming = !forceNewSubmit && shot.hasPendingRemoteTask()
+        val unlinkedAccepted = try {
+            BudgetLedgerCoordinator.findAcceptedVideoTask(costLedgerFile, shot.projectId, shot.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return Result.failure(UnconfirmedVideoSubmission())
+        }
+        if (!resuming && unlinkedAccepted != null) {
+            val providerValid = VideoProviderType.entries.any {
+                it.id == unlinkedAccepted.providerId && it != VideoProviderType.LOCAL_DEMO
+            }
+            if (!forceNewSubmit && shot.status != ShotStatus.COMPLETED &&
+                unlinkedAccepted.inputDigest == shot.videoInputDigest() && providerValid
+            ) {
+                val rebound = shot.copy(
+                    providerId = unlinkedAccepted.providerId,
+                    modelName = unlinkedAccepted.modelName,
+                    status = if (unlinkedAccepted.immediateVideoUrl.isNotBlank() &&
+                        unlinkedAccepted.pollEndpointHint.isBlank()
+                    ) ShotStatus.DOWNLOADING else ShotStatus.POLLING,
+                    remoteTaskId = unlinkedAccepted.taskId,
+                    remotePollEndpoint = unlinkedAccepted.pollEndpointHint,
+                    remoteVideoUrl = unlinkedAccepted.immediateVideoUrl,
+                    progressPercent = 25,
+                    errorMessage = "",
+                    updatedAt = System.currentTimeMillis()
+                )
+                val reboundEntity = withContext(NonCancellable) {
+                    dao.updateShotGeneration(rebound.toEntity(), expected = shotEntity)
+                }
+                if (reboundEntity != null) {
+                    shotEntity = reboundEntity
+                    shot = reboundEntity.toDomain()
+                    resuming = true
+                    onPersisted(shot)
+                    withContext(NonCancellable) {
+                        runCatching {
+                            BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shot.id, unlinkedAccepted.taskId)
+                        }
+                    }
+                    logEvent(
+                        providerName = unlinkedAccepted.providerId,
+                        shotId = shot.id,
+                        action = "REBOUND_ACCEPTED_TASK",
+                        httpCode = 200,
+                        success = true,
+                        message = "已从持久接单记录恢复并绑定原任务 taskId=${unlinkedAccepted.taskId}"
+                    )
+                } else {
+                    return Result.failure(IllegalStateException("分镜状态已变更，未能绑定未关联的已接单任务 ${unlinkedAccepted.taskId}"))
+                }
+            } else if (forceNewSubmit && automated) {
+                return Result.failure(IllegalStateException("分镜已有未关联云端任务 ${unlinkedAccepted.taskId}，请先续接原任务"))
+            } else if (!forceNewSubmit) {
+                return Result.failure(IllegalStateException("检测到未关联的云端已接单任务（taskId=${unlinkedAccepted.taskId}），本地分镜或状态已变化；请核对后恢复原参数续接或强制重制"))
+            }
+        }
         if (!resuming) {
             val pending = try {
                 BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
@@ -746,6 +894,9 @@ class VideoGenerationCoordinator(
                             updatedAt = now
                         ).toEntity(), expected = latest.toEntity())
                     } else {
+                        if (error is RemoteTaskTerminalException) {
+                            runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shotId, acceptedTaskId) }
+                        }
                         dao.updateShotGeneration(latest.copy(
                             status = ShotStatus.FAILED, progressPercent = 0, errorMessage = msg,
                             updatedAt = now
@@ -1311,7 +1462,12 @@ class VideoGenerationCoordinator(
                 // 硬预算会继续放行。保留预留作为待结算负债，直到成功落账。
                 var keepReservationAsLiability = false
                 suspend fun beginSubmission() {
-                    if (withContext(Dispatchers.IO) { ProjectLifecycleStore.inDirectory(sidecarRootDir).isTrashed(project.id) }) {
+                    val trashed = try {
+                        withContext(Dispatchers.IO) { ProjectLifecycleStore.inDirectory(sidecarRootDir).isTrashed(project.id) }
+                    } catch (e: CorruptedProjectLifecycleException) {
+                        throw BudgetExceededException(e.message ?: "项目生命周期文件已损坏，已阻止视频提交")
+                    }
+                    if (trashed) {
                         throw BudgetExceededException("项目已移入回收站，请恢复后手动继续生产")
                     }
                     if (!started) {
@@ -1345,6 +1501,25 @@ class VideoGenerationCoordinator(
                             onTaskAccepted(acceptedSubmission.taskId)
                             keepReservationAsLiability = true
                             withContext(NonCancellable) {
+                                var durableAcceptedSaved = false
+                                try {
+                                    BudgetLedgerCoordinator.recordAcceptedVideoTask(
+                                        costLedgerFile,
+                                        AcceptedVideoTaskRecord(
+                                            projectId = project.id,
+                                            shotId = shot.id,
+                                            taskId = acceptedSubmission.taskId,
+                                            pollEndpointHint = acceptedSubmission.pollEndpointHint,
+                                            immediateVideoUrl = acceptedSubmission.immediateVideoUrl,
+                                            providerId = config.providerType.id,
+                                            modelName = config.modelName,
+                                            inputDigest = shot.videoInputDigest()
+                                        )
+                                    )
+                                    durableAcceptedSaved = true
+                                } catch (_: Exception) {
+                                    // Preserve reservation below if neither durable accepted record nor Room succeeds.
+                                }
                                 current = current.copy(
                                     status = ShotStatus.POLLING,
                                     progressPercent = 25,
@@ -1353,17 +1528,20 @@ class VideoGenerationCoordinator(
                                     remoteVideoUrl = acceptedSubmission.immediateVideoUrl,
                                     updatedAt = System.currentTimeMillis()
                                 )
+                                var roomBound = false
                                 val saved = try {
                                     if (budgetReservation != null && budgetReservation.amountCny > 0.0) {
                                         try {
                                             BudgetLedgerCoordinator.rememberAcceptedTask(budgetReservation, acceptedSubmission.taskId)
                                         } catch (_: IOException) {
-                                            // Still save the original task in Room and attempt normal settlement.
+                                            // Covered by AcceptedVideoTaskRecord + Room write below.
                                         }
                                     }
-                                    dao.updateShotGeneration(current.toEntity(), expected = persisted)
+                                    dao.updateShotGeneration(current.toEntity(), expected = persisted).also {
+                                        roomBound = it != null
+                                    }
                                 } finally {
-                                    keepReservationAsLiability = !recordActualCost(
+                                    val recorded = recordActualCost(
                                         shot = shot,
                                         config = config,
                                         billableDurationSeconds = billableSeconds,
@@ -1374,6 +1552,14 @@ class VideoGenerationCoordinator(
                                         taskId = acceptedSubmission.taskId,
                                         reservationId = budgetReservation?.id.orEmpty()
                                     )
+                                    keepReservationAsLiability = !recorded || (!roomBound && !durableAcceptedSaved)
+                                }
+                                if (saved != null && durableAcceptedSaved) {
+                                    runCatching {
+                                        BudgetLedgerCoordinator.clearAcceptedVideoTask(
+                                            costLedgerFile, shot.id, acceptedSubmission.taskId
+                                        )
+                                    }
                                 }
                                 persisted = checkNotNull(saved) { "分镜已删除或素材已变更" }
                                 onPersisted(persisted.toDomain())
@@ -1579,6 +1765,7 @@ class VideoGenerationCoordinator(
                 val saved = checkNotNull(dao.updateShotGeneration(done.toEntity(), take, persisted)) { "分镜已删除或素材已变更" }
                 current = saved.toDomain()
                 ownedDownloadedFile = null
+                runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shot.id, current.remoteTaskId) }
             }
 
             logEvent(

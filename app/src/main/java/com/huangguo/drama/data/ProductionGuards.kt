@@ -13,7 +13,12 @@ suspend fun DramaRepository.isProjectTrashed(projectId: String): Boolean =
     }
 
 internal suspend fun DramaRepository.requireProductionAllowed(projectId: String) {
-    if (isProjectTrashed(projectId)) throw BudgetExceededException("项目已移入回收站，请恢复后手动继续生产")
+    val trashed = try {
+        isProjectTrashed(projectId)
+    } catch (e: CorruptedProjectLifecycleException) {
+        throw BudgetExceededException(e.message ?: "项目生命周期文件已损坏，已阻止继续生产")
+    }
+    if (trashed) throw BudgetExceededException("项目已移入回收站，请恢复后手动继续生产")
 }
 
 private val checkpointMigrationLock = Any()

@@ -86,8 +86,19 @@ object ComicLayoutEngine {
         }
     }
 
+    data class ComicTypographyWarning(
+        val panelId: String,
+        val panelIndex: Int,
+        val bubbleId: String,
+        val issueType: String,
+        val message: String,
+        val suggestedFontScale: Float? = null,
+        val suggestedNormalizedX: Float? = null
+    )
+
     /**
      * 为 6 种页漫模板计算精确、不越界、无重叠的分格矩形列表。
+     * 支持可选 [customPanelWeights] 按模板主分割比重微调分格尺寸。
      */
     fun computePagePanelRects(
         template: ComicPageLayoutTemplate,
@@ -95,7 +106,8 @@ object ComicLayoutEngine {
         pageHeight: Float,
         outerMargin: Float = 36f,
         gutter: Float = 20f,
-        rightToLeft: Boolean = false
+        rightToLeft: Boolean = false,
+        customPanelWeights: List<Float> = emptyList()
     ): List<PanelRectF> {
         require(pageWidth > 0f && pageHeight > 0f) {
             "pageWidth 和 pageHeight 必须大于 0"
@@ -110,19 +122,35 @@ object ComicLayoutEngine {
         val usableW = (pageWidth - margin * 2f).coerceAtLeast(1f)
         val usableH = (pageHeight - margin * 2f).coerceAtLeast(1f)
 
+        fun weightFraction(idxA: Int, idxB: Int, defaultRatio: Float): Float {
+            if (customPanelWeights.size <= max(idxA, idxB)) return defaultRatio
+            val a = customPanelWeights[idxA].coerceIn(0.25f, 4.0f)
+            val b = customPanelWeights[idxB].coerceIn(0.25f, 4.0f)
+            return (a / (a + b)).coerceIn(0.22f, 0.78f)
+        }
+
         val ltrRects = when (template) {
             ComicPageLayoutTemplate.STRIP_VERTICAL -> {
                 val rows = 3
-                val rowH = (usableH - gap * (rows - 1)) / rows
-                (0 until rows).map { row ->
-                    val top = y0 + row * (rowH + gap)
-                    PanelRectF(x0, top, x0 + usableW, top + rowH)
+                val weights = if (customPanelWeights.size >= rows) {
+                    customPanelWeights.take(rows).map { it.coerceIn(0.3f, 3.0f) }
+                } else {
+                    List(rows) { 1.0f }
+                }
+                val totalW = weights.sum().coerceAtLeast(0.1f)
+                val availH = usableH - gap * (rows - 1)
+                var cursorY = y0
+                weights.map { w ->
+                    val h = availH * (w / totalW)
+                    PanelRectF(x0, cursorY, x0 + usableW, cursorY + h).also { cursorY += h + gap }
                 }
             }
 
             ComicPageLayoutTemplate.GRID_2X2 -> {
-                val colW = (usableW - gap) / 2f
-                val rowH = (usableH - gap) / 2f
+                val colRatio = weightFraction(0, 1, 0.5f)
+                val rowRatio = weightFraction(0, 2, 0.5f)
+                val colW = (usableW - gap) * colRatio
+                val rowH = (usableH - gap) * rowRatio
                 val x1 = x0 + colW + gap
                 val y1 = y0 + rowH + gap
                 listOf(
@@ -134,9 +162,9 @@ object ComicLayoutEngine {
             }
 
             ComicPageLayoutTemplate.HERO_TOP_3 -> {
-                val topH = (usableH - gap) * 0.56f
+                val topH = (usableH - gap) * weightFraction(0, 1, 0.56f)
                 val y1 = y0 + topH + gap
-                val colW = (usableW - gap) / 2f
+                val colW = (usableW - gap) * weightFraction(1, 2, 0.5f)
                 val x1 = x0 + colW + gap
                 listOf(
                     PanelRectF(x0, y0, x0 + usableW, y0 + topH),
@@ -146,9 +174,9 @@ object ComicLayoutEngine {
             }
 
             ComicPageLayoutTemplate.HERO_BOTTOM_3 -> {
-                val topH = (usableH - gap) * 0.44f
+                val topH = (usableH - gap) * weightFraction(0, 2, 0.44f)
                 val y1 = y0 + topH + gap
-                val colW = (usableW - gap) / 2f
+                val colW = (usableW - gap) * weightFraction(0, 1, 0.5f)
                 val x1 = x0 + colW + gap
                 listOf(
                     PanelRectF(x0, y0, x0 + colW, y0 + topH),
@@ -158,11 +186,11 @@ object ComicLayoutEngine {
             }
 
             ComicPageLayoutTemplate.CLASSIC_4_UNEVEN -> {
-                val topH = (usableH - gap) * 0.46f
+                val topH = (usableH - gap) * weightFraction(0, 2, 0.46f)
                 val y1 = y0 + topH + gap
-                val topLeftW = (usableW - gap) * 0.62f
+                val topLeftW = (usableW - gap) * weightFraction(0, 1, 0.62f)
                 val topX1 = x0 + topLeftW + gap
-                val botLeftW = (usableW - gap) * 0.38f
+                val botLeftW = (usableW - gap) * weightFraction(2, 3, 0.38f)
                 val botX1 = x0 + botLeftW + gap
                 listOf(
                     PanelRectF(x0, y0, x0 + topLeftW, y0 + topH),
@@ -179,10 +207,10 @@ object ComicLayoutEngine {
                 val y1 = y0 + row0H + gap
                 val y2 = y1 + row1H + gap
 
-                val r1LeftW = (usableW - gap) * 0.58f
+                val r1LeftW = (usableW - gap) * weightFraction(1, 2, 0.58f)
                 val r1X1 = x0 + r1LeftW + gap
 
-                val r2LeftW = (usableW - gap) * 0.42f
+                val r2LeftW = (usableW - gap) * weightFraction(3, 4, 0.42f)
                 val r2X1 = x0 + r2LeftW + gap
 
                 listOf(
@@ -625,6 +653,75 @@ object ComicLayoutEngine {
         val top = rect.top.coerceIn(minY, (maxY - h).coerceAtLeast(minY))
         return PanelRectF(left, top, left + w, top + h)
     }
+
+    /**
+     * 检查整话气泡排版的文字溢出、重叠加挤以及 LTR/RTL 阅读动线顺序（Feature 09）。
+     */
+    fun inspectBubbleTypographyAndCollisions(chapter: ComicChapter): List<ComicTypographyWarning> {
+        val warnings = mutableListOf<ComicTypographyWarning>()
+        val isRtl = chapter.rightToLeft
+        chapter.panels.sortedBy { it.panelIndex }.forEach { panel ->
+            if (panel.bubbles.isEmpty()) return@forEach
+            val refW = 1080f
+            val refH = (refW / parseAspectRatio(panel.aspect)).coerceIn(360f, 1920f)
+            val rects = resolveBubbleRects(panel.bubbles, refW, refH)
+            for (i in panel.bubbles.indices) {
+                val bubble = panel.bubbles[i]
+                val rect = rects[i]
+                val fontSize = estimateBubbleFontSize(bubble.type, bubble.fontScale, refW)
+                val cols = max(1f, (rect.width * 0.76f) / fontSize)
+                val rows = max(1f, (rect.height * 0.72f) / (fontSize * 1.32f))
+                val capacity = (cols * rows).toInt()
+                val textUnits = bubble.text.trim().length
+                if (textUnits > capacity * 1.15f && textUnits > 12) {
+                    warnings += ComicTypographyWarning(
+                        panelId = panel.id,
+                        panelIndex = panel.panelIndex,
+                        bubbleId = bubble.id,
+                        issueType = "TEXT_OVERFLOW",
+                        message = "第 ${panel.panelIndex + 1} 格气泡 ${i + 1} 文字偏长（${textUnits}字/建议≤${capacity}字），建议缩小字号或拆格",
+                        suggestedFontScale = (bubble.fontScale * 0.85f).coerceAtLeast(0.65f)
+                    )
+                }
+                for (j in i + 1 until panel.bubbles.size) {
+                    val other = rects[j]
+                    val ix = max(0f, min(rect.right, other.right) - max(rect.left, other.left))
+                    val iy = max(0f, min(rect.bottom, other.bottom) - max(rect.top, other.top))
+                    val interArea = ix * iy
+                    val minArea = min(rect.width * rect.height, other.width * other.height).coerceAtLeast(1f)
+                    if (interArea / minArea > 0.08f) {
+                        warnings += ComicTypographyWarning(
+                            panelId = panel.id,
+                            panelIndex = panel.panelIndex,
+                            bubbleId = bubble.id,
+                            issueType = "COLLISION",
+                            message = "第 ${panel.panelIndex + 1} 格气泡 ${i + 1} 与气泡 ${j + 1} 出现框体挤压重叠，建议手动错开锚点"
+                        )
+                    }
+                    // 检查同横向高度带上先说后说顺序是否与阅读方向一致
+                    val sameRow = abs(rect.centerY - other.centerY) < refH * 0.14f
+                    if (sameRow) {
+                        val earlierOnLeft = rect.centerX < other.centerX - refW * 0.06f
+                        val earlierOnRight = rect.centerX > other.centerX + refW * 0.06f
+                        if ((isRtl && earlierOnLeft) || (!isRtl && earlierOnRight)) {
+                            warnings += ComicTypographyWarning(
+                                panelId = panel.id,
+                                panelIndex = panel.panelIndex,
+                                bubbleId = bubble.id,
+                                issueType = "READING_ORDER",
+                                message = if (isRtl) {
+                                    "第 ${panel.panelIndex + 1} 格（日漫右向左）第 ${i + 1} 句先说台词却偏左，建议互换左右位置"
+                                } else {
+                                    "第 ${panel.panelIndex + 1} 格（左向右）第 ${i + 1} 句先说台词却偏右，建议互换左右位置"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return warnings
+    }
 }
 
 /**
@@ -930,11 +1027,11 @@ class ComicPageRenderer {
         val panelsById = orderedPanels.associateBy { it.id }
 
         val pageSpecs = chapter.checkedPages().map { page ->
-            page.layoutTemplate to page.panelIds.map { panelsById.getValue(it) }
+            page to page.panelIds.map { panelsById.getValue(it) }
         }
 
-        val outerMargin = (safePageW * 0.032f).coerceIn(28f, 64f)
-        val gutter = (safePageW * 0.016f).coerceIn(14f, 32f)
+        val baseOuterMargin = (safePageW * 0.032f).coerceIn(28f, 64f)
+        val baseGutter = (safePageW * 0.016f).coerceIn(14f, 32f)
         val footerSpace = (safePageH * 0.025f).coerceIn(36f, 64f)
         val borderStroke = (safePageW * 0.0045f).coerceIn(4f, 8f)
 
@@ -970,17 +1067,28 @@ class ComicPageRenderer {
 
         for (pageIdx in pageSpecs.indices) {
             checkRenderActive()
-            val (template, panels) = pageSpecs[pageIdx]
+            val (pageModel, panels) = pageSpecs[pageIdx]
+            val template = pageModel.layoutTemplate
+            val pageW = if (pageModel.isDoubleSpread) {
+                (safePageW * 2).coerceAtMost(MAX_BITMAP_PIXELS / safePageH)
+            } else safePageW
+            val effectiveOuterMargin = if (pageModel.borderless || pageModel.bleedOut) 0f else {
+                baseOuterMargin * pageModel.marginScale.coerceIn(0f, 2.5f)
+            }
+            val effectiveGutter = if (pageModel.borderless) 0f else {
+                baseGutter * pageModel.gutterScale.coerceIn(0f, 2.5f)
+            }
             val rects = ComicLayoutEngine.computePagePanelRects(
                 template = template,
-                pageWidth = safePageW.toFloat(),
-                pageHeight = (safePageH - footerSpace).coerceAtLeast(400f),
-                outerMargin = outerMargin,
-                gutter = gutter,
-                rightToLeft = rightToLeft
+                pageWidth = pageW.toFloat(),
+                pageHeight = (safePageH - if (pageModel.bleedOut) 0f else footerSpace).coerceAtLeast(400f),
+                outerMargin = effectiveOuterMargin,
+                gutter = effectiveGutter,
+                rightToLeft = rightToLeft,
+                customPanelWeights = pageModel.customPanelWeights
             )
 
-            val pageBitmap = Bitmap.createBitmap(safePageW, safePageH, Bitmap.Config.ARGB_8888)
+            val pageBitmap = Bitmap.createBitmap(pageW, safePageH, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(pageBitmap)
                 canvas.drawColor(Color.WHITE)
@@ -998,24 +1106,28 @@ class ComicPageRenderer {
                         canvas.clipRect(destRect)
                         canvas.drawBitmap(panelBitmap, null, destRect, bmpPaint)
                         canvas.restore()
-                        canvas.drawRect(destRect, borderPaint)
+                        if (!pageModel.borderless && !pageModel.bleedOut) {
+                            canvas.drawRect(destRect, borderPaint)
+                        }
                     } finally {
                         if (!panelBitmap.isRecycled) panelBitmap.recycle()
                     }
                 }
 
-                // 页脚页码与可选作者水印
-                val footerText = "— ${pageIdx + 1} / ${pageSpecs.size} —"
-                val footerBaselineY = safePageH - footerSpace * 0.42f
-                canvas.drawText(footerText, safePageW * 0.5f, footerBaselineY, footerPaint)
-                if (authorWatermark.isNotBlank()) {
-                    drawAuthorWatermark(
-                        canvas = canvas,
-                        watermark = authorWatermark,
-                        canvasWidth = safePageW.toFloat(),
-                        baselineY = footerBaselineY,
-                        rightPadding = outerMargin
-                    )
+                // 页脚页码与可选作者水印（非出血模式）
+                if (!pageModel.bleedOut) {
+                    val footerText = "— ${pageIdx + 1} / ${pageSpecs.size} —"
+                    val footerBaselineY = safePageH - footerSpace * 0.42f
+                    canvas.drawText(footerText, pageW * 0.5f, footerBaselineY, footerPaint)
+                    if (authorWatermark.isNotBlank()) {
+                        drawAuthorWatermark(
+                            canvas = canvas,
+                            watermark = authorWatermark,
+                            canvasWidth = pageW.toFloat(),
+                            baselineY = footerBaselineY,
+                            rightPadding = max(16f, effectiveOuterMargin)
+                        )
+                    }
                 }
 
                 val outFile = File(outputDir, String.format(Locale.ROOT, "page_%03d.%s", pageIdx + 1, ext))
@@ -1027,6 +1139,37 @@ class ComicPageRenderer {
         }
 
         return outputFiles
+    }
+
+    /**
+     * 导出无字纯图原始分格序列（Feature 12: 不带矢量气泡，适配第三方后期嵌字或发行存档）。
+     */
+    fun exportUnletteredPanels(
+        chapter: ComicChapter,
+        outputDir: File,
+        targetWidth: Int = 1080,
+        compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+        compressionQuality: Int = 100,
+        fileNamePrefix: String? = null
+    ): List<File> {
+        if (!outputDir.exists()) outputDir.mkdirs()
+        val ext = fileExtensionFor(compressionFormat)
+        val prefix = fileNamePrefix?.trim()?.takeIf { it.isNotEmpty() }
+            ?: String.format(Locale.ROOT, "raw_ch%03d", chapter.chapterNumber)
+        return chapter.panels.sortedBy { it.panelIndex }.mapIndexed { idx, panel ->
+            val unlettered = panel.copy(bubbles = emptyList())
+            val outFile = File(outputDir, String.format(Locale.ROOT, "%s_p%03d.%s", prefix, idx + 1, ext))
+            renderSinglePanelWithBubbles(
+                panel = unlettered,
+                artStyle = chapter.artStyle,
+                outputFile = outFile,
+                verticalText = false,
+                targetWidth = targetWidth,
+                compressionFormat = compressionFormat,
+                compressionQuality = compressionQuality
+            )
+            outFile
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1048,6 +1191,7 @@ class ComicPageRenderer {
         val text = bubble.text.trim()
         if (text.isEmpty()) return
 
+        val effectiveVertical = bubble.verticalTextOverride ?: verticalText
         val fontSize = ComicLayoutEngine.estimateBubbleFontSize(bubble.type, bubble.fontScale, panelWidth)
         when (bubble.type.name) {
             "SPEECH" -> {
@@ -1061,7 +1205,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_INK,
-                    verticalText = verticalText
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1088,7 +1232,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = true,
                     textColor = COLOR_INK,
-                    verticalText = false
+                    verticalText = bubble.verticalTextOverride ?: false
                 )
             }
 
@@ -1103,7 +1247,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_INK,
-                    verticalText = verticalText
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1118,7 +1262,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_INK,
-                    verticalText = verticalText
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1143,7 +1287,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_WHISPER_INK,
-                    verticalText = false
+                    verticalText = bubble.verticalTextOverride ?: false
                 )
             }
 
@@ -1158,7 +1302,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_INK,
-                    verticalText = verticalText
+                    verticalText = effectiveVertical
                 )
             }
         }
@@ -1962,21 +2106,8 @@ class ComicPageRenderer {
             val h = pageHeight.toFloat()
 
             // 暖纸底色 + 双重装帧细框
-            canvas.drawColor(if (monochrome) COLOR_PAPER_MONO else COLOR_PAPER_WARM)
+            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome)
             val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
-            val outerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                color = COLOR_INK
-                strokeWidth = (w * 0.0035f).coerceIn(3f, 6f)
-            }
-            val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                color = COLOR_MUTED_TEXT
-                strokeWidth = (w * 0.0018f).coerceIn(1.5f, 3f)
-            }
-            canvas.drawRect(frameMargin, frameMargin, w - frameMargin, h - frameMargin, outerFramePaint)
-            val innerInset = frameMargin + 12f
-            canvas.drawRect(innerInset, innerInset, w - innerInset, h - innerInset, innerFramePaint)
 
             // 顶部话数标签
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2083,6 +2214,377 @@ class ComicPageRenderer {
         } finally {
             if (!coverBitmap.isRecycled) coverBitmap.recycle()
         }
+    }
+
+    /**
+     * 渲染多话单行本定制封面页与目录页（000_omnibus_cover / 000_omnibus_toc_*）。
+     * 目录页自动换算封面与目录自身占页，给出每话在合集内的准确起始与结束页码范围。
+     */
+    fun renderOmnibusFrontMatter(
+        omnibusTitle: String,
+        chapters: List<ComicChapter>,
+        chapterPageCounts: List<Int>,
+        outputDir: File,
+        authorWatermark: String = "",
+        pageWidth: Int = 1440,
+        pageHeight: Int = 2048,
+        rightToLeft: Boolean = chapters.firstOrNull()?.rightToLeft == true,
+        compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+        compressionQuality: Int = 100,
+        customCoverPath: String = "",
+        publisher: String = "",
+        synopsis: String = "",
+        volumeNumber: Int = 1,
+        copyrightNotice: String = ""
+    ): List<File> {
+        require(chapters.isNotEmpty() && chapters.size == chapterPageCounts.size) {
+            "合集封面与目录的章节列表与页数清单必须一致"
+        }
+        if (!outputDir.exists()) outputDir.mkdirs()
+
+        val safeW = pageWidth.coerceIn(720, 4096)
+        val safeH = pageHeight.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safeW))
+        val monochrome = chapters.all { it.artStyle.isMonochrome }
+        val ext = fileExtensionFor(compressionFormat)
+        val resolvedTitle = omnibusTitle.trim().ifEmpty { "黄果漫剧单行本合集" }
+        val resolvedAuthor = authorWatermark.trim().ifEmpty {
+            chapters.firstOrNull { it.authorName.isNotBlank() }?.authorName?.trim().orEmpty()
+        }
+        val resolvedPublisher = publisher.trim()
+        val resolvedSynopsis = synopsis.trim()
+        val resolvedCopyright = copyrightNotice.trim()
+        val resolvedVolume = volumeNumber.coerceAtLeast(1)
+        val hasCustomCover = customCoverPath.trim().isNotEmpty() &&
+            ComicExporter.isDecodableImage(File(customCoverPath.trim()))
+        val firstChapter = chapters.first()
+        val lastChapter = chapters.last()
+        val entriesPerPage = 10
+        val tocChunks = chapters.indices.chunked(entriesPerPage)
+        val frontMatterCount = 1 + tocChunks.size
+        val outputFiles = mutableListOf<File>()
+
+        // 1. 单行本封面页
+        checkRenderActive()
+        val coverFile = File(outputDir, "000_omnibus_cover.$ext")
+        val coverBitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(coverBitmap)
+            val w = safeW.toFloat()
+            val h = safeH.toFloat()
+            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome)
+            val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
+
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_MUTED_TEXT
+                textSize = (w * 0.024f).coerceIn(20f, 36f)
+                textAlign = Paint.Align.CENTER
+                letterSpacing = 0.14f
+            }
+            val badgeY = frameMargin + h * 0.06f
+            canvas.drawText(
+                "第 $resolvedVolume 卷 · 单行本合集 · 共 ${chapters.size} 话",
+                w * 0.5f,
+                badgeY,
+                badgePaint
+            )
+
+            val heroPanel = chapters.asSequence()
+                .flatMap { ch -> ch.panels.sortedBy { it.panelIndex }.asSequence() }
+                .firstOrNull { it.status == ComicPanelStatus.READY && ComicExporter.isDecodableImage(File(it.imagePath)) }
+                ?: firstChapter.panels.firstOrNull()
+            val heroCoverPath = if (hasCustomCover) {
+                customCoverPath.trim()
+            } else {
+                chapters.firstNotNullOfOrNull { ch ->
+                    ch.exportedCoverPath.takeIf { it.isNotBlank() && ComicExporter.isDecodableImage(File(it)) }
+                } ?: heroPanel?.imagePath.orEmpty()
+            }
+
+            val artLeft = frameMargin + w * 0.06f
+            val artRight = w - frameMargin - w * 0.06f
+            val artTop = badgeY + h * 0.032f
+            val extraMetadata = resolvedPublisher.isNotBlank() || resolvedSynopsis.isNotBlank() || resolvedCopyright.isNotBlank()
+            val artBottom = h * if (extraMetadata) 0.585f else 0.65f
+            val artRect = RectF(artLeft, artTop, artRight, artBottom)
+            val heroBmp = if (heroCoverPath.isNotBlank()) {
+                decodeReadableBitmap(heroCoverPath, artRect.width().roundToInt().coerceAtLeast(240), artRect.height().roundToInt().coerceAtLeast(240))
+            } else null
+
+            canvas.save()
+            canvas.clipRect(artRect)
+            if (heroBmp != null) {
+                try {
+                    val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        if (monochrome) colorFilter = createMonochromeColorFilter()
+                    }
+                    drawCenterCropBitmap(canvas, heroBmp, artRect, bmpPaint)
+                } finally {
+                    if (!heroBmp.isRecycled) heroBmp.recycle()
+                }
+            } else if (heroPanel != null) {
+                drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome)
+            } else {
+                canvas.drawColor(if (monochrome) Color.LTGRAY else COLOR_STRIP_BG)
+            }
+            if (monochrome && firstChapter.artStyle == ComicArtStyle.BW_MANGA_TONE) {
+                drawMangaToneAndSpeedlinesOverlay(canvas, artRect)
+            }
+            canvas.restore()
+            canvas.drawRect(artRect, outerFramePaint)
+
+            val titleMaxW = (w - frameMargin * 2f - w * 0.10f).toInt().coerceAtLeast(200)
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_INK
+                textSize = (w * 0.054f).coerceIn(36f, 78f)
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            }
+            val titleLayout = StaticLayout.Builder
+                .obtain(resolvedTitle, 0, resolvedTitle.length, titlePaint, titleMaxW)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(0f, 1.15f)
+                .setIncludePad(false)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            val titleTop = artBottom + h * 0.052f
+            canvas.save()
+            canvas.translate((w - titleMaxW) * 0.5f, titleTop)
+            titleLayout.draw(canvas)
+            canvas.restore()
+
+            val rangeLabel = if (chapters.size == 1) {
+                "第 ${firstChapter.chapterNumber} 话"
+            } else {
+                "第 ${firstChapter.chapterNumber} – ${lastChapter.chapterNumber} 话"
+            }
+            val directionLabel = if (rightToLeft) "日漫右→左" else "左→右阅读"
+            val totalBookPages = frontMatterCount + chapterPageCounts.sum()
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_MUTED_TEXT
+                textSize = (w * 0.022f).coerceIn(18f, 32f)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "$rangeLabel · $directionLabel · 全书 $totalBookPages 页",
+                w * 0.5f,
+                titleTop + titleLayout.height + h * 0.038f,
+                subPaint
+            )
+
+            val metaLeft = frameMargin + w * 0.075f
+            val metaWidth = (w - (frameMargin + w * 0.075f) * 2f).toInt().coerceAtLeast(200)
+            var metaY = titleTop + titleLayout.height + h * 0.072f
+            if (resolvedPublisher.isNotBlank()) {
+                val publisherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INK
+                    textSize = (w * 0.022f).coerceIn(18f, 32f)
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                }
+                val publisherText = TextUtils.ellipsize(
+                    resolvedPublisher,
+                    publisherPaint,
+                    metaWidth.toFloat(),
+                    TextUtils.TruncateAt.END
+                ).toString()
+                canvas.drawText(publisherText, w * 0.5f, metaY, publisherPaint)
+                metaY += h * 0.032f
+            }
+            if (resolvedSynopsis.isNotBlank()) {
+                val synopsisPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    textSize = (w * 0.0185f).coerceIn(16f, 27f)
+                }
+                val synopsisLayout = StaticLayout.Builder
+                    .obtain(resolvedSynopsis, 0, resolvedSynopsis.length, synopsisPaint, metaWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(0f, 1.2f)
+                    .setIncludePad(false)
+                    .setMaxLines(3)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+                canvas.save()
+                canvas.translate((w - metaWidth) * 0.5f, metaY - synopsisPaint.textSize)
+                synopsisLayout.draw(canvas)
+                canvas.restore()
+            }
+
+            if (resolvedAuthor.isNotBlank()) {
+                val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    alpha = 215
+                    textSize = (w * 0.021f).coerceIn(18f, 30f)
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                }
+                canvas.drawText("作者 · $resolvedAuthor", w * 0.5f, h - frameMargin - h * 0.032f, wmPaint)
+            }
+            if (resolvedCopyright.isNotBlank()) {
+                val copyrightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    alpha = 200
+                    textSize = (w * 0.0165f).coerceIn(14f, 24f)
+                    textAlign = Paint.Align.CENTER
+                }
+                val copyrightText = TextUtils.ellipsize(
+                    resolvedCopyright,
+                    copyrightPaint,
+                    metaWidth.toFloat(),
+                    TextUtils.TruncateAt.END
+                ).toString()
+                canvas.drawText(copyrightText, w * 0.5f, h - frameMargin - h * 0.014f, copyrightPaint)
+            }
+
+            writeBitmapAtomically(coverBitmap, coverFile, compressionFormat, compressionQuality)
+            outputFiles += coverFile
+        } finally {
+            if (!coverBitmap.isRecycled) coverBitmap.recycle()
+        }
+
+        // 2. 合集目录页（按每页 10 话自动分页）
+        val startPages = IntArray(chapters.size)
+        var cursor = frontMatterCount + 1
+        for (i in chapters.indices) {
+            startPages[i] = cursor
+            cursor += chapterPageCounts[i].coerceAtLeast(1)
+        }
+
+        for (tocIdx in tocChunks.indices) {
+            checkRenderActive()
+            val indices = tocChunks[tocIdx]
+            val tocFile = File(outputDir, String.format(Locale.ROOT, "000_omnibus_toc_%02d.$ext", tocIdx + 1))
+            val tocBitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(tocBitmap)
+                val w = safeW.toFloat()
+                val h = safeH.toFloat()
+                drawEditorialFrame(canvas, w, h, monochrome)
+                val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
+                val contentLeft = frameMargin + w * 0.055f
+                val contentRight = w - frameMargin - w * 0.055f
+
+                val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INK
+                    textSize = (w * 0.044f).coerceIn(32f, 64f)
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    textAlign = Paint.Align.LEFT
+                }
+                val subHeadingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    textSize = (w * 0.020f).coerceIn(18f, 28f)
+                    textAlign = Paint.Align.LEFT
+                }
+                val headerY = frameMargin + h * 0.075f
+                val pageSuffix = if (tocChunks.size > 1) "（${tocIdx + 1}/${tocChunks.size}）" else ""
+                canvas.drawText("目录 · CONTENTS$pageSuffix", contentLeft, headerY, headingPaint)
+                canvas.drawText(resolvedTitle, contentLeft, headerY + h * 0.035f, subHeadingPaint)
+
+                val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INK
+                    strokeWidth = 2.5f
+                }
+                val listTop = headerY + h * 0.062f
+                canvas.drawLine(contentLeft, listTop, contentRight, listTop, dividerPaint)
+
+                val rowRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    alpha = 85
+                    strokeWidth = 1.5f
+                }
+                val rowTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INK
+                    textSize = (w * 0.025f).coerceIn(22f, 36f)
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                }
+                val rowMetaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    textSize = (w * 0.020f).coerceIn(18f, 28f)
+                    textAlign = Paint.Align.RIGHT
+                }
+                val rowHeight = ((h - listTop - frameMargin - h * 0.09f) / entriesPerPage.toFloat()).coerceIn(64f, 132f)
+                val maxTitleW = ((contentRight - contentLeft) * 0.68f).toInt().coerceAtLeast(180)
+
+                indices.forEachIndexed { localRow, chapterIdx ->
+                    val ch = chapters[chapterIdx]
+                    val startP = startPages[chapterIdx]
+                    val endP = startP + chapterPageCounts[chapterIdx].coerceAtLeast(1) - 1
+                    val rowY = listTop + h * 0.028f + localRow * rowHeight
+                    val titleStr = "第 ${ch.chapterNumber} 话 · ${ch.title.trim().ifBlank { "未命名漫画" }}"
+                    val ellipsized = TextUtils.ellipsize(titleStr, rowTitlePaint, maxTitleW.toFloat(), TextUtils.TruncateAt.END).toString()
+                    canvas.drawText(ellipsized, contentLeft, rowY + rowTitlePaint.textSize, rowTitlePaint)
+
+                    val pageRange = if (startP == endP) "P.$startP" else "P.$startP–$endP"
+                    val rightLabel = "${ch.panels.size} 格 · $pageRange"
+                    canvas.drawText(rightLabel, contentRight, rowY + rowTitlePaint.textSize, rowMetaPaint)
+
+                    val ruleY = rowY + rowHeight * 0.72f
+                    canvas.drawLine(contentLeft, ruleY, contentRight, ruleY, rowRulePaint)
+                }
+
+                val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_MUTED_TEXT
+                    textSize = (w * 0.018f).coerceIn(16f, 26f)
+                    textAlign = Paint.Align.CENTER
+                }
+                val footerText = buildString {
+                    if (resolvedPublisher.isNotBlank()) {
+                        append(resolvedPublisher)
+                        append(" · ")
+                    }
+                    append("— ${tocIdx + 2} / $totalBookPages —")
+                }
+                canvas.drawText(
+                    footerText,
+                    w * 0.5f,
+                    h - frameMargin - h * 0.028f,
+                    footerPaint
+                )
+                if (resolvedCopyright.isNotBlank()) {
+                    canvas.drawText(
+                        TextUtils.ellipsize(
+                            resolvedCopyright,
+                            footerPaint,
+                            (contentRight - contentLeft),
+                            TextUtils.TruncateAt.END
+                        ).toString(),
+                        w * 0.5f,
+                        h - frameMargin - h * 0.008f,
+                        footerPaint
+                    )
+                }
+
+                writeBitmapAtomically(tocBitmap, tocFile, compressionFormat, compressionQuality)
+                outputFiles += tocFile
+            } finally {
+                if (!tocBitmap.isRecycled) tocBitmap.recycle()
+            }
+        }
+
+        return outputFiles
+    }
+
+    private fun drawEditorialFrame(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        monochrome: Boolean
+    ): Paint {
+        canvas.drawColor(if (monochrome) COLOR_PAPER_MONO else COLOR_PAPER_WARM)
+        val frameMargin = (width * 0.045f).coerceIn(32f, 72f)
+        val outerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = COLOR_INK
+            strokeWidth = (width * 0.0035f).coerceIn(3f, 6f)
+        }
+        val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = COLOR_MUTED_TEXT
+            strokeWidth = (width * 0.0018f).coerceIn(1.5f, 3f)
+        }
+        canvas.drawRect(frameMargin, frameMargin, width - frameMargin, height - frameMargin, outerFramePaint)
+        val innerInset = frameMargin + 12f
+        canvas.drawRect(innerInset, innerInset, width - innerInset, height - innerInset, innerFramePaint)
+        return outerFramePaint
     }
 
     private fun drawAuthorWatermark(
@@ -2295,7 +2797,8 @@ object ComicExporter {
         outputCbz: File,
         rightToLeft: Boolean = chapter.rightToLeft,
         series: String = "",
-        writer: String = ""
+        writer: String = "",
+        publishConfig: ComicBookPublishConfig? = null
     ): File {
         val validFiles = imageFiles
         require(validFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
@@ -2305,7 +2808,8 @@ object ComicExporter {
             pageCount = validFiles.size,
             rightToLeft = rightToLeft,
             series = series,
-            writer = writer
+            writer = writer,
+            publishConfig = publishConfig
         )
 
         writeFileAtomically(outputCbz) { rawOut ->
@@ -2346,17 +2850,45 @@ object ComicExporter {
         pageCount: Int,
         rightToLeft: Boolean = chapter.rightToLeft,
         series: String = "",
-        writer: String = ""
+        writer: String = "",
+        publishConfig: ComicBookPublishConfig? = null
     ): String {
-        val title = escapeXml(chapter.title.trim().ifEmpty { "Chapter ${chapter.chapterNumber}" })
-        val resolvedSeries = series.trim().ifEmpty { chapter.projectId.trim() }
-        val resolvedWriter = writer.trim().ifEmpty { chapter.authorName.trim() }
+        val config = publishConfig
+        val baseTitle = chapter.title.trim().ifEmpty { "Chapter ${chapter.chapterNumber}" }
+        val title = escapeXml(
+            if (config != null) config.seriesTitle.trim().ifEmpty { baseTitle } else baseTitle
+        )
+        val resolvedSeries = series.trim().ifEmpty {
+            if (config != null) {
+                config.seriesTitle.trim().ifEmpty { chapter.projectId.trim() }
+            } else {
+                chapter.projectId.trim()
+            }
+        }
+        val resolvedWriter = writer.trim().ifEmpty {
+            if (config != null) {
+                config.authorName.trim().ifEmpty { chapter.authorName.trim() }
+            } else {
+                chapter.authorName.trim()
+            }
+        }
         val styleLabel = escapeXml(chapter.artStyle.label.trim())
         val isManga = chapter.format == ComicFormat.MANGA_PAGE
         val blackAndWhite = if (chapter.artStyle.isMonochrome) "Yes" else "No"
         val formatTag = if (isManga) "Manga Page" else "Webtoon Strip"
         val mangaTag = if (rightToLeft) "YesAndRightToLeft" else "Yes"
-        val notes = escapeXml("Generated by Huangguo Drama Studio | Style: $styleLabel | Format: $formatTag")
+        val baseNotes = "Generated by Huangguo Drama Studio | Style: $styleLabel | Format: $formatTag"
+        val notes = escapeXml(
+            if (config != null) {
+                listOfNotNull(
+                    baseNotes,
+                    config.publisher.trim().takeIf { it.isNotEmpty() }?.let { "Publisher: $it" },
+                    config.copyrightNotice.trim().takeIf { it.isNotEmpty() }
+                ).joinToString(" | ")
+            } else {
+                baseNotes
+            }
+        )
 
         return buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
@@ -2365,9 +2897,18 @@ object ComicExporter {
             if (resolvedSeries.isNotEmpty()) {
                 append("  <Series>").append(escapeXml(resolvedSeries)).append("</Series>\n")
             }
+            if (config != null) {
+                append("  <Volume>").append(config.volumeNumber.coerceAtLeast(1)).append("</Volume>\n")
+            }
             append("  <Number>").append(chapter.chapterNumber).append("</Number>\n")
             if (resolvedWriter.isNotEmpty()) {
                 append("  <Writer>").append(escapeXml(resolvedWriter)).append("</Writer>\n")
+            }
+            if (config != null && config.publisher.isNotBlank()) {
+                append("  <Publisher>").append(escapeXml(config.publisher.trim())).append("</Publisher>\n")
+            }
+            if (config != null && config.synopsis.isNotBlank()) {
+                append("  <Summary>").append(escapeXml(config.synopsis.trim())).append("</Summary>\n")
             }
             append("  <PageCount>").append(pageCount).append("</PageCount>\n")
             append("  <Format>").append(formatTag).append("</Format>\n")

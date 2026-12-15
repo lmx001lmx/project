@@ -1,6 +1,7 @@
 package com.huangguo.drama.ui.comic
 
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicChapterSummary
 
 import androidx.compose.foundation.BorderStroke
@@ -100,10 +101,19 @@ data class ComicChatCardModel(
     val uncheckedCount: Int = 0,
     val shareablePaths: List<String> = emptyList(),
     val projectId: String = "",
-    val thumbnails: List<ComicThumbnail> = emptyList()
+    val thumbnails: List<ComicThumbnail> = emptyList(),
+    val omnibusChapterIds: List<String> = emptyList(),
+    val pageCount: Int = 0,
+    val retainedVisualCount: Int = 0,
+    val pendingReviewCount: Int = 0
 ) {
-    fun isAvailable(chapters: List<ComicChapterSummary>) = chapters.any {
-        it.id == chapterId && (projectId.isBlank() || it.projectId == projectId)
+    val isOmnibus: Boolean get() = omnibusChapterIds.isNotEmpty()
+
+    fun isAvailable(chapters: List<ComicChapterSummary>): Boolean {
+        val ids = if (isOmnibus) omnibusChapterIds else listOf(chapterId)
+        return ids.all { id -> chapters.any {
+            it.id == id && (projectId.isBlank() || it.projectId == projectId)
+        } }
     }
 }
 
@@ -113,6 +123,7 @@ private val COMIC_TOOL_NAMES: Set<String> = setOf(
     "edit_comic_panel_bubbles",
     "regenerate_comic_panel",
     "export_comic_chapter",
+    "export_comic_omnibus",
     "get_comic_chapter",
     "inspect_comic_quality",
     "edit_comic_structure"
@@ -135,7 +146,7 @@ private val lenientComicCardJson = Json {
 /**
  * 从漫画相关工具调用的 JSON 负载与产物路径列表中宽容解析 [ComicChatCardModel]。
  *
- * - 识别 8 个可展示卡片的漫画工具名；`delete_comic_chapter` 及非漫画工具直接返回 `null`（避免为已删除章节展示失效卡片）。
+ * - 识别可展示卡片的漫画工具名；`delete_comic_chapter` 及非漫画工具直接返回 `null`。
  * - 非法 JSON 或无法解析为 JSON 对象时优雅返回 `null`。
  * - 合并 JSON 内图片路径与 `artifactPaths` 中的图片文件（`.png`/`.jpg`/`.jpeg`/`.webp`），去重后取前 4 张。
  * - 若 JSON 未显式给出 `exported_pdf_path` / `exported_cbz_path`，则从 `artifactPaths` 中自动补全。
@@ -172,6 +183,9 @@ fun parseComicCardSummaryFromToolPayload(
     }
 
     val chapterId = lookupChain.firstNonBlankString("chapter_id", "chapterId", "id")
+    val omnibusIds = if (normalizedToolName == "export_comic_omnibus")
+        lookupChain.collectStringList("chapter_ids").distinct() else emptyList()
+    if (normalizedToolName == "export_comic_omnibus" && omnibusIds.isEmpty()) return null
     val chapterNumber = lookupChain.firstInt("chapter_number", "chapterNumber", "chapter_no") ?: 0
     val rawTitle = lookupChain.firstNonBlankString("title", "chapter_title", "chapterTitle", "name")
     val rawFormat = lookupChain.firstNonBlankString("format", "format_label", "formatLabel")
@@ -277,6 +291,9 @@ fun parseComicCardSummaryFromToolPayload(
         lookupChain.firstArray("preview_panels")?.forEach { item ->
             if (item is JsonObject) addPanel(listOf(item))
         }
+        lookupChain.firstArray("candidates")?.forEach { item ->
+            if (item is JsonObject) addPanel(listOf(item) + lookupChain)
+        }
         addPanel(lookupChain)
         panelsArray?.forEachIndexed { index, item -> if (item is JsonObject) addPanel(listOf(item), index) }
         lookupChain.collectStringList("exported_page_paths", "exportedPagePaths").forEachIndexed { index, path ->
@@ -354,12 +371,16 @@ fun parseComicCardSummaryFromToolPayload(
         exportedPdfPath = exportedPdfPath,
         exportedCbzPath = exportedCbzPath,
         qualityScore = qualityScore,
-        qualityPassed = qualityPassed,
+        qualityPassed = qualityPassed?.let { it && (qualityScore == null || qualityScore >= ComicQualityGate.DEFAULT_PASS_THRESHOLD) },
         failedPanelCount = failedPanelCount,
         localOnlyCount = lookupChain.firstInt("local_only_count") ?: 0,
         visionErrorCount = lookupChain.firstInt("vision_error_count") ?: 0,
+        retainedVisualCount = lookupChain.firstArray("retained_visual_panel_ids")?.size ?: 0,
+        pendingReviewCount = lookupChain.firstArray("pending_review_panel_ids")?.size ?: 0,
         uncheckedCount = lookupChain.firstInt("not_checked_count") ?: 0,
-        shareablePaths = shareablePaths
+        shareablePaths = shareablePaths,
+        omnibusChapterIds = omnibusIds,
+        pageCount = lookupChain.firstInt("page_count") ?: 0
     )
 }
 
@@ -394,7 +415,8 @@ fun ComicChatResultCard(
             .distinct()
             .take(MAX_PREVIEW_IMAGES)
     }
-    val isAllReady = model.panelCount > 0 && model.readyPanelCount >= model.panelCount
+    val isAllReady = model.panelCount > 0 && model.readyPanelCount >= model.panelCount &&
+        model.qualityPassed != false && model.failedPanelCount == 0 && model.pendingReviewCount == 0
     val canOpenReader = model.chapterId.isNotBlank()
     val showShareButton = onShareComic != null && model.shareablePaths.isNotEmpty()
     val showMotionComicButton = onConvertToMotionComic != null
@@ -458,13 +480,20 @@ fun ComicChatResultCard(
                         showCheckIcon = isAllReady
                     )
                 }
+                if (model.pendingReviewCount > 0) {
+                    ComicMetaCapsule(text = "已留底图，待补检 ${model.pendingReviewCount} 格",
+                        backgroundColor = HuangguoColors.WarningSoftBg, contentColor = HuangguoColors.WarningInk)
+                }
                 if (model.qualityScore != null) {
-                    val isQualityPassed = model.qualityPassed == true && model.failedPanelCount == 0 &&
+                    val isQualityPassed = model.qualityPassed == true && model.qualityScore >= ComicQualityGate.DEFAULT_PASS_THRESHOLD &&
+                        model.failedPanelCount == 0 && model.pendingReviewCount == 0 &&
                         model.localOnlyCount == 0 && model.visionErrorCount == 0 && model.uncheckedCount == 0
-                    val qualityText = if (isQualityPassed) {
+                    val qualityText = if (isQualityPassed && model.retainedVisualCount > 0) {
+                        "沿用视觉评分 ${model.qualityScore}分"
+                    } else if (isQualityPassed) {
                         "视觉通过 ${model.qualityScore}分 ✓"
                     } else if (model.visionErrorCount > 0) {
-                        "视觉调用异常 ${model.visionErrorCount}格"
+                        "待视觉复核 ${model.visionErrorCount}格"
                     } else if (model.uncheckedCount > 0) {
                         "未完成质检 ${model.uncheckedCount}格"
                     } else if (model.localOnlyCount > 0 && model.failedPanelCount == 0) {
@@ -544,7 +573,13 @@ fun ComicChatResultCard(
         }
 
         // 底部：陶土棕主按钮「打开阅读器」+ 可选次按钮「导出 PDF」「分享」「转动态漫」
-        if (secondaryActionCount <= 1) {
+        if (model.isOmnibus) {
+            Text("${model.omnibusChapterIds.size} 话 · ${model.pageCount} 页", color = HuangguoColors.TextSecondary)
+            if (showShareButton) {
+                ComicSecondaryActionButton(text = "分享合集 PDF / CBZ", enabled = true,
+                    onClick = { onShareComic?.invoke("", model.shareablePaths) })
+            }
+        } else if (secondaryActionCount <= 1) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

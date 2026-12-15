@@ -2,9 +2,13 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.media.moveFileAtomically
+import com.huangguo.drama.comic.COMIC_BIBLE_MEDIA_PREFIX
 import com.huangguo.drama.comic.COMIC_MEDIA_PREFIX
+import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.packComicBible
 import com.huangguo.drama.comic.packComicChapters
+import com.huangguo.drama.comic.restoreComicBible
 import com.huangguo.drama.comic.restoreComicChapters
 import com.huangguo.drama.media.soundEffectParts
 
@@ -93,7 +97,8 @@ data class SidecarExportBundle(
     val projectArcJson: String? = null,
     val shotSfxMixJson: String? = null,
     val filmPlansJson: String? = null,
-    val comicChapters: List<ComicChapter> = emptyList()
+    val comicChapters: List<ComicChapter> = emptyList(),
+    val comicBible: ComicBibleState? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -114,7 +119,7 @@ data class SidecarExportBundle(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() && comicBible == null
 }
 
 /**
@@ -147,7 +152,8 @@ data class SidecarRestorePayload(
     val projectArcJson: String? = null,
     val shotSfxMixJson: String? = null,
     val filmPlansJson: String? = null,
-    val comicChapters: List<ComicChapter> = emptyList()
+    val comicChapters: List<ComicChapter> = emptyList(),
+    val comicBible: ComicBibleState? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -171,7 +177,7 @@ data class SidecarRestorePayload(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() && comicBible == null
 }
 
 @Serializable
@@ -202,7 +208,8 @@ data class PortableArchiveSidecarManifest(
     val characterVariantsEntryPath: String? = null,
     val projectArcEntryPath: String? = null,
     val shotSfxMixEntryPath: String? = null,
-    val comicChaptersEntryPath: String? = null
+    val comicChaptersEntryPath: String? = null,
+    val comicBibleEntryPath: String? = null
 )
 
 @Serializable
@@ -262,6 +269,7 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
     private const val FILM_PLANS_ENTRY = "sidecar/film_timelines.json"
     private const val COMIC_CHAPTERS_ENTRY = "sidecar/comic_chapters.json"
+    private const val COMIC_BIBLE_ENTRY = "sidecar/comic_bible.json"
     private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
     internal const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
@@ -825,6 +833,10 @@ object ProjectBackupManager {
                 val chapters = packComicChapters(project.id, sidecar.comicChapters, sidecarFilesToPack)
                 sidecarTextEntriesToPack[COMIC_CHAPTERS_ENTRY] = backupJson.encodeToString(chapters)
             }
+            sidecar.comicBible?.let { bible ->
+                val packedBible = packComicBible(project.id, bible, sidecarFilesToPack)
+                sidecarTextEntriesToPack[COMIC_BIBLE_ENTRY] = backupJson.encodeToString(packedBible)
+            }
             val rawShotSfxMix = sidecar.shotSfxMixJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawShotSfxMix != null) {
                 shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
@@ -857,7 +869,8 @@ object ProjectBackupManager {
             characterVariantsEntryPath = characterVariantsEntryPath,
             projectArcEntryPath = projectArcEntryPath,
             shotSfxMixEntryPath = shotSfxMixEntryPath,
-            comicChaptersEntryPath = COMIC_CHAPTERS_ENTRY.takeIf { it in sidecarTextEntriesToPack }
+            comicChaptersEntryPath = COMIC_CHAPTERS_ENTRY.takeIf { it in sidecarTextEntriesToPack },
+            comicBibleEntryPath = COMIC_BIBLE_ENTRY.takeIf { it in sidecarTextEntriesToPack }
         )
 
         val normalizedProject = project.copy(
@@ -1142,6 +1155,7 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
                             normalizedName == FILM_PLANS_ENTRY ||
                             normalizedName == COMIC_CHAPTERS_ENTRY ||
+                            normalizedName == COMIC_BIBLE_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(
@@ -1174,6 +1188,7 @@ object ProjectBackupManager {
                         }
                         normalizedName.startsWith(ARCHIVE_SIDECAR_MEDIA_PREFIX) ||
                             normalizedName.startsWith(COMIC_MEDIA_PREFIX) ||
+                            normalizedName.startsWith(COMIC_BIBLE_MEDIA_PREFIX) ||
                             normalizedName.startsWith(ARCHIVE_SIDECAR_BGM_PREFIX) ||
                             normalizedName.startsWith(ARCHIVE_SIDECAR_TAKES_PREFIX) -> {
                             val targetExisted = resolvedTarget.exists()
@@ -1631,9 +1646,28 @@ object ProjectBackupManager {
             val comics = restoreComicChapters(parsedPayload.project.id, remapResult.newProjectId,
                 comicText?.let { backupJson.decodeFromString<List<ComicChapter>>(it) }.orEmpty(),
                 extractedSidecarFiles, parsedSidecarManifest.entrySha256)
+            val bibleEntry = parsedSidecarManifest.comicBibleEntryPath
+            val bibleText = extractedSidecarTexts[COMIC_BIBLE_ENTRY]
+            require(if (bibleEntry == null) {
+                bibleText == null && extractedSidecarFiles.keys.none { it.startsWith(COMIC_BIBLE_MEDIA_PREFIX) }
+            } else {
+                bibleEntry == COMIC_BIBLE_ENTRY &&
+                    bibleText != null &&
+                    bibleEntry in parsedSidecarManifest.entrySha256
+            }) { "工程包角色视觉圣经清单不完整" }
+            val restoredBible = bibleText?.let { raw ->
+                restoreComicBible(
+                    sourceId = parsedPayload.project.id,
+                    projectId = remapResult.newProjectId,
+                    bible = backupJson.decodeFromString<ComicBibleState>(raw),
+                    files = extractedSidecarFiles,
+                    checksums = parsedSidecarManifest.entrySha256
+                )
+            }
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
                 comicChapters = comics,
+                comicBible = restoredBible,
                 glossaryJson = restoredGlossary,
                 introVideoFile = introFile,
                 outroVideoFile = outroFile,

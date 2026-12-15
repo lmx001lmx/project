@@ -185,18 +185,31 @@ fun availableResolutionsForProvider(videoProviderId: String): List<String> {
 fun ProjectRoutingStatusBadge(
     routingConfig: ProjectModelRoutingConfig,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCorrupted: Boolean = false
 ) {
     val hasOverride = routingConfig.hasAnyOverride()
-    val label = formatRoutingStatusLabel(routingConfig)
-    val bgColor = if (hasOverride) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceElevated
-    val borderColor = if (hasOverride) {
-        HuangguoColors.MangoGold.copy(alpha = 0.4f)
-    } else {
-        HuangguoColors.BorderSubtle
+    val label = if (isCorrupted) "路由损坏" else formatRoutingStatusLabel(routingConfig)
+    val bgColor = when {
+        isCorrupted -> HuangguoColors.ErrorSoftBg
+        hasOverride -> HuangguoColors.AccentSoftBg
+        else -> HuangguoColors.SurfaceElevated
     }
-    val textColor = if (hasOverride) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
-    val dotColor = if (hasOverride) HuangguoColors.MangoGold else HuangguoColors.TextMuted
+    val borderColor = when {
+        isCorrupted -> HuangguoColors.CrimsonHot.copy(alpha = 0.45f)
+        hasOverride -> HuangguoColors.MangoGold.copy(alpha = 0.4f)
+        else -> HuangguoColors.BorderSubtle
+    }
+    val textColor = when {
+        isCorrupted -> HuangguoColors.CrimsonHot
+        hasOverride -> HuangguoColors.MangoGold
+        else -> HuangguoColors.TextSecondary
+    }
+    val dotColor = when {
+        isCorrupted -> HuangguoColors.CrimsonHot
+        hasOverride -> HuangguoColors.MangoGold
+        else -> HuangguoColors.TextMuted
+    }
 
     Row(
         modifier = modifier
@@ -243,6 +256,7 @@ fun ProjectModelRoutingDialog(
     globalDefaultVideoProviderId: String = "",
     globalDefaultLlmModel: String = "",
     globalDefaultImageModel: String = "",
+    corruptionNotice: String? = null,
     onSaveRouting: (ProjectModelRoutingConfig) -> Unit,
     onClearRouting: () -> Unit,
     onDismiss: () -> Unit
@@ -346,17 +360,53 @@ fun ProjectModelRoutingDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         val hasSavedOverride = currentConfig.hasAnyOverride()
                         Text(
-                            text = if (hasSavedOverride) "已启用独立路由" else "全局默认模式",
-                            color = if (hasSavedOverride) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+                            text = when {
+                                !corruptionNotice.isNullOrBlank() -> "路由文件损坏"
+                                hasSavedOverride -> "已启用独立路由"
+                                else -> "全局默认模式"
+                            },
+                            color = when {
+                                !corruptionNotice.isNullOrBlank() -> HuangguoColors.CrimsonHot
+                                hasSavedOverride -> HuangguoColors.MangoGold
+                                else -> HuangguoColors.TextSecondary
+                            },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (hasSavedOverride) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceElevated
+                                    when {
+                                        !corruptionNotice.isNullOrBlank() -> HuangguoColors.ErrorSoftBg
+                                        hasSavedOverride -> HuangguoColors.AccentSoftBg
+                                        else -> HuangguoColors.SurfaceElevated
+                                    }
                                 )
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
+                    }
+
+                    if (!corruptionNotice.isNullOrBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HuangguoColors.ErrorSoftBg)
+                                .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "当前项目模型路由覆盖已损坏，已阻止静默回退与相关新生产：",
+                                color = HuangguoColors.CrimsonHot,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$corruptionNotice。请重新保存路由，或点击「清除覆盖」显式恢复全局默认。",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
 
                     // Current draft override summary card

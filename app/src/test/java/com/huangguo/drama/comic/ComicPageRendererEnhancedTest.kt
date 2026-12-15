@@ -461,4 +461,70 @@ class ComicPageRendererEnhancedTest {
         assertEquals(outFile.absolutePath, result.absolutePath)
         assertTrue("单格导出文件必须存在且非空", result.exists() && result.length() > 0L)
     }
+
+    @Test
+    fun composeOmnibusExportWithCoverAndTocPrependsRenderedFrontMatterAndValidatesCount() = kotlinx.coroutines.runBlocking {
+        val store = ComicBookStore(tempFolder.root)
+        val projectId = "proj_omni_cover"
+        val panelImg1 = writeComicTestPng(tempFolder.newFile("omni_p1.png"))
+        val panelImg2 = writeComicTestPng(tempFolder.newFile("omni_p2.png"))
+
+        val ch1 = store.saveChapter(
+            ComicChapter(
+                id = "ch1",
+                projectId = projectId,
+                chapterNumber = 1,
+                title = "风起长安",
+                format = ComicFormat.MANGA_PAGE,
+                readingDirection = ComicReadingDirection.RTL,
+                panels = listOf(ComicPanel("c1_p1", 0, visualPrompt = "风起", status = ComicPanelStatus.READY, imagePath = panelImg1.path)),
+                pages = listOf(ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("c1_p1")))
+            )
+        )
+        val ch2 = store.saveChapter(
+            ComicChapter(
+                id = "ch2",
+                projectId = projectId,
+                chapterNumber = 2,
+                title = "月落皇城",
+                format = ComicFormat.MANGA_PAGE,
+                readingDirection = ComicReadingDirection.RTL,
+                panels = listOf(ComicPanel("c2_p1", 0, visualPrompt = "月落", status = ComicPanelStatus.READY, imagePath = panelImg2.path)),
+                pages = listOf(ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("c2_p1")))
+            )
+        )
+
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("unexpected image call") })
+        val omnibus = pipeline.composeOmnibusExport(
+            projectId = projectId,
+            chapterIds = listOf(ch1.id, ch2.id),
+            omnibusTitle = "长安行·上卷",
+            exportPdf = true,
+            exportCbz = true,
+            includeCoverAndToc = true,
+            authorWatermark = "清风"
+        )
+
+        assertEquals(4, omnibus.totalPageCount)
+        assertEquals(2, omnibus.sourceImagePaths.size)
+        val pdfFile = File(omnibus.exportedPdfPath)
+        val cbzFile = File(omnibus.exportedCbzPath)
+        assertTrue(ComicShareHelper.isSafeExportFile(pdfFile))
+        assertTrue(ComicShareHelper.isSafeExportFile(cbzFile))
+        assertEquals(4, store.currentOmnibusPageCount(pdfFile))
+        assertEquals(4, store.currentOmnibusPageCount(cbzFile))
+
+        ZipFile(cbzFile).use { zip ->
+            val names = zip.entries().toList().map { it.name }
+            assertTrue(names.containsAll(listOf("001.png", "002.png", "003.png", "004.png", "ComicInfo.xml")))
+            val coverImg = zip.getInputStream(zip.getEntry("001.png")).use { bytes ->
+                tempFolder.newFile("decoded_cover.png").apply { writeBytes(bytes.readBytes()) }
+            }
+            val tocImg = zip.getInputStream(zip.getEntry("002.png")).use { bytes ->
+                tempFolder.newFile("decoded_toc.png").apply { writeBytes(bytes.readBytes()) }
+            }
+            assertTrue(ComicExporter.isDecodableImage(coverImg))
+            assertTrue(ComicExporter.isDecodableImage(tocImg))
+        }
+    }
 }

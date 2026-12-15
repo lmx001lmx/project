@@ -1,0 +1,386 @@
+package com.huangguo.drama.comic
+
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+@Serializable
+data class ComicCharacterOutfit(
+    val id: String,
+    val name: String,
+    val wardrobePrompt: String = "",
+    val referenceImagePath: String = ""
+)
+
+@Serializable
+data class ComicCharacterBibleEntry(
+    val characterName: String,
+    val hairSpec: String = "",
+    val eyeSpec: String = "",
+    val bodyAndFeatures: String = "",
+    val activeOutfitId: String = "",
+    val outfits: List<ComicCharacterOutfit> = emptyList(),
+    val expressionTags: List<String> = emptyList(),
+    val frontPortraitPath: String = "",
+    val sidePortraitPath: String = "",
+    val backPortraitPath: String = "",
+    val pinnedSeed: Long? = null,
+    val locked: Boolean = true
+) {
+    fun activeOutfit(): ComicCharacterOutfit? =
+        outfits.firstOrNull { it.id == activeOutfitId } ?: outfits.firstOrNull()
+
+    fun primaryPortraitPath(): String =
+        activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: frontPortraitPath.trim().takeIf { it.isNotEmpty() }
+            ?: sidePortraitPath.trim().takeIf { it.isNotEmpty() }
+            ?: backPortraitPath.trim()
+
+    /**
+     * Drawing references: only the currently active outfit image is used;
+     * when the active outfit has no image, fall back to the front/side/back portraits.
+     * Non-active outfits must never leak into generation references.
+     */
+    fun allReferencePaths(): List<String> = buildList {
+        val activeOutfitRef = activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeOutfitRef != null) {
+            add(activeOutfitRef)
+        } else {
+            frontPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            sidePortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            backPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        }
+    }.distinct()
+
+    /**
+     * All stored media paths used for retention/protection, including every outfit and portrait.
+     */
+    fun allStoredReferencePaths(): List<String> = buildList {
+        activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+        frontPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        sidePortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        backPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        outfits.forEach { it.referenceImagePath.trim().takeIf { p -> p.isNotEmpty() }?.let(::add) }
+    }.distinct()
+
+    fun buildConsistencyAnchor(): String = buildList {
+        hairSpec.trim().takeIf { it.isNotEmpty() }?.let { add("发型：$it") }
+        eyeSpec.trim().takeIf { it.isNotEmpty() }?.let { add("瞳色：$it") }
+        bodyAndFeatures.trim().takeIf { it.isNotEmpty() }?.let { add("特征：$it") }
+        activeOutfit()?.let { outfit ->
+            val desc = outfit.wardrobePrompt.trim().ifBlank { outfit.name.trim() }
+            if (desc.isNotEmpty()) add("当前造型[$desc]")
+        }
+        if (expressionTags.isNotEmpty()) {
+            add("常见神态：${expressionTags.take(3).joinToString("、")}")
+        }
+    }.joinToString("，")
+}
+
+@Serializable
+data class ComicSceneBibleEntry(
+    val sceneName: String,
+    val layoutSpec: String = "",
+    val timeAndWeather: String = "",
+    val propsList: List<String> = emptyList(),
+    val lightingAnchors: String = "",
+    val primaryRefPath: String = "",
+    val alternateAnglePaths: List<String> = emptyList(),
+    val locked: Boolean = true
+) {
+    fun allReferencePaths(): List<String> = buildList {
+        primaryRefPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        alternateAnglePaths.forEach { it.trim().takeIf { p -> p.isNotEmpty() }?.let(::add) }
+    }.distinct()
+
+    fun buildSceneAnchor(): String = buildList {
+        layoutSpec.trim().takeIf { it.isNotEmpty() }?.let { add("空间布局：$it") }
+        timeAndWeather.trim().takeIf { it.isNotEmpty() }?.let { add("时段气候：$it") }
+        lightingAnchors.trim().takeIf { it.isNotEmpty() }?.let { add("光影色彩：$it") }
+        if (propsList.isNotEmpty()) add("关键道具：${propsList.joinToString("、")}")
+    }.joinToString("，")
+}
+
+@Serializable
+data class ComicBibleState(
+    val projectId: String,
+    val seriesSeed: Long? = null,
+    val characters: List<ComicCharacterBibleEntry> = emptyList(),
+    val scenes: List<ComicSceneBibleEntry> = emptyList(),
+    val updatedAtMs: Long = 0L
+) {
+    fun allMediaPaths(): Set<String> = buildSet {
+        characters.forEach { entry -> entry.allStoredReferencePaths().forEach(::add) }
+        scenes.forEach { entry -> entry.allReferencePaths().forEach(::add) }
+    }
+}
+
+class CorruptedComicBibleException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/**
+ * 项目级漫画角色/场景一致性视觉圣经文件存储。
+ * 保存在 `agent_comics/<projectId>/comic_bible.json`，完全不改动 Room Schema（保持 v5）。
+ */
+class ComicBibleStore(private val rootFilesDir: File) {
+
+    private val comicsRootDir = File(rootFilesDir, "agent_comics")
+    private val lock = locks.computeIfAbsent(comicsRootDir.canonicalPath) { ReentrantLock() }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+        isLenient = true
+        prettyPrint = true
+    }
+
+    fun loadBible(projectId: String): ComicBibleState? = archiveBible(projectId)
+
+    /** A damaged reference library must not silently produce an incomplete backup. */
+    internal fun archiveBible(projectId: String): ComicBibleState? = lock.withLock {
+        val file = bibleFile(projectId)
+        if (java.nio.file.Files.notExists(file.toPath())) return@withLock null
+        try {
+            json.decodeFromString(ComicBibleState.serializer(), file.readText()).also {
+                require(it.projectId == projectId) { "视觉设定与当前项目不匹配" }
+            }
+        } catch (err: Exception) {
+            throw CorruptedComicBibleException(
+                "角色与场景视觉圣经文件已损坏，已阻止读取与覆盖：$projectId",
+                err
+            )
+        }
+    }
+
+    fun loadOrSeedFromAssets(
+        projectId: String,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>
+    ): ComicBibleState = lock.withLock {
+        val existing = archiveBible(projectId) ?: ComicBibleState(projectId = projectId)
+        val existingCharsByName = existing.characters.associateBy { it.characterName.trim().lowercase() }
+        val existingScenesByName = existing.scenes.associateBy { it.sceneName.trim().lowercase() }
+
+        val mergedChars = existing.characters.toMutableList()
+        characters.filter { it.projectId == projectId }.forEach { asset ->
+            val key = asset.name.trim().lowercase()
+            if (key.isEmpty()) return@forEach
+            if (key !in existingCharsByName) {
+                val defaultOutfit = if (asset.wardrobePrompt.isNotBlank() || asset.outfitState.isNotBlank()) {
+                    listOf(
+                        ComicCharacterOutfit(
+                            id = "default_${UUID.randomUUID().toString().take(8)}",
+                            name = asset.outfitState.trim().ifBlank { "默认常服" },
+                            wardrobePrompt = listOf(asset.wardrobePrompt.trim(), asset.outfitState.trim())
+                                .filter { it.isNotEmpty() }.joinToString("，"),
+                            referenceImagePath = asset.referenceImageUrl.trim()
+                        )
+                    )
+                } else emptyList()
+                mergedChars += ComicCharacterBibleEntry(
+                    characterName = asset.name.trim(),
+                    hairSpec = asset.appearancePrompt.trim(),
+                    activeOutfitId = defaultOutfit.firstOrNull()?.id.orEmpty(),
+                    outfits = defaultOutfit,
+                    frontPortraitPath = asset.referenceImageUrl.trim()
+                )
+            }
+        }
+
+        val mergedScenes = existing.scenes.toMutableList()
+        scenes.filter { it.projectId == projectId }.forEach { asset ->
+            val key = asset.name.trim().lowercase()
+            if (key.isEmpty()) return@forEach
+            if (key !in existingScenesByName) {
+                mergedScenes += ComicSceneBibleEntry(
+                    sceneName = asset.name.trim(),
+                    layoutSpec = asset.environmentPrompt.trim(),
+                    lightingAnchors = asset.lightingStyle.trim(),
+                    primaryRefPath = asset.localImagePath.trim().ifBlank { asset.referenceImageUrl.trim() }
+                )
+            }
+        }
+
+        existing.copy(
+            projectId = projectId,
+            characters = mergedChars,
+            scenes = mergedScenes
+        )
+    }
+
+    fun saveBible(state: ComicBibleState): ComicBibleState = lock.withLock {
+        val normalized = state.copy(updatedAtMs = System.currentTimeMillis())
+        val file = bibleFile(state.projectId)
+        writeAtomically(file, json.encodeToString(ComicBibleState.serializer(), normalized))
+        normalized
+    }
+
+    /** Import new references without silently replacing the target project's locked designs. */
+    internal fun mergeImportedBible(incoming: ComicBibleState) = lock.withLock {
+        val existing = archiveBible(incoming.projectId)
+        saveBible(if (existing == null) incoming else existing.copy(
+            seriesSeed = existing.seriesSeed ?: incoming.seriesSeed,
+            characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase() },
+            scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase() }
+        ))
+    }
+
+    fun allProtectedCanonicalPaths(projectId: String): Set<String> = lock.withLock {
+        val bible = archiveBible(projectId) ?: return@withLock emptySet()
+        bible.allMediaPaths().mapNotNull { path ->
+            path.trim().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { File(it.removePrefix("file://")).canonicalPath }.getOrNull() }
+        }.toSet()
+    }
+
+    internal fun allProtectedCanonicalPathsForAllProjects(excludedProjectId: String? = null): Set<String> = lock.withLock {
+        if (java.nio.file.Files.notExists(comicsRootDir.toPath())) return@withLock emptySet()
+        val dirs = comicsRootDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?: throw IOException("无法扫描角色视觉圣经目录：$comicsRootDir")
+        val excluded = excludedProjectId?.trim()?.takeIf { it.isNotEmpty() }
+        val paths = mutableSetOf<String>()
+        for (dir in dirs) {
+            val pid = dir.name
+            if (pid == excluded) continue
+            if (java.nio.file.Files.exists(File(dir, BIBLE_FILE_NAME).toPath())) {
+                paths += allProtectedCanonicalPaths(pid)
+            }
+        }
+        paths
+    }
+
+    internal fun deleteBible(projectId: String) = lock.withLock {
+        val clean = projectId.trim()
+        if (clean.isEmpty() || clean.contains("..") || clean.contains('/') || clean.contains('\\')) return@withLock
+        val file = bibleFile(clean)
+        java.nio.file.Files.deleteIfExists(file.toPath())
+    }
+
+    private fun bibleFile(projectId: String): File {
+        val clean = projectId.trim()
+        require(clean.isNotEmpty() && !clean.contains("..") && !clean.contains('/') && !clean.contains('\\')) {
+            "Invalid projectId for ComicBibleStore: $projectId"
+        }
+        val projectDir = File(comicsRootDir, clean)
+        val rootPath = comicsRootDir.canonicalFile.toPath()
+        val projectPath = projectDir.canonicalFile.toPath()
+        require(projectPath.startsWith(rootPath) && projectPath != rootPath) {
+            "Resolved ComicBible path escapes root"
+        }
+        return File(projectDir, BIBLE_FILE_NAME)
+    }
+
+    private fun writeAtomically(target: File, content: String) {
+        val parent = target.parentFile ?: throw IOException("No parent directory for ${target.path}")
+        if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
+            throw IOException("Failed to create directory: ${parent.path}")
+        }
+        val tmp = File.createTempFile(".${target.name}.", ".tmp", parent)
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                if (!tmp.renameTo(target)) throw IOException("无法保存角色圣经文件")
+            }
+        } catch (err: Throwable) {
+            runCatching { if (tmp.exists()) tmp.delete() }
+            throw err
+        }
+    }
+
+    companion object {
+        private const val BIBLE_FILE_NAME = "comic_bible.json"
+        private val locks = ConcurrentHashMap<String, ReentrantLock>()
+
+        fun mergeCreationContext(
+            base: ComicCreationContextMaps,
+            bible: ComicBibleState?,
+            selectedCharacterNames: List<String>? = null
+        ): ComicCreationContextMaps {
+            val allowedCharacterKeys: Set<String>? = selectedCharacterNames
+                ?.map { it.trim().lowercase(Locale.ROOT) }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+            fun characterAllowed(name: String): Boolean {
+                val clean = name.trim()
+                if (clean.isEmpty()) return allowedCharacterKeys == null
+                return allowedCharacterKeys == null || clean.lowercase(Locale.ROOT) in allowedCharacterKeys
+            }
+            fun <V> filterCharacterMap(map: Map<String, V>): Map<String, V> =
+                if (allowedCharacterKeys == null) map else map.filterKeys(::characterAllowed)
+
+            val portraits = filterCharacterMap(base.characterPortraitMap).toMutableMap()
+            val anchors = filterCharacterMap(base.characterAppearanceAnchors).toMutableMap()
+            val charMultiRefs = filterCharacterMap(base.characterMultiAngleRefs).toMutableMap()
+            val charSeeds = filterCharacterMap(base.characterSeedMap).toMutableMap()
+
+            if (bible != null) {
+                bible.characters.forEach { entry ->
+                    val name = entry.characterName.trim()
+                    if (name.isEmpty()) return@forEach
+                    if (!characterAllowed(name)) return@forEach
+                    // Unlocked bible entries must not override project/base context or add anchors/seeds.
+                    if (!entry.locked) return@forEach
+
+                    val refs = entry.allReferencePaths()
+                    if (refs.isNotEmpty()) {
+                        charMultiRefs[name] = refs
+                        portraits[name] = refs.first()
+                    }
+                    val bibleAnchor = entry.buildConsistencyAnchor()
+                    if (bibleAnchor.isNotEmpty()) {
+                        // A locked character bible entry is authoritative for the current look/outfit.
+                        anchors[name] = bibleAnchor
+                    }
+                    entry.pinnedSeed?.let { seed -> charSeeds[name] = seed }
+                }
+            }
+
+            val sceneRefs = base.sceneReferenceMap.toMutableMap()
+            val sceneMultiRefs = base.sceneMultiAngleRefs.toMutableMap()
+            val sceneAnchors = base.sceneConsistencyAnchors.toMutableMap()
+            if (bible != null) {
+                bible.scenes.forEach { scene ->
+                    val name = scene.sceneName.trim()
+                    if (name.isEmpty() || !scene.locked) return@forEach
+                    val refs = scene.allReferencePaths()
+                    if (refs.isNotEmpty()) {
+                        sceneMultiRefs[name] = refs
+                        sceneRefs[name] = refs.first()
+                    }
+                    val anchor = scene.buildSceneAnchor()
+                    if (anchor.isNotEmpty()) {
+                        sceneAnchors[name] = anchor
+                    }
+                }
+            }
+
+            return base.copy(
+                characterPortraitMap = portraits,
+                sceneReferenceMap = sceneRefs,
+                characterAppearanceAnchors = anchors,
+                characterMultiAngleRefs = charMultiRefs,
+                sceneMultiAngleRefs = sceneMultiRefs,
+                sceneConsistencyAnchors = sceneAnchors,
+                characterSeedMap = charSeeds,
+                seriesSeed = bible?.seriesSeed ?: base.seriesSeed
+            )
+        }
+    }
+}

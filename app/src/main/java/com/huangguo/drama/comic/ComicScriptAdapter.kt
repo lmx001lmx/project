@@ -21,11 +21,47 @@ import java.util.Locale
  * 4. 按条漫/页漫格式智能分配多样化页面布局模板。
  */
 @kotlinx.serialization.Serializable
+enum class ComicFidelityIssueKind(val label: String) {
+    MISSING_DIALOGUE("漏台词"),
+    WRONG_SPEAKER("说话人错位"),
+    OUT_OF_ORDER("对白顺序倒置")
+}
+
+@kotlinx.serialization.Serializable
+data class ComicFidelityIssue(
+    val id: String,
+    val kind: ComicFidelityIssueKind,
+    val speaker: String = "",
+    val dialogueText: String,
+    val sourceSnippet: String = "",
+    val actualSpeaker: String = "",
+    val matchedPanelId: String? = null,
+    val matchedPanelIndex: Int? = null,
+    val suggestedInsertAfterPanelIndex: Int = 0
+)
+
+@kotlinx.serialization.Serializable
 data class ComicFidelityReport(
     val totalNovelDialogues: Int,
     val coveredDialogues: Int,
     val coverageRatio: Float,
-    val missingSnippets: List<String>
+    val missingSnippets: List<String>,
+    val issues: List<ComicFidelityIssue> = emptyList()
+)
+
+@kotlinx.serialization.Serializable
+data class ComicEpisodeSplitPart(
+    val chapterNumber: Int,
+    val displayLabel: String,
+    val title: String,
+    val text: String,
+    val startCharIndex: Int,
+    val endCharIndex: Int,
+    val estimatedPanels: Int,
+    val parentChapterNumber: Int,
+    val subEpisodeIndex: Int,
+    val subEpisodeTotal: Int,
+    val charRangeLabel: String
 )
 
 data class ComicAdaptationOutcome(
@@ -38,6 +74,7 @@ data class ComicAdaptationOutcome(
 object ComicScriptAdapter {
 
     private const val DEFAULT_CHUNK_MAX_CHARS = 12_000
+    const val DEFAULT_ULTRA_LONG_EPISODE_CHARS = 18_000
     private const val MAX_CHAPTER_CHUNKS = 4
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
     private const val MIN_TARGET_PANELS = 4
@@ -78,6 +115,33 @@ object ComicScriptAdapter {
     private val thoughtCueRegex = Regex("""(心想|暗想|默念|心道|思索|心里|内心|thought|wondered|muttered internally)""", RegexOption.IGNORE_CASE)
     private val sfxCueRegex = Regex("""(轰隆|轰|砰|咔嚓|哗啦|铛|刷|咚|嗡|呼啸)""")
 
+    fun summarizePreviousChapterContinuity(previousChapter: ComicChapter?): String {
+        val prev = previousChapter ?: return ""
+        val ordered = prev.panels.sortedBy { it.panelIndex }
+        if (ordered.isEmpty()) return ""
+        val tail = ordered.takeLast(2)
+        val lastPanel = tail.last()
+        val lastScene = tail.lastOrNull { it.sceneName.isNotBlank() }?.sceneName?.trim().orEmpty()
+        val activeChars = tail.flatMap { it.characterNames }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(4)
+        val visualCue = lastPanel.visualPrompt
+            .replace(Regex("""[“”「」『』"]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(100)
+        return buildString {
+            append("第${prev.chapterNumber}话《${prev.title.trim().ifBlank { "上一话" }}》收尾")
+            if (prev.continuityNotes.isNotBlank()) append("·承接设定[${prev.continuityNotes}]")
+            if (lastScene.isNotEmpty()) append("·场景[$lastScene]")
+            if (activeChars.isNotEmpty()) append("·出场[${activeChars.joinToString("、")}]")
+            if (lastPanel.cameraAngle.isNotBlank()) append("·镜头[${lastPanel.cameraAngle.trim()}]")
+            if (visualCue.isNotEmpty()) append("：$visualCue")
+        }.take(320)
+    }
+
     fun buildComicScriptMessages(
         chapterTitle: String,
         chapterText: String,
@@ -87,7 +151,8 @@ object ComicScriptAdapter {
         scenes: List<SceneAsset> = emptyList(),
         targetPanelCountRange: IntRange = 12..20,
         targetPanelCount: Int? = null,
-        chunkAllocation: Boolean = false
+        chunkAllocation: Boolean = false,
+        previousChapterContext: String = ""
     ): List<AgentLlmMessage> {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
@@ -114,7 +179,7 @@ object ComicScriptAdapter {
                   "chapter_title": "章节标题",
                   "panels": [
                     {
-                      "aspect": "WIDE_16_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16",
+                      "aspect": "WIDE_16_9 | ULTRAWIDE_21_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16",
                       "camera_angle": "例如：广角俯拍全景 / 过肩中景 / 仰拍压迫近景 / 情绪大特写",
                       "visual_prompt": "纯画面视觉描述，严禁出现任何文字、台词、对话气泡或拟声字",
                       "safe_zone_hint": "例如：顶部左侧留白用于对白气泡",
@@ -166,6 +231,12 @@ object ComicScriptAdapter {
                 }
             }
             appendLine()
+            val continuity = previousChapterContext.trim()
+            if (continuity.isNotEmpty()) {
+                appendLine("【上一话视觉与剧情承接（开篇请保持场景、伤势、服装与情绪连贯）】")
+                appendLine(continuity)
+                appendLine()
+            }
             appendLine("【小说章节正文】")
             appendLine(cleanText.ifBlank { "（本章正文为空，请根据标题创作连贯开篇分镜）" })
             appendLine()
@@ -246,7 +317,8 @@ object ComicScriptAdapter {
         minPanels: Int = 6,
         maxPanels: Int = 12,
         targetPanelCount: Int? = null,
-        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
+        previousChapterContext: String = ""
     ): ComicChapter = buildFallbackComicChapter(
         projectId = projectId,
         chapterId = chapterId,
@@ -259,7 +331,9 @@ object ComicScriptAdapter {
         chapterNumber = chapterNumber,
         minPanels = minPanels,
         maxPanels = maxPanels,
-        targetPanelCount = targetPanelCount, readingDirection = readingDirection
+        targetPanelCount = targetPanelCount,
+        readingDirection = readingDirection,
+        previousChapterContext = previousChapterContext
     )
 
     fun buildFallbackComicChapter(
@@ -275,13 +349,15 @@ object ComicScriptAdapter {
         minPanels: Int = 6,
         maxPanels: Int = 12,
         targetPanelCount: Int? = null,
-        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
+        previousChapterContext: String = ""
     ): ComicChapter {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val safeMin = clampedTarget ?: minPanels.coerceAtLeast(1)
         val safeMax = clampedTarget ?: maxPanels.coerceAtLeast(safeMin)
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
         val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle)
+        val sourceRanges = ComicSourceMap.locateParts(chapterText, segments)
 
         val rawPanels = segments.mapIndexed { index, rawSegment ->
             val panelId = buildPanelId(chapterId, index)
@@ -299,7 +375,8 @@ object ComicScriptAdapter {
                 total = segments.size,
                 matchedCharacters = matchedChars,
                 matchedScene = matchedScene,
-                chapterTitle = resolvedTitle
+                chapterTitle = resolvedTitle,
+                openingContinuity = if (index == 0) previousChapterContext else ""
             )
             val aspect = pickFallbackAspect(index, segments.size, format, bubbles)
             val cameraAngle = pickFallbackCameraAngle(index, segments.size, bubbles)
@@ -313,6 +390,7 @@ object ComicScriptAdapter {
                 visualPrompt = visualPrompt,
                 safeZoneHint = safeZoneHint,
                 cameraAngle = cameraAngle,
+                sourceRange = sourceRanges[index],
                 characterNames = matchedChars.map { it.name },
                 sceneName = matchedScene?.name.orEmpty(),
                 bubbles = bubbles,
@@ -411,6 +489,188 @@ object ComicScriptAdapter {
         return chunks
     }
 
+    const val ULTRA_LONG_EPISODE_CHARS: Int = DEFAULT_ULTRA_LONG_EPISODE_CHARS
+
+    // Paragraph and quote boundaries can exhaust the chunk limit before the character cap.
+    internal fun completeChunks(text: String): List<String> {
+        val chunks = splitLongChapterText(text)
+        require(chunks.isNotEmpty()) { "分话正文为空" }
+        require(chunks.sumOf { part -> part.count { !it.isWhitespace() } } == text.count { !it.isWhitespace() }) {
+            "本话超出单话改编范围，请启用自动分话或缩短原文后重试"
+        }
+        return chunks
+    }
+
+    private fun normalizeChapterText(chapterText: String): String = chapterText
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .trim()
+
+    private fun estimateRecommendedPanelCount(text: String): Int {
+        val dialogueCount = dialogueRegex.findAll(text).count()
+        return ((dialogueCount * 0.9f + text.length / 260f).toInt()).coerceIn(6, 20)
+    }
+
+    fun estimateEpisodePanelCount(text: String, targetPanelsPerEpisode: Int? = null): Int =
+        targetPanelsPerEpisode?.coerceIn(4, 36) ?: estimateRecommendedPanelCount(text)
+
+    private fun singleEpisodePart(
+        chapterNumber: Int,
+        chapterTitle: String,
+        normalized: String,
+        targetPanelsPerEpisode: Int?
+    ): ComicEpisodeSplitPart {
+        val baseTitle = chapterTitle.trim().ifBlank { "第 $chapterNumber 话" }
+        return ComicEpisodeSplitPart(
+            chapterNumber = chapterNumber,
+            displayLabel = "第 $chapterNumber 话",
+            title = baseTitle,
+            text = normalized,
+            startCharIndex = 0,
+            endCharIndex = normalized.length,
+            estimatedPanels = estimateEpisodePanelCount(normalized, targetPanelsPerEpisode),
+            parentChapterNumber = chapterNumber,
+            subEpisodeIndex = 1,
+            subEpisodeTotal = 1,
+            charRangeLabel = "全文 ${normalized.length} 字"
+        )
+    }
+
+    /**
+     * 统一的长章分话入口（创建页、整书计划与 Agent 共用同一套范围）：
+     * 关闭自动拆分时保留整章单话；开启时按精确字符范围无损分话。
+     */
+    fun splitChapterIntoEpisodes(
+        chapterNumber: Int,
+        chapterTitle: String,
+        chapterText: String,
+        maxEpisodeChars: Int = ULTRA_LONG_EPISODE_CHARS,
+        targetPanelsPerEpisode: Int? = null,
+        splitUltraLongChapters: Boolean = true
+    ): List<ComicEpisodeSplitPart> {
+        val normalized = normalizeChapterText(chapterText)
+        if (normalized.isEmpty()) return emptyList()
+        if (!splitUltraLongChapters || normalized.length <= maxEpisodeChars.coerceAtLeast(1)) {
+            return listOf(singleEpisodePart(chapterNumber, chapterTitle, normalized, targetPanelsPerEpisode))
+        }
+        return splitUltraLongChapterIntoEpisodes(
+            chapterNumber = chapterNumber,
+            chapterTitle = chapterTitle,
+            chapterText = normalized,
+            maxEpisodeChars = maxEpisodeChars,
+            targetPanelsPerEpisode = targetPanelsPerEpisode
+        )
+    }
+
+    /**
+     * 超长小说章节无损自动分话：基于规范化原文做精确连续切片
+     * （默认每话不超过 [maxEpisodeChars] = ULTRA_LONG_EPISODE_CHARS 字），
+     * 优先在段落、句末与引号安全边界切分；每片的 [ComicEpisodeSplitPart.startCharIndex]
+     * 与 [ComicEpisodeSplitPart.endCharIndex] 为 0-based 半开区间且首尾连续覆盖全文，不丢失换行。
+     * 子话的 [ComicEpisodeSplitPart.chapterNumber] 保持父章号，由父章号、子话序号与稿件 ID 区分顺序。
+     */
+    fun splitUltraLongChapterIntoEpisodes(
+        chapterNumber: Int,
+        chapterTitle: String,
+        chapterText: String,
+        maxEpisodeChars: Int = ULTRA_LONG_EPISODE_CHARS,
+        targetPanelsPerEpisode: Int? = null
+    ): List<ComicEpisodeSplitPart> {
+        val normalized = normalizeChapterText(chapterText)
+        if (normalized.isEmpty()) return emptyList()
+        val safeMax = maxEpisodeChars.coerceAtLeast(1)
+        val baseTitle = chapterTitle.trim().ifBlank { "第 $chapterNumber 话" }
+        if (normalized.length <= safeMax) {
+            return listOf(singleEpisodePart(chapterNumber, baseTitle, normalized, targetPanelsPerEpisode))
+        }
+
+        val length = normalized.length
+        val quoteRanges = dialogueRegex.findAll(normalized).map { it.range }.toList()
+        val unsafeQuoteBoundary = BooleanArray(length + 1)
+        quoteRanges.forEach { range ->
+            // A cut at range.first is before the opening quote, and range.last + 1 is after the closing quote.
+            for (pos in (range.first + 1)..range.last) {
+                if (pos in unsafeQuoteBoundary.indices) unsafeQuoteBoundary[pos] = true
+            }
+        }
+        fun splitsSurrogatePair(pos: Int): Boolean = pos in 1 until length &&
+            normalized[pos - 1].isHighSurrogate() && normalized[pos].isLowSurrogate()
+        fun isSafeBoundary(pos: Int): Boolean = pos in 1..length &&
+            !unsafeQuoteBoundary[pos] && !splitsSurrogatePair(pos)
+
+        val sentenceEnds = "。！？；.!?…"
+        val closingQuotes = "”」』\""
+        val ranges = mutableListOf<Pair<Int, Int>>()
+        var start = 0
+        while (start < length) {
+            val hardEnd = (start + safeMax).coerceAtMost(length)
+            if (hardEnd >= length) {
+                ranges += start to length
+                break
+            }
+            var cap = hardEnd
+            if (splitsSurrogatePair(cap)) {
+                cap = if (cap - 1 > start) cap - 1 else (cap + 1).coerceAtMost(length)
+            }
+            val minPreferred = start + (safeMax / 4).coerceAtLeast(1)
+            var chosen = -1
+            var pos = cap
+            while (pos > start) {
+                if (isSafeBoundary(pos)) {
+                    val prev = normalized[pos - 1]
+                    val isParagraph = prev == '\n'
+                    val isSentenceEnd = prev in sentenceEnds || prev in closingQuotes ||
+                        ((prev == '）' || prev == ')') && pos >= 2 && normalized[pos - 2] in sentenceEnds)
+                    val isWhitespace = prev.isWhitespace()
+                    if ((isParagraph || isSentenceEnd || isWhitespace) && pos >= minPreferred) {
+                        chosen = pos
+                        break
+                    }
+                }
+                pos--
+            }
+            if (chosen <= start) {
+                chosen = if (isSafeBoundary(cap)) {
+                    cap
+                } else {
+                    val containingQuote = quoteRanges.firstOrNull { cap > it.first && cap <= it.last }
+                    if (containingQuote != null && containingQuote.first > start &&
+                        containingQuote.first >= minPreferred
+                    ) {
+                        containingQuote.first
+                    } else {
+                        cap
+                    }
+                }
+            }
+            if (chosen <= start) {
+                chosen = (start + 1).coerceAtMost(length)
+                if (splitsSurrogatePair(chosen) && chosen + 1 <= length) chosen++
+            }
+            if (chosen > length) chosen = length
+            ranges += start to chosen
+            start = chosen
+        }
+
+        val total = ranges.size
+        return ranges.mapIndexed { idx, (partStart, partEnd) ->
+            val partText = normalized.substring(partStart, partEnd)
+            ComicEpisodeSplitPart(
+                chapterNumber = chapterNumber,
+                displayLabel = "第 $chapterNumber-${idx + 1} 话",
+                title = "$baseTitle（${idx + 1}/$total）",
+                text = partText,
+                startCharIndex = partStart,
+                endCharIndex = partEnd,
+                estimatedPanels = estimateEpisodePanelCount(partText, targetPanelsPerEpisode),
+                parentChapterNumber = chapterNumber,
+                subEpisodeIndex = idx + 1,
+                subEpisodeTotal = total,
+                charRangeLabel = "第 ${partStart + 1}~$partEnd 字（共 ${partText.length} 字）"
+            )
+        }
+    }
+
     /**
      * 合并分段改编后的多个子章节：
      * 拼接全部分格、重新编号 [ComicPanel.panelIndex] 与 [ComicPanel.id]（及气泡 ID），
@@ -455,12 +715,27 @@ object ComicScriptAdapter {
         chapterText: String,
         chapter: ComicChapter
     ): ComicFidelityReport {
+        data class ExtractedDialogue(
+            val dialogue: String,
+            val speaker: String,
+            val sourceSnippet: String
+        )
+
         val novelDialogues = dialogueRegex.findAll(chapterText)
             .map { match ->
                 val end = match.range.first
-                match.groupValues[2].trim() to namedSpeaker(chapterText.substring((end - 40).coerceAtLeast(0), end))
+                val snippetStart = (match.range.first - 18).coerceAtLeast(0)
+                val snippetEnd = (match.range.last + 22).coerceAtMost(chapterText.length)
+                val snippet = chapterText.substring(snippetStart, snippetEnd)
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                ExtractedDialogue(
+                    dialogue = match.groupValues[2].trim(),
+                    speaker = namedSpeaker(chapterText.substring((end - 40).coerceAtLeast(0), end)),
+                    sourceSnippet = snippet
+                )
             }
-            .filter { it.first.isNotEmpty() }
+            .filter { it.dialogue.isNotEmpty() }
             .toList()
 
         if (novelDialogues.isEmpty()) {
@@ -468,27 +743,37 @@ object ComicScriptAdapter {
                 totalNovelDialogues = 0,
                 coveredDialogues = 0,
                 coverageRatio = 1.0f,
-                missingSnippets = emptyList()
+                missingSnippets = emptyList(),
+                issues = emptyList()
             )
         }
 
         fun normalized(raw: String) = normalizeDialogueForMatch(raw).ifBlank { raw.trim() }
+        val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
         val speakers = mutableListOf<String>()
+        val panelForCharOffset = mutableListOf<Pair<String, Int>>()
         val text = buildString {
-            for (panel in chapter.panels.sortedBy { it.panelIndex }) for (bubble in panel.bubbles) {
+            for (panel in orderedPanels) for (bubble in panel.bubbles) {
                 if (bubble.type == ComicBubbleType.NARRATION || bubble.type == ComicBubbleType.SFX) continue
                 val line = normalized(bubble.text)
                 val speaker = bubble.speaker.trim()
                 append(line)
-                repeat(line.length) { speakers += speaker }
+                repeat(line.length) {
+                    speakers += speaker
+                    panelForCharOffset += (panel.id to panel.panelIndex)
+                }
             }
         }
 
         var covered = 0
         val missing = mutableListOf<String>()
+        val issues = mutableListOf<ComicFidelityIssue>()
 
         var cursor = 0
-        for ((dialogue, speaker) in novelDialogues) {
+        var lastMatchedPanelIndex = 0
+        for ((index, extracted) in novelDialogues.withIndex()) {
+            val dialogue = extracted.dialogue
+            val speaker = extracted.speaker
             val line = normalized(dialogue)
             var start = text.indexOf(line, cursor)
             while (start >= 0) {
@@ -502,10 +787,41 @@ object ComicScriptAdapter {
             }
             if (start >= 0) {
                 cursor = start + line.length
+                panelForCharOffset.getOrNull(start)?.let { (_, pIdx) -> lastMatchedPanelIndex = pIdx }
                 covered++
             } else {
                 val snippet = if (dialogue.length > 40) dialogue.safePrefix(40) + "…" else dialogue
                 missing.add(snippet)
+
+                // 分类诊断问题：说话人错位 / 对白倒置 / 彻底漏台词
+                val earlierMatch = if (cursor > 0) text.indexOf(line, 0) else -1
+                val anyTextMatch = text.indexOf(line, cursor.takeIf { earlierMatch < 0 } ?: 0)
+                val diagOffset = if (earlierMatch in 0 until cursor) earlierMatch else anyTextMatch
+                val matchedPanel = diagOffset.takeIf { it >= 0 }?.let { panelForCharOffset.getOrNull(it) }
+                val actualSpeaker = if (diagOffset >= 0) {
+                    (diagOffset until (diagOffset + line.length).coerceAtMost(speakers.size))
+                        .map { speakers[it] }
+                        .firstOrNull { it.isNotBlank() }
+                        .orEmpty()
+                } else ""
+
+                val kind = when {
+                    speaker.isNotBlank() && anyTextMatch >= 0 && actualSpeaker.isNotBlank() &&
+                        !actualSpeaker.equals(speaker, ignoreCase = true) -> ComicFidelityIssueKind.WRONG_SPEAKER
+                    earlierMatch in 0 until cursor -> ComicFidelityIssueKind.OUT_OF_ORDER
+                    else -> ComicFidelityIssueKind.MISSING_DIALOGUE
+                }
+                issues += ComicFidelityIssue(
+                    id = "fid_${index}_${line.hashCode()}",
+                    kind = kind,
+                    speaker = speaker,
+                    dialogueText = dialogue,
+                    sourceSnippet = extracted.sourceSnippet,
+                    actualSpeaker = actualSpeaker,
+                    matchedPanelId = matchedPanel?.first,
+                    matchedPanelIndex = matchedPanel?.second,
+                    suggestedInsertAfterPanelIndex = matchedPanel?.second ?: lastMatchedPanelIndex
+                )
             }
         }
 
@@ -513,7 +829,8 @@ object ComicScriptAdapter {
             totalNovelDialogues = novelDialogues.size,
             coveredDialogues = covered,
             coverageRatio = covered.toFloat() / novelDialogues.size.toFloat(),
-            missingSnippets = missing
+            missingSnippets = missing,
+            issues = issues
         )
     }
 
@@ -795,6 +1112,8 @@ object ComicScriptAdapter {
         ComicPanelAspect.entries.firstOrNull { it.name == normalized }?.let { return it }
 
         return when {
+            normalized.contains("21_9") || normalized.contains("21:9") || normalized.contains("ULTRAWIDE") ->
+                ComicPanelAspect.ULTRAWIDE_21_9
             normalized.contains("16_9") || normalized.contains("16:9") || normalized.contains("WIDE") || normalized.contains("LANDSCAPE") ->
                 ComicPanelAspect.WIDE_16_9
             normalized.contains("4_3") || normalized.contains("4:3") || normalized.contains("STANDARD") ->
@@ -1074,10 +1393,18 @@ object ComicScriptAdapter {
         total: Int,
         matchedCharacters: List<CharacterAsset>,
         matchedScene: SceneAsset?,
-        chapterTitle: String
+        chapterTitle: String,
+        openingContinuity: String = ""
     ): String {
         val visualAction = stripDialogueQuotes(rawSegment).safePrefix(120)
+        val cleanContinuity = openingContinuity
+            .replace(Regex("""[“”「」『』"]"""), "")
+            .trim()
+            .take(80)
         return buildString {
+            if (cleanContinuity.isNotEmpty()) {
+                append("承接前文状态：$cleanContinuity。")
+            }
             if (matchedScene != null) {
                 append("场景：${matchedScene.name}")
                 if (matchedScene.environmentPrompt.isNotBlank()) {
@@ -1137,20 +1464,20 @@ object ComicScriptAdapter {
     ): ComicPanelAspect {
         if (index == 0) return ComicPanelAspect.WIDE_16_9
         if (index == total - 1) {
-            return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.WIDE_16_9
+            return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
         }
         val hasShout = bubbles.any { it.type == ComicBubbleType.SHOUT }
-        if (hasShout) return ComicPanelAspect.SQUARE_1_1
+        if (hasShout) return ComicPanelAspect.ULTRAWIDE_21_9
         return if (format == ComicFormat.WEBTOON_STRIP) {
             when (index % 3) {
-                0 -> ComicPanelAspect.PORTRAIT_3_4
+                0 -> ComicPanelAspect.WIDE_16_9
                 1 -> ComicPanelAspect.TALL_9_16
-                else -> ComicPanelAspect.STANDARD_4_3
+                else -> ComicPanelAspect.PORTRAIT_3_4
             }
         } else {
             when (index % 3) {
-                0 -> ComicPanelAspect.STANDARD_4_3
-                1 -> ComicPanelAspect.PORTRAIT_3_4
+                0 -> ComicPanelAspect.WIDE_16_9
+                1 -> ComicPanelAspect.STANDARD_4_3
                 else -> ComicPanelAspect.SQUARE_1_1
             }
         }

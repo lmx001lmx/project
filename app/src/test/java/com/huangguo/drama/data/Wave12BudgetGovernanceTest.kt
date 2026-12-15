@@ -10,6 +10,9 @@ import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentTransportExhaustedException
 import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.RepositoryShotMediaRegenerator
+import com.huangguo.drama.comic.ComicBatchChapterInput
+import com.huangguo.drama.comic.ComicBatchCoordinator
+import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
@@ -273,6 +276,45 @@ class Wave12BudgetGovernanceTest {
         assertEquals(1.0, repo.batchCostCny("first"), 0.0001)
         assertEquals(1.0, repo.batchCostCny("second"), 0.0001)
         assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+    }
+
+    @Test
+    fun comicNestedApprovalAndRestartKeepFrozenSpendAndPendingReservations() = runTest {
+        val (repo) = buildFixture("comic_resume")
+        val file = ComicBatchCoordinator.prepareManifestAt(File(testRootDir, "comic.json"),
+            ComicBatchJobMetadata(projectId = "book", maxBudgetCny = 2.0,
+                chapters = listOf(ComicBatchChapterInput(1, "夜雨", "天亮了。"))))
+        val meta = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+        val id = meta.batchId
+        val (approved, carried) = ComicBatchCoordinator.admitBudget(file, meta, 2.0, repo.batchCostCny(id), 0.7) {
+            assertEquals(0.7, it, 0.00001)
+        }
+        var sent = 0
+        withContext(OperationCosts(id) + BatchCostLimit(id, 2.0, carried)) {
+            withContext(OperationCosts("approval", maxCostCny = 0.5)) {
+                repo.withModelCallBudget("book", 0.5, "SCRIPT", "mock") { sent++ }
+            }
+        }
+        assertEquals(0.5, repo.batchCostCny("approval"), 0.00001)
+        assertEquals(0.5, repo.batchCostCny(id), 0.00001)
+        assertEquals(1, repo.clearActualCostLedger())
+        val (reopened) = buildFixture("comic_resume")
+        val (_, frozen) = ComicBatchCoordinator.admitBudget(file, approved, 2.0, reopened.batchCostCny(id), 0.2) {
+            assertEquals(1.2, it, 0.00001)
+        }
+        assertEquals(0.7, frozen, 0.00001)
+        withContext(OperationCosts(id) + BatchCostLimit(id, 2.0, frozen)) {
+            withContext(OperationCosts("pending")) {
+                val reservation = BudgetLedgerCoordinator.reserveBudget(reopened.costLedgerFile, "book", 0.3, "vision") {}
+                BudgetLedgerCoordinator.beginDispatch(reservation)
+            }
+            reopened.withModelCallBudget("book", 0.5, "IMAGE", "mock") { sent++ }
+            val rejected = runCatching { reopened.withModelCallBudget("book", 0.01, "IMAGE", "mock") { sent++ } }
+            assertTrue(rejected.exceptionOrNull() is BudgetExceededException)
+        }
+        assertEquals(2, sent)
+        assertEquals(1.3, reopened.batchCostCny(id), 0.00001)
+        assertEquals(0.3, reopened.batchCostCny("pending"), 0.00001)
     }
 
     @Test

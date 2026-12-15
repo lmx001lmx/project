@@ -2,6 +2,13 @@ package com.huangguo.drama.work
 
 import androidx.work.Data
 import androidx.work.workDataOf
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.comic.comicRouteDigest
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.comic.ComicBatchChapterInput
+import com.huangguo.drama.comic.ComicBatchCoordinator
+import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.data.EpisodeAssemblyOptions
 import com.huangguo.drama.data.EpisodeFinishingOptions
 import com.huangguo.drama.media.ExportQualityPreset
@@ -30,6 +37,147 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class Wave12BatchWorkerReliabilityTest {
+
+    @Test
+    fun rejectedComicRefillDoesNotPersistACapOrConsumeThePause() {
+        val dir = Files.createTempDirectory("comic_refill").toFile()
+        try {
+            val initial = ComicBatchJobMetadata(projectId = "book", maxBudgetCny = 2.0,
+                chapters = listOf(ComicBatchChapterInput(1, "雨", "长街夜雨。")))
+            val file = ComicBatchCoordinator.prepareManifestAt(File(dir, "book.json"), initial)
+            ComicBatchCoordinator.prepareManifestAt(file, initial.copy(maxBudgetCny = 2.5))
+            val saved = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+            assertEquals(2.0, saved.maxBudgetCny, 0.0)
+            val store = WorkerCheckpointStore(File(dir, "queue"))
+            store.save(WorkerCheckpoint("batch_comic_book", BatchGenerationWorker.MODE_BATCH_COMIC, projectId = "book",
+                maxBudgetCny = 2.0, accumulatedCostCny = 1.5, comicManifestPath = file.path, paused = true,
+                pauseReason = WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET))
+            val paused = checkNotNull(store.comicCheckpoint(file, saved))
+            val before = file.readText()
+            fun admit(cap: Double) = ComicBatchCoordinator.admitBudget(file, saved, cap, 1.0, 1.5) {
+                paused.requireComicResumeBudget(cap, it)
+            }
+            for (cap in listOf(0.0, 2.0, 2.5, Double.NaN, Double.POSITIVE_INFINITY)) {
+                assertTrue(runCatching { admit(cap) }.isFailure)
+                assertEquals(before, file.readText())
+                assertEquals(paused, store.load(paused.workName))
+            }
+            val worker = WorkerCheckpointStore(File(dir, "queue"), workerId = "request")
+            val digest = "a".repeat(64)
+            val queued = paused.toJobSpec().copy(maxBudgetCny = 3.0, comicRouteDigest = digest)
+            assertEquals(paused, worker.pauseComicOnTimeout(paused.workName, queued, paused.updatedAtMs))
+            assertEquals(paused, store.load(paused.workName))
+            fun resume(version: Long, route: String) = worker.admitComicWork(file, saved, paused.workName,
+                version, 3.0, 0.0, digest, route)
+            assertNull(store.confirmResume(paused.workName, paused.updatedAtMs, 3.0, "request"))
+            assertTrue(runCatching { resume(paused.updatedAtMs, "b".repeat(64)) }.isFailure)
+            assertTrue(runCatching { resume(paused.updatedAtMs - 1, digest) }.isFailure)
+            assertEquals(before, file.readText())
+            assertEquals(paused, store.load(paused.workName))
+            val (accepted, carry) = resume(paused.updatedAtMs, digest)
+            assertEquals(1.5, carry, 0.0)
+            assertEquals(accepted, ComicBatchCoordinator.readJobPayload(file))
+            assertTrue(runCatching { admit(4.0) }.isFailure)
+            val resumed = checkNotNull(store.load(paused.workName))
+            assertEquals("a".repeat(64), resumed.toJobSpec().comicRouteDigest)
+            assertFalse(resumed.paused)
+            val recovered = checkNotNull(BackgroundJobSpec.fromTags(resumed.toJobSpec().toTags()))
+            assertEquals(paused.workName, recovered.workName)
+            assertEquals(saved.batchId, recovered.ledgerId)
+            val replacement = WorkerCheckpointStore(File(dir, "queue"), workerId = "replacement")
+            assertNull(replacement.pauseComicOnTimeout(resumed.workName, queued, paused.updatedAtMs))
+            assertTrue(runCatching { worker.admitComicWork(file, accepted.copy(batchId = "0".repeat(32)),
+                resumed.workName, resumed.updatedAtMs, 4.0, 0.0, digest, digest) }.isFailure)
+            assertEquals(resumed, store.load(resumed.workName))
+            val laterPause = checkNotNull(store.markPaused(resumed.workName))
+            assertTrue(runCatching { worker.admitComicWork(file, accepted, resumed.workName,
+                paused.updatedAtMs, 3.0, 0.0, digest, digest) }.isFailure)
+            assertEquals(laterPause, store.load(resumed.workName))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun retryAfterManifestWriteKeepsTheFrozenBalanceAndTheNewLedgerCharges() {
+        val dir = Files.createTempDirectory("comic_restart").toFile()
+        try {
+            val initial = ComicBatchJobMetadata(projectId = "book", maxBudgetCny = 2.0,
+                chapters = listOf(ComicBatchChapterInput(1, "雨", "长街夜雨。")))
+            val file = ComicBatchCoordinator.prepareManifestAt(File(dir, "book.json"), initial)
+            val saved = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+            val worker = WorkerCheckpointStore(File(dir, "queue"), workerId = "new")
+            val name = "batch_comic_book_run_${saved.batchId}"
+            worker.save(WorkerCheckpoint(name, BatchGenerationWorker.MODE_BATCH_COMIC, projectId = "book",
+                batchId = saved.batchId, comicManifestPath = file.path, maxBudgetCny = 2.0, accumulatedCostCny = 1.5,
+                requestId = "old", paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET))
+            val paused = checkNotNull(worker.load(name))
+            val (admitted, _) = ComicBatchCoordinator.admitBudget(file, saved, 4.0, 0.0, 1.5) {
+                paused.requireComicResumeBudget(4.0, it)
+            }
+            // Process death before the queue checkpoint was written. New ledger charges must not reduce carry.
+            val digest = "c".repeat(64)
+            fun restart() = worker.admitComicWork(file, admitted, name, paused.updatedAtMs, 4.0, 0.75, digest, digest)
+            repeat(2) {
+                assertEquals(1.5, restart().second, 0.0)
+                assertEquals(2.25, checkNotNull(worker.load(name)).accumulatedCostCny, 0.0)
+            }
+            val timeout = checkNotNull(worker.pauseComicOnTimeout(name, paused.toJobSpec(), paused.updatedAtMs))
+            assertEquals(4.0, timeout.maxBudgetCny, 0.0)
+            assertEquals(digest, timeout.comicRouteDigest)
+            assertEquals(WorkerCheckpoint.PAUSE_REASON_TIMEOUT, timeout.pauseReason)
+            assertTrue(runCatching { restart() }.isFailure)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun comicApprovalBindsModelRoutesAndPriceWithoutPersistingCredentials() {
+        val image = ImageModelConfig(modelName = "paint", apiKey = "image-secret")
+        val profile = AgentModelProfile("writer", "编剧", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", "script", "writer-alias")
+        val script = profile to "writer-secret"
+        val vision = profile.copy(id = "vision", modelName = "check") to "vision-secret"
+        val digest = comicRouteDigest(image, 0.15, script, vision)
+        assertEquals(digest, comicRouteDigest(image.copy(apiKey = "rotated"), 0.15, profile to "new", vision))
+        assertNotEquals(digest, comicRouteDigest(image.copy(modelName = "other"), 0.15, script, vision))
+        assertNotEquals(digest, comicRouteDigest(image, 0.16, script, vision))
+        assertNotEquals(digest, comicRouteDigest(image.copy(apiKey = ""), 0.15, script, vision))
+        assertNotEquals(digest, comicRouteDigest(image, 0.15, profile to "", vision))
+        assertNotEquals(digest, comicRouteDigest(image, 0.15, null, vision))
+        assertNotEquals(digest, comicRouteDigest(image, 0.15, script, null))
+        val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = "book", comicRouteDigest = digest)
+        assertEquals(spec, BackgroundJobSpec.fromTags(spec.toTags()))
+        assertTrue(digest.matches(Regex("[a-f0-9]{64}")))
+    }
+
+    @Test
+    fun foregroundComicCompletionRemovesOnlyTheMatchingUnchangedQueueRecord() = runTest {
+        val dir = Files.createTempDirectory("comic_checkpoint").toFile()
+        try {
+            val file = ComicBatchCoordinator.prepareManifestAt(File(dir, "book.json"), ComicBatchJobMetadata(
+                projectId = "book", chapters = listOf(ComicBatchChapterInput(1, "夜", "入夜。"))))
+            val meta = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+            val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = "book",
+                comicManifestPath = file.path, batchId = meta.batchId)
+            val store = WorkerCheckpointStore(File(dir, "queue"))
+            val legacy = WorkerCheckpoint(spec.uniqueWorkName, spec.mode, projectId = "book", paused = true,
+                comicManifestPath = file.path, accumulatedCostCny = 1.0)
+            store.save(legacy)
+            val first = checkNotNull(store.comicCheckpoint(file, meta))
+            assertEquals(spec.uniqueWorkName, first.workName)
+            store.save(legacy.copy(accumulatedCostCny = 1.5))
+            assertFalse(store.removeCompletedComicCheckpoint(first))
+            assertFalse(ComicBatchCoordinator.removeFinishedManifest(file, meta.batchId))
+            val updated = checkNotNull(store.comicCheckpoint(file, meta))
+            store.save(legacy.copy(workName = spec.workName, batchId = meta.batchId))
+            val scoped = checkNotNull(store.comicCheckpoint(file, meta))
+            assertEquals(spec.workName, scoped.workName)
+            assertTrue(store.removeCompletedComicCheckpoint(updated))
+            ComicBatchCoordinator(file).runBatchChapters(meta.chapters, meta) { input, _ -> input.chapterId }
+            assertFalse(ComicBatchCoordinator.removeFinishedManifest(file, "0".repeat(32)))
+            assertTrue(ComicBatchCoordinator.removeFinishedManifest(file, meta.batchId))
+            assertTrue(store.removeCompletedComicCheckpoint(scoped))
+            assertTrue(store.listAll().isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
 
     @Test
     fun episodeRenderOptionsSurviveQueueRebuildAndTimeoutCheckpoint() = runTest {

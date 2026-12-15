@@ -183,6 +183,7 @@ internal fun StudioRouteContent(
     var wave8ProjectRouting by remember(projectId) {
         mutableStateOf(ProjectModelRoutingConfig(projectId = projectId))
     }
+    var routingHealthError by remember(projectId) { mutableStateOf<String?>(null) }
     var reviewNotesByShotId by remember(projectId) {
         mutableStateOf<Map<String, List<ShotReviewNote>>>(emptyMap())
     }
@@ -194,18 +195,28 @@ internal fun StudioRouteContent(
 
     LaunchedEffect(projectId) {
         if (projectId.isNotBlank()) {
-            val (loadedRouting, loadedEpisodeId) = withContext(Dispatchers.IO) {
-                val routing = runCatchingCancellable {
+            routingHealthError = null
+            val loadedRoutingResult = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
                     repository.projectModelRoutingStore(context.filesDir).getEffectiveRouting(projectId)
-                }.getOrElse { ProjectModelRoutingConfig(projectId = projectId) }
-                val lastEpId = runCatchingCancellable {
+                }
+            }
+            val loadedEpisodeId = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
                     repository.getLastActiveEpisodeId(projectId)
                 }.getOrNull()
-                routing to lastEpId
             }
-            wave8ProjectRouting = loadedRouting
+            wave8ProjectRouting = loadedRoutingResult.getOrElse {
+                ProjectModelRoutingConfig(projectId = projectId)
+            }
+            loadedRoutingResult.exceptionOrNull()?.let { err ->
+                val message = err.message ?: "项目模型路由文件已损坏，请修复或清除覆盖"
+                routingHealthError = message
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
             initialEpisodeId = loadedEpisodeId
         } else {
+            routingHealthError = null
             wave8ProjectRouting = ProjectModelRoutingConfig(projectId = projectId)
             initialEpisodeId = null
         }
@@ -938,6 +949,7 @@ internal fun StudioRouteContent(
                 backgroundPolicy = backgroundPolicy
             ),
             projectRoutingConfig = wave8ProjectRouting,
+            isRoutingCorrupted = routingHealthError != null,
             jumpToEpisodeAndShot = wave8JumpTarget,
             onConsumedJumpTarget = { wave8JumpTarget = null },
             onEnqueueBackgroundBatchAdapt = { projId, episodeIds, targetShotCount ->
@@ -1080,7 +1092,11 @@ internal fun StudioRouteContent(
             onDismissSingleShotRewrite = { wave8RewriteShotId = null },
             showModelRouting = showWave8ModelRouting,
             projectRoutingConfig = wave8ProjectRouting,
-            onProjectRoutingUpdated = { updated -> wave8ProjectRouting = updated },
+            routingCorruptionNotice = routingHealthError,
+            onProjectRoutingUpdated = { updated ->
+                routingHealthError = null
+                wave8ProjectRouting = updated
+            },
             onDismissModelRouting = { showWave8ModelRouting = false },
             reviewNotesByShotId = reviewNotesByShotId,
             onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }

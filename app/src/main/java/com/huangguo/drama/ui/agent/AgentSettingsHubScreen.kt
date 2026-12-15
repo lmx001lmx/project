@@ -91,13 +91,13 @@ fun AgentSettingsHubScreen(
                 !approvalPolicy.pauseOnBudgetLimit &&
                 !approvalPolicy.pauseAfterChapterStoryboard -> "全自动放行"
             !approvalPolicy.pauseAfterCharacterPortraits &&
-                !approvalPolicy.pauseAfterChapterStoryboard -> "仅超预算拦截"
+                !approvalPolicy.pauseAfterChapterStoryboard -> "按累计预算拦截"
             else -> "关键节点手动审批"
         }
         val capLabel = if (approvalPolicy.budgetCapCny > 0.0) {
-            "单次上限 ¥${String.format(Locale.US, "%.0f", approvalPolicy.budgetCapCny)}"
+            "项目累计上限 ¥${String.format(Locale.US, "%.0f", approvalPolicy.budgetCapCny)}"
         } else {
-            "预算不限"
+            "每次付费前审批"
         }
         val spentLabel = if (spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.1f", spentCny)}" else ""
         "$modeLabel · $capLabel$spentLabel"
@@ -172,7 +172,7 @@ fun AgentSettingsHubScreen(
 
             WarmPaperSettingRow(
                 title = "审批与预算策略",
-                subtitle = "控制角色定妆、剧集开拍与超预算节点是否自动放行，防止误触发高额出片开销。",
+                subtitle = "控制定妆照、分集开拍与项目累计预算阈值（注：「费用管控」中的项目/月度硬熔断始终独立生效）。",
                 value = approvalSummary,
                 onClick = { showApprovalDialog = true }
             )
@@ -293,7 +293,7 @@ private fun ApprovalQuickSelectDialog(
     val options = listOf(
         Triple(
             "关键节点手动审批（推荐）",
-            "角色定妆照确认与预算超限时弹窗审批",
+            "定妆照确认，及项目累计已用+本次预估超出上限时弹窗审批；硬熔断上限仍在费用管控独立生效",
             currentPolicy.copy(
                 pauseAfterCharacterPortraits = true,
                 pauseOnBudgetLimit = true,
@@ -301,8 +301,8 @@ private fun ApprovalQuickSelectDialog(
             )
         ),
         Triple(
-            "半自动（仅超预算拦截）",
-            "自动推进角色与分集，仅在预算超限时暂停确认",
+            "半自动（按项目累计预算拦截）",
+            "自动推进角色与分集，仅在项目累计已用+本次预估超上限时暂停确认；硬熔断仍在费用管控独立生效",
             currentPolicy.copy(
                 pauseAfterCharacterPortraits = false,
                 pauseOnBudgetLimit = true,
@@ -310,8 +310,8 @@ private fun ApprovalQuickSelectDialog(
             )
         ),
         Triple(
-            "全自动放行",
-            "全流程自动推进直至成片，不中断等待人工审批",
+            "全自动放行（跳过智能体确认）",
+            "跳过智能体弹窗确认直接推进（提示：费用管控中的项目与月度硬熔断仍会独立拦截）",
             currentPolicy.copy(
                 pauseAfterCharacterPortraits = false,
                 pauseOnBudgetLimit = false,

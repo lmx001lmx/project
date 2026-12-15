@@ -132,9 +132,13 @@ suspend fun DramaRepository.pendingModelCharges(): List<BudgetReservation> = Bud
     }.map { item ->
         if (item.videoShotId.isBlank() || item.acceptedTaskId.isNotBlank()) return@map item
         val shot = dao.getShot(item.videoShotId)?.toDomain()
-        if (shot != null && shot.projectId == item.projectId && (shot.hasPendingRemoteTask() ||
-            (item.videoProviderId.isBlank() && shot.remoteTaskId.isNotBlank()))) {
-            item.copy(acceptedTaskId = shot.remoteTaskId)
+        val resolvedTaskId = when {
+            shot != null && shot.projectId == item.projectId && (shot.hasPendingRemoteTask() ||
+                (item.videoProviderId.isBlank() && shot.remoteTaskId.isNotBlank())) -> shot.remoteTaskId
+            else -> BudgetLedgerCoordinator.findAcceptedVideoTask(costLedgerFile, item.projectId, item.videoShotId)?.taskId.orEmpty()
+        }
+        if (resolvedTaskId.isNotBlank()) {
+            item.copy(acceptedTaskId = resolvedTaskId)
         } else item
     }.sortedByDescending { it.createdAtMs }
 }
@@ -176,7 +180,7 @@ suspend fun DramaRepository.reconcileModelCharge(
                 outcome = if (charged) "SUCCEEDED" else "NOT_CHARGED", stage = stage,
                 durationSeconds = 0, quantity = 1.0, unit = "request", amountCny = if (charged) item.amountCny else 0.0,
                 reservationId = item.id, operationId = item.operationId, taskId = if (video) taskId else item.requestFingerprint,
-                costBasis = "manual_reservation_reconciliation"
+                batchOperationId = item.batchOperationId, costBasis = "manual_reservation_reconciliation"
             )
             check(actualCostLedger.appendWithStatus(receipt)) { "费用记录写入失败，已保留预算预留" }
             BudgetLedgerCoordinator.releaseReservation(item)
@@ -197,6 +201,7 @@ private suspend fun DramaRepository.bindOriginalVideoTask(item: BudgetReservatio
         remoteTaskId = taskId, remotePollEndpoint = "", remoteVideoUrl = "", progressPercent = 25,
         errorMessage = "", updatedAt = System.currentTimeMillis())
     check(dao.updateShotGeneration(resumed.toEntity(), expected = row) != null) { "分镜已变更，请刷新核对" }
+    runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shot.id, taskId) }
 }
 
 /** Approval checks include outstanding calls across operations. The actual-cost view stays settled-only. */
@@ -209,10 +214,12 @@ internal suspend fun DramaRepository.projectBudgetUsageCny(projectId: String): D
 
 internal suspend fun DramaRepository.batchCostCny(operationId: String): Double = BudgetLedgerCoordinator.withLedgerLock {
     require(operationId.isNotBlank())
-    val entries = readBudgetEntries().filter { it.operationId == operationId }
+    val entries = readBudgetEntries().filter {
+        it.operationId == operationId || it.batchOperationId == operationId
+    }
     check(entries.all { it.amountCny.isFinite() && it.amountCny >= 0.0 }) { "批次账本金额无效" }
     val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
-        .filter { it.operationId == operationId }
+        .filter { it.operationId == operationId || it.batchOperationId == operationId }
         .outstandingAfter(entries).sumOf { it.amountCny }
     entries.sumOf { it.amountCny } + pending
 }

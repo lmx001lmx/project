@@ -14,6 +14,23 @@ import org.junit.Test
 class ComicChatResultCardParserTest {
 
     @Test
+    fun omnibusCardRequiresEverySourceAndKeepsDocumentsForDelivery() {
+        val model = requireNotNull(parseComicCardSummaryFromToolPayload("export_comic_omnibus",
+            """{"project_id":"project","title":"第一卷","chapter_ids":["two","one"],"page_count":5,"exported_pdf_path":"/bundle.pdf","exported_cbz_path":"/bundle.cbz"}"""))
+        val chapters = listOf(ComicChapter("one", "project", 1, "第一话").toSummary(),
+            ComicChapter("two", "project", 2, "第二话").toSummary())
+        assertTrue(model.isOmnibus)
+        assertTrue(model.chapterId.isEmpty())
+        assertEquals(listOf("two", "one"), model.omnibusChapterIds)
+        assertEquals(5, model.pageCount)
+        assertEquals(listOf("/bundle.pdf", "/bundle.cbz"), model.shareablePaths)
+        assertTrue(model.isAvailable(chapters))
+        assertFalse(model.isAvailable(chapters.take(1)))
+        assertFalse(model.isAvailable(chapters.map { it.copy(projectId = "different") }))
+        assertNull(parseComicCardSummaryFromToolPayload("export_comic_omnibus", """{"title":"缺失来源"}"""))
+    }
+
+    @Test
     fun pagePreviewTargetsFirstPanelOnPageAndRtlNavigationHonorsZoomAndBounds() {
         val model = requireNotNull(parseComicCardSummaryFromToolPayload("export_comic_chapter",
             """{"chapter_id":"book","exported_page_paths":["/page1.png","/page2.png"]}"""))
@@ -232,6 +249,19 @@ class ComicChatResultCardParserTest {
     }
 
     @Test
+    fun retainedReviewsAndPendingDrawingsKeepTheirProvenance() {
+        val retained = checkNotNull(parseComicCardSummaryFromToolPayload("inspect_comic_quality",
+            """{"chapter_id":"one","average_score":95,"passed":true,"retained_visual_panel_ids":["p1"]}"""))
+        assertEquals(1, retained.retainedVisualCount)
+        assertEquals(true, retained.qualityPassed)
+        val pending = checkNotNull(parseComicCardSummaryFromToolPayload("regenerate_comic_panel",
+            """{"chapter_id":"one","redraw_succeeded":false,"pending_review_panel_ids":["p1"]}"""))
+        assertEquals(1, pending.pendingReviewCount)
+        assertEquals(0, pending.failedPanelCount)
+        assertTrue(pending.shareablePaths.isEmpty())
+    }
+
+    @Test
     fun `parses inspect_comic_quality payload for passing and failing quality reports`() {
         val passedJson = """
             {
@@ -258,6 +288,8 @@ class ComicChatResultCardParserTest {
         assertEquals(92, passedModel.qualityScore)
         assertTrue(passedModel.qualityPassed == true)
         assertEquals(0, passedModel.failedPanelCount)
+        val stalePass = parseComicCardSummaryFromToolPayload("inspect_comic_quality", passedJson.replace("92.4", "71"))
+        assertEquals(false, stalePass?.qualityPassed)
 
         val failedJson = """
             {
