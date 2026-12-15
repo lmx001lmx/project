@@ -66,6 +66,7 @@ class ComicStudioComprehensiveTest {
             projectId = "p1",
             format = ComicFormat.WEBTOON_STRIP,
             artStyle = ComicArtStyle.MANHWA_PAINTED,
+            aspectOverride = ComicPanelAspect.WIDE_16_9,
             enableQualityGate = true,
             maxBudgetCny = 5.0
         )

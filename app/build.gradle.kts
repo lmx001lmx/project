@@ -125,6 +125,8 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
+                // Use the same Maven Central endpoint as Gradle for Robolectric's runtime SDKs.
+                it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
                 it.maxHeapSize = "2048m"
                 it.timeout.set(Duration.ofMinutes(8))
                 it.testLogging {

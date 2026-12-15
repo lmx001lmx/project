@@ -420,7 +420,9 @@ class ComicGenerationPipeline(
                                 completedParts = savedParts.toMap()
                             )
                         ).toByteArray(Charsets.UTF_8)
-                        ComicExporter.writeFileAtomically(resumeFile) { it.write(bytes) }
+                        comicStore.withCheckpointOwner(task) {
+                            ComicExporter.writeFileAtomically(resumeFile) { it.write(bytes) }
+                        }
                     }
                 }
             }
@@ -465,7 +467,9 @@ class ComicGenerationPipeline(
             checkProject(projectId)
             comicStore.commitAdaptation(task, chapter).also {
                 resumeFile?.let { file ->
-                    withContext(NonCancellable + Dispatchers.IO) { runCatching { file.delete() } }
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { comicStore.withCheckpointOwner(task) { file.delete() } }
+                    }
                 }
             }
         } finally {
@@ -800,11 +804,23 @@ class ComicGenerationPipeline(
                     ComicExporter.isDecodableImage(img)
             }?.toMutableMap() ?: mutableMapOf()
             val results = mutableListOf<ComicPanelCandidate>()
+            suspend fun checkpoint(index: Int, candidate: ComicPanelCandidate, source: File? = null) =
+                withContext(NonCancellable + Dispatchers.IO) {
+                    savedByIndex[index] = candidate
+                    val manifest = CandidateResumeCheckpoint(candRequestDigest, rootSeed, savedByIndex.toMap())
+                    val bytes = Json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
+                    comicStore.withCheckpointOwner(task) {
+                        if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
+                            source.inputStream().use { it.copyTo(sink) }
+                        }
+                        ComicExporter.writeFileAtomically(resumeManifestFile) { it.write(bytes) }
+                    }
+                }
             for (i in 0 until count) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
                 val cachedCand = savedByIndex[i]
-                if (cachedCand != null) {
+                if (cachedCand != null && (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
                     results += cachedCand
                     continue
                 }
@@ -815,76 +831,47 @@ class ComicGenerationPipeline(
                     bible,
                     chapter.selectedCharacterNames
                 )
-                val target = File(dir, "cand_${sanitizeFileToken(panelId)}_${i + 1}_${UUID.randomUUID()}.png")
-                val refs = uploads.resolveAll(
-                    resolveReferencePaths(draftPanel, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
-                ) {
-                    comicStore.verifyPanel(task, original)
-                }
-                val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                    ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
-                val generated = remoteCall(
-                    projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
-                    amount, panelId, i + 1, config,
-                    verifyTarget = { comicStore.verifyPanel(task, original) }
-                ) {
-                    suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, target, candSeed)
-                    if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
-                }
-                if (generated.canonicalFile != target.canonicalFile) generated.copyTo(target, overwrite = true)
-                check(ComicExporter.isDecodableImage(target)) { "第 ${i + 1} 张候选图无法解码" }
-                val candPanelForInspect = draftPanel.copy(
-                    imagePath = target.absolutePath,
-                    status = ComicPanelStatus.READY,
-                    usedRemote = true,
-                    isPlaceholder = false
-                )
-                val report = if (qualityGate != null) {
-                    qualityGate.inspectPanel(
-                        candPanelForInspect, chapter.artStyle, qualityLlmProfile, qualityApiKey,
-                        visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }
-                    )
-                } else null
-                val builtCandidate = ComicPanelCandidate(
-                    id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}",
-                    imagePath = target.absolutePath,
-                    seed = candSeed,
-                    qualityScore = report?.score ?: 0,
-                    qualityStatus = report?.status ?: ComicQualityStatus.NOT_CHECKED,
-                    summary = report?.summary?.takeIf { it.isNotBlank() }
-                        ?: if (report == null) "未评分（未启用质量检查）" else candidateStatusSummary(report.status)
-                )
-                val persistedCandidate = withContext(NonCancellable + Dispatchers.IO) {
-                    resumeDir.mkdirs()
-                    val persistedImg = File(resumeDir, "cand_${i + 1}.png")
-                    ComicExporter.writeFileAtomically(persistedImg) { sink ->
-                        target.inputStream().use { input ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                sink.write(buf, 0, read)
-                            }
-                        }
+                val candidate = cachedCand ?: run {
+                    val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}"
+                    val target = File(dir, "cand_$id.png")
+                    val refs = uploads.resolveAll(
+                        resolveReferencePaths(draftPanel, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
+                    ) { comicStore.verifyPanel(task, original) }
+                    val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
+                        ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
+                    val generated = remoteCall(
+                        projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
+                        amount, panelId, i + 1, config,
+                        verifyTarget = { comicStore.verifyPanel(task, original) }
+                    ) {
+                        suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, target, candSeed)
+                        if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
                     }
-                    val entry = builtCandidate.copy(imagePath = persistedImg.absolutePath)
-                    savedByIndex[i] = entry
-                    val manifestBytes = Json.encodeToString(
-                        CandidateResumeCheckpoint(
-                            requestDigest = candRequestDigest,
-                            rootSeed = rootSeed,
-                            completed = savedByIndex.toMap()
-                        )
-                    ).toByteArray(Charsets.UTF_8)
-                    ComicExporter.writeFileAtomically(resumeManifestFile) { it.write(manifestBytes) }
-                    entry
+                    check(ComicExporter.isDecodableImage(generated)) { "第 ${i + 1} 张候选图无法解码" }
+                    // Persist the paid image before the separately billed inspection can pause or fail.
+                    ComicPanelCandidate(id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                        summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检")
+                        .also { checkpoint(i, it, generated) }
                 }
-                results += persistedCandidate
+                if (qualityGate == null) {
+                    results += candidate
+                    continue
+                }
+                val report = qualityGate.inspectPanel(
+                    draftPanel.copy(imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
+                        usedRemote = true, isPlaceholder = false),
+                    chapter.artStyle, qualityLlmProfile, qualityApiKey,
+                    visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }
+                )
+                val reviewed = candidate.copy(qualityScore = report.score, qualityStatus = report.status,
+                    summary = report.summary.ifBlank { candidateStatusSummary(report.status) })
+                checkpoint(i, reviewed)
+                results += reviewed
             }
             checkProject(projectId)
             comicStore.commitPanelCandidates(task, original, results).also {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { resumeDir.deleteRecursively() }
+                    runCatching { comicStore.withCheckpointOwner(task) { resumeDir.deleteRecursively() } }
                 }
             }
         } finally {

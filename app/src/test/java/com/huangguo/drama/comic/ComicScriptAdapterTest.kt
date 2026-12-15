@@ -573,6 +573,35 @@ class ComicScriptAdapterTest {
     }
 
     @Test
+    fun interruptedSecondChunkResumesWithTheFirstRemoteResponseAfterRestart() = runTest {
+        val text = "雨".repeat(12_000) + "雪".repeat(2_000)
+        val profile = AgentModelProfile(id = "p", name = "Mock", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://example.invalid/v1", modelName = "mock", apiKeyAlias = "mock")
+        var calls = 0
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult {
+                calls++
+                if (calls == 2) throw CancellationException("第二段中断")
+                return AgentLlmTurnResult(content = """{"panels":[{"visual_prompt":"分段$calls"},{"visual_prompt":"夜景"}]}""")
+            }
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected vision call")
+        }
+        suspend fun adapt() = ComicGenerationPipeline(ComicBookStore(tempFolder.root), llmBackend = backend,
+            panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") }).adaptChapter(
+            "p", "ch", "风雪", text, llmProfile = profile, apiKey = "mock", targetPanelCount = 4)
+        assertTrue(runCatching { adapt() }.exceptionOrNull() is CancellationException)
+        val file = ComicBookStore(tempFolder.root).adaptationResumeFile("p", "ch")
+        assertTrue(file.isFile)
+        val chapter = adapt()
+        assertEquals(3, calls)
+        assertEquals("分段1", chapter.panels.first().visualPrompt)
+        assertEquals("分段3", chapter.panels[2].visualPrompt)
+        assertFalse(file.exists())
+    }
+
+    @Test
     fun pipelineChunksTextAndPreservesDialogueInsideCommas() = runTest {
         val pipeline = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, out -> Result.success(out) })
         val quote = "先别走，听我解释；等一等。"

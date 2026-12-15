@@ -164,6 +164,9 @@ class NovelFaithfulPipelineTest {
         }
     }
 
+    private fun savedChapterCheckpoints() = File(tempDir, "script_resume").walkTopDown()
+        .filter { it.isFile && it.extension == "json" }.toList()
+
     @Test
     fun `budget pause reuses validated chunks after reopening and clears completed checkpoint`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
@@ -184,7 +187,8 @@ class NovelFaithfulPipelineTest {
         }
         assertTrue(runCatching { adapt(generator) }.exceptionOrNull() is BudgetExceededException)
         assertEquals(1, server.requestCount)
-        val checkpoint = File(tempDir, "script_resume").listFiles()!!.single()
+        val checkpoint = savedChapterCheckpoints().single()
+        assertEquals(File(tempDir, "script_resume"), checkpoint.parentFile?.parentFile)
         assertFalse(checkpoint.readText().contains("private-key"))
         val result = adapt(LlmScriptGenerator(support))
         assertEquals(3, budgetChecks)
@@ -468,7 +472,7 @@ class NovelFaithfulPipelineTest {
         val job = launch {
             withContext(ScriptRequestBudget(tempDir) { _, _, _, send ->
                 if (++budgetCalls == 2) {
-                    val savedFiles = File(tempDir, "script_resume").listFiles()?.filter { it.extension == "json" }.orEmpty()
+                    val savedFiles = savedChapterCheckpoints()
                     assertEquals("第一片段完成后应在下一次付费请求前落盘断点", 1, savedFiles.size)
                     cancelHook?.invoke()
                     throw CancellationException("user cancelled before chunk 2")
@@ -481,7 +485,7 @@ class NovelFaithfulPipelineTest {
         cancelHook = { job.cancel() }
         job.join()
         assertEquals(1, server.requestCount)
-        val persistedAfterCancel = File(tempDir, "script_resume").listFiles()?.filter { it.extension == "json" }.orEmpty()
+        val persistedAfterCancel = savedChapterCheckpoints()
         assertEquals(1, persistedAfterCancel.size)
 
         val resumed = withContext(ScriptRequestBudget(tempDir) { _, _, _, send ->
@@ -494,7 +498,7 @@ class NovelFaithfulPipelineTest {
         }
         assertEquals(2, server.requestCount)
         assertEquals(listOf("画面甲", "画面乙"), resumed.shots.map { it.visualPrompt })
-        assertTrue(File(tempDir, "script_resume").listFiles()?.none { it.extension == "json" } == true)
+        assertTrue(savedChapterCheckpoints().isEmpty())
 
         // 2. 若断点落盘路径不可写（同名普通文件占住目录），保存失败必须保留内存结果并阻止发出下一个付费片段
         val blockedRoot = File(tempDir, "blocked_ckpt_root").apply { mkdirs() }

@@ -514,7 +514,9 @@ class Wave12BudgetGovernanceTest {
             val (repo) = buildFixture("aged_checkpoint")
             assertTrue(runCatching { adapt(repo) }.exceptionOrNull() is BudgetExceededException)
             assertEquals(1, server.requestCount)
-            val checkpoint = File(context.filesDir, "script_resume").listFiles()!!.single { it.extension == "json" }
+            val managedRoot = File(context.filesDir, "script_resume")
+            val checkpoint = managedRoot.walkTopDown().single { it.isFile && it.extension == "json" }
+            assertEquals(managedRoot, checkpoint.parentFile?.parentFile)
             assertTrue(checkpoint.setLastModified(1L))
             val stale = File(repo.sidecarRootDir, "theater_cache/old.tmp").apply { writeText("stale"); setLastModified(1L) }
             val legacy = File(context.cacheDir, "script_resume/${checkpoint.name}")
@@ -529,12 +531,15 @@ class Wave12BudgetGovernanceTest {
             val (reopened) = buildFixture("aged_checkpoint")
             reopened.scriptCheckpointRoot()
             assertFalse(legacy.exists())
-            assertTrue(checkpoint.exists())
+            // The old flat cache has no project ID. Move it intact, then match by request digest on resume.
+            val migrated = File(managedRoot, checkpoint.name)
+            assertTrue(migrated.isFile)
             reopened.cleanupOrphanedStorage().getOrThrow()
             val result = adapt(buildFixture("aged_checkpoint").first)
             assertEquals(listOf("画面甲", "画面乙"), result.shots.map { it.visualPrompt })
             assertEquals(2, server.requestCount)
             assertFalse(checkpoint.exists())
+            assertFalse(migrated.exists())
         }
     }
 

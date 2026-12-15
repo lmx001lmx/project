@@ -199,6 +199,12 @@ class ComicBookStore(
 
     internal fun finishTask(task: Task) = lock.withLock { tasks.remove(task.file, task) }
 
+    /** A cancelled caller can still save a paid result, but never overwrite a replacement task's checkpoint. */
+    internal fun withCheckpointOwner(task: Task, action: () -> Unit) = lock.withLock {
+        if (tasks[task.file] !== task) throw CancellationException("漫画任务已被替换")
+        action()
+    }
+
     internal fun stagingDir(task: Task): File = lock.withLock {
         checkOwner(task)
         safeChild(comicsRootDir, ".staging/${task.id}").also(::ensureDirectory)
@@ -3244,12 +3250,10 @@ class ComicBookStore(
             val savedCandidates = candidates.map { cand ->
                 val src = File(cand.imagePath)
                 require(src.isFile && ComicExporter.isDecodableImage(src)) { "候选图损坏：${cand.id}" }
-                val dest = safeChild(mediaDir, "${panel.id}_cand_${cand.id}.png")
-                if (src.canonicalFile != dest.canonicalFile) {
-                    if (dest.exists()) dest.delete()
-                    publishNewMedia(src, dest)
-                    published += dest
-                }
+                // The resume manifest still owns src until the chapter commit succeeds.
+                val dest = safeChild(mediaDir, "${panel.id}_cand_${UUID.randomUUID()}.png")
+                ComicExporter.writeFileAtomically(dest) { sink -> src.inputStream().use { it.copyTo(sink) } }
+                published += dest
                 cand.copy(imagePath = dest.absolutePath)
             }
             val mergedCandidates = (savedCandidates + panel.candidates)

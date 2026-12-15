@@ -217,12 +217,25 @@ class ComicDeepAuditWavesRegressionTest {
         srcStore.saveProductionSettings("p_src", savedSettings)
 
         val bundleZip = File(temp.root, "chunked.hgcomic.zip")
-        // Small threshold forces chunked chapters/ch_*.json + chapters_manifest.json export
-        ComicPublishExporter.exportEditableProjectBundle("p_src", srcStore, bundleZip, maxJsonChunkBytes = 1024L)
+        // A single chapter must fit; then force one chapter per entry using the real serialized size.
+        val tooSmall = runCatching {
+            ComicPublishExporter.exportEditableProjectBundle("p_src", srcStore, bundleZip, maxJsonChunkBytes = 1024L)
+        }.exceptionOrNull()
+        assertTrue(tooSmall is IllegalArgumentException && tooSmall.message.orEmpty().contains("单话"))
+        assertFalse(bundleZip.exists())
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true; prettyPrint = true }
+        val maxBytes = imgs.maxOf { chapter ->
+            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ComicChapter.serializer()), listOf(chapter))
+                .toByteArray().size.toLong()
+        }
+        ComicPublishExporter.exportEditableProjectBundle("p_src", srcStore, bundleZip, maxJsonChunkBytes = maxBytes)
         ZipFile(bundleZip).use { zf ->
             assertNull(zf.getEntry("chapters.json"))
             assertNotNull(zf.getEntry("chapters_manifest.json"))
-            assertNotNull(zf.getEntry("chapters/ch_000.json"))
+            for (i in 0..2) {
+                val entry = checkNotNull(zf.getEntry("chapters/ch_00$i.json"))
+                assertTrue(entry.size in 1L..maxBytes)
+            }
             assertNotNull(zf.getEntry("production_settings.json"))
         }
 
@@ -313,6 +326,25 @@ class ComicDeepAuditWavesRegressionTest {
         assertFalse(ComicBookPlanner.isExistingReusable(mixed, settings))
         assertFalse(ComicBookPlanner.isExistingReusable(fixed, settings.copy(aspectOverride = null)))
         assertTrue(ComicBookPlanner.isExistingReusable(mixed, settings.copy(aspectOverride = null)))
+    }
+
+    @Test
+    fun failedThirdCandidateKeepsTheFirstTwoAcrossRestart() = runTest {
+        val store = ComicBookStore(temp.root)
+        store.saveChapter(ComicChapter("ch", "p", 1, "初雨", panels = listOf(ComicPanel("panel", 0, visualPrompt = "雨"))))
+        var calls = 0
+        suspend fun draw() = ComicGenerationPipeline(ComicBookStore(temp.root), panelImageGenerator = { _, _, _, out ->
+            calls++
+            if (calls == 3) error("第三张中断")
+            Result.success(writePng(out))
+        }).generatePanelCandidates("p", "ch", "panel", candidateCount = 3, baseSeed = 1L)
+        assertTrue(runCatching { draw() }.isFailure)
+        assertTrue(checkNotNull(store.loadChapter("p", "ch")).panels.single().candidates.isEmpty())
+        val candidates = draw().panels.single().candidates
+        assertEquals(4, calls)
+        assertEquals(3, candidates.size)
+        assertTrue(candidates.all { ComicExporter.isDecodableImage(File(it.imagePath)) })
+        assertFalse(store.candidateResumeDir("p", "ch", "panel").exists())
     }
 
     @Test

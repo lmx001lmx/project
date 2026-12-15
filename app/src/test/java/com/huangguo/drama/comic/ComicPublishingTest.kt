@@ -502,7 +502,7 @@ class ComicPublishingTest {
             store.updateReadingDirection("project", "dir_ch", ComicReadingDirection.LTR, expectedChapter = exported)
         }.isFailure)
 
-        val adapted = executor.execute("adapt_novel_to_comic",
+        val adapted = executor.execute("adapt_comic_chapter",
             """{"chapter_number":2,"reading_direction":"RTL","enable_quality_gate":true,"custom_text":"暴雨夜主角推开门，轻声说「我回来了」。"}""", context)
         assertTrue(adapted.summary, adapted.ok)
         val ch2 = store.listChapters("project").single { it.chapterNumber == 2 }

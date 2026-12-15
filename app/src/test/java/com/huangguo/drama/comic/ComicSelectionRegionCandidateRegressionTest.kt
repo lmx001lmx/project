@@ -543,6 +543,35 @@ class ComicSelectionRegionCandidateRegressionTest {
     }
 
     @Test
+    fun interruptedVisionReviewDoesNotRegenerateThePaidCandidate() = runBlocking {
+        val store = ComicBookStore(tempFolder.root)
+        saveChapter(store, "p", "ch", null, panels = listOf(ComicPanel("first", 0, visualPrompt = "天空")))
+        var draws = 0
+        var reviews = 0
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected script request")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult {
+                if (++reviews == 1) throw kotlinx.coroutines.CancellationException("interrupted inspection")
+                return VisionInspectionResult(true, 95, "ok")
+            }
+        }
+        suspend fun generate() = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, out ->
+            draws++
+            Result.success(writeRegressionPng(out, 48, 32) { _, _ -> REGRESSION_BLUE })
+        }).generatePanelCandidates("p", "ch", "first", candidateCount = 2, qualityGate = ComicQualityGate(backend),
+            qualityLlmProfile = regressionVisionProfile(), qualityApiKey = "fake")
+        assertTrue(runCatching { generate() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(1, draws)
+        val result = generate().panels.single().candidates
+        assertEquals(2, draws)
+        assertEquals(3, reviews)
+        assertEquals(2, result.size)
+        assertTrue(result.all { it.qualityStatus == ComicQualityStatus.VISION_PASSED && it.qualityScore == 95 })
+    }
+
+    @Test
     fun candidatesUseSelectionSeedsAndHonestQualityStatuses() = runBlocking {
         val projectId = "proj_candidates"
         val root = tempFolder.root
