@@ -29,7 +29,6 @@ class Wave13UiStrictModeAndDialogTest {
         var trimmedArg = ""
         val expected = ShotRewriteProposal(
             visualPrompt = "雨夜逆光特写",
-            cameraMovement = "DOLLY_IN",
             dialogue = "别回头。",
             rationale = "增强悬疑张力"
         )

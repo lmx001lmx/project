@@ -118,7 +118,6 @@ class SingleShotAiRewriterTest {
 
         assertTrue(result.isSuccess)
         val proposal = result.getOrThrow()
-        assertEquals("ORBIT", proposal.cameraMovement)
         assertEquals("「一个人来？你未免太自信了。」", proposal.dialogue)
         assertTrue(proposal.visualPrompt.contains("环绕跟拍"))
     }
@@ -138,7 +137,6 @@ class SingleShotAiRewriterTest {
         assertTrue(result.isSuccess)
         val proposal = result.getOrThrow()
         assertEquals("特写推进，顾清浅睫毛微颤，指节攥紧手包扣环", proposal.visualPrompt)
-        assertEquals(currentShot.cameraMovement.name, proposal.cameraMovement)
         assertEquals(currentShot.dialogue, proposal.dialogue)
         assertTrue(proposal.rationale.isNotBlank())
     }
@@ -225,7 +223,6 @@ class SingleShotAiRewriterTest {
             assertTrue(result.isSuccess)
             val proposal = result.getOrThrow()
             assertEquals("低角度仰拍推进，林深步步紧逼", proposal.visualPrompt)
-            assertEquals("PAN_UP", proposal.cameraMovement)
             assertEquals("「游戏现在才开始。」", proposal.dialogue)
             assertEquals("仰拍强化主角压迫感", proposal.rationale)
 

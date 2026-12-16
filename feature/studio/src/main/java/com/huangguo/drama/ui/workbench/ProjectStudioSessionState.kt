@@ -78,7 +78,7 @@ internal class ProjectStudioSessionState {
     var isCleaningCache by mutableStateOf(false)
     var isContinuingNextEpisode by mutableStateOf(false)
     var isInspectingQa by mutableStateOf(false)
-    var qaReportsByEpisode by mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap())
+    var qaReportsByEpisode by mutableStateOf<Map<String, String>>(emptyMap())
     var isExportingBackup by mutableStateOf(false)
     var lastProjectBackup by mutableStateOf<ProjectBackupSummary?>(null)
     var isSplittingEpisode by mutableStateOf(false)

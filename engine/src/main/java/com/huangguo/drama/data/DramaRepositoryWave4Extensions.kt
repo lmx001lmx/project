@@ -5,8 +5,6 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.CharacterCastAnalytics
 import com.huangguo.drama.domain.CharacterRelationAnalyzer
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.StoryboardPdfOptions
-import com.huangguo.drama.media.StoryboardPdfResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -32,40 +30,8 @@ import java.nio.file.StandardCopyOption
 /**
  * 导出单集可打印导演分镜故事板 PDF，自动聚合项目、剧集、排序后的分镜列表与审片批注。
  */
-suspend fun DramaRepository.exportEpisodeStoryboardPdfBundle(
-    projectId: String,
-    episodeId: String,
-    outputFile: File,
-    options: StoryboardPdfOptions = StoryboardPdfOptions()
-): StoryboardPdfResult {
-    val cleanProjectId = projectId.trim()
-    val cleanEpisodeId = episodeId.trim()
-    require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
-
-    val project = observeProject(cleanProjectId).first()
-        ?: error("未找到指定项目: $cleanProjectId")
-    val episode = observeEpisodes(cleanProjectId).first()
-        .firstOrNull { it.id == cleanEpisodeId }
-        ?: error("未找到指定剧集: $cleanEpisodeId")
-    val shots = observeEpisodeShots(cleanEpisodeId).first()
-        .sortedBy { it.shotIndex }
-    val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
-
-    return withContext(Dispatchers.IO) {
-        StoryboardPdfExporter.exportEpisodeStoryboardPdf(
-            project = project.toEntity(),
-            episode = episode.toEntity(),
-            shots = shots.map { it.toEntity() },
-            reviewNotes = reviewNotes,
-            outputFile = outputFile,
-            options = options
-        )
-    }
-}
-
 /**
- * 并将分配后的 `voiceId` 与语速写回数据库及角色语速配置。
+ * 分析项目角色关系 `voiceId` 与语速写回数据库及角色语速配置。
  */
 suspend fun DramaRepository.analyzeProjectCharacterRelations(
     projectId: String

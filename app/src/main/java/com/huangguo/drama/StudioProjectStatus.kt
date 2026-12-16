@@ -68,9 +68,6 @@ internal fun rememberStudioProjectStatus(
         studioImageConfig, studioLlmConfig, status.lockedShotIds) {
         if (projectId.isNotBlank()) {
             kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.
-            status.bookRemainingCost = runCatchingCancellable {
-                withContext(Dispatchers.IO) { repository.estimateBookRemainingCost(projectId) }
-            }.getOrNull()
             status.longFormReadinessItems = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
             }.getOrElse { emptyList() }

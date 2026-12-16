@@ -58,7 +58,7 @@ class LargeProjectDaoProjectionTest {
         val project = makeProject("large", "长章", 1L).copy(aspectRatio = "21:9")
         val source = "章🌕句".repeat(310_000)
         val episode = makeEpisode("long", project.id, 2, "第二章").copy(
-            sourceNovelText = source, exportedVideoPath = "/finished.mp4", exportedAt = 99L)
+            sourceNovelText = source, exportedAt = 99L)
         dao.upsertProject(project)
         dao.upsertEpisode(episode)
         assertEquals(listOf(episode.id), dao.episodeIdsAtNumber(project.id, 2))
@@ -68,14 +68,9 @@ class LargeProjectDaoProjectionTest {
         assertFalse(dao.matchesImportedChapter(episode.id, project.id, 2, episode.title, source.dropLast(1) + "尾"))
         val index = dao.getEpisodeIndex(project.id).single()
         assertEquals(930_000, index.sourceCodePoints)
-        assertEquals(episode.exportedVideoPath, index.exportedVideoPath)
-        val clip = makeShot("clip", project.id, episode.id, 1, ShotStatus.COMPLETED, "/source.mp4")
+        val clip = makeShot("clip", project.id, episode.id, 1, ShotStatus.COMPLETED)
         dao.upsertShot(clip.copy(updatedAt = 100L))
-        assertEquals(index.copy(totalShots = 1, completedShots = 1, exportedVideoPath = ""), dao.getEpisodeIndex(project.id).single())
-        dao.upsertShot(clip.copy(updatedAt = 90L, lipSyncedVideoPath = episode.exportedVideoPath))
-        assertEquals("", dao.getEpisodeIndex(project.id).single().exportedVideoPath)
         dao.upsertShot(clip.copy(updatedAt = 90L))
-        assertEquals(episode.exportedVideoPath, dao.getEpisodeIndex(project.id).single().exportedVideoPath)
         assertEquals(episode, dao.observeEpisodes(project.id).first().single())
         assertEquals(1, dao.updateProjectVisualStyle(project.id, "新风格", 10L))
         assertEquals(project.copy(visualStyle = "新风格", updatedAt = 10L), dao.getProject(project.id))
@@ -108,22 +103,22 @@ class LargeProjectDaoProjectionTest {
         dao.upsertShots(
             listOf(
                 // proj-1 / ep-1-1: 5 shots total -> 2 completed with video, 1 completed without video, 1 failed, 1 draft
-                makeShot("s-1-1-4", "proj-1", "ep-1-1", 4, ShotStatus.DRAFT, ""),
-                makeShot("s-1-1-2", "proj-1", "ep-1-1", 2, ShotStatus.COMPLETED, ""),
-                makeShot("s-1-1-5", "proj-1", "ep-1-1", 5, ShotStatus.FAILED, ""),
-                makeShot("s-1-1-1", "proj-1", "ep-1-1", 1, ShotStatus.COMPLETED, "/videos/p1_e1_s1.mp4"),
-                makeShot("s-1-1-3", "proj-1", "ep-1-1", 3, ShotStatus.COMPLETED, "/videos/p1_e1_s3.mp4"),
+                makeShot("s-1-1-4", "proj-1", "ep-1-1", 4, ShotStatus.DRAFT),
+                makeShot("s-1-1-2", "proj-1", "ep-1-1", 2, ShotStatus.COMPLETED),
+                makeShot("s-1-1-5", "proj-1", "ep-1-1", 5, ShotStatus.FAILED),
+                makeShot("s-1-1-1", "proj-1", "ep-1-1", 1, ShotStatus.COMPLETED),
+                makeShot("s-1-1-3", "proj-1", "ep-1-1", 3, ShotStatus.COMPLETED),
 
                 // proj-1 / ep-1-2: 4 shots total -> 1 completed with video, 1 completed with blank path, 2 failed
-                makeShot("s-1-2-3", "proj-1", "ep-1-2", 3, ShotStatus.FAILED, ""),
-                makeShot("s-1-2-1", "proj-1", "ep-1-2", 1, ShotStatus.COMPLETED, "/videos/p1_e2_s1.mp4"),
-                makeShot("s-1-2-4", "proj-1", "ep-1-2", 4, ShotStatus.FAILED, "/videos/stale.mp4"),
-                makeShot("s-1-2-2", "proj-1", "ep-1-2", 2, ShotStatus.COMPLETED, "   "),
+                makeShot("s-1-2-3", "proj-1", "ep-1-2", 3, ShotStatus.FAILED),
+                makeShot("s-1-2-1", "proj-1", "ep-1-2", 1, ShotStatus.COMPLETED),
+                makeShot("s-1-2-4", "proj-1", "ep-1-2", 4, ShotStatus.FAILED),
+                makeShot("s-1-2-2", "proj-1", "ep-1-2", 2, ShotStatus.COMPLETED),
 
                 // proj-2 / ep-2-1: 3 shots total -> 1 completed with video, 0 failed, 2 draft/rendering
-                makeShot("s-2-1-2", "proj-2", "ep-2-1", 2, ShotStatus.DRAFT, ""),
-                makeShot("s-2-1-1", "proj-2", "ep-2-1", 1, ShotStatus.COMPLETED, "/videos/p2_e1_s1.mp4"),
-                makeShot("s-2-1-3", "proj-2", "ep-2-1", 3, ShotStatus.POLLING, "")
+                makeShot("s-2-1-2", "proj-2", "ep-2-1", 2, ShotStatus.DRAFT),
+                makeShot("s-2-1-1", "proj-2", "ep-2-1", 1, ShotStatus.COMPLETED),
+                makeShot("s-2-1-3", "proj-2", "ep-2-1", 3, ShotStatus.POLLING)
             )
         )
 
@@ -222,7 +217,6 @@ class LargeProjectDaoProjectionTest {
             defaultProviderId = "demo",
             coverColorStart = 0xFF1A1A2EL,
             coverColorEnd = 0xFF16213EL,
-            isPublishedToTheater = false,
             updatedAt = updatedAt
         )
 
@@ -234,7 +228,6 @@ class LargeProjectDaoProjectionTest {
             title = title,
             synopsis = "章节简介",
             hookEnding = "悬念结尾",
-            exportedVideoPath = "",
             exportedAt = 0L
         )
 
@@ -243,8 +236,7 @@ class LargeProjectDaoProjectionTest {
         projectId: String,
         episodeId: String,
         shotIndex: Int,
-        status: ShotStatus,
-        localVideoPath: String
+        status: ShotStatus
     ): StoryboardShotEntity =
         StoryboardShotEntity(
             id = id,
@@ -256,16 +248,11 @@ class LargeProjectDaoProjectionTest {
             visualPrompt = "镜头画面提示词 $shotIndex",
             dialogue = "台词 $shotIndex",
             emotionMood = "紧张",
-            durationSeconds = 5,
-            firstFrameUrl = "",
-            lastFrameUrl = "",
             providerId = "demo",
             modelName = "demo-v1",
             statusName = status.name,
             progressPercent = if (status == ShotStatus.COMPLETED) 100 else 0,
             remoteTaskId = "",
-            remoteVideoUrl = "",
-            localVideoPath = localVideoPath,
             errorMessage = if (status == ShotStatus.FAILED) "生成失败" else "",
             updatedAt = 1000L + shotIndex
         )

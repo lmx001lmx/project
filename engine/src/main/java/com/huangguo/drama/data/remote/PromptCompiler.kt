@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -64,7 +65,6 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): CompiledShotPrompt {
         val prompt = compileVideoPrompt(
-            providerType = providerType,
             project = project,
             shot = shot,
             characters = characters,
@@ -235,18 +235,15 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
-        return when (providerType) {
-            else -> compileChineseDirectorPrompt(
-                providerType = providerType,
-                project = project,
+        return compileChineseDirectorPrompt(
+                    project = project,
                 shot = shot,
                 characters = activeCharacters,
                 scene = scene,
                 turnaroundCharacterIds = turnaroundCharacterIds,
                 continuityDirectives = continuityDirectives,
                 resolvedCharacterVariants = resolvedCharacterVariants
-            )
-        }
+        )
     }
 
     fun compileKeyframePrompt(
@@ -417,9 +414,9 @@ object PromptCompiler {
         val isLiveAction = isLiveActionProject(project)
 
         segments += when {
-            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, 1:1 square cinema framing, aspect ratio 1:1"
-            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, $ratio widescreen cinema framing, aspect ratio $ratio"
-            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
+            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, 1:1 square cinema framing, aspect ratio 1:1"
+            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, $ratio widescreen cinema framing, aspect ratio $ratio"
+            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, aspect ratio $ratio"
         }
 
         val subject = buildString {
@@ -540,10 +537,6 @@ object PromptCompiler {
             }
         }
 
-        if (shot.firstFrameUrl.isNotBlank()) {
-            segments += "Continuity: strictly preserve character facial features and wardrobe from the first reference frame"
-        }
-
         return segments.joinToString(". ")
     }
 
@@ -634,7 +627,7 @@ object PromptCompiler {
         }
         sections += "【场景与布光】$sceneContent"
 
-        sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${ratio}，时长${shot.durationSeconds.coerceAtLeast(1)}秒"
+        sections += "【景别与画幅】${shot.scale.label}，画幅${ratio}"
 
         val styleContent = project.visualStyle.trim().ifBlank {
             when {
@@ -656,11 +649,6 @@ object PromptCompiler {
             } else {
                 "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
             }
-        }
-
-        val supportsStrictFirstFrame =
-        if (shot.firstFrameUrl.isNotBlank() && supportsStrictFirstFrame) {
-            sections += "严格保持首帧人物五官与服装连贯"
         }
 
         return sections.joinToString("\n")

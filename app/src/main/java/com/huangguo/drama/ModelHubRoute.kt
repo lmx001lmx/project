@@ -30,7 +30,7 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.media.ExportDeliveryHelper
+import com.huangguo.drama.comic.ComicShareHelper
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
 import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
@@ -182,13 +182,10 @@ internal fun ModelHubRoute(
         imageConfig = inputs.imageConfig,
         imageHostConfig = inputs.imageHostConfig,
         onSaveImageConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveImageConfig(cfg) } },
-        onSaveTtsConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveTtsConfig(cfg) } },
-        onSaveLipSyncConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveLipSyncConfig(cfg) } },
         onSaveImageHostConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveImageHostConfig(cfg) } },
         onProbeLlmConnectivity = { repository.probeLlmConnectivity(it) },
         onProbeImageConnectivity = { repository.probeImageConnectivity(it) },
         onClearModelLogs = { repository.clearModelCallLogs() },
-        onProbeTtsConnectivity = { repository.probeTtsConnectivity(it) },
         onProbeImageHostConnectivity = { repository.probeImageHostConnectivity(it) },
         onInspectStorageUsage = { repository.inspectStorageUsage() },
         onCleanupOrphanedTempFiles = { repository.cleanupOrphanedTempFiles() },
@@ -199,8 +196,6 @@ internal fun ModelHubRoute(
                 runCatchingCancellable { HuangguoApp.clearLastCrashLog(context) }
             }
         },
-        onProbeVideoConnectivity = { repository.probeVideoConnectivity() },
-        onProbeLipSyncConnectivity = { repository.probeLipSyncConnectivity(it) },
         modelCallStats = modelCallStats,
         onSaveMaxVideoConcurrency = { limit ->
             repository.setMaxVideoConcurrency(limit)
@@ -228,9 +223,6 @@ internal fun ModelHubRoute(
         activeEpisodes = preflightEpisodes,
         activeShots = preflightShots,
         activeContinuityWarnings = preflightContinuityWarnings,
-        onSaveAudioHostConfig = { cfg ->
-            withContext(Dispatchers.IO) { repository.saveAudioHostConfig(cfg) }
-        },
         costGovernanceConfig = costGovernanceConfig,
         onSaveCostGovernanceConfig = { cfg ->
             withContext(Dispatchers.IO) { repository.saveCostGovernanceConfig(cfg) }
@@ -254,7 +246,7 @@ internal fun ModelHubRoute(
                 }
                 encryptedBackupState = result.fold(
                     onSuccess = { f ->
-                        ExportDeliveryHelper.shareFile(context, f, "分享加密配置备份")
+                        ComicShareHelper.buildShareIntent(context = context, files = listOf(f), chooserTitle = "分享加密配置备份").onSuccess { context.startActivity(it) }
                         encryptedBackupState.copy(
                             isExporting = false,
                             isError = false,
@@ -345,7 +337,7 @@ internal fun ModelHubRoute(
                 }
                 storageDiagnosticsState = res.fold(
                     onSuccess = { bundle ->
-                        ExportDeliveryHelper.shareFile(context, bundle.zipFile, "分享脱敏诊断包")
+                        ComicShareHelper.buildShareIntent(context = context, files = listOf(bundle.zipFile), chooserTitle = "分享脱敏诊断包").onSuccess { context.startActivity(it) }
                         storageDiagnosticsState.copy(
                             isExportingDiagnostics = false,
                             lastDiagnosticResult = bundle,

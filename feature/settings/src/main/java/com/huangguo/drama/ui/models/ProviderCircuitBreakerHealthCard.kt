@@ -86,8 +86,7 @@ internal fun ProviderCircuitBreakerHealthCard(
             )
         } else {
             providerHealthStatuses.forEach { status ->
-                    .firstOrNull { it.id == status.providerId }?.displayName
-                    ?: status.providerId
+                val providerName = status.providerId
                 val (badgeBg, badgeColor) = when (status.state) {
                     CircuitState.CLOSED -> HuangguoColors.SuccessSoftBg to HuangguoColors.EmeraldDone
                     CircuitState.HALF_OPEN -> HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk

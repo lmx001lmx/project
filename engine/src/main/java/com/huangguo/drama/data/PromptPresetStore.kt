@@ -142,7 +142,6 @@ class PromptPresetStore(private val baseDir: File) {
         shot: StoryboardShotEntity,
         category: PresetCategory = PresetCategory.CUSTOM
     ): PromptPreset {
-            it.name.equals(shot.cameraMovementName.trim(), ignoreCase = true)
         val scale = ShotScale.entries.firstOrNull {
             it.name.equals(shot.scaleName.trim(), ignoreCase = true)
         } ?: ShotScale.MS
@@ -152,8 +151,7 @@ class PromptPresetStore(private val baseDir: File) {
             category = category,
             visualPrompt = shot.visualPrompt,
             emotionMood = shot.emotionMood,
-            scale = scale,
-            cameraMovement = cameraMovement
+            scale = scale
         )
     }
 
@@ -169,8 +167,7 @@ class PromptPresetStore(private val baseDir: File) {
         category = category,
         visualPrompt = shot.visualPrompt,
         emotionMood = shot.emotionMood,
-        scale = shot.scale,
-        cameraMovement = shot.cameraMovement
+        scale = shot.scale
     )
 
     /**
@@ -229,7 +226,6 @@ class PromptPresetStore(private val baseDir: File) {
         val updatedPrompt = applyPresetToPrompt(shot.visualPrompt, preset)
         return shot.copy(
             visualPrompt = updatedPrompt,
-            cameraMovementName = preset.cameraMovement.name,
             updatedAt = System.currentTimeMillis()
         )
     }
@@ -247,7 +243,6 @@ class PromptPresetStore(private val baseDir: File) {
         val updatedPrompt = applyPresetToPrompt(shot.visualPrompt, preset)
         return shot.copy(
             visualPrompt = updatedPrompt,
-            cameraMovement = preset.cameraMovement,
             updatedAt = System.currentTimeMillis()
         )
     }
@@ -330,7 +325,7 @@ class PromptPresetStore(private val baseDir: File) {
             if (mood.isNotEmpty()) "${mood}氛围电影调色" else "电影写实自然调色"
         }
         val promptSuffix = extraClauses.joinToString("，").ifBlank {
-            visualPrompt.trim().ifBlank { "${scale.label}，${cameraMovement.label}" }
+            visualPrompt.trim().ifBlank { "${scale.label}" }
         }
 
         val draft = PromptPreset(
@@ -340,7 +335,6 @@ class PromptPresetStore(private val baseDir: File) {
             lensSpec = lensSpec,
             lightingSpec = lightingSpec,
             colorGradeSpec = colorGradeSpec,
-            cameraMovement = cameraMovement,
             promptSuffix = promptSuffix,
             isBuiltIn = false
         )

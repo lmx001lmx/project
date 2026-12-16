@@ -103,12 +103,6 @@ internal fun RewriteComparisonCard(
             HorizontalDivider(color = HuangguoColors.BorderSubtle)
 
             BeforeAfterFieldBlock(
-                fieldTitle = "运镜方式 (Camera)",
-            )
-
-            HorizontalDivider(color = HuangguoColors.BorderSubtle)
-
-            BeforeAfterFieldBlock(
                 fieldTitle = "分镜台词 (Dialogue)",
                 beforeText = context.currentShot.dialogue.ifBlank { "（无台词）" },
                 afterText = proposal.dialogue.ifBlank { "（无台词）" }
@@ -175,11 +169,5 @@ internal fun BeforeAfterFieldBlock(
     }
 }
 
-private fun formatCameraDisplay(rawCamera: String): String {
-    val trimmed = rawCamera.trim()
-    return if (matched != null) {
-        "${matched.label} (${matched.name})"
-    } else {
-        trimmed.ifBlank { "未指定" }
-    }
-}
+private fun formatCameraDisplay(rawCamera: String): String =
+    rawCamera.trim().ifBlank { "未指定" }

@@ -9,7 +9,6 @@ import com.huangguo.drama.data.enrichShotCharacterIds
 import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.PreflightStatus
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
 import com.huangguo.drama.domain.model.DramaGenre
@@ -21,7 +20,7 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -155,8 +154,7 @@ class NovelCleaningCostAndWorkerTest {
     fun `SeedDataFactory provides 16_9 widescreen starter project with story bible source novel and dual-track shots`() {
         val bundle = SeedDataFactory.createSeedBundle("/tmp/cache")
         assertEquals("proj_cyber_son_in_law", bundle.project.id)
-        assertEquals(VideoAspectRatio.LANDSCAPE_16_9.ratio, bundle.project.aspectRatio)
-        assertTrue(bundle.project.narratorVoiceId.isNotBlank())
+        assertEquals(ComicAspectRatio.LANDSCAPE_16_9.ratio, bundle.project.aspectRatio)
         assertTrue(bundle.project.storyBibleNotes.length >= 20)
         assertTrue(bundle.episodes.all { it.sourceNovelText.isNotBlank() })
         assertTrue(bundle.shots.all { it.narration.isNotBlank() && it.dialogue.isNotBlank() })

@@ -269,8 +269,8 @@ object ProjectProducerDashboardAnalyzer {
             }
 
             val pacingReport = ShotPacingAndVarietyAnalyzer.analyze(epShots)
-            pacingScores += pacingReport.rhythmScore
-            if (pacingReport.rhythmScore < LOW_PACING_SCORE_THRESHOLD) {
+            pacingScores += pacingReport.varietyScore
+            if (pacingReport.varietyScore < LOW_PACING_SCORE_THRESHOLD) {
                 lowPacingEpisodeIds += episode.id
             }
         }

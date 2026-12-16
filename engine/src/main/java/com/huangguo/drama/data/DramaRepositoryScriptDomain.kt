@@ -1,4 +1,5 @@
 package com.huangguo.drama.data
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.EpisodeSummaryRow
@@ -19,7 +20,6 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -219,7 +219,7 @@ private fun EpisodeSnapshot.rebind(episodeId: String, records: List<SnapshotShot
     val ids = records.mapTo(hashSetOf()) { it.id }
     return copy(episodeId = episodeId, shotCount = records.size,
         shots = records.mapIndexed { index, shot -> shot.copy(episodeId = episodeId, shotIndex = index + 1) },
-        totalDurationSeconds = records.sumOf { it.durationSeconds }, takes = takes?.filter { it.shotId in ids })
+        totalDurationSeconds = 0, takes = takes?.filter { it.shotId in ids })
 }
 
 private fun lowerSnapshotId(original: String, lowerId: String) =
@@ -244,7 +244,7 @@ private suspend fun DramaRepository.mergeHistory(
     val secondHistory = store.snapshotsForReferences(current.projectId, next.id)
     suspend fun checkpoint(episode: Episode, shots: List<StoryboardShot>) = EpisodeSnapshot(
         UUID.randomUUID().toString(), current.projectId, episode.id, "合章前：${episode.title}",
-        shots.size, shots.sumOf { it.durationSeconds }, shots = shots.map { SnapshotShotRecord.fromShot(it) },
+        shots.size, 0, shots = shots.map { SnapshotShotRecord.fromShot(it) },
         takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
     )
     val left = checkpoint(current, first)
@@ -1487,74 +1487,7 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
     subtitleFormat: String?,
     targetShotMs: Long,
     enrichPromptsWithLlm: Boolean): Result<Episode> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val existingSummaries = dao.getEpisodeSummaries(projectId)
-    val nextEpisodeNumber = (existingSummaries.maxOfOrNull { it.episodeNumber } ?: 0) + 1
-    val episodeId = "ep_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    val resolvedTitle = title.trim().ifBlank { "第${nextEpisodeNumber}章 · 有声书切镜" }
-    val trimmedSubtitle = subtitleText?.trim().orEmpty()
-
-    val chapterAudioDir = File(audioDir, "audio_first_${sanitizeToken(episodeId, "ep")}")
-    var created = false
-    suspend fun prepareSegments() = withContext(Dispatchers.IO) {
-        check(chapterAudioDir.mkdirs()) { "无法创建本章音频目录" }
-        created = true
-        val tempDecodedWav = File(chapterAudioDir, ".decoded_${sanitizeToken(episodeId, "ep")}.wav")
-        val preparedAudioFile = audioFile?.let {
-            GainAndFadeAudioProcessor.ensurePcm16MonoWav(it, tempDecodedWav) { ensureActive() }
-        }
-        try {
-        } finally {
-            if (preparedAudioFile != audioFile && tempDecodedWav.exists()) {
-                runCatching { tempDecodedWav.delete() }
-            }
-        }
-    }
-
-    try {
-        val splitResult = prepareSegments()
-        require(splitResult.shots.isNotEmpty()) {
-            "未能从音频或字幕中切分出有效分镜，请确认音频为合法 16-bit PCM WAV 或提供有效 SRT/LRC 字幕"
-        }
-
-        val characters = if (enrichPromptsWithLlm) dao.getCharacters(projectId).map { it.toDomain() } else null
-        val scenes = if (enrichPromptsWithLlm) dao.getScenes(projectId).map { it.toDomain() } else null
-        val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-        val finalShots = if (enrichPromptsWithLlm) {
-            withContext(checkpointCommit) {
-                tryEnrichAudioFirstShotPrompts(
-                    project = project,
-                    episodeNumber = nextEpisodeNumber,
-                    episodeTitle = resolvedTitle,
-                    shots = splitResult.shots,
-                    characters = characters.orEmpty(),
-                    scenes = scenes.orEmpty()
-                )
-            }
-        } else {
-            splitResult.shots
-        }
-
-        val episode = Episode(
-            id = episodeId,
-            projectId = project.id,
-            episodeNumber = nextEpisodeNumber,
-            title = resolvedTitle,
-            synopsis = "Audio-First 自动切镜（${splitResult.mode}，共 ${finalShots.size} 镜）",
-            sourceNovelText = trimmedSubtitle
-        )
-
-        appendScript(project, existingSummaries, listOf(episode), finalShots, characters, scenes)
-        checkpointCommit.markCommitted()
-        episode
-    } catch (failure: Throwable) {
-        // Cancellation can arrive just after Room committed. Never remove that chapter's media.
-        if (created) withContext(NonCancellable + Dispatchers.IO) {
-            runCatching { if (dao.getEpisode(episodeId) == null) chapterAudioDir.deleteRecursively() }
-        }
-        throw failure
-    }
+    throw UnsupportedOperationException("纯漫画工作台模式不支持有声书切镜导入")
 }
 
 internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
@@ -1615,7 +1548,7 @@ internal suspend fun DramaRepository.importNovelDocxAsProjectImpl(
     defaultTitle: String,
     genre: DramaGenre,
     aspectRatio: String,
-    narratorVoiceId: String): Result<DramaProject> = runSuspendCatching {
+    narratorVoiceId: String = ""): Result<DramaProject> = runSuspendCatching {
     val safeTitle = defaultTitle.trim().ifBlank { "未命名小说" }
     val parsed = withContext(Dispatchers.IO) {
         NovelChapterParser.parseDocx(
@@ -1637,7 +1570,7 @@ internal suspend fun DramaRepository.importNovelMarkdownAsProjectImpl(
     defaultTitle: String,
     genre: DramaGenre,
     aspectRatio: String,
-    narratorVoiceId: String): Result<DramaProject> = runSuspendCatching {
+    narratorVoiceId: String = ""): Result<DramaProject> = runSuspendCatching {
     require(rawText.isNotBlank()) { "Markdown 小说正文不能为空" }
     val safeTitle = defaultTitle.trim().ifBlank { "未命名小说" }
     val parsed = withContext(Dispatchers.IO) {
@@ -1665,7 +1598,6 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
     require(parsed.chapters.isNotEmpty()) { "小说未解析出有效章节" }
     val resolvedTitle = parsed.bookTitle.trim().ifBlank { fallbackTitle }
     val resolvedRatio = ComicAspectRatio.fromRatio(aspectRatio).ratio
-    val resolvedVoice = narratorVoiceId.trim().ifBlank { "zh_male_narrator_warm" }
     val previewLogline = parsed.chapters.firstOrNull()?.content
         ?.replace(Regex("\\s+"), " ")
         ?.trim()
@@ -1683,7 +1615,6 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
     )
     val configuredProject = created.copy(
         aspectRatio = resolvedRatio,
-        narratorVoiceId = resolvedVoice,
         updatedAt = System.currentTimeMillis()
     )
     try {
@@ -1812,9 +1743,7 @@ private fun pendingCharacter(projectId: String, name: String) = CharacterAsset(
     name = name,
     roleTag = "待确认",
     appearancePrompt = "原著真人写实人物形象（$name），自然神态与真实肤质",
-    wardrobePrompt = "契合原著时代与身份的写实服装",
-    voiceStyle = "",
-    voiceId = ""
+    wardrobePrompt = "契合原著时代与身份的写实服装"
 )
 
 internal fun DramaRepository.extractOfflineScenesFromNovel(
@@ -2085,9 +2014,8 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 val validLocalVideo = validateExistingMediaPath(shot.keyframeLocalPath)
                 val validLipSynced = validateExistingMediaPath(shot.keyframeLocalPath)
                 val validKeyframe = validateExistingMediaPath(shot.keyframeLocalPath)
-                val validAudio = validateExistingMediaPath(shot.localAudioPath)
-                val remoteOnly = shot.keyframeLocalPath.isBlank() && shot.keyframeLocalPath.isBlank() &&
-                    shot.remoteVideoUrl.isNotBlank()
+                        val remoteOnly = shot.keyframeLocalPath.isBlank() && shot.keyframeLocalPath.isBlank() &&
+                    false
                 val missingVideo = validLocalVideo.isBlank() && validLipSynced.isBlank() && !remoteOnly
                 // A historical queue state is not a live remote job and must never start polling.
                 val staleJob = shot.hasActiveVideoWork()
@@ -2107,8 +2035,6 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                     keyframeLocalPath = validLocalVideo,
                     keyframeLocalPath = validLipSynced,
                     keyframeLocalPath = validKeyframe,
-                    localAudioPath = validAudio,
-                    audioDurationMs = if (validAudio.isBlank()) 0L else shot.audioDurationMs,
                     status = nextStatus,
                     remoteTaskId = if (staleJob) "" else shot.remoteTaskId,
                     remotePollEndpoint = if (staleJob) "" else shot.remotePollEndpoint,
@@ -2162,20 +2088,20 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
             fun matchesPlayback(localPath: String, remoteUrl: String): Boolean = when {
                 activePath.isNotBlank() -> localPath.isNotBlank() && canonicalOrAbsolute(localPath) == canonicalOrAbsolute(activePath)
                 else -> shot.status == ShotStatus.COMPLETED && localPath.isBlank() &&
-                    remoteUrl.isNotBlank() && remoteUrl == shot.remoteVideoUrl
+                    false
             }
             dao.clearSelectedTakes(shot.id)
             if (takesByShot == null) {
                 // Legacy snapshots only have the playback path. Keep the pool and match that path.
                 currentByShot[shot.id].orEmpty().firstOrNull {
-                    matchesPlayback(it.keyframeLocalPath, it.remoteVideoUrl)
+                    matchesPlayback(it.keyframeLocalPath, "")
                 }?.let { dao.markTakeSelected(it.id) }
                 continue
             }
             for (take in takesByShot[shot.id].orEmpty()) {
                 val path = validateExistingMediaPath(take.keyframeLocalPath)
                 val record = take.copy(keyframeLocalPath = path,
-                    isSelected = take.isSelected && matchesPlayback(path, take.remoteVideoUrl)).toEntity()
+                    isSelected = take.isSelected).toEntity()
                 if (record.id in previousOwners) dao.upsertShotTake(record)
                 else dao.insertImportedTake(record) // ABORT on a foreign ID, rolling back the whole restore.
             }

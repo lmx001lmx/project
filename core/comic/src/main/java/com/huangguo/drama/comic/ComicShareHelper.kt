@@ -185,7 +185,8 @@ object ComicShareHelper {
             MIME_PDF -> java.io.RandomAccessFile(source, "r").use { input ->
                 val start = input.readLine().orEmpty()
                 val end = ByteArray(16)
-                input.seek(input.length() - end.size)
+                if (input.length() < end.size.toLong()) return false
+            input.seek(input.length() - end.size)
                 input.readFully(end)
                 start.startsWith("%PDF-") && String(end, Charsets.US_ASCII).trimEnd().endsWith("%%EOF")
             }

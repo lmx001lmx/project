@@ -246,8 +246,6 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
                 wardrobePrompt = "深灰羊绒长风衣",
                 portraitLocalPath = srcPortrait.absolutePath,
                 turnaroundLocalPath = srcTurnaround.absolutePath,
-                voiceId = "zh_male_calm",
-                voiceStyle = "低沉克制",
                 voiceSpeed = 0.95f,
                 voiceRefLocalPath = srcVoiceRef.absolutePath,
                 defaultVariants = listOf(

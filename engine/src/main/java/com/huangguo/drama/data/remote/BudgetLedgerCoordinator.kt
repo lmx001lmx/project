@@ -35,6 +35,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
+@Serializable
 data class BudgetReservation(
     val id: String,
     val ledgerKey: String,
@@ -56,8 +57,6 @@ data class BudgetReservation(
     val acceptedTaskId: String = "",
     val batchOperationId: String = ""
 )
-
-@Serializable
 
 object BudgetLedgerCoordinator {
     val ledgerMutex: Mutex = Mutex()
@@ -100,75 +99,6 @@ object BudgetLedgerCoordinator {
 
     private fun reservationsDir(ledgerKey: String): File = File("$ledgerKey.reservations")
 
-    private fun acceptedTasksDir(ledgerKey: String): File = File("$ledgerKey.accepted_tasks")
-
-    private fun acceptedTaskFile(ledgerKey: String, shotId: String): File =
-        File(acceptedTasksDir(ledgerKey), "${shotId.encodeUtf8().sha256().hex()}.json")
-
-    suspend fun recordAcceptedVideoTask(ledgerFile: File, record: AcceptedVideoTaskRecord) = withLedgerLock {
-        require(record.projectId.isNotBlank() && record.shotId.isNotBlank() && record.taskId.isNotBlank())
-        val key = ledgerKey(ledgerFile)
-        withContext(Dispatchers.IO) {
-            val directory = acceptedTasksDir(key)
-            Files.createDirectories(directory.toPath())
-            val target = acceptedTaskFile(key, record.shotId)
-            val temporary = File(directory, "${target.nameWithoutExtension}.tmp")
-            try {
-                FileOutputStream(temporary).use { stream ->
-                    stream.write(journalJson.encodeToString(record).toByteArray(Charsets.UTF_8))
-                    stream.fd.sync()
-                }
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                )
-            } finally {
-                temporary.delete()
-            }
-        }
-    }
-
-    suspend fun findAcceptedVideoTask(
-        ledgerFile: File,
-        projectId: String,
-        shotId: String
-    ): AcceptedVideoTaskRecord? = withLedgerLock {
-        val cleanShotId = shotId.trim()
-        val cleanProjectId = projectId.trim()
-        if (cleanShotId.isEmpty() || cleanProjectId.isEmpty()) return@withLedgerLock null
-        val key = ledgerKey(ledgerFile)
-        withContext(Dispatchers.IO) {
-            val target = acceptedTaskFile(key, cleanShotId)
-            if (Files.notExists(target.toPath())) return@withContext null
-            val record = Json.decodeFromString<AcceptedVideoTaskRecord>(target.readText())
-            check(record.shotId == cleanShotId && record.taskId.isNotBlank()) { "已接单任务恢复记录无效" }
-            record.takeIf { it.projectId == cleanProjectId }
-        }
-    }
-
-    suspend fun clearAcceptedVideoTask(
-        ledgerFile: File,
-        shotId: String,
-        expectedTaskId: String? = null
-    ) = withLedgerLock {
-        val cleanShotId = shotId.trim()
-        if (cleanShotId.isEmpty()) return@withLedgerLock
-        val key = ledgerKey(ledgerFile)
-        withContext(Dispatchers.IO) {
-            val target = acceptedTaskFile(key, cleanShotId)
-            if (Files.notExists(target.toPath())) return@withContext
-            if (!expectedTaskId.isNullOrBlank()) {
-                val record = runCatching { Json.decodeFromString<AcceptedVideoTaskRecord>(target.readText()) }.getOrNull()
-                if (record != null && record.taskId != expectedTaskId) return@withContext
-            }
-            check(Files.deleteIfExists(target.toPath()) || Files.notExists(target.toPath())) {
-                "无法清理已接单任务恢复记录"
-            }
-        }
-    }
-
     suspend fun pendingReservations(ledgerFile: File): List<BudgetReservation> = withLedgerLock {
         withContext(Dispatchers.IO) {
             val directory = reservationsDir(ledgerKey(ledgerFile))
@@ -195,9 +125,6 @@ object BudgetLedgerCoordinator {
         checkBudget: suspend () -> Unit
     ): BudgetReservation = withLedgerLock {
         require(estimatedCostCny.isFinite() && estimatedCostCny >= 0.0) { "预算预留金额无效" }
-        if (videoShotId.isNotBlank() && pendingReservations(ledgerFile).any {
-                it.videoShotId == videoShotId && it.projectId == projectId.trim()
-            }) throw UnconfirmedVideoSubmission()
         checkBudget()
         val safeAmount = estimatedCostCny
         val reservation = BudgetReservation(

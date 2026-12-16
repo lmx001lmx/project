@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.domain.DialogueCheck
 import com.huangguo.drama.domain.DialogueStatus
@@ -1930,8 +1931,6 @@ class LlmScriptGenerator(
                 idx % 2 == 1 -> ShotScale.MS
                 else -> ShotScale.CU
             }
-            val camera = when {
-            }
             val mood = when {
                 idx == 0 -> "开篇氛围"
                 idx == shotSegments.lastIndex -> "章末余韵"
@@ -1963,12 +1962,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = matchedCharacters.map { it.id }.distinct(),
                 visualPrompt = visualPrompt,
                 dialogue = extractedDialogue,
                 emotionMood = mood,
-                durationSeconds = estimatedDuration,
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = matchedScene?.id.orEmpty(),
@@ -2317,8 +2314,6 @@ class LlmScriptGenerator(
                 idx % 2 == 1 -> ShotScale.MS
                 else -> ShotScale.CU
             }
-            val camera = when {
-            }
             val mood = when {
                 idx == 0 -> "开篇氛围"
                 idx == shotSegments.lastIndex -> "章末余韵"
@@ -2338,12 +2333,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = matchedCharacters.map { it.id }.distinct(),
                 visualPrompt = "$visualBasis$charHint，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
                 dialogue = extractedDialogue,
                 emotionMood = mood,
-                durationSeconds = ((piece.length / 18) + 4).coerceIn(4, 10),
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = boundScene.id,
@@ -2433,19 +2426,19 @@ class LlmScriptGenerator(
 
         val shotCount = if (targetShotCount > 0) targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER) else 4
         val baseBeats = listOf(
-            Triple(
+            Pair(
                 ShotScale.WS,
                 "承接上章「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（衔接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}停步观察四周环境"
             ),
-            Triple(
+            Pair(
                 ShotScale.OTS,
                 "过肩镜头（OTS）：${leadName}${leadOutfitHint}与${foilName}沿180°轴线相对而立，神情凝重交换信息"
             ),
-            Triple(
+            Pair(
                 ShotScale.CU,
                 "特写镜头（CU）：${foilName}微微抬眼注视${leadName}，细节动作显露内心波澜"
             ),
-            Triple(
+            Pair(
                 ShotScale.MS,
                 "中景跟拍（MS）：${leadName}${leadOutfitHint}收敛神色转身迈步，自然过渡到下一段落"
             )
@@ -2459,7 +2452,7 @@ class LlmScriptGenerator(
         val baseMoods = listOf("承接铺陈", "凝重对峙", "细微情绪", "章末余韵")
 
         val shots = (0 until shotCount).map { idx ->
-            val (scale, camera, promptCore) = baseBeats[idx % baseBeats.size]
+            val (scale, promptCore) = baseBeats[idx % baseBeats.size]
             val boundScene = activeScenes[idx % activeScenes.size]
             val charIds = if (scale == ShotScale.OTS) {
                 listOfNotNull(lead?.id, foil?.id).distinct()
@@ -2476,12 +2469,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = charIds,
                 visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
                 dialogue = "",
                 emotionMood = baseMoods[idx % baseMoods.size],
-                durationSeconds = 6,
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = boundScene.id,
@@ -2926,9 +2917,7 @@ class LlmScriptGenerator(
                         roleTag = roleTag,
                         appearancePrompt = appearance,
                         wardrobePrompt = wardrobe,
-                        voiceStyle = voiceStyle,
-                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size],
-                        voiceId = voiceId
+                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size]
                     )
                 )
             }
@@ -3019,8 +3008,7 @@ class LlmScriptGenerator(
                         visualPrompt = sItem.visualPrompt,
                         dialogue = sItem.dialogue,
                         emotionMood = sItem.emotionMood,
-                        durationSeconds = sItem.durationSeconds.coerceIn(4, 10),
-                        providerId = defaultProviderId,
+                            providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         sceneId = matchedSceneId,
                         narration = sItem.narration.trim()
@@ -3155,9 +3143,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "28岁沉稳都市男性，眉目深邃，轮廓立体",
                     wardrobePrompt = "黑色修身西装配深色领带",
-                    voiceStyle = "低沉磁性男声",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_boss"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3166,9 +3152,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "24岁清冷倔强女性，明眸沉静，气质脱俗",
                     wardrobePrompt = "香槟丝绸礼服外披素色披肩",
-                    voiceStyle = "清冷御姐女声",
-                    accentColor = 0xFFEC4899,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFFEC4899
                 )
             )
             DramaGenre.ANCIENT_MYSTERY -> listOf(
@@ -3179,9 +3163,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "26岁玄衣大理寺少卿，眉宇凌厉，眼神深沉",
                     wardrobePrompt = "暗纹墨黑飞鱼服配青铜令牌",
-                    voiceStyle = "沉稳冷冽青年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3190,9 +3172,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "22岁机敏古装奇女子，束发英气，神色沉静",
                     wardrobePrompt = "朱红刺绣劲装配玉佩短刃",
-                    voiceStyle = "清亮果决女声",
-                    accentColor = 0xFFEA580C,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFFEA580C
                 )
             )
             DramaGenre.CYBER_SCI_FI -> listOf(
@@ -3203,9 +3183,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "25岁赛博觉醒黑客，冷峻锐利，眼眸微泛蓝光",
                     wardrobePrompt = "机能黑金战术风衣与发光神经接口",
-                    voiceStyle = "冷静克制青年音",
-                    accentColor = 0xFF06B6D4,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFF06B6D4
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3214,9 +3192,7 @@ class LlmScriptGenerator(
                     roleTag = "对手",
                     appearancePrompt = "26岁财阀安全局冷艳长官，银灰短发，气场凌厉",
                     wardrobePrompt = "纯白高领战术制服与全息单片镜",
-                    voiceStyle = "冷傲御姐女声",
-                    accentColor = 0xFF8B5CF6,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFF8B5CF6
                 )
             )
             DramaGenre.AI_COMIC -> listOf(
@@ -3227,9 +3203,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "19岁国漫高燃少年，碎发飞扬，金瞳炽烈",
                     wardrobePrompt = "黑红流光战甲风衣与星纹护腕",
-                    voiceStyle = "热血少年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3238,9 +3212,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "19岁银发高冷圣女，长发飘逸，星光环绕",
                     wardrobePrompt = "星蓝渐变轻纱礼裙配银色法杖",
-                    voiceStyle = "清灵少女音",
-                    accentColor = 0xFF38BDF8,
-                    voiceId = "zh_female_sweet"
+                    accentColor = 0xFF38BDF8
                 )
             )
             else -> listOf(
@@ -3251,9 +3223,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "27岁沉稳青年，目光深邃，气质克制",
                     wardrobePrompt = "深色修身风衣与简约配饰",
-                    voiceStyle = "磁性低沉青年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3262,9 +3232,7 @@ class LlmScriptGenerator(
                     roleTag = "配角",
                     appearancePrompt = "29岁都市世家子弟，神色倨傲，衣着考究",
                     wardrobePrompt = "深酒红西装与腕表",
-                    voiceStyle = "冷峻男声",
-                    accentColor = 0xFFEF4444,
-                    voiceId = "zh_male_boss"
+                    accentColor = 0xFFEF4444
                 )
             )
         }
@@ -3424,8 +3392,6 @@ class LlmScriptGenerator(
                     sIdx % 2 == 1 -> ShotScale.MS
                     else -> ShotScale.CU
                 }
-                val cam = when {
-                }
                 val mentionedChars = activeCharacters.filter { ch ->
                     ch.name.isNotBlank() && piece.contains(ch.name.trim())
                 }
@@ -3466,13 +3432,11 @@ class LlmScriptGenerator(
                         projectId = projectId,
                         shotIndex = sIdx + 1,
                         scale = scale,
-                        cameraMovement = cam,
                         characterIds = charIds,
                         visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，16:9电影级写实光影",
                         dialogue = extractedDialogue,
                         emotionMood = mood,
-                        durationSeconds = 6,
-                        providerId = defaultProviderId,
+                                providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         sceneId = boundScene.id,
                         narration = preservedNarration
@@ -3549,7 +3513,7 @@ class LlmScriptGenerator(
                     val sceneName = sceneNameById[shot.sceneId].orEmpty().ifBlank { "-" }
                     val dlgSnippet = shot.dialogue.replace("\n", " ").trim().take(40).ifBlank { "(空)" }
                     val visSnippet = shot.visualPrompt.replace("\n", " ").trim().take(48)
-                    "${shot.id} | #${shot.shotIndex} | [$lockTag] | ${shot.scale.name}/${shot.cameraMovement.name} | 角色:$charNames | 场景:$sceneName | 对白:$dlgSnippet | 画面:$visSnippet"
+                    "${shot.id} | #${shot.shotIndex} | [$lockTag] | ${shot.scale.name} | 角色:$charNames | 场景:$sceneName | 对白:$dlgSnippet | 画面:$visSnippet"
                 }
             }
             val charCatalog = characters.joinToString("；") { "${it.id}:${it.name}(${it.roleTag})" }

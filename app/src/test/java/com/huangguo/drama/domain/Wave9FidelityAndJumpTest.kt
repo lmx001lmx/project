@@ -71,8 +71,7 @@ class Wave9FidelityAndJumpTest {
                 characterIds = listOf("char_linshen"),
                 visualPrompt = "天台全景，寒风呼啸",
                 dialogue = "把证据交出来，今晚谁也别想离开！",
-                narration = "林深站在天台边缘。",
-                durationSeconds = 6
+                narration = "林深站在天台边缘。"
             )
         )
 
@@ -135,8 +134,7 @@ class Wave9FidelityAndJumpTest {
                 characterIds = listOf("char_linshen", "char_suwan"),
                 visualPrompt = "警局门前晨光",
                 dialogue = "一切都结束了。我们重新开始吧。",
-                narration = "朝阳升起。",
-                durationSeconds = 8
+                narration = "朝阳升起。"
             )
         )
 

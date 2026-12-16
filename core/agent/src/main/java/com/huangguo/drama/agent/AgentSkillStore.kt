@@ -425,6 +425,8 @@ class AgentSkillStore(
         }
 
     companion object {
+        private const val FRONTMATTER_DELIMITER = "---"
+        private const val TRUNCATION_NOTICE = "\n...（技能目录已截断）"
         const val SKILL_FILE_NAME = "SKILL.md"
         const val DEFAULT_CATALOG_MAX_CHARS = 3200
 
@@ -471,6 +473,7 @@ class AgentSkillStore(
             ),
             AgentSkill(
                 name = SKILL_CHARACTER_CONSISTENCY_AUDIT,
+                title = "角色与场景视觉一致性核验",
                 description = "漫画角色与场景视觉一致性核验规范，防止多格/跨话换脸、换装与画风漂移",
                 body = """
 # 漫画角色与场景视觉一致性核验规范

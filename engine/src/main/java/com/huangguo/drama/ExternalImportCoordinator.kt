@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import kotlinx.coroutines.CancellationException
@@ -133,7 +134,6 @@ suspend fun importNovelFileCreatingProject(
     defaultTitle: String,
     genre: DramaGenre,
     aspectRatio: String,
-    narratorVoiceId: String,
     providerId: String
 ): Result<DramaProject> {
     return runCatchingCancellable {
@@ -147,12 +147,10 @@ suspend fun importNovelFileCreatingProject(
         )
         try {
             val resolvedRatio = ComicAspectRatio.fromRatio(aspectRatio).ratio
-            val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
-            if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
+            if (resolvedRatio != created.aspectRatio) {
                 repository.updateProjectProductionSettings(
                     projectId = created.id,
                     aspectRatio = resolvedRatio,
-                    narratorVoiceId = resolvedVoice,
                     storyBibleNotes = created.storyBibleNotes
                 )
             }
@@ -241,7 +239,7 @@ suspend fun importExternalDocument(
         "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
         else -> importNovelFileCreatingProject(
             repository, file, document.title, DramaGenre.NOVEL_GENERAL,
-            ComicAspectRatio.LANDSCAPE_16_9.ratio, "zh_male_narrator_warm", activeProviderId
+            ComicAspectRatio.LANDSCAPE_16_9.ratio, activeProviderId
         )
     }.getOrThrow()
 }

@@ -37,16 +37,10 @@ import com.huangguo.drama.comic.ComicExporter
 import com.huangguo.drama.comic.comicBatchFile
 import com.huangguo.drama.comic.isUsable
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.renderEpisode
-import com.huangguo.drama.data.adaptImportedChapterFaithfullyImpl
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.needsVoiceover
 import com.huangguo.drama.runCatchingCancellable
-import com.huangguo.drama.data.generateAllShotsInEpisodeImpl
-import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.BudgetExceededException
-import com.huangguo.drama.data.remote.UnconfirmedVideoSubmission
 import com.huangguo.drama.data.BatchCostLimit
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.OperationCosts
@@ -54,8 +48,6 @@ import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.estimateImageCallCostCny
-import com.huangguo.drama.data.remote.EpisodeBatchItemResult
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1032,7 +1024,7 @@ class BatchGenerationWorker(
                     repository.requireProductionAllowed(projId)
                     val epId = epIds.single()
                     reportStep(1, 1, "正在忠实拆解章节")
-                    repository.adaptImportedChapterFaithfullyImpl(epId, targetShotCount,
+                    repository.adaptImportedChapterFaithfully(epId, targetShotCount,
                         onlyIfEmpty = true, expectedProjectId = projId).map { if (it.isEmpty()) 0 else 1 }
                 }
             )
@@ -1178,9 +1170,6 @@ class BatchGenerationWorker(
 
         fun classifyWorkerError(throwable: Throwable): Pair<String, Boolean> {
             val chain = generateSequence(throwable) { it.cause }.take(6).toList()
-            if (chain.any { it is UnconfirmedVideoSubmission || it.message.orEmpty().contains("视频提交结果待核实") }) {
-                return ERROR_CATEGORY_UNKNOWN to false
-            }
             if (chain.any { it is BudgetExceededException }) {
                 return ERROR_CATEGORY_BUDGET to false
             }
@@ -2244,7 +2233,7 @@ data class BackgroundJobSpec(
             val manifestRef = value(TAG_PREFIX_EPISODES_MANIFEST)
             val resolvedEpisodeIds = if (!manifestRef.isNullOrEmpty()) {
                 WorkerPayloadManifestStore.readEpisodeIdsFromPath(manifestRef, expectedWorkName = tags.firstOrNull {
-                    it.startsWith("auto_produce_project_") || it.startsWith("batch_adapt_") || it.startsWith("merge_long_film_")
+                    it.startsWith("batch_comic_") || it.startsWith("batch_adapt_")
                 })
             } else {
                 value(TAG_PREFIX_EPISODES)
@@ -2257,10 +2246,7 @@ data class BackgroundJobSpec(
             if (!matchesScope(tags, resolvedEpisodeIds)) return null
 
             val rawBudget = value(TAG_PREFIX_BUDGET)
-            val assembly = value(TAG_PREFIX_ASSEMBLY)?.let { raw ->
-                raw
-                
-            }
+            val assembly = value(TAG_PREFIX_ASSEMBLY)
             val budget = if (rawBudget == null) 0.0 else rawBudget.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && it >= 0 } ?: return null
             val legacyLedger = value(TAG_PREFIX_COMIC_LEDGER).orEmpty()
@@ -2333,124 +2319,6 @@ object BatchGenerationScheduler {
         scheduling.withLock {
             cancelLocked(context, WorkManager.getInstance(context), info)
         }
-    }
-
-    suspend fun enqueueEpisode(
-        context: Context,
-        episodeId: String,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
-    ): String {
-        val cleanEpisodeId = episodeId.trim()
-        require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
-
-        return enqueue(
-            context = context,
-            spec = BackgroundJobSpec(
-                episodeId = cleanEpisodeId
-            ),
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
-    }
-
-    suspend fun enqueueAutoProduceEpisode(
-        context: Context,
-        episodeId: String,
-        burnSubtitles: Boolean = true,
-        enableAutoLipSync: Boolean = false,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
-    ): String {
-        val cleanEpisodeId = episodeId.trim()
-        require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
-
-        return enqueue(
-            context = context,
-            spec = BackgroundJobSpec(
-                episodeId = cleanEpisodeId,
-                burnSubtitles = burnSubtitles,
-                enableAutoLipSync = enableAutoLipSync
-            ),
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
-    }
-
-    suspend fun enqueueAutoProduceProject(
-        context: Context,
-        projectId: String,
-        episodeIds: List<String> = emptyList(),
-        burnSubtitles: Boolean = true,
-        enableAutoLipSync: Boolean = false,
-        maxBudgetCny: Double = 0.0,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
-    ): String {
-        val cleanProjectId = projectId.trim()
-        require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
-
-        val cleanedEpisodeIds = normalizedSelection(episodeIds)
-
-        return enqueue(
-            context = context,
-            spec = BackgroundJobSpec(
-                batchId = UUID.randomUUID().toString().replace("-", ""),
-                projectId = cleanProjectId,
-                episodeIds = cleanedEpisodeIds,
-                burnSubtitles = burnSubtitles,
-                enableAutoLipSync = enableAutoLipSync,
-                maxBudgetCny = maxBudgetCny
-            ),
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
-    }
-
-    suspend fun enqueueAssembleEpisode(
-        context: Context,
-        episodeId: String,
-        burnSubtitles: Boolean = true,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false,
-        assembly: String? = null
-    ): String {
-        val cleanEpisodeId = episodeId.trim()
-        require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
-
-        return enqueue(
-            context = context,
-            spec = BackgroundJobSpec(
-                episodeId = cleanEpisodeId,
-                assembly = assembly,
-                burnSubtitles = burnSubtitles
-            ),
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
-    }
-
-    suspend fun enqueueMergeLongFilm(
-        context: Context,
-        projectId: String,
-        episodeIds: List<String> = emptyList(),
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
-    ): String {
-        val cleanProjectId = projectId.trim()
-        require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
-
-        val cleanedEpisodeIds = normalizedSelection(episodeIds)
-        return enqueue(
-            context = context,
-            spec = BackgroundJobSpec(
-                batchId = UUID.randomUUID().toString().replace("-", ""),
-                projectId = cleanProjectId,
-                episodeIds = cleanedEpisodeIds
-            ),
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
     }
 
     suspend fun enqueueBatchAdaptChapters(

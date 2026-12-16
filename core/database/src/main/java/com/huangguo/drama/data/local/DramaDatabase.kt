@@ -199,6 +199,9 @@ interface DramaDao {
     @Query("SELECT * FROM drama_projects WHERE id = :projectId")
     fun observeProject(projectId: String): Flow<DramaProjectEntity?>
 
+    @Query("SELECT COUNT(*) FROM drama_projects")
+    suspend fun countProjects(): Int
+
     @Query("SELECT * FROM drama_projects WHERE id = :projectId")
     suspend fun getProject(projectId: String): DramaProjectEntity?
 
@@ -285,8 +288,6 @@ interface DramaDao {
 
     @Query("UPDATE storyboard_shots SET sceneId = '' WHERE sceneId = :sceneId")
     suspend fun clearSceneReferences(sceneId: String)
-
-    // Shot Takes (Multi-version Gacha Pool)
 
     // Episodes
     @Query("SELECT COUNT(*) FROM episodes WHERE projectId = :projectId")
@@ -515,8 +516,6 @@ interface DramaDao {
 
     @Query("DELETE FROM task_logs")
     suspend fun clearTaskLogs()
-
-    // Watch History
 
     // Atomic transactional helpers
     @Transaction

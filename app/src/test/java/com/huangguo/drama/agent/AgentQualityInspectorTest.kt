@@ -263,11 +263,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "暴雨中少年拔剑",
                 dialogue = "今日谁也别想走！",
-                durationSeconds = 5,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = kf1.absolutePath,
-                localVideoPath = vid1.absolutePath,
-                localAudioPath = aud1.absolutePath
+                keyframeLocalPath = kf1.absolutePath
             ),
             StoryboardShot(
                 id = "shot_2",
@@ -276,10 +273,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 2,
                 visualPrompt = "闪电劈落空镜",
                 dialogue = "",
-                durationSeconds = 4,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = kf2.absolutePath,
-                localVideoPath = vid2.absolutePath
+                keyframeLocalPath = kf2.absolutePath
             )
         )
 
@@ -325,7 +320,6 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "镜头一",
                 dialogue = "台词一",
-                durationSeconds = 5,
                 status = ShotStatus.DRAFT
             ),
             // Tiny keyframe (< 1KB), HTML error video, empty audio
@@ -336,11 +330,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 2,
                 visualPrompt = "镜头二",
                 dialogue = "台词二",
-                durationSeconds = 6,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = tinyFile.absolutePath,
-                localVideoPath = htmlVideoFile.absolutePath,
-                localAudioPath = emptyAudioFile.absolutePath
+                keyframeLocalPath = tinyFile.absolutePath
             ),
             // Failed shot with invalid duration (0s)
             StoryboardShot(
@@ -350,7 +341,6 @@ class AgentQualityInspectorTest {
                 shotIndex = 3,
                 visualPrompt = "镜头三",
                 dialogue = "",
-                durationSeconds = 0,
                 status = ShotStatus.FAILED,
                 errorMessage = "API 限流 429",
                 keyframeLocalPath = validKf.absolutePath
@@ -363,11 +353,9 @@ class AgentQualityInspectorTest {
                 shotIndex = 4,
                 visualPrompt = "镜头四",
                 dialogue = "",
-                durationSeconds = 45,
                 status = ShotStatus.POLLING,
                 updatedAt = nowMs - (15L * 60L * 1000L),
-                keyframeLocalPath = validKf.absolutePath,
-                localVideoPath = validVid.absolutePath
+                keyframeLocalPath = validKf.absolutePath
             )
         )
 
@@ -412,11 +400,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "虚拟路径测试",
                 dialogue = "测试台词",
-                durationSeconds = 5,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = "/nonexistent/kf.png",
-                localVideoPath = "/nonexistent/vid.mp4",
-                localAudioPath = "/nonexistent/aud.wav"
+                keyframeLocalPath = "/nonexistent/kf.png"
             )
         )
 

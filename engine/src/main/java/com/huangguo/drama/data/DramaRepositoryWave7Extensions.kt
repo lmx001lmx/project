@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.media.soundEffectParts
 
 import android.content.Context
 import com.huangguo.drama.data.local.toDomain
@@ -91,24 +90,15 @@ suspend fun DramaRepository.splitStoryboardShot(
     val (firstDialogue, secondDialogue) = splitTextByPunctuationOrMidpoint(targetShot.dialogue)
     val (firstNarration, secondNarration) = splitTextByPunctuationOrMidpoint(targetShot.narration)
 
-    val totalDuration = targetShot.durationSeconds.coerceAtLeast(1)
-    val firstDuration = if (totalDuration <= 1) 1 else (totalDuration + 1) / 2
-    val secondDuration = if (totalDuration <= 1) 1 else (totalDuration - firstDuration).coerceAtLeast(1)
-
     val now = System.currentTimeMillis()
     val firstShot = targetShot.copy(
         dialogue = firstDialogue,
         narration = firstNarration,
-        durationSeconds = firstDuration,
         status = ShotStatus.DRAFT,
         progressPercent = 0,
         remoteTaskId = "",
-        remoteVideoUrl = "",
         remotePollEndpoint = "",
         keyframeLocalPath = "",
-        keyframeLocalPath = "",
-        localAudioPath = "",
-        audioDurationMs = 0L,
         errorMessage = "",
         trimStartMs = 0L,
         trimEndMs = 0L,
@@ -120,19 +110,11 @@ suspend fun DramaRepository.splitStoryboardShot(
         id = newShotId,
         dialogue = secondDialogue,
         narration = secondNarration,
-        durationSeconds = secondDuration,
         status = ShotStatus.DRAFT,
         progressPercent = 0,
         remoteTaskId = "",
-        remoteVideoUrl = "",
         remotePollEndpoint = "",
         keyframeLocalPath = "",
-        keyframeLocalPath = "",
-        localAudioPath = "",
-        audioDurationMs = 0L,
-        keyframeLocalPath = "",
-        firstFrameUrl = "",
-        lastFrameUrl = "",
         errorMessage = "",
         trimStartMs = 0L,
         trimEndMs = 0L,
@@ -201,35 +183,21 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
         dialogue = joinMergedText(earlier.dialogue, later.dialogue, separator = " "),
         narration = joinMergedText(earlier.narration, later.narration, separator = " "),
         visualPrompt = joinMergedText(earlier.visualPrompt, later.visualPrompt, separator = "；"),
-        keyframeLocalPath = "", firstFrameUrl = "", lastFrameUrl = "",
+        keyframeLocalPath = "",
         emotionMood = earlier.emotionMood.ifBlank { later.emotionMood },
-        sfxCue = joinMergedText(earlier.sfxCue, later.sfxCue, separator = " + "),
         characterIds = (earlier.characterIds + later.characterIds).distinct(),
         sceneId = earlier.sceneId.ifBlank { later.sceneId },
-        durationSeconds = (earlier.durationSeconds.coerceAtLeast(1) + later.durationSeconds.coerceAtLeast(1))
-            .coerceAtMost(30),
         status = ShotStatus.DRAFT,
         progressPercent = 0,
         remoteTaskId = "",
-        remoteVideoUrl = "",
         remotePollEndpoint = "",
-        keyframeLocalPath = "",
-        keyframeLocalPath = "",
-        localAudioPath = "",
-        audioDurationMs = 0L,
         errorMessage = "",
         trimStartMs = 0L,
         trimEndMs = 0L,
         updatedAt = now
     )
 
-    val laterTakePaths = dao.getShotTakes(later.id).map { it.keyframeLocalPath }
-    val laterMediaPaths = listOf(
-        later.keyframeLocalPath,
-        later.keyframeLocalPath,
-        later.localAudioPath,
-        later.keyframeLocalPath
-    ) + laterTakePaths
+    val laterMediaPaths = listOf(later.keyframeLocalPath)
 
     val remaining = episodeShots
         .filterNot { it.id == later.id }
@@ -326,40 +294,6 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
 /**
  * 批量修改指定剧集内目标分镜的时长（自动跳过已锁分镜），返回实际更新的分镜数量。
  */
-suspend fun DramaRepository.batchUpdateShotsDuration(
-    episodeId: String,
-    shotIds: Collection<String>,
-    durationSeconds: Int
-): Int {
-    val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
-    require(durationSeconds > 0) { "分镜时长必须大于 0 秒" }
-
-    val targetIds = shotIds.asSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toSet()
-    if (targetIds.isEmpty()) return 0
-
-    val clampedDuration = durationSeconds.coerceIn(1, 30)
-    return runInRoomTransaction {
-        val lockedIds = getLockedShotIds()
-        val now = System.currentTimeMillis()
-        val updates = dao.getEpisodeShots(cleanEpisodeId)
-            .filter { it.id in targetIds && it.id !in lockedIds && it.durationSeconds != clampedDuration }
-            .filterNot { isVideoGenerating(it.id) || it.toDomain().hasActiveVideoWork() }
-            .map { row ->
-                val shot = row.toDomain()
-                shot.copy(durationSeconds = clampedDuration, updatedAt = now).invalidateChangedMedia(shot).toEntity()
-            }
-        if (updates.isNotEmpty()) {
-            dao.upsertShots(updates)
-            dao.invalidateEpisodeExport(cleanEpisodeId)
-        }
-        updates.size
-    }
-}
-
 /**
  * 批量删除指定剧集内的未锁定分镜，并在删除后重新连续编排剩余分镜的 `shotIndex`（1..N）。
  */
@@ -384,22 +318,6 @@ suspend fun DramaRepository.batchDeleteShots(
  *
  * 仅接受分镜保留的独立原片或对应的口型前备份。其他历史版本由用户手动选片。
  */
-suspend fun DramaRepository.rollbackLipSyncToOriginal(
-    shotId: String
-): Result<StoryboardShot> = runWave7Catching {
-    val cleanShotId = shotId.trim()
-    require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
-
-    lockedShotsMutex.withLock {
-        runInRoomTransaction {
-            val shot = dao.getShot(cleanShotId)?.toDomain() ?: error("未找到指定分镜: $cleanShotId")
-            requireShotEditable(shot)
-            require(shot.keyframeLocalPath.isNotBlank()) { "当前分镜尚未应用对口型，无需回滚" }
-            persistVoiceAndResetLipSync(shot, shot.localAudioPath, shot.audioDurationMs, requireOriginal = true)
-        }
-    }
-}
-
 /**
  * 巡检未被引用的孤立媒体文件、残留临时文件与可选缓存目录文件。
  */
@@ -556,7 +474,7 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
             ) continue
             val size = file.length().coerceAtLeast(0L)
             val deleted = runCatching {
-                com.huangguo.drama.media.ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS)
+                file.delete()
             }.getOrDefault(false)
             if (deleted) {
                 deletedCount++
@@ -715,8 +633,7 @@ internal fun File.portableAssetDirectories() = listFiles().orEmpty().filter {
 private fun File.hasPendingPortableImport(): Boolean =
     File(parentFile, "portable_imports/${name.removePrefix("portable_assets_")}.json").exists()
 
-internal fun StoryboardShot.localMediaPaths() = (listOf(keyframeLocalPath, keyframeLocalPath, keyframeLocalPath,
-    localAudioPath, firstFrameUrl, lastFrameUrl) + soundEffectParts(sfxCue)).absoluteMediaPaths()
+internal fun StoryboardShot.localMediaPaths() = listOf(keyframeLocalPath).absoluteMediaPaths()
 
 internal fun SceneAsset.localMediaPaths() = listOf(localImagePath, referenceImageUrl).absoluteMediaPaths()
 

@@ -17,14 +17,13 @@ class StoryboardUndoRedoManagerTest {
         shotIndex: Int = 1,
         visualPrompt: String = "雨夜街头霓虹倒影",
         dialogue: String = "你终于来了。",
-        scale: ShotScale = ShotScale.MS,
+        scale: ShotScale = ShotScale.MS
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,
         projectId = "proj_1",
         shotIndex = shotIndex,
         scale = scale,
-        cameraMovement = cameraMovement,
         visualPrompt = visualPrompt,
         dialogue = dialogue,
         updatedAt = 1_700_000_000_000L

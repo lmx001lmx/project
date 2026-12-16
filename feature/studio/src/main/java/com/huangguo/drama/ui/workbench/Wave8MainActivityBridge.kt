@@ -5,25 +5,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
-import com.huangguo.drama.data.ShotAudioImportKind
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchArchiveAssembledEpisodes
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
-import com.huangguo.drama.data.batchUpdateShotsDuration
 import com.huangguo.drama.data.batchUpdateShotsProvider
-import com.huangguo.drama.data.exportEpisodeFcpXmlZip
-import com.huangguo.drama.data.importCustomAudioForShot
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.projectModelRoutingStore
-import com.huangguo.drama.data.reframeEpisodeVideo
 import com.huangguo.drama.data.remote.ShotRewriteContext
 import com.huangguo.drama.data.remote.ShotRewriteProposal
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
-import com.huangguo.drama.data.renderEpisode
 import com.huangguo.drama.data.reorderStoryboardShot
-import com.huangguo.drama.data.rollbackLipSyncToOriginal
 import com.huangguo.drama.data.splitStoryboardShot
 import com.huangguo.drama.data.withScriptBilling
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -86,17 +79,6 @@ fun buildStudioWave8Actions(
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.batchDeleteShots(episodeId, shotIds) }
-        }
-    },
-    onRollbackLipSync = { shotId ->
-        withContext(Dispatchers.IO) { repo.rollbackLipSyncToOriginal(shotId) }
-    },
-    onImportShotAudio = { shotId, audioFile ->
-        withContext(Dispatchers.IO) {
-            repo.importCustomAudioForShot(shotId, audioFile, ShotAudioImportKind.VOICEOVER).mapCatching {
-                allShotsProvider().firstOrNull { it.id == shotId }
-                    ?: throw IllegalStateException("导入音频成功但未找到更新后的分镜")
-            }
         }
     },
     onOpenGlobalSearch = onOpenGlobalSearch,

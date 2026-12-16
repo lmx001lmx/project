@@ -10,7 +10,7 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -42,7 +42,7 @@ class NovelFaithfulPipelineTest {
         genre = DramaGenre.ANCIENT_MYSTERY,
         logline = "江南秋雨夜，旧书铺掌柜循着一封泛黄家书追查十年前沉船旧案",
         visualStyle = "35mm胶片真人电影写实质感，江南湿润青灰自然光影",
-        aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+        aspectRatio = ComicAspectRatio.LANDSCAPE_16_9.ratio,
         defaultProviderId = "seedance",
         storyBibleNotes = "时代背景为民国初年江南水乡；全片保持克制写实的电影叙事风格，禁止穿越与现代元素；主角沈明远左手虎口有旧伤疤。"
     )
@@ -349,9 +349,9 @@ class NovelFaithfulPipelineTest {
         server.takeRequest() // download request
 
         // 2. Manual custom config.size ("1024x1024") is preserved even on 16:9 project
-        assertEquals("1280x720", service.resolveEffectiveSize(defaultConfig, VideoAspectRatio.LANDSCAPE_16_9.ratio))
-        assertEquals("720x1280", service.resolveEffectiveSize(defaultConfig, VideoAspectRatio.PORTRAIT_9_16.ratio))
-        assertEquals("1024x1024", service.resolveEffectiveSize(defaultConfig.copy(size = "1024x1024"), VideoAspectRatio.LANDSCAPE_16_9.ratio))
+        assertEquals("1280x720", service.resolveEffectiveSize(defaultConfig, ComicAspectRatio.LANDSCAPE_16_9.ratio))
+        assertEquals("720x1280", service.resolveEffectiveSize(defaultConfig, ComicAspectRatio.PORTRAIT_9_16.ratio))
+        assertEquals("1024x1024", service.resolveEffectiveSize(defaultConfig.copy(size = "1024x1024"), ComicAspectRatio.LANDSCAPE_16_9.ratio))
     }
 
     @Test

@@ -465,11 +465,6 @@ class NovelAgentCore(
         val version: String? = null
         updateAndPersistForGeneration(runGen) { state ->
             state.copy(
-                approvedStoryboards = when {
-                    review == null -> state.approvedStoryboards
-                    version == null -> state.approvedStoryboards - review.episodeId
-                    else -> state.approvedStoryboards + (review.episodeId to version)
-                },
                 messages = updatedMessages + userDecisionMsg,
                 pendingApproval = null,
                 approvalPolicy = modelSlotStore.approvalPolicyState.value,
@@ -1388,13 +1383,13 @@ class NovelAgentCore(
         appendLine()
         appendLine("【铁律与创作标准】")
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
-        appendLine("2. ${state.projectAspectRatio} 真人写实电影感：所有画面提示词、定妆照、关键帧与镜头语言必须坚持 ${state.projectAspectRatio} 电影级真人写实摄影质感。")
+        appendLine("2. ${state.projectAspectRatio} 精致国漫/漫画视觉规范：所有画面提示词、角色设定图、关键帧与漫画分格必须严格遵循 ${state.projectAspectRatio} 画幅与全书美术圣经。")
         appendLine("3. 绝不截断章节：导入或读取小说时必须完整保留全部章节内容。")
         appendLine("4. 强制忠实度闭环：adapt_chapter_storyboard 已自动核验修复；若有未解决对白，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
-        appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至合成章节 MP4 或长篇总电影：")
+        appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至完成漫画分格绘制、视觉质检并导出漫画 PDF / CBZ：")
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
-        appendLine("   - 门控 B：调用付费生图/配音/视频工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
-        appendLine("6. 推荐使用标准流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认定妆) -> adapt_chapter_storyboard -> (按策略确认分镜) -> generate_chapter_keyframes -> (可选 inspect_visual_consistency) -> generate_chapter_videos -> generate_chapter_voiceover -> compose_chapter_video -> (多章时 merge_long_film)。")
+        appendLine("   - 门控 B：调用付费生图/漫画绘制工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
+        appendLine("6. 推荐使用标准漫画流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认角色定妆) -> adapt_comic_chapter -> render_comic_panels -> inspect_comic_quality -> export_comic_chapter（多章合订时调用 export_comic_omnibus）。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()
         }.orEmpty()
@@ -1447,7 +1442,7 @@ class NovelAgentCore(
                 buildString {
                     append("我已批准本次预算放行，系统内核已授予一次性预算放行令牌。")
                     if (feedback.isNotEmpty()) append("备注：$feedback。")
-                    append("请立即重新调用被暂停的工具继续完成制作，并继续后续配音与章节成片合成。")
+                    append("请立即重新调用被暂停的工具继续完成制作，并继续后续视觉质检与漫画 PDF / CBZ 导出。")
                 }
             } else {
                 buildString {

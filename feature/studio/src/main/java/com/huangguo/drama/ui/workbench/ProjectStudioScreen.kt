@@ -19,12 +19,8 @@ import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ProjectModelRoutingConfig
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
-import com.huangguo.drama.data.remote.AutoProductionProgress
-import com.huangguo.drama.data.remote.AutoProductionSummary
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelFidelityReport
@@ -65,17 +61,14 @@ fun ProjectStudioScreen(
     onGenerateShotAudio: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
-    onAutoProduceEpisode: suspend (episodeId: String, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary> = { _, _ -> Result.failure(UnsupportedOperationException()) },
     onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
     onExportJianyingDraft: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onGenerateCharacterPortrait: suspend (String) -> Result<CharacterAsset> = { Result.failure(UnsupportedOperationException("未配置定妆照服务")) },
     onGenerateSceneConceptArt: suspend (String) -> Result<SceneAsset> = { Result.failure(UnsupportedOperationException("未配置场景生图服务")) },
     onExportEpisodeSrt: suspend (String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置SRT导出")) },
-    onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
     onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     onAssembleEpisodeWithOptions: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, filmColorGrade: FilmColorGrade) -> Result<String>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
-    onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置内置情绪BGM")) },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
     onGenerateCoverPoster: suspend (episodeId: String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置封面海报生成")) },
@@ -84,10 +77,8 @@ fun ProjectStudioScreen(
     onUpdateEpisodeBgmPath: suspend (episodeId: String, bgmPath: String) -> Unit = { _, _ -> },
     onLoadEpisodeBgmPath: suspend (episodeId: String) -> String = { "" },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
-    onInspectExportedEpisode: suspend (episodeId: String) -> Result<EpisodeQaReport> = { Result.failure(UnsupportedOperationException("未配置成片质检")) },
     onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
-    onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
@@ -133,7 +124,7 @@ fun ProjectStudioScreen(
     onDuplicateShot: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
     onBindLocalShotVideo: (suspend (shotId: String, videoFile: File) -> Result<StoryboardShot>)? = null,
     onApplyPrevShotLastFrame: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
-    onListShotTakes: ((shotId: String) -> List<ShotTakeRecord>)? = null,
+    onListShotTakes: ((shotId: String) -> List<Any>)? = null,
     onRestoreShotTake: (suspend (shotId: String, takePath: String) -> Result<StoryboardShot>)? = null,
     onPreviewCompiledPrompt: (suspend (projectId: String, shotId: String) -> Result<CompiledPromptPreview>)? = null,
     onAnalyzeNovelFidelity: (suspend (episodeId: String) -> Result<NovelFidelityReport>)? = null,
@@ -352,14 +343,11 @@ fun ProjectStudioScreen(
                 onGenerateShotAudio = onGenerateShotAudio,
                 onApplyLipSync = onApplyLipSync,
                 onUploadLocalImage = onUploadLocalImage,
-                onAutoProduceEpisode = onAutoProduceEpisode,
                 onSelectShotTake = onSelectShotTake,
                 onEnqueueBackgroundBatch = onEnqueueBackgroundBatch,
-                onAutoProduceEpisodeWithOptions = onAutoProduceEpisodeWithOptions,
                 onReorderShot = onReorderShot,
                 onUpdateShotSfxTransition = onUpdateShotSfxTransition,
                 onUpdateShotTimeline = onUpdateShotTimeline,
-                onAutoProduceAllEpisodes = onAutoProduceAllEpisodes,
                 onUpdateShotLastFrame = onUpdateShotLastFrame,
                 onEnqueueBackgroundProduction = onEnqueueBackgroundProduction,
                 onEstimateEpisodeCost = onEstimateEpisodeCost,
@@ -401,14 +389,12 @@ fun ProjectStudioScreen(
                 onAssembleEpisodeWithBgmVolume = onAssembleEpisodeWithBgmVolume,
                 onAssembleEpisodeWithOptions = onAssembleEpisodeWithOptions,
                 onReorderShot = onReorderShot,
-                onGenerateBuiltInBgm = onGenerateBuiltInBgm,
                 onGenerateCoverPoster = onGenerateCoverPoster,
                 onExportJianyingZip = onExportJianyingZip,
                 onUpdateShotTimeline = onUpdateShotTimeline,
                 onUpdateEpisodeSubtitleStyle = onUpdateEpisodeSubtitleStyle,
                 onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
                 onLoadEpisodeBgmPath = onLoadEpisodeBgmPath,
-                onInspectExportedEpisode = onInspectExportedEpisode,
                 onExportProjectBackup = onExportProjectBackup,
                 onMergeChaptersToLongFilm = onMergeChaptersToLongFilm,
                 onCleanupProjectCache = onCleanupProjectCache,
@@ -441,7 +427,7 @@ fun ProjectStudioScreen(
                 onReframeEpisodeVideo = { targetAspect ->
                     scope.launch {
                         val (w, h) = if (targetAspect == "9:16") 720 to 1280 else 1280 to 720
-                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, ReframeMode.CENTER_CROP, 0f)
+                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, "CENTER_CROP", 0f)
                             .onSuccess {
                                 session.lastWave8ExportFile = it
                                 session.lastWave8ExportLabel = "${targetAspect} 重构图成片"

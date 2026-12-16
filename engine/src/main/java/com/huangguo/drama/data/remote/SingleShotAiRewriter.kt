@@ -303,7 +303,7 @@ class SingleShotAiRewriter(
 
             val proposal = ShotRewriteProposal(
                 visualPrompt = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt,
-                cameraMovement = cameraRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.cameraMovement.name,
+                cameraMovement = cameraRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "",
                 dialogue = dialogueRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE
             )
@@ -315,7 +315,7 @@ class SingleShotAiRewriter(
                 "\n- 旁白：$it"
             }.orEmpty()
             return """
-                $header（第 ${shot.shotIndex} 镜 | 景别：${shot.scale.name}(${shot.scale.label}) | 运镜：${shot.cameraMovement.name}(${shot.cameraMovement.label}) | 情绪：${shot.emotionMood} | 时长：${shot.durationSeconds}s）
+                $header（第 ${shot.shotIndex} 格 | 景别：${shot.scale.name}(${shot.scale.label}) | 情绪：${shot.emotionMood}）
                 - 画面描述：${shot.visualPrompt}
                 - 台词：${shot.dialogue.ifBlank { "（无台词）" }}$narrationPart
             """.trimIndent()

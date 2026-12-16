@@ -4,10 +4,8 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.applyRegenerationPrompt
 import com.huangguo.drama.data.generateShotKeyframeImpl
-import com.huangguo.drama.data.generateShotAudioImpl
 import com.huangguo.drama.data.hasActiveVideoWork
 import com.huangguo.drama.data.withCommittedShot
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
@@ -165,19 +163,13 @@ class RepositoryShotMediaRegenerator(
                 )
             }
 
-            val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME
-            val voice = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME
-            require(!voice || (normalizedPrompt.isEmpty() && (targetShot.dialogue.isNotBlank() || targetShot.narration.isNotBlank()))) {
-                "配音需有台词或旁白且不接受画面提示词"
-            }
-            require(video || voice || mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) { "不支持的 media_type：$mediaType" }
-            val resumeOnly = video && !forceNewSubmit && normalizedPrompt.isEmpty() && targetShot.hasPendingRemoteTask()
-            if (repository.isShotLocked(targetShot.id) || (!resumeOnly && targetShot.hasActiveVideoWork())) {
+            require(mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) { "不支持的 media_type：$mediaType（仅支持 image）" }
+            if (repository.isShotLocked(targetShot.id)) {
                 return ShotRegenerationOutcome(
                     succeeded = false,
                     shotId = shotId,
                     mediaType = mediaType,
-                    errorMessage = "分镜已锁定或已有云端任务，暂不能重绘"
+                    errorMessage = "分镜已锁定，暂不能重绘"
                 )
             }
 
@@ -187,11 +179,6 @@ class RepositoryShotMediaRegenerator(
             val expected = if (promptApplied) repository.applyRegenerationPrompt(targetShot, normalizedPrompt) else targetShot
 
             when (mediaType) {
-                NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME -> {
-                    val updated = repository.generateShotAudioImpl(shotId, expected).getOrThrow()
-                    check(AgentQualityInspector.validMedia(updated.keyframeLocalPath)) { "配音文件无效" }
-                    ShotRegenerationOutcome(true, shotId, mediaType, updated.keyframeLocalPath, "分镜 $shotId 配音完成")
-                }
                 NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE -> {
                     val result = withCommittedShot(targetShot, expected) { repository.generateShotKeyframeImpl(shotId, expected) }
                     val updated = result.getOrElse { err ->
@@ -217,37 +204,6 @@ class RepositoryShotMediaRegenerator(
                             "分镜 ${updated.id} 首帧图重绘完成但未返回有效文件路径"
                         },
                         errorMessage = if (path.isEmpty()) "未生成有效首帧图路径" else "",
-                        promptApplied = promptApplied
-                    )
-                }
-
-                NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME -> {
-                    val result = withCommittedShot(targetShot, expected) {
-                        repository.generateShotVideo(shotId, forceNewSubmit, expected)
-                    }
-                    val updated = result.getOrElse { err ->
-                        if (err is CancellationException) throw err
-                        val msg = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
-                        return ShotRegenerationOutcome(
-                            succeeded = false,
-                            shotId = shotId,
-                            mediaType = mediaType,
-                            errorMessage = "分镜视频重绘失败：$msg",
-                            promptApplied = promptApplied
-                        )
-                    }
-                    val path = updated.keyframeLocalPath.trim()
-                    ShotRegenerationOutcome(
-                        succeeded = path.isNotEmpty(),
-                        shotId = updated.id,
-                        mediaType = mediaType,
-                        outputPath = path,
-                        summary = if (path.isNotEmpty()) {
-                            "分镜 ${updated.id} 视频重绘完成"
-                        } else {
-                            "分镜 ${updated.id} 视频重绘完成但未返回有效文件路径"
-                        },
-                        errorMessage = if (path.isEmpty()) "未生成有效视频路径" else "",
                         promptApplied = promptApplied
                     )
                 }
@@ -582,7 +538,7 @@ class NovelAgentSkillAndCheckTools(
                 "failed_shot_ids",
                 buildJsonArray { report.failedShotIds.forEach { add(JsonPrimitive(it)) } }
             )
-            put("exported_video_path", report.exportedComicPath)
+            put("exported_comic_path", report.exportedComicPath)
             put("exported_video_valid", report.exportedVideoValid)
             put("summary", report.summary)
             put(
@@ -706,8 +662,6 @@ class NovelAgentSkillAndCheckTools(
         const val TOOL_REGENERATE_SHOT_MEDIA = "regenerate_shot_media"
 
         const val MEDIA_TYPE_IMAGE = "image"
-        const val MEDIA_TYPE_KEYFRAME = "video"
-        const val MEDIA_TYPE_KEYFRAME = "voiceover"
 
         val SUPPORTED_TOOL_NAMES: Set<String> = setOf(
             TOOL_LIST_SKILLS,
@@ -911,7 +865,7 @@ class NovelAgentSkillAndCheckTools(
             AgentToolSpec(
                 name = TOOL_REGENERATE_SHOT_MEDIA,
                 displayTitle = "单镜定点重绘",
-                description = "对指定 shot_id 定点重新生成配音（voiceover）、首帧图（media_type=\"image\"）或视频（media_type=\"video\"），支持传入 prompt_override 局部微调以实现质检不通过后的单镜自愈。",
+                description = "对指定 shot_id 定点重新生成分镜关键图（media_type=\"image\"），支持传入 prompt_override 局部微调以实现质检不通过后的单镜自愈。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
@@ -926,8 +880,8 @@ class NovelAgentSkillAndCheckTools(
                         },
                         "media_type": {
                           "type": "string",
-                          "enum": ["image", "video", "voiceover"],
-                          "description": "重绘媒体类型：image（首帧图）、video（视频镜头）或 voiceover（配音，不接受 prompt_override）"
+                          "enum": ["image"],
+                          "description": "重绘媒体类型：仅支持 image（分镜关键图）"
                         },
                         "prompt_override": {
                           "type": "string",

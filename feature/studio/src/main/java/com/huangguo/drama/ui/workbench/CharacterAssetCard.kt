@@ -156,6 +156,7 @@ internal fun CharacterAssetCard(
             }
             Text("外貌锚点：${char.appearancePrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
             Text(
+                text = "服饰锚点：${char.wardrobePrompt.ifBlank { "默认服饰" }}",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )

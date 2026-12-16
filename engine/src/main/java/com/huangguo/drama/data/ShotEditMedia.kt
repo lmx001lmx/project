@@ -10,11 +10,9 @@ internal fun StoryboardShot.hasActiveVideoWork() = when (status) {
     else -> false
 }
 
-// During a paid re-render the previous completed video stays in Room until acceptance.
-// Check both the live claim and the persisted state, from inside the write transaction.
 internal fun DramaRepository.requireNoVideoWork(shot: StoryboardShot) {
     check(!shot.hasActiveVideoWork() && !isVideoGenerating(shot.id)) {
-        "分镜 #${shot.shotIndex} 有在途视频任务，请先续接或等待任务结束"
+        "分镜 #${shot.shotIndex} 有在途任务，请等待任务结束"
     }
 }
 
@@ -23,7 +21,6 @@ internal fun DramaRepository.requireShotEditable(shot: StoryboardShot) {
     requireNoVideoWork(shot)
 }
 
-/** A dialog owns only fields changed since it opened. Compare the paired frame references together. */
 internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: StoryboardShot): StoryboardShot {
     require(listOf(base, edited).all { it.id == id && it.episodeId == episodeId && it.projectId == projectId }) {
         "分镜归属已变化，请重新打开"
@@ -36,23 +33,16 @@ internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: Sto
         check(latest == before || latest == after) { "$label 已被其他操作修改，请复制需要保留的内容并重新打开分镜" }
         return after
     }
-    val frame = merge("首帧") { it.firstFrameUrl to it.keyframeLocalPath }
     return copy(
         visualPrompt = merge("画面提示词") { it.visualPrompt },
         dialogue = merge("对白") { it.dialogue },
         narration = merge("旁白") { it.narration },
-        cameraMovement = merge("运镜") { it.cameraMovement },
         scale = merge("景别") { it.scale },
-        durationSeconds = merge("时长") { it.durationSeconds },
         characterIds = merge("角色绑定") { it.characterIds },
         sceneId = merge("场景绑定") { it.sceneId },
-        firstFrameUrl = frame.first, keyframeLocalPath = frame.second
+        keyframeLocalPath = merge("关键帧") { it.keyframeLocalPath }
     )
 }
-
-    shotId == shot.id && projectId == shot.projectId && remoteVideoUrl == shot.remoteVideoUrl &&
-        (id.startsWith("take_pre_lipsync_") || note.contains("对口型前"))
-
 
 internal suspend fun DramaRepository.applyRegenerationPrompt(expected: StoryboardShot, prompt: String): StoryboardShot =
     lockedShotsMutex.withLock {
@@ -63,24 +53,18 @@ internal suspend fun DramaRepository.applyRegenerationPrompt(expected: Storyboar
         }
     }
 
-/** Invalidate pointers, never delete files: undo, Takes and snapshots may still own them. */
 internal fun StoryboardShot.invalidateChangedMedia(previous: StoryboardShot): StoryboardShot {
     val artworkChanged = visualPrompt != previous.visualPrompt || characterIds != previous.characterIds ||
         sceneId != previous.sceneId || scale != previous.scale || emotionMood != previous.emotionMood
-    val voiceChanged = dialogue != previous.dialogue || narration != previous.narration ||
-        characterIds != previous.characterIds || emotionMood != previous.emotionMood
-    val videoChanged = artworkChanged || voiceChanged || cameraMovement != previous.cameraMovement ||
-        durationSeconds != previous.durationSeconds || firstFrameUrl != previous.firstFrameUrl ||
-        lastFrameUrl != previous.lastFrameUrl || keyframeLocalPath != previous.keyframeLocalPath
-    if (!videoChanged) return this
-    check(!previous.hasActiveVideoWork()) { "分镜有在途视频任务，请先续接或等待任务结束" }
+    val textChanged = dialogue != previous.dialogue || narration != previous.narration
+    if (!artworkChanged && !textChanged && keyframeLocalPath == previous.keyframeLocalPath) return this
+    check(!previous.hasActiveVideoWork()) { "分镜有在途任务，请等待任务结束" }
     return copy(
-        localAudioPath = if (voiceChanged) "" else localAudioPath,
-        audioDurationMs = if (voiceChanged) 0L else audioDurationMs,
-        keyframeLocalPath = "",
         keyframeLocalPath = if (artworkChanged && previous.keyframeLocalPath == keyframeLocalPath) "" else keyframeLocalPath,
-        firstFrameUrl = if (artworkChanged && previous.firstFrameUrl == firstFrameUrl) "" else firstFrameUrl,
-        status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "", keyframeLocalPath = "",
-        remoteTaskId = "", remoteVideoUrl = "", remotePollEndpoint = ""
+        status = if (artworkChanged) ShotStatus.DRAFT else status,
+        progressPercent = if (artworkChanged) 0 else progressPercent,
+        errorMessage = "",
+        remoteTaskId = "",
+        remotePollEndpoint = ""
     )
 }

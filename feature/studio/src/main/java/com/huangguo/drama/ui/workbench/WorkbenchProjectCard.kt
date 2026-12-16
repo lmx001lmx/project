@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -217,29 +219,6 @@ internal fun WorkbenchProjectCard(
                             .background(HuangguoColors.InfoSoftBg)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
-                    if (proj.isPublishedToTheater) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(HuangguoColors.SuccessSoftBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = HuangguoColors.EmeraldDone,
-                                modifier = Modifier.size(10.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "已导出成片",
-                                color = HuangguoColors.EmeraldDone,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(

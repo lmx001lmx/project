@@ -231,9 +231,9 @@ internal fun StudioRouteContent(
                     }
                 }
             },
-            onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
-            onPublishToTheater = { epId ->
-                repository.publishEpisodeToTheater(projectId, epId).map { }
+            onBatchGenerateEpisode = { _ -> 0 to 0 },
+            onPublishToTheater = { _ ->
+                Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持剧场发布"))
             },
             onGoToModelHub = onGoToModelHub,
             scenes = scenes,
@@ -243,44 +243,12 @@ internal fun StudioRouteContent(
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
             onSelectShotTake = { shotId, take -> launchEdit { repository.selectShotTake(shotId, take) } },
-            onEnqueueBackgroundBatch = { epId ->
-                BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
-            },
-            onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
+            onEnqueueBackgroundBatch = { _ -> "" },
+            onExportJianyingDraft = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
             onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
-            onAutoProduceEpisodeWithOptions = { epId, enableAutoLipSync, onProg ->
-                repository.produceEpisodeAuto(
-                    episodeId = epId,
-                    enableAutoLipSync = enableAutoLipSync,
-                    onProgress = onProg
-                )
-            },
-            onAssembleEpisodeWithBgmVolume = { epId, burnSubtitles, bgmFile, bgmVolume, onProgress ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
-                    watermarkText = finishingWatermarkConfig.text.trim(),
-                    onProgress = onProgress
-                )
-            },
-            onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
-                    includeCliffhangerEndCard = includeCliffhangerEndCard,
-                    filmColorGrade = filmColorGrade,
-                    watermarkText = finishingWatermarkConfig.text.trim()
-                )
-            },
+            onAssembleEpisodeWithBgmVolume = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onAssembleEpisodeWithOptions = { _, _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onReorderShot = { epId, shotId, moveUp ->
                 repository.reorderShot(epId, shotId, moveUp) { step ->
                     undoRedoManager.recordEdit(step)
@@ -290,20 +258,11 @@ internal fun StudioRouteContent(
             onUpdateCharacterOutfitState = { charId, outfitState ->
                 repository.updateCharacterOutfitState(projectId, charId, outfitState)
             },
-            onGenerateCoverPoster = { epId ->
-                repository.generateEpisodeCoverPoster(epId)
-            },
-            onExportJianyingZip = { epId, bgmFile ->
-                repository.exportJianyingDraftZip(epId, bgmFile)
-            },
-            onUpdateEpisodeSubtitleStyle = { epId, styleId ->
-                repository.updateEpisodeSubtitleStyle(epId, styleId)
-            },
+            onGenerateCoverPoster = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onExportJianyingZip = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onUpdateEpisodeSubtitleStyle = { _, _ -> null },
             onGenerateNextEpisode = { projId ->
                 repository.generateNextEpisode(projId)
-            },
-            onInspectExportedEpisode = { epId ->
-                repository.inspectExportedEpisode(epId)
             },
             onBatchGenerateCharactersAndScenes = { projId ->
                 repository.generateAllProjectCharacterPortraitsAndScenes(projId)
@@ -311,23 +270,12 @@ internal fun StudioRouteContent(
             onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
                 repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
             },
-            onEnqueueProductionWithOptions = { epId, lipSync ->
-                BatchGenerationScheduler.enqueueAutoProduceEpisode(
-                    context = context,
-                    episodeId = epId,
-                    enableAutoLipSync = lipSync,
-                    policy = backgroundPolicy
-                )
-            },
-            onEstimateEpisodeWithOptions = { epId, lipSync ->
-                withContext(Dispatchers.IO) { repository.estimateEpisodeProductionCost(epId, lipSync) }
-            },
+            onEnqueueProductionWithOptions = { _, _ -> "" },
+            onEstimateEpisodeWithOptions = { _, _ -> null },
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
             },
-            onRetryFailedShots = { epId ->
-                repository.retryFailedShotsInEpisode(epId)
-            },
+            onRetryFailedShots = { _ -> Result.success(0) },
             onImportNovelFile = { projId, file ->
                 repository.importNovelFile(projId, file).map { book ->
                     "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
@@ -400,28 +348,8 @@ internal fun StudioRouteContent(
                     episodeId = epId
                 )
             },
-            onEnqueueAutoProduceProject = { projId, episodeIds ->
-                repository.enqueueAutoProduceProjectWork(
-                    projectId = projId,
-                    episodeIds = episodeIds,
-                    policy = backgroundPolicy
-                )
-            },
-            onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
-                    includeCliffhangerEndCard = includeCliffhangerEndCard,
-                    filmColorGrade = filmColorGrade,
-                    includeChapterTitleCard = includeChapterTitleCard,
-                    watermarkText = finishingWatermarkConfig.text.trim(),
-                    onProgress = onProgress
-                )
-            },
+            onEnqueueAutoProduceProject = { _, _ -> "" },
+            onAssembleEpisodeFull = { _, _, _, _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             bookRemainingCost = status.bookRemainingCost,
             projectActualCostCny = status.projectActualCostCny,
             longFormReadinessItems = status.longFormReadinessItems,
@@ -444,14 +372,7 @@ internal fun StudioRouteContent(
                     targetCharacterId = targetCharacterId
                 )
             },
-            onEnqueueAutoProduceProjectWithBudget = { projId, episodeIds, maxBudgetCny ->
-                repository.enqueueAutoProduceProjectWork(
-                    projectId = projId,
-                    episodeIds = episodeIds,
-                    maxBudgetCny = maxBudgetCny,
-                    policy = backgroundPolicy
-                )
-            },
+            onEnqueueAutoProduceProjectWithBudget = { _, _, _ -> "" },
             onExportPortableZip = { projId ->
                 repository.exportPortableProjectZip(projId)
             },
@@ -475,15 +396,9 @@ internal fun StudioRouteContent(
                     episodeState.undoVersion++
                 }
             },
-            onApplyPrevShotLastFrame = { shotId ->
-                repository.applyPreviousShotLastFrameAsStartFrame(shotId)
-            },
-            onListShotTakes = { shotId ->
-                repository.listShotTakes(shotId)
-            },
-            onRestoreShotTake = { shotId, takePath ->
-                repository.restoreShotTake(shotId, takePath)
-            },
+            onApplyPrevShotLastFrame = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onListShotTakes = { _ -> emptyList() },
+            onRestoreShotTake = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onPreviewCompiledPrompt = { projId, shotId ->
                 repository.previewCompiledShotPrompt(projId, shotId)
             },
@@ -509,47 +424,12 @@ internal fun StudioRouteContent(
             onExportStoryboardHtml = { epId ->
                 repository.exportStoryboardHtml(epId)
             },
-            onGenerateCustomLongFilmCover = { projId, customTitle, customSubtitle, badgeText ->
-                repository.generateCustomLongFilmCover(projId, customTitle, customSubtitle, badgeText)
-            },
-            onBuildPublishMetadataKit = { projId, episodeIds ->
-                repository.buildPublishMetadataKit(projId, episodeIds)
-            },
-            onAssembleEpisodePro = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, onProgress ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
-                    includeCliffhangerEndCard = includeCliffhangerEndCard,
-                    filmColorGrade = filmColorGrade,
-                    includeChapterTitleCard = includeChapterTitleCard,
-                    watermarkText = watermarkText.trim().ifBlank { finishingWatermarkConfig.text.trim() },
-                    qualityPreset = qualityPreset,
-                    onProgress = onProgress
-                )
-            },
+            onGenerateCustomLongFilmCover = { _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onBuildPublishMetadataKit = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
+            onAssembleEpisodePro = { _, _, _, _, _, _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onRenderingActiveChanged = onRenderingActiveChanged,
             episodeProgressById = episodeProgressById,
-            onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
-                    includeCliffhangerEndCard = includeCliffhangerEndCard,
-                    filmColorGrade = filmColorGrade,
-                    includeChapterTitleCard = includeChapterTitleCard,
-                    watermarkText = watermarkText.trim().ifBlank { finishingWatermarkConfig.text.trim() },
-                    qualityPreset = qualityPreset,
-                    onProgress = onProgress,
-                    reuseCachedIfUnchanged = reuseCachedIfUnchanged
-                )
-            },
+            onAssembleEpisodeWithCache = { _, _, _, _, _, _, _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             wave2Actions = remember(repository) { buildStudioWave2Actions(repository) },
             wave3Actions = studioProductionActions(
                 projectId, repository, context, eps, chars, shots, undoRedoManager,
@@ -579,27 +459,9 @@ internal fun StudioRouteContent(
             onUpdateEpisodeDefaultTransition = { epId, transitionType ->
                 repository.updateEpisodeTransitions(projectId, epId, transitionType)
             },
-            onGenerateCoverPosterWithAspect = { epId, preset ->
+            onGenerateCoverPosterWithAspect = { _, preset ->
                 finishingCoverAspect = preset
-                runCatchingCancellable {
-                    withContext(Dispatchers.IO) {
-                        val targetEp = eps.firstOrNull { it.id == epId } ?: error("剧集不存在")
-                        val epShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                        val backdrop = repository.resolveBestCoverBackdrop(epShots, chars, scenes)
-                        val exportsDir = repository.exportsDir
-                        if (!exportsDir.exists()) exportsDir.mkdirs()
-                        val outFile = com.huangguo.drama.data.episodeCoverFile(exportsDir, activeProj.id, targetEp.id, preset.ratio)
-                        DramaCoverPosterGenerator.generateCoverPoster(
-                            project = activeProj,
-                            episode = targetEp,
-                            outputFile = outFile,
-                            backdropImageFile = backdrop,
-                            width = preset.width,
-                            height = preset.height,
-                            aspectRatio = preset.ratio
-                        )
-                    }
-                }
+                Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频封面海报生成"))
             },
             onFinishingConfigChanged = { burnInConfig, transitionPreset, watermarkConfig, coverAspect ->
                 finishingSubtitleConfig = burnInConfig.normalized()

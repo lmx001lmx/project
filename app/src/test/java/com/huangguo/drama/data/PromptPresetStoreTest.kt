@@ -41,16 +41,11 @@ class PromptPresetStoreTest {
         visualPrompt = visualPrompt,
         dialogue = "",
         emotionMood = emotionMood,
-        durationSeconds = 5,
-        firstFrameUrl = "",
-        lastFrameUrl = "",
         providerId = "local_demo",
         modelName = "",
         statusName = ShotStatus.DRAFT.name,
         progressPercent = 0,
         remoteTaskId = "",
-        remoteVideoUrl = "",
-        localVideoPath = "",
         errorMessage = "",
         updatedAt = 1000L
     )

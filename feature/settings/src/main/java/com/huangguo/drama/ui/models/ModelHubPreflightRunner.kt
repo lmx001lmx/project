@@ -27,18 +27,7 @@ internal suspend fun runModelHubPreflight(
     ledgerRepository: DramaRepository?,
     preflightChecker: ProductionPreflightChecker
 ): PreflightReport {
-    val routing = withContext(Dispatchers.IO) {
-        activeProject?.let { ledgerRepository?.projectModelRoutingStore?.getRouting(it.id) }
-    }
-    val provider = routing?.videoProviderId.orEmpty().trim()
-        .ifBlank { activeShots.firstOrNull()?.providerId.orEmpty() }
-        .ifBlank { activeProject?.defaultProviderId.orEmpty() }
-        .ifBlank { activeDefaultProviderId }
-        ?: error("未找到项目视频服务配置：$provider")
-    val primaryVideo = base.copy(
-        modelName = routing?.videoModelName.orEmpty().trim().ifBlank { base.modelName },
-        defaultResolution = routing?.videoResolution.orEmpty().trim().ifBlank { base.defaultResolution }
-    )
+
     val projectId = activeProject?.id
     val effectiveImage = projectId?.let { ledgerRepository?.resolveImageConfigForProject(it) } ?: imageConfig
     val effectiveLlm = projectId?.let { ledgerRepository?.resolveLlmConfigForProject(it) } ?: llmConfig

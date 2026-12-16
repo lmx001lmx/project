@@ -20,16 +20,8 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.soundEffectParts
 import androidx.annotation.OptIn
-import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import android.media.MediaMetadataRetriever
-import com.huangguo.drama.media.StorageSpaceGuard
-import com.huangguo.drama.media.EpisodeBoundaryClip
-import com.huangguo.drama.media.EpisodeBoundaryClips
-import com.huangguo.drama.media.ParsedSrtEntry
-import com.huangguo.drama.media.isEpisodeSubtitle
-import com.huangguo.drama.media.hasReplacementAudio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -152,13 +144,9 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
     }
     val shotsCloned = remapped.shots.map { sh ->
         sh.copy(
-            sfxCue = soundEffectParts(sh.sfxCue).joinToString(" + ") { cloneLocalPath(it, audioDir, "clone_sfx") },
             keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, shotsDir, "clone_shot_${sanitizeToken(sh.id, "shot")}"),
             keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, shotsDir, "clone_lipsync_${sanitizeToken(sh.id, "shot")}"),
             keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, keyframesDir, "clone_kf_${sanitizeToken(sh.id, "shot")}"),
-            firstFrameUrl = cloneLocalPath(sh.firstFrameUrl, keyframesDir, "clone_ff_${sanitizeToken(sh.id, "shot")}"),
-            lastFrameUrl = cloneLocalPath(sh.lastFrameUrl, keyframesDir, "clone_lf_${sanitizeToken(sh.id, "shot")}"),
-            localAudioPath = cloneLocalPath(sh.localAudioPath, audioDir, "clone_audio_${sanitizeToken(sh.id, "shot")}")
         )
     }
     val takesCloned = remapped.takes.map { tk ->
@@ -314,7 +302,6 @@ internal suspend fun DramaRepository.duplicateProjectImpl(projectId: String): Re
     val remapped = ProjectBackupManager.remapIdentifiers(source)
     val clonedProject = remapped.project.copy(
         title = "${remapped.project.title} (副本)",
-        isPublishedToTheater = false,
         updatedAt = System.currentTimeMillis()
     )
     insertIndependentProject(remapped.copy(project = clonedProject))
@@ -1155,589 +1142,6 @@ suspend fun DramaRepository.restoreImportedSidecar(
         }
 }
 
-internal suspend fun DramaRepository.generateEpisodeCoverPosterImpl(episodeId: String): Result<File> = runSuspendCatching {
-    withContext(Dispatchers.IO) {
-        val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        val characters = dao.getCharacters(project.id).map { it.toDomain() }
-        val scenes = dao.getScenes(project.id).map { it.toDomain() }
-        val backdrop = resolveBestCoverBackdrop(shots, characters, scenes)
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val outputFile = episodeCoverFile(exportsDir, project.id, episode.id,
-            project.aspectRatio.ifBlank { "3:4" })
-        DramaCoverPosterGenerator.generateCoverPoster(
-            project = project,
-            episode = episode,
-            outputFile = outputFile,
-            backdropImageFile = backdrop,
-            aspectRatio = project.aspectRatio
-        )
-    }
-}
-
-internal suspend fun DramaRepository.deliveryBgm(episodeId: String, selected: File? = null): File? = withContext(Dispatchers.IO) {
-    val pointer = File(episodeBgmDir, "${sanitizeEpisodeBgmId(episodeId)}.path")
-    val bound = pointer.takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotBlank() }?.let(::File)
-    (selected ?: bound)?.also { com.huangguo.drama.media.requireDeliveryMedia("章节 $episodeId 配乐", it) }
-}
-
-internal suspend fun DramaRepository.exportJianyingDraftImpl(episodeId: String, bgmFile: File?): Result<String> = runSuspendCatching {
-    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-    val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
-    val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-    val sfxMixSpecs = loadShotSfxMixSpecs(shots.map { it.id }.toSet())
-    val timeline = buildEpisodeTimeline(episodeId, shots, editing = true)
-    val draftDir = withContext(Dispatchers.IO) {
-        jianyingExporter.exportDraftBundle(
-            project = project,
-            episode = episode,
-            shots = timeline.selectShots(shots),
-            outputDir = File(exportsDir, "jianying"),
-            bgmFile = deliveryBgm(episodeId, bgmFile),
-            sfxMixSpecs = sfxMixSpecs,
-            shotPlans = timeline.shotPlans,
-            boundaries = timeline.boundaries
-        )
-    }
-    draftDir.absolutePath
-}
-
-internal suspend fun DramaRepository.exportJianyingDraftZipImpl(episodeId: String, bgmFile: File?): Result<File> =
-    runSuspendCatching {
-        val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        val sfxMixSpecs = loadShotSfxMixSpecs(shots.map { it.id }.toSet())
-        val timeline = buildEpisodeTimeline(episodeId, shots, editing = true)
-        withContext(Dispatchers.IO) {
-            if (!exportsDir.exists()) exportsDir.mkdirs()
-            jianyingExporter.exportDraftZip(
-                project = project,
-                episode = episode,
-                shots = timeline.selectShots(shots),
-                outputDir = exportsDir,
-                bgmFile = deliveryBgm(episodeId, bgmFile),
-                sfxMixSpecs = sfxMixSpecs,
-                shotPlans = timeline.shotPlans,
-                boundaries = timeline.boundaries
-            )
-        }
-    }
-
-/**
- * 成片时间线：字幕与剪辑工程导出的唯一时长来源。
- *
- * 之前 SRT/ASS 与剪映/FCPXML 各自估算镜头时长，既不计片头，也不复用成片的
- * 裁剪、循环衔接与配音扩展规则，导出的时间码与片段边界会偏离成片。
- */
-data class EpisodeTimeline(
-    val entries: List<EpisodeTimelinePlanner.ShotTimelineEntry>,
-    val boundaries: EpisodeBoundaryClips,
-    val isDraft: Boolean = true
-) {
-    val hasFilmShots: Boolean get() = entries.isNotEmpty()
-    val introDurationMs: Long get() = boundaries.intro?.durationMs ?: 0L
-
-    val shotPlans = entries.associateBy { it.shotId }
-
-    fun selectShots(shots: List<StoryboardShot>): List<StoryboardShot> {
-        check(!hasFilmShots || (shots.size == entries.size && shots.all { it.id in shotPlans })) { "分镜与成片时间线不匹配" }
-        return shots
-    }
-
-    fun subtitleDir(root: File): File = if (isDraft) File(root, "drafts").apply { mkdirs() } else root
-}
-
-
-internal fun probeLocalMediaDurationMs(file: File?): Long {
-    if (file == null || !file.exists() || !file.isFile) return 0L
-    return runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.absolutePath)
-            retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-                ?.takeIf { it > 0L }
-                ?: 0L
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }.getOrDefault(0L)
-}
-
-@kotlinx.serialization.Serializable
-data class FilmShotPlan(
-    val id: String, val updatedAt: Long, val sourceMs: Long, val trimStart: Long, val trimEnd: Long,
-    val ranges: List<Pair<Long, Long>>, val durationMs: Long, val startMs: Long
-)
-
-@kotlinx.serialization.Serializable
-data class FilmPlan(
-    val path: String, val bytes: Long, val modified: Long, val shots: List<FilmShotPlan>,
-    val intro: Pair<String, Long>?, val outro: Pair<String, Long>?
-)
-
-internal fun DramaRepository.filmPlanDir(id: String) =
-    File(sidecarRootDir, "film_timelines/${UUID.nameUUIDFromBytes(id.toByteArray())}")
-
-private fun DramaRepository.filmPlanFile(id: String, time: Long) = File(filmPlanDir(id), "$time.json")
-
-data class FilmPosition(val shotId: String, val sourceMs: Long, val nextId: String?)
-
-class FilmPlayback(
-    internal val episodeId: String, internal val exportedAt: Long, val plan: FilmPlan
-) {
-    fun locate(positionMs: Long): FilmPosition? {
-        val index = plan.shots.binarySearchBy(positionMs) { it.startMs }.let { if (it >= 0) it else -it - 2 }
-        val shot = plan.shots.getOrNull(index) ?: return null
-        var elapsed = positionMs - shot.startMs
-        if (elapsed !in 0L until shot.durationMs) return null
-        for ((start, end) in shot.ranges) {
-            if (elapsed < end - start) return FilmPosition(shot.id, start + elapsed, plan.shots.getOrNull(index + 1)?.id)
-            elapsed -= end - start
-        }
-        return null
-    }
-}
-
-suspend fun DramaRepository.loadFilmPlayback(id: String, generation: Long): FilmPlayback? = withContext(Dispatchers.IO) {
-    val ep = dao.getEpisode(id)?.toDomain() ?: return@withContext null
-    if (ep.exportedAt != generation || generation <= 0L) return@withContext null
-    val file = File(ep.exportedComicPath)
-    val plan = runCatching { repoJson.decodeFromString<FilmPlan>(filmPlanFile(id, generation).readText()) }
-        .getOrNull() ?: return@withContext null
-    val shots = dao.getEpisodeShots(id).sortedBy { it.shotIndex }
-    if (!file.isFile || file.length() <= 0 || plan.path != file.absolutePath || plan.bytes != file.length() ||
-        plan.modified != file.lastModified() || plan.shots.isEmpty() ||
-        plan.shots.map { it.id to it.updatedAt } != shots.map { it.id to it.updatedAt }) return@withContext null
-    var cursor = plan.intro?.second ?: 0L
-    for (shot in plan.shots) {
-        if (cursor < 0 || shot.startMs != cursor || shot.durationMs <= 0 || shot.id.isBlank() ||
-            shot.ranges.any { (start, end) -> start < 0 || start >= end || end > shot.sourceMs } ||
-            shot.ranges.sumOf { it.second - it.first } != shot.durationMs) return@withContext null
-        cursor += shot.durationMs
-    }
-    FilmPlayback(id, generation, plan)
-}
-
-// Reserve a distinct generation for new renders. Only Room's committed exportedAt makes
-// a plan visible; losing a concurrent commit can never replace an earlier film's timeline.
-suspend fun DramaRepository.persistFilmTimeline(
-    episodeId: String, file: File, shots: List<StoryboardShot>, glossary: ProjectGlossaryConfig,
-): Long = withContext(Dispatchers.IO) {
-    val timeline = planDraftTimeline(shots.sortedBy { it.shotIndex }, glossary, mix)
-    check(timeline.hasFilmShots && file.isFile && file.length() > 0L) { "无法记录成片时间线" }
-    val revisions = shots.associate { it.id to it.updatedAt }
-    val plan = FilmPlan(file.absolutePath, file.length(), file.lastModified(), timeline.entries.map {
-        FilmShotPlan(it.shotId, revisions.getValue(it.shotId), it.sourceDurationMs, it.trimStartMs,
-            it.trimEndMs, it.clipRanges, it.durationMs, it.startMs)
-    }, timeline.boundaries.intro?.let { it.file.absolutePath to it.durationMs },
-        timeline.boundaries.outro?.let { it.file.absolutePath to it.durationMs })
-    var time = System.currentTimeMillis()
-    filmPlanFile(episodeId, time).parentFile?.mkdirs()
-    while (!filmPlanFile(episodeId, time).createNewFile()) time++
-    atomicWriteText(filmPlanFile(episodeId, time), repoJson.encodeToString(plan))
-    time
-}
-
-suspend fun DramaRepository.buildEpisodeTimeline(
-    episodeId: String,
-    shotSnapshot: List<StoryboardShot>? = null,
-    glossarySnapshot: ProjectGlossaryConfig? = null,
-    editing: Boolean = false,
-    merging: Boolean = false
-): EpisodeTimeline = withContext(Dispatchers.IO) {
-        val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val shots = (shotSnapshot ?: dao.getEpisodeShots(episodeId).map { it.toDomain() }).sortedBy { it.shotIndex }
-        val film = File(episode.exportedComicPath)
-        if (film.isFile && film.length() > 0L) {
-            val saved = filmPlanFile(episodeId, episode.exportedAt)
-            if (java.nio.file.Files.notExists(saved.toPath())) {
-                // Legacy exports have no generation sidecar. Never infer a shorter timeline
-                // from today's surviving sources. A chapter without captions only needs the MP4.
-                if (merging && shots.none { it.dialogue.isNotBlank() || it.narration.isNotBlank() }) {
-                    return@withContext EpisodeTimeline(emptyList(), EpisodeBoundaryClips(), isDraft = false)
-                }
-                val missing = shots.filter { it.status != ShotStatus.COMPLETED || resolveShotVideoFile(it) == null }
-                require(shots.isNotEmpty() && missing.isEmpty()) {
-                    "第${episode.episodeNumber}章旧成片缺少完整时间线，请补齐分镜 ${missing.joinToString { it.shotIndex.toString() }} 后重新合成"
-                }
-                val glossary = glossarySnapshot ?: getProjectGlossary(episode.projectId)
-                require(shots.none { episode.exportedAt > 0L && it.updatedAt > episode.exportedAt } &&
-                    (listOf(glossary.introVideoPath, glossary.outroVideoPath) + shots.flatMap {
-                        listOf(it.localAudioPath, it.keyframeLocalPath)
-                    }).all { it.isBlank() || resolveExistingLocalFile(it) != null }) { "旧成片素材缺失或已变更，请重新合成" }
-                val rebuilt = planDraftTimeline(shots, glossary, mixSnapshot)
-                val expected = rebuilt.entries.sumOf { it.durationMs } + rebuilt.introDurationMs + (rebuilt.boundaries.outro?.durationMs ?: 0L)
-                val actual = probeLocalMediaDurationMs(film)
-                require(rebuilt.hasFilmShots && (actual <= 0L || kotlin.math.abs(actual - expected) <= 100L)) {
-                    "第${episode.episodeNumber}章旧成片时长与分镜不一致，请重新合成"
-                }
-                return@withContext rebuilt.copy(isDraft = false)
-            }
-            val plan = runCatching { repoJson.decodeFromString<FilmPlan>(saved.readText()) }.getOrNull()
-            require(plan != null && plan.path == film.absolutePath && plan.bytes == film.length() &&
-                plan.modified == film.lastModified() && plan.shots.isNotEmpty() &&
-                plan.shots.map { it.id to it.updatedAt } == shots.map { it.id to it.updatedAt }) {
-                "第${episode.episodeNumber}章缺少匹配的成片时间线，请重新合成后导出"
-            }
-            if (editing) {
-                val missing = shots.filter { resolveShotVideoFile(it) == null }
-                require(missing.isEmpty()) { "第${episode.episodeNumber}章缺少分镜视频：${missing.joinToString { it.shotIndex.toString() }}" }
-                require(listOfNotNull(plan.intro, plan.outro).all { File(it.first).isFile }) { "片头或片尾素材缺失" }
-            }
-            return@withContext EpisodeTimeline(plan.shots.map {
-                EpisodeTimelinePlanner.ShotTimelineEntry(it.id, it.sourceMs, it.trimStart, it.trimEnd,
-                    it.ranges, it.durationMs, it.startMs)
-            }, EpisodeBoundaryClips(plan.intro?.let { EpisodeBoundaryClip(File(it.first), it.second) },
-                plan.outro?.let { EpisodeBoundaryClip(File(it.first), it.second) }), isDraft = false)
-        }
-        planDraftTimeline(shots, glossarySnapshot ?: getProjectGlossary(episode.projectId), mixSnapshot)
-    }
-private suspend fun DramaRepository.planDraftTimeline(
-): EpisodeTimeline = withContext(Dispatchers.IO) {
-        val mix = mixSnapshot ?: loadShotSfxMixSpecs(shots.mapTo(hashSetOf()) { it.id })
-        fun boundary(path: String): EpisodeBoundaryClip? = resolveExistingLocalFile(path)
-            ?.takeIf { it.canRead() }
-            ?.let { EpisodeBoundaryClip(it, probeLocalMediaDurationMs(it).takeIf { duration -> duration > 0L } ?: 3000L) }
-
-        val ready = shots.mapNotNull { shot ->
-            if (shot.status != ShotStatus.COMPLETED) return@mapNotNull null
-            val videoFile = resolveShotVideoFile(shot) ?: return@mapNotNull null
-            shot.id to shot.toRenderSegment(videoFile).copy(sfxOffsetMs = spec.sfxOffsetMs, sfxGain = spec.sfxGain)
-        }
-        if (ready.isEmpty() || ready.size != shots.size) return@withContext EpisodeTimeline(emptyList(), EpisodeBoundaryClips())
-        val boundaries = EpisodeBoundaryClips(boundary(glossary.introVideoPath), boundary(glossary.outroVideoPath))
-        val introDurationMs = boundaries.intro?.durationMs ?: 0L
-        val inputs = ready.map { (shotId, segment) ->
-            val fallbackDurationMs = segment.durationMs.coerceAtLeast(1000L)
-            EpisodeTimelinePlanner.ShotTimelineInput(
-                shotId = shotId,
-                sourceDurationMs = probeLocalMediaDurationMs(segment.videoFile).takeIf { it > 0L }
-                    ?: fallbackDurationMs,
-                trimStartMs = segment.trimStartMs,
-                trimEndMs = segment.trimEndMs,
-                audioDurationMs = 0L,
-                fallbackDurationMs = fallbackDurationMs
-            )
-        }
-        val basePlan = EpisodeTimelinePlanner.planShots(inputs, introDurationMs)
-        val segments = ready.map { it.second }
-        if (segments.none { it.hasReplacementAudio() }) return@withContext EpisodeTimeline(basePlan, boundaries)
-
-        // 复用合片的解码、配音偏移和音效规则，取得实际音轨占用的时长。
-        val cacheDir = appContext?.cacheDir ?: exportsDir.apply { mkdirs() }
-        val tempDir = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "timeline_audio_").toFile()
-        try {
-            val audioPlan = EpisodeAudioMixPipeline.buildSegmentAudioTrack(
-                gapDir = tempDir,
-                validSegments = segments,
-                effectiveDurationsMs = basePlan.map { it.durationMs },
-                validIntroVideoFile = null,
-                probedIntroDurationMs = 0L,
-                introHasAudio = false,
-                validOutroVideoFile = null,
-                probedOutroDurationMs = 0L,
-                outroHasAudio = false,
-                generatedGapFiles = mutableListOf(),
-                probeDurationMs = { file, fallback -> probeLocalMediaDurationMs(file).takeIf { it > 0L } ?: fallback },
-                alignShotDurationMs = { index, _, target ->
-                    val plan = basePlan[index]
-                    EpisodeTimelinePlanner.resolveAchievableClipTargetMs(plan.trimStartMs, plan.trimEndMs, target)
-                },
-                includeAudioItems = false,
-                checkCancelled = { ensureActive() }
-            )
-            EpisodeTimeline(
-                EpisodeTimelinePlanner.planShots(inputs, introDurationMs, audioPlan.effectiveShotDurationsMs),
-                boundaries
-            )
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-private fun DramaRepository.resolveProbedEffectiveShotDurationMs(shot: StoryboardShot): Long {
-    val videoFile = resolveShotVideoFile(shot)
-    val probedVideoMs = if (videoFile != null) {
-        runCatching {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(videoFile.absolutePath)
-                retriever
-                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull()
-                    ?.takeIf { it > 0L }
-                    ?: 0L
-            } finally {
-                runCatching { retriever.release() }
-            }
-        }.getOrDefault(0L)
-    } else {
-        0L
-    }
-    val effectiveVideoMs = if (probedVideoMs > 0L) {
-        val safeStart = shot.trimStartMs.coerceIn(0L, probedVideoMs)
-        val rawEnd = if (shot.trimEndMs > 0L) shot.trimEndMs.coerceAtMost(probedVideoMs) else probedVideoMs
-        if (rawEnd > safeStart) (rawEnd - safeStart) else probedVideoMs
-    } else {
-        0L
-    }
-}
-
-private fun resolveSubtitleSpeaker(shot: StoryboardShot, names: Map<String, String>): String =
-    shot.characterIds.firstOrNull()?.let { names[it] }.orEmpty().trim()
-
-internal suspend fun DramaRepository.exportEpisodeSrtImpl(episodeId: String): Result<File> = runSuspendCatching {
-    withContext(Dispatchers.IO) {
-        val episode = dao.getEpisode(episodeId)?.toDomain()
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法导出字幕" }
-        val characterNameById = episode?.projectId?.let { projId ->
-            dao.getCharacters(projId).map { it.toDomain() }.associate { it.id to it.name }
-        }.orEmpty()
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val timeline = buildEpisodeTimeline(episodeId, shots)
-        val outFile = File(timeline.subtitleDir(exportsDir), "Huangguo_${episodeId}.srt")
-        val timelineShots = timeline.selectShots(shots)
-        require(timelineShots.isNotEmpty()) { "当前剧集暂无可导出的分镜，无法导出字幕" }
-    }
-}
-
-internal suspend fun DramaRepository.mergeChaptersToLongFilmImpl(
-    projectId: String,
-    episodeIds: List<String>,
-    onProgress: (Int) -> Unit = {}
-): Result<Pair<File, File>> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val projectAtStart = dao.getProject(projectId) ?: error("项目不存在")
-    val allEpisodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    require(allEpisodes.isNotEmpty()) { "当前项目暂无章节，无法合片" }
-
-    val episodeById = allEpisodes.associateBy { it.id }
-    val candidateEpisodes = if (episodeIds.isNotEmpty()) {
-        val unknownIds = episodeIds.distinct().filterNot { it in episodeById }
-        require(unknownIds.isEmpty()) { "指定的章节不存在或不属于当前项目：${unknownIds.joinToString()}" }
-        episodeIds.mapNotNull { id -> episodeById[id] }.distinctBy { it.id }
-    } else {
-        allEpisodes
-    }
-    require(candidateEpisodes.isNotEmpty()) { "未找到指定的可合片章节" }
-
-    val chapterFileResults = withContext(Dispatchers.IO) {
-        candidateEpisodes.map { ep ->
-            val path = ep.exportedComicPath.trim()
-            val videoFile = path.takeIf { it.isNotBlank() }?.let(::File)
-            val reason = when {
-                videoFile == null -> "没有已导出的成片"
-                !videoFile.exists() -> "成片文件不存在"
-                !videoFile.isFile || !videoFile.canRead() -> "成片不可读"
-                videoFile.length() <= 0L -> "成片文件为空"
-                else -> null
-            }
-            ep to (videoFile?.takeIf { reason == null } to reason)
-        }
-    }
-    val invalidChapters = chapterFileResults.filter { (_, result) -> result.second != null }
-    require(invalidChapters.isEmpty()) {
-        "拒绝静默跳过未就绪章节：${invalidChapters.joinToString { (ep, result) -> "第${ep.episodeNumber}章 ${ep.title}（${result.second}）" }}"
-    }
-    val readyChapters = chapterFileResults.map { (ep, result) -> ep to requireNotNull(result.first) }
-    require(readyChapters.isNotEmpty()) { "当前没有可用于合片的已成片章节，请先导出章节成片" }
-
-    val selectedIds = candidateEpisodes.mapTo(hashSetOf()) { it.id }
-    suspend fun selectedShots() = dao.getProjectShots(projectId)
-        .filter { it.episodeId in selectedIds }
-        .map { it.toDomain() }
-        .groupBy { it.episodeId }
-        .mapValues { (_, shots) -> shots.sortedBy { it.shotIndex } }
-    val chapterShotsForFreshness = selectedShots()
-    val staleChapters = readyChapters.mapNotNull { (ep, _) ->
-        val chapterShots = chapterShotsForFreshness[ep.id].orEmpty()
-        val newerShot = chapterShots.maxByOrNull { it.updatedAt }
-            ?.takeIf { ep.exportedAt > 0L && it.updatedAt > ep.exportedAt &&
-                chapterShots.any { shot -> shot.dialogue.isNotBlank() || shot.narration.isNotBlank() } }
-        newerShot?.let { ep to it }
-    }
-    require(staleChapters.isEmpty()) {
-        "拒绝交付字幕与旧成片版本不一致的长片；请先重新导出章节：${staleChapters.joinToString { (ep, shot) -> "第${ep.episodeNumber}章（分镜${shot.shotIndex}在成片导出后已修改）" }}"
-    }
-
-    val shots = chapterShotsForFreshness.values.flatten()
-    val shotIds = shots.mapTo(hashSetOf()) { it.id }
-    val glossary = getProjectGlossary(projectId)
-    val mix = withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) }
-    val characterNameById = dao.getCharacters(projectId).associate { it.id to it.name }
-    val inputPaths = buildSet {
-        readyChapters.forEach { add(it.second.absolutePath) }
-        add(glossary.introVideoPath)
-        add(glossary.outroVideoPath)
-        shots.forEach { shot ->
-            add(shot.keyframeLocalPath)
-            add(shot.keyframeLocalPath)
-            add(shot.localAudioPath)
-            addAll(soundEffectParts(shot.sfxCue))
-        }
-    }.filter { File(it).isAbsolute }
-    suspend fun inputVersions() = withContext(Dispatchers.IO) {
-        inputPaths.associateWith { path ->
-            val file = File(path)
-            if (java.nio.file.Files.notExists(file.toPath())) null else {
-                val attrs = java.nio.file.Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
-                Triple(attrs.fileKey()?.toString(), attrs.size(), attrs.lastModifiedTime())
-            }
-        }
-    }
-    val versions = inputVersions()
-    val timelines = candidateEpisodes.associate { episode ->
-        episode.id to buildEpisodeTimeline(episode.id, chapterShotsForFreshness[episode.id].orEmpty(), glossary, mix, merging = true)
-    }
-    require(timelines.values.none { it.isDraft } && timelines.values.filter { it.hasFilmShots }.map { it.boundaries }.distinct().size <= 1) {
-        "章节成片时间线或片头片尾不一致，请重新合成后再合片"
-    }
-    val baseName = "longfilm_${projectId}_${System.currentTimeMillis()}_${UUID.randomUUID()}"
-    val (outFilmFile, outSrtFile, outChaptersFile) = withContext(Dispatchers.IO) {
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val estimatedBytes = estimateRequiredExportBytes(readyChapters.map { it.second })
-        StorageSpaceGuard.requireAvailableBytes(
-            targetDir = exportsDir,
-            requiredBytes = estimatedBytes
-        ).getOrThrow()
-        Triple(
-            File(exportsDir, "$baseName.mp4"),
-            File(exportsDir, "$baseName.srt"),
-            File(exportsDir, "$baseName.chapters.txt")
-        )
-    }
-
-    try {
-        val clipFiles = readyChapters.map { it.second }
-        episodeAssembler.mergeShotsToEpisodeMp4(clipFiles, outFilmFile, onProgress)
-
-        val filmValid = withContext(Dispatchers.IO) {
-            outFilmFile.exists() && outFilmFile.isFile && outFilmFile.length() > 0L
-        }
-        if (!filmValid) {
-            error("多章合片失败：输出成片文件为空")
-        }
-
-        val chapterItems = readyChapters.map { (ep, videoFile) ->
-            currentCoroutineContext().ensureActive()
-            val shots = timelines.getValue(ep.id).selectShots(chapterShotsForFreshness[ep.id].orEmpty())
-            val durationMs = withContext(Dispatchers.IO) {
-                val timeline = timelines.getValue(ep.id)
-                probeLocalMediaDurationMs(videoFile).takeIf { it > 0L }
-                    ?: if (timeline.hasFilmShots) timeline.entries.sumOf { it.durationMs } +
-                        timeline.introDurationMs + (timeline.boundaries.outro?.durationMs ?: 0L)
-                    else resolveVideoDurationMs(videoFile, shots)
-            }
-            Triple(ep, shots, durationMs)
-        }
-
-        val (introDurationMs, outroDurationMs) = withContext(Dispatchers.IO) {
-            val boundaries = timelines.values.firstOrNull { it.hasFilmShots }?.boundaries
-            (boundaries?.intro?.durationMs ?: 0L) to (boundaries?.outro?.durationMs ?: 0L)
-        }
-
-        withContext(Dispatchers.IO) {
-            val shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId }
-            val probedShotDurationsById = chapterItems
-                .asSequence()
-                .flatMap { it.second.asSequence() }
-                .associate { shot -> shot.id to (shotPlans[shot.id]?.durationMs ?: resolveProbedEffectiveShotDurationMs(shot)) }
-            val shotDurationResolver: (StoryboardShot) -> Long = { shot ->
-            }
-        }
-
-        val currentGlossary = getProjectGlossary(projectId)
-        require(currentGlossary.introVideoPath == glossary.introVideoPath &&
-            currentGlossary.outroVideoPath == glossary.outroVideoPath &&
-            withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } == mix && inputVersions() == versions) {
-            "合片期间片头片尾、音效或源文件已变化，已取消交付"
-        }
-        runInRoomTransaction {
-            val latestEpisodes = dao.getProjectEpisodes(projectId).associate { it.id to it.toDomain() }
-            require(dao.getProject(projectId) == projectAtStart && candidateEpisodes.all { latestEpisodes[it.id] == it }) {
-                "合片期间项目或章节成片版本已变化，已取消交付"
-            }
-            require(selectedShots() == chapterShotsForFreshness &&
-                dao.getCharacters(projectId).associate { it.id to it.name } == characterNameById) {
-                "合片期间分镜或角色名已变化，长片字幕无法与成片对应"
-            }
-        }
-    } catch (t: Throwable) {
-        withContext(Dispatchers.IO + NonCancellable) {
-            runCatching { if (outFilmFile.exists()) outFilmFile.delete() }
-            runCatching { if (outSrtFile.exists()) outSrtFile.delete() }
-            runCatching { if (outChaptersFile.exists()) outChaptersFile.delete() }
-        }
-        throw t
-    }
-
-    outFilmFile to outSrtFile
-}
-
-internal suspend fun DramaRepository.buildLongFilmChapterTimestampsImpl(
-    projectId: String,
-    episodeIds: List<String>): Result<String> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val allEpisodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    require(allEpisodes.isNotEmpty()) { "当前项目暂无章节，无法生成章节时间码" }
-
-    val episodeById = allEpisodes.associateBy { it.id }
-    val candidateEpisodes = if (episodeIds.isNotEmpty()) {
-        val unknownIds = episodeIds.distinct().filterNot { it in episodeById }
-        require(unknownIds.isEmpty()) { "指定的章节不存在或不属于当前项目：${unknownIds.joinToString()}" }
-        episodeIds.mapNotNull { id -> episodeById[id] }.distinctBy { it.id }
-    } else {
-        val exportedEpisodes = withContext(Dispatchers.IO) {
-            allEpisodes.filter { ep ->
-                val path = ep.exportedComicPath.trim()
-                path.isNotBlank() && File(path).let { it.exists() && it.isFile && it.length() > 0L }
-            }
-        }
-        exportedEpisodes.ifEmpty { allEpisodes }
-    }
-    require(candidateEpisodes.isNotEmpty()) { "未找到可用于生成时间码目录的章节" }
-
-    val shotsByEpisodeId = dao.getProjectShots(projectId)
-        .map { it.toDomain() }
-        .groupBy { it.episodeId }
-        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
-
-    val chapterItems = candidateEpisodes.map { ep ->
-        currentCoroutineContext().ensureActive()
-        val shots = shotsByEpisodeId[ep.id].orEmpty()
-        val durationMs = withContext(Dispatchers.IO) {
-            val exportedFile = ep.exportedComicPath.trim()
-                .takeIf { it.isNotBlank() }
-                ?.let(::File)
-                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-            if (exportedFile != null) {
-                resolveVideoDurationMs(exportedFile, shots)
-            } else {
-                shots.sumOf { shot ->
-                    shot.audioDurationMs.takeIf { it > 0L }
-                        ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L)
-                }.coerceAtLeast(1000L)
-            }
-        }
-        Triple(ep, shots, durationMs)
-    }
-
-    withContext(Dispatchers.IO) {
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val outputFile = File(exportsDir, "longfilm_${projectId}_chapters.txt")
-    }
-}
-
 internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
     projectId: String,
     episodeId: String?): Result<File> = runSuspendCatching {
@@ -1776,7 +1180,6 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
         appendLine("- **题材类型**：${project.genre.label}")
         appendLine("- **画幅比例**：${project.aspectRatio}")
         appendLine("- **视觉风格**：${project.visualStyle}")
-        appendLine("- **旁白音色**：${project.narratorVoiceId}")
         appendLine("- **核心梗概**：${project.logline}")
         appendLine()
         appendLine("## Story Bible 摘要")
@@ -1820,12 +1223,12 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
                 appendLine("| - | - | （本章节暂无分镜） | - | - | 0s |")
             } else {
                 shots.forEach { shot ->
-                    val scaleLabel = "${shot.scale.label}/${shot.cameraMovement.label}"
+                    val scaleLabel = shot.scale.label
                     appendLine(
                         "| #${shot.shotIndex} | ${escapeMarkdownCell(scaleLabel)} | " +
                             "${escapeMarkdownCell(shot.visualPrompt)} | " +
                             "${escapeMarkdownCell(shot.narration)} | " +
-                            "${escapeMarkdownCell(shot.dialogue)} | ${shot.durationSeconds}s |"
+                            "${escapeMarkdownCell(shot.dialogue)} |"
                     )
                 }
             }
@@ -1838,22 +1241,6 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
         val outFile = File(exportsDir, "storyboard_${projectId}_${System.currentTimeMillis()}.md")
         atomicWriteText(outFile, markdown)
     }
-}
-
-internal suspend fun DramaRepository.exportLongFilmToGalleryImpl(
-    videoPath: String,
-    displayTitle: String
-): Result<String> = runSuspendCatching {
-    val cleanPath = videoPath.trim()
-    require(cleanPath.isNotBlank()) { "成片视频路径不能为空" }
-    val videoFile = File(cleanPath)
-    val valid = withContext(Dispatchers.IO) {
-        videoFile.exists() && videoFile.isFile && videoFile.length() > 0L
-    }
-    require(valid) { "成片视频文件不存在或为空：$cleanPath" }
-    val safeTitle = displayTitle.trim()
-        .ifBlank { videoFile.nameWithoutExtension.ifBlank { "Huangguo_LongFilm" } }
-    episodeAssembler.saveToPublicMovies(videoFile, safeTitle)
 }
 
 internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projectId: String): Result<Long> = runSuspendCatching {
@@ -1883,7 +1270,7 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length()
-                if (runCatching { ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
                     deletedRawPaths.add(file.absolutePath)
@@ -1901,7 +1288,7 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length().coerceAtLeast(0L)
-                if (runCatching { ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS) }.getOrDefault(false)) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
                     deletedRawPaths.add(file.absolutePath)
@@ -1980,7 +1367,7 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
             val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return
             val size = file.length().coerceAtLeast(0L)
-            if (runCatching { ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
+            if (runCatching { file.delete() }.getOrDefault(false)) {
                 deletedCanonical.add(canonical)
                 freedBytes += size
             }
@@ -2010,7 +1397,7 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length().coerceAtLeast(0L)
-                if (runCatching { ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS) }.getOrDefault(false)) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
                     deletedCanonical.add(canonical)
                     freedBytes += size
                 }
@@ -2020,231 +1407,6 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
         freedBytes
     }
 }
-internal suspend fun DramaRepository.exportEpisodeAudiobookImpl(episodeId: String): Result<Pair<File, File>> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-    val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-    require(shots.isNotEmpty()) { "当前章节暂无分镜，无法导出有声剧" }
-
-    withContext(Dispatchers.IO) {
-        // 无声空镜可以跳过；有台词、旁白或明确绑定配音的分镜缺失时必须整集拒绝。
-        val sources = shots.filter {
-            it.dialogue.isNotBlank() || it.narration.isNotBlank() || it.localAudioPath.isNotBlank() || it.audioDurationMs > 0L
-        }.map { shot ->
-            val source = resolveExistingLocalFile(shot.localAudioPath)?.takeIf { it.canRead() }
-            shot to requireNotNull(source) { "分镜 #${shot.shotIndex} 缺少必要配音或文件不可读，请先生成配音" }
-        }
-        require(sources.isNotEmpty()) { "当前章节暂无可用的分镜配音 WAV 文件，请先生成配音" }
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val tempDir = java.nio.file.Files.createTempDirectory(exportsDir.toPath(), ".audiobook_prepare_").toFile()
-        val effectiveAudio = try {
-            sources.mapIndexed { index, (shot, source) ->
-                ensureActive()
-                val prepared = File(tempDir, "$index.wav")
-                val wav = GainAndFadeAudioProcessor.ensurePcm16MonoWav(source, prepared) { ensureActive() }
-                val durationMs = GainAndFadeAudioProcessor.readWavDurationMs(wav)
-                require(durationMs > 0L) { "配音 WAV 时长无效：分镜 ${shot.id}（${wav.absolutePath}）" }
-                Triple(shot, wav, durationMs)
-            }
-        } catch (t: Throwable) {
-            runCatching { tempDir.deleteRecursively() }
-            throw t
-        }
-        val timestamp = "${System.currentTimeMillis()}_${UUID.randomUUID()}"
-        val safeEpId = sanitizeToken(episode.id, "episode")
-        val wavFile = File(exportsDir, "audiobook_${safeEpId}_$timestamp.wav")
-        val lrcFile = File(exportsDir, "audiobook_${safeEpId}_$timestamp.lrc")
-        try {
-            GainAndFadeAudioProcessor.concatenateWavFilesWithSilence(
-                wavFiles = effectiveAudio.map { it.second },
-                silenceGapMs = 350,
-                outputFile = wavFile,
-                requireAllSegments = true,
-                checkCancelled = { ensureActive() }
-            )
-            val durations = effectiveAudio.associate { it.first.id to it.third }
-            check(dao.getEpisodeShots(episodeId).map { it.toDomain() } == shots) { "分镜或配音已发生变化，请重新导出有声剧" }
-            wavFile to lrcFile
-        } catch (t: Throwable) {
-            runCatching { wavFile.delete() }
-            runCatching { lrcFile.delete() }
-            throw t
-        } finally {
-            runCatching { tempDir.deleteRecursively() }
-        }
-    }
-}
-
-internal suspend fun DramaRepository.exportEpisodeWebVttImpl(episodeId: String): Result<File> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-    require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法导出 WebVTT 字幕" }
-    val timeline = buildEpisodeTimeline(episodeId, shots)
-    val timelineShots = timeline.selectShots(shots)
-    withContext(Dispatchers.IO) {
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val outFile = File(timeline.subtitleDir(exportsDir), "Huangguo_${sanitizeToken(episodeId, "episode")}.vtt")
-    }
-}
-
-internal suspend fun DramaRepository.importEditedSrtToEpisodeImpl(episodeId: String, srtContent: String): Result<Int> =
-    runSuspendCatching {
-        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-        require(srtContent.isNotBlank()) { "SRT 字幕内容不能为空" }
-        val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法回导字幕" }
-
-        require(entries.isNotEmpty()) { "未从 SRT 文本中解析出有效字幕条目" }
-
-        // 按时间线映射镜头：一镜可导出多条字幕，无对白镜头没有条目，
-        // 逐条按序号回写会把第一镜的后续条目写进第二镜。无法对应到任何镜头的条目一律拒绝。
-        val windows = withContext(Dispatchers.IO) { buildSrtImportWindows(episodeId, shots) }
-        val windowsByShotId = windows.associateBy { it.shotId }
-        val characterNames = dao.getCharacters(episode.projectId).associate { it.id to it.name }
-        val entriesByShotId = LinkedHashMap<String, MutableList<ParsedSrtEntry>>()
-        for (entry in entries) {
-            val window = windows.firstOrNull {
-                entry.startMs >= it.startMs && entry.endMs <= it.endMs && entry.endMs > entry.startMs
-            }
-            requireNotNull(window) { "第 ${entry.index} 条字幕无法对应到单个分镜时间线，请检查时间码" }
-            entriesByShotId.getOrPut(window.shotId) { mutableListOf() }.add(entry)
-        }
-
-        val updatedShots = mutableListOf<StoryboardShot>()
-        for (shot in shots) {
-            val shotEntries = entriesByShotId[shot.id]?.sortedBy { it.startMs } ?: continue
-            val window = windowsByShotId.getValue(shot.id)
-            val speaker = resolveSubtitleSpeaker(shot, characterNames)
-            if (shotEntries.map { it.text } == originalEntries.map { it.text }) continue
-
-            val rawText = shotEntries
-                .joinToString("\n") { it.text.trim() }
-                .trim()
-            if (rawText.isEmpty()) continue
-
-            val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val narrationLines = mutableListOf<String>()
-            val dialogueLines = mutableListOf<String>()
-            var hasExplicitNarrationTag = false
-
-            for (line in lines) {
-                val stripped = stripNarrationPrefix(line)
-                if (stripped != null) {
-                    hasExplicitNarrationTag = true
-                    if (stripped.isNotEmpty()) narrationLines.add(stripped)
-                } else {
-                    dialogueLines.add(line)
-                }
-            }
-
-            val originalLines = originalEntries.flatMap { it.text.lines() }
-            val originalDialogueLines = originalLines.filter { stripNarrationPrefix(it) == null }
-            val dialogue = if (dialogueLines.isEmpty() || dialogueLines == originalDialogueLines) {
-                shot.dialogue
-            } else {
-                restoreSubtitleDialogue(dialogueLines, speaker, shot.dialogue)
-            }
-            val updated = when {
-                hasExplicitNarrationTag -> shot.copy(
-                    narration = if (narrationLines == originalLines.mapNotNull { stripNarrationPrefix(it) }) {
-                        shot.narration
-                    } else joinWrappedSubtitleLines(narrationLines),
-                    dialogue = dialogue
-                )
-                shot.narration.isNotBlank() && shot.dialogue.isBlank() -> shot.copy(
-                    narration = joinWrappedSubtitleLines(lines)
-                )
-                else -> shot.copy(dialogue = dialogue)
-            }
-            if (updated.narration != shot.narration || updated.dialogue != shot.dialogue) {
-                updatedShots.add(updated)
-            }
-        }
-
-        if (updatedShots.isNotEmpty()) {
-            episodeShotMutationLock(episodeId).withLock {
-                // 共用整集乐观校验、锁定/在途检查、回滚快照、媒体与成片失效的同一事务。
-                commitAutomaticShotEdits(episode.projectId, episodeId, shots, updatedShots, "SRT 回导前自动备份")
-            }
-        }
-        updatedShots.size
-    }
-
-private val subtitleSpeakerTag = Regex("^【([^】]{1,16})】\\s*(.+)$")
-
-/** 导出时每个节拍都会重复说话人；回导为可继续配音、烧录的逐人对白。 */
-private fun restoreSubtitleDialogue(lines: List<String>, defaultSpeaker: String, original: String): String {
-    val turns = mutableListOf<Pair<String, MutableList<String>>>()
-    for (line in lines) {
-        val tag = subtitleSpeakerTag.matchEntire(line)
-        val name = tag?.groupValues?.get(1) ?: turns.lastOrNull()?.first.orEmpty()
-        if (turns.lastOrNull()?.first != name) turns.add(name to mutableListOf())
-        turns.last().second.add(tag?.groupValues?.get(2) ?: line)
-    }
-    return turns.joinToString("\n") { (name, parts) ->
-        val explicit = name.isNotBlank() && (turns.size > 1 || name != defaultSpeaker ||
-            original.trimStart().startsWith("$name：") || original.trimStart().startsWith("$name:"))
-        (if (explicit) "$name：" else "") + joinWrappedSubtitleLines(parts)
-    }
-}
-
-/** SRT 回导用的镜头时间窗口（与导出侧使用同一套时长规则）。 */
-private data class SrtImportWindow(
-    val shotId: String,
-    val startMs: Long,
-    val endMs: Long
-)
-
-private suspend fun DramaRepository.buildSrtImportWindows(
-    episodeId: String,
-    shots: List<StoryboardShot>
-): List<SrtImportWindow> {
-    val timeline = buildEpisodeTimeline(episodeId, shots)
-    if (timeline.hasFilmShots) {
-        return timeline.entries.map { entry ->
-            SrtImportWindow(
-                shotId = entry.shotId,
-                startMs = entry.startMs,
-                endMs = entry.startMs + entry.durationMs
-            )
-        }
-    }
-    // 尚未生成成片：退回与导出侧一致的估算时长
-    var cursorMs = 0L
-    return shots.map { shot ->
-        val durationMs = resolveProbedEffectiveShotDurationMs(shot).coerceAtLeast(1L)
-        val window = SrtImportWindow(shotId = shot.id, startMs = cursorMs, endMs = cursorMs + durationMs)
-        cursorMs += durationMs
-        window
-    }
-}
-
-/**
- * 合并被导出侧换行拆开的字幕行：中文之间不补空格（否则原样往返会凭空多出空格），
- * 其他情况补一个空格。
- */
-private fun joinWrappedSubtitleLines(lines: List<String>): String {
-    if (lines.isEmpty()) return ""
-    val builder = StringBuilder(lines.first())
-    for (i in 1 until lines.size) {
-        val prev = builder.lastOrNull()
-        val next = lines[i].firstOrNull()
-        val bothCjk = prev != null && next != null && isCjkChar(prev) && isCjkChar(next)
-        if (!bothCjk) builder.append(' ')
-        builder.append(lines[i])
-    }
-    return builder.toString()
-}
-
-private fun isCjkChar(ch: Char): Boolean {
-    val code = ch.code
-    return code in 0x4E00..0x9FFF ||
-        code in 0x3400..0x4DBF ||
-        code in 0x3000..0x303F ||
-        code in 0xFF00..0xFFEF
-}
-
 suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<File> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
@@ -2253,7 +1415,7 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
     val charactersById = dao.getCharacters(project.id).map { it.toDomain() }.associateBy { it.id }
     val scenesById = dao.getScenes(project.id).map { it.toDomain() }.associateBy { it.id }
     val reviewNotesByShotId = shotReviewNoteStore.getNotesForEpisode(episodeId).groupBy { it.shotId }
-    val totalDurationSec = shots.sumOf { it.durationSeconds.coerceAtLeast(1) }
+    val totalDurationSec = 0
 
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
@@ -2330,10 +1492,9 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                             }
                             writeLine("</div>")
                             writeLine("<div class=\"body\">")
-                            writeLine("<div class=\"shot-title\">镜 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)} / ${escapeHtml(shot.cameraMovement.label)}</div>")
+                            writeLine("<div class=\"shot-title\">格 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)}</div>")
                             writeLine("<div class=\"badges\">")
-                            writeLine("<span class=\"badge\">${shot.durationSeconds}s</span>")
-                            writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
+                                                        writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
                             writeLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
                             writeLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
                             if (shot.transitionType.isNotBlank()) {
@@ -2346,9 +1507,6 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                             }
                             if (shot.dialogue.isNotBlank()) {
                                 writeLine("<div class=\"field\"><span class=\"label\">对白：</span>${escapeHtml(shot.dialogue)}</div>")
-                            }
-                            if (shot.sfxCue.isNotBlank()) {
-                                writeLine("<div class=\"field\"><span class=\"label\">音效提示：</span>${escapeHtml(shot.sfxCue)}</div>")
                             }
                             val shotNotes = reviewNotesByShotId[shot.id].orEmpty()
                             if (shotNotes.isNotEmpty()) {
@@ -2375,171 +1533,6 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
             throw t
         }
     }
-}
-
-internal suspend fun DramaRepository.exportMultiChapterJianyingDraftImpl(
-    projectId: String,
-    episodeIds: List<String>
-): Result<File> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val allEpisodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    require(allEpisodes.isNotEmpty()) { "当前项目暂无章节，无法导出多章剪映草稿" }
-
-    val episodeById = allEpisodes.associateBy { it.id }
-    val targetEpisodes = if (episodeIds.isNotEmpty()) {
-        episodeIds.map { episodeById[it.trim()] ?: error("章节不存在：$it") }.distinctBy { it.id }
-    } else {
-        allEpisodes
-    }
-    require(targetEpisodes.isNotEmpty()) { "未找到指定的可导出章节" }
-
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val shotsByEpisodeId = dao.getProjectShots(projectId)
-        .map { it.toDomain() }
-        .groupBy { it.episodeId }
-        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
-    val timelines = targetEpisodes.associate { episode ->
-        episode.id to buildEpisodeTimeline(episode.id, shotsByEpisodeId[episode.id].orEmpty(), editing = true)
-    }
-    val chapters = targetEpisodes.map { ep ->
-        val shots = shotsByEpisodeId[ep.id].orEmpty()
-        ep to timelines.getValue(ep.id).selectShots(shots)
-    }
-    val sfxMixSpecs = loadShotSfxMixSpecs(chapters.flatMap { it.second }.map { it.id }.toSet())
-
-    withContext(Dispatchers.IO) {
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val safeProjId = sanitizeToken(project.id, "proj")
-        val outputZipFile = File(exportsDir, "jianying_multi_${safeProjId}_${System.currentTimeMillis()}.zip")
-        jianyingExporter.exportMultiChapterJianyingDraft(
-            project = project,
-            chapters = chapters,
-            bgmFilesByEpisodeId = targetEpisodes.mapNotNull { ep -> deliveryBgm(ep.id)?.let { ep.id to it } }.toMap(),
-            outputZipFile = outputZipFile,
-            characters = characters,
-            sfxMixSpecs = sfxMixSpecs,
-            shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId },
-            boundariesByEpisode = timelines.mapValues { it.value.boundaries }
-        )
-    }
-}
-
-internal suspend fun DramaRepository.generateCustomLongFilmCoverImpl(
-    projectId: String,
-    customTitle: String,
-    customSubtitle: String,
-    badgeText: String
-): Result<File> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val episodes = dao.getProjectEpisodes(projectId).map { it.toDomain() }.sortedBy { it.episodeNumber }
-    val shots = dao.getProjectShots(projectId).map { it.toDomain() }.sortedBy { it.shotIndex }
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val scenes = dao.getScenes(projectId).map { it.toDomain() }
-
-    val coverEpisode = episodes.firstOrNull() ?: Episode(
-        id = "ep_cover_${project.id}",
-        projectId = project.id,
-        episodeNumber = 1,
-        title = customTitle.trim().ifBlank { project.title },
-        synopsis = customSubtitle.trim().ifBlank { project.logline }
-    )
-
-    withContext(Dispatchers.IO) {
-        val backdrop = resolveBestCoverBackdrop(shots, characters, scenes)
-        if (!exportsDir.exists()) exportsDir.mkdirs()
-        val outputFile = File(exportsDir, "cover_custom_${sanitizeToken(project.id, "proj")}_${System.currentTimeMillis()}.png")
-        DramaCoverPosterGenerator.generateCoverPoster(
-            project = project,
-            episode = coverEpisode,
-            outputFile = outputFile,
-            backdropImageFile = backdrop,
-            aspectRatio = project.aspectRatio,
-            customTitle = customTitle.trim(),
-            customSubtitle = customSubtitle.trim(),
-            badgeText = badgeText.trim()
-        )
-    }
-}
-
-internal suspend fun DramaRepository.buildPublishMetadataKitImpl(
-    projectId: String,
-    episodeIds: List<String>): Result<String> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val allEpisodes = dao.getProjectEpisodes(projectId)
-        .map { it.toDomain() }
-        .sortedBy { it.episodeNumber }
-    require(allEpisodes.isNotEmpty()) { "当前项目暂无章节，无法生成发布物料包" }
-
-    val episodeById = allEpisodes.associateBy { it.id }
-    val targetEpisodes = if (episodeIds.isNotEmpty()) {
-        episodeIds.map { episodeById[it.trim()] ?: error("章节不存在：$it") }.distinctBy { it.id }
-    } else {
-        allEpisodes
-    }
-    require(targetEpisodes.isNotEmpty()) { "未找到指定的发布章节" }
-
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val firstEp = targetEpisodes.first()
-    val lastEp = targetEpisodes.last()
-    val hookSnippet = targetEpisodes.firstNotNullOfOrNull { it.hookEnding.trim().takeIf { h -> h.isNotBlank() } }
-        ?: project.logline.take(24)
-
-    val shotsByEpisodeId = dao.getProjectShots(projectId)
-        .map { it.toDomain() }
-        .groupBy { it.episodeId }
-        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
-
-    var cursorMs = 0L
-    val timestampLines = mutableListOf<String>()
-    for (ep in targetEpisodes) {
-        val shots = shotsByEpisodeId[ep.id].orEmpty()
-        val epLabel = ep.title.trim().ifBlank { "第${ep.episodeNumber}章" }
-        timestampLines.add("${formatMediaTimestamp(cursorMs)} 第${ep.episodeNumber}章 $epLabel")
-        val epDurationMs = withContext(Dispatchers.IO) {
-            val exported = resolveExistingLocalFile(ep.exportedComicPath)
-            if (exported != null) {
-                resolveVideoDurationMs(exported, shots)
-            } else {
-                shots.sumOf { s ->
-                    s.audioDurationMs.takeIf { it > 0L } ?: (s.durationSeconds.coerceAtLeast(1) * 1000L)
-                }.coerceAtLeast(1000L)
-            }
-        }
-        cursorMs += epDurationMs
-    }
-
-    val leadNames = characters.take(4).joinToString("、") { it.name }.ifBlank { "原著核心主角" }
-    val rangeLabel = if (targetEpisodes.size == 1) {
-        "第${firstEp.episodeNumber}章"
-    } else {
-        "第${firstEp.episodeNumber}-${lastEp.episodeNumber}章合集"
-    }
-
-    buildString {
-        appendLine("【备选爆款标题（3个）】")
-        appendLine("1. 《${project.title}》$rangeLabel｜$hookSnippet")
-        appendLine("2. 一口气看完《${project.title}》(${targetEpisodes.size}章连播)：${project.genre.label}高能名场面全收录")
-        appendLine("3. 【AI影视长片】《${project.title}》$rangeLabel · ${project.aspectRatio}电影级原著忠实改编")
-        appendLine()
-        appendLine("【作品简介】")
-        appendLine("《${project.title}》改编自原著小说（${project.genre.label}），本片收录$rangeLabel，围绕${leadNames}展开：${project.logline.trim()}")
-        appendLine()
-        appendLine("【章节时间码】")
-        timestampLines.forEach { appendLine(it) }
-        appendLine()
-        appendLine("【推荐发布标签】")
-        val cleanTagTitle = project.title.replace(Regex("\\s+"), "")
-        val cleanTagGenre = project.genre.label.replace(Regex("\\s+"), "")
-        appendLine("#AI短剧 #$cleanTagGenre #$cleanTagTitle #小说影视化 #AI电影 #一口气看完")
-        appendLine()
-        appendLine("【AI 创作声明】")
-        appendLine("本视频由 AI 辅助创作生成（包含 AI 分镜、画面合成与智能配音），剧情为虚构演绎，仅供娱乐欣赏。")
-    }.trim()
 }
 
 internal fun DramaRepository.resolveInlineImageMimeType(file: File): String =

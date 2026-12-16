@@ -168,7 +168,6 @@ class PortableArchiveV2SidecarTest {
             providerName = "可灵",
             modelName = "kling-v2",
             action = "VIDEO_GEN",
-            durationSeconds = 5,
             amountCny = 1.85,
             outcome = "SUCCEEDED",
             httpCode = 200

@@ -17,14 +17,11 @@ import com.huangguo.drama.data.applyPromptPresetToEpisodeShots
 import com.huangguo.drama.data.autoCastProjectVoices
 import com.huangguo.drama.data.autoOptimizeEpisodePacing
 import com.huangguo.drama.data.autoSanitizeEpisodePrompts
-import com.huangguo.drama.data.buildProjectPublishPackage
 import com.huangguo.drama.data.cleanupObsoleteShotTakes
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportCurrentProjectAsTemplate
 import com.huangguo.drama.data.exportEpisodeAssSubtitles
-import com.huangguo.drama.data.exportEpisodeFcpXmlBundle
 import com.huangguo.drama.data.exportEpisodeStoryboardPdfBundle
-import com.huangguo.drama.data.exportProjectFcpXmlBundle
 import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.listShotTakeCandidates
 import com.huangguo.drama.data.local.toDomain
@@ -260,34 +257,7 @@ internal fun buildStudioWave3Actions(
                 Result.failure(e)
             }
         },
-        onGeneratePublishPack = { projId, epId ->
-            runCatchingCancellable { withContext(Dispatchers.IO) {
-                val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
-                val ep = eps.firstOrNull { it.id == epId }
-                val videoFile = ep?.exportedComicPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                val candidates = listOf("3:4", "9:16", "16:9", "1:1")
-                val supported = candidates
-                val coverFile = supported.firstNotNullOfOrNull { ratio ->
-                    com.huangguo.drama.data.episodeCoverFile(repository.exportsDir, projId, epId, ratio)
-                        .takeIf { it.isFile && it.canRead() && it.length() > 0L }
-                } ?: error("请先生成本集 ${supported.joinToString(" 或 ")} 封面")
-                val (subtitleFiles, skipped) = selectPublishSubtitles(
-                    repository.findEpisodeSubtitleFiles(projId, epId), requireNotNull(ep) { "剧集不存在" }.exportedAt
-                )
-                if (skipped.isNotEmpty()) withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "已跳过过期字幕，需随包交付请重新导出：${skipped.joinToString { it.name }}", Toast.LENGTH_LONG).show()
-                }
-                val res = repository.buildProjectPublishPackage(
-                    projectId = projId,
-                    videoFile = videoFile,
-                    coverFile = coverFile,
-                    subtitleFiles = subtitleFiles,
-                    outputRootDir = exportDir,
-                    episodeId = epId
-                )
-                res.zipFile ?: res.packageDir
-            } }
-        },
+        onGeneratePublishPack = { _, _ -> Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频发行包打包")) },
         onExportStoryboardPdf = { epId ->
             try {
                 val exportDir = File(context.filesDir, "exports").apply { mkdirs() }

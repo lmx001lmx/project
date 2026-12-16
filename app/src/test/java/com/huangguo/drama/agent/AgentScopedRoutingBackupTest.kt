@@ -46,7 +46,6 @@ class AgentScopedRoutingBackupTest {
         config = SecureConfigStore(ApplicationProvider.getApplicationContext<Context>(), cipher)
         config.clearAllForTest()
         config.saveLlmConfig(original)
-        config.saveTtsConfig(fish)
     }
 
     @After fun cleanup() = runBlocking { config.clearAllForTest() }
@@ -75,8 +74,6 @@ class AgentScopedRoutingBackupTest {
     @Test fun `unassigned media slots stay local while accepted jobs keep their original route`() = runTest {
         val slots = AgentModelSlotStore(temp.newFolder(), cipher)
         val image = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, apiKey = "image-test")
-        config.saveProviderConfig(remote)
-        config.setActiveDefaultProvider(remote.providerType.id)
         config.saveImageConfig(image)
         slots.bootstrapFromLegacyConfig(config)
         for (slot in listOf(AgentModelSlot.IMAGE)) {
@@ -84,11 +81,8 @@ class AgentScopedRoutingBackupTest {
         }
         slots.withExecutionConfig(config) {
             assertEquals(ImageModelConfig(), config.getImageConfig())
-                        assertEquals(remote, config.getResumeProviderConfig(remote.providerType.id))
         }
         assertEquals(image, config.getImageConfig())
-        assertEquals(fish, config.getTtsConfig())
-        assertEquals(remote, config.getProviderConfig(remote.providerType.id))
     }
 
     @Test fun `screenwriter request uses bound reasoning settings and rejects a changed connection`() = runTest {
@@ -153,7 +147,6 @@ class AgentScopedRoutingBackupTest {
             withContext(Dispatchers.IO) {
                 assertEquals(original.modelName, config.llmConfigFlow.first().modelName)
                 assertEquals(original.apiKey, config.getLlmConfig().apiKey)
-                assertEquals(fish, config.getTtsConfig())
                 assertEquals("comic_default", config.activeProviderIdFlow.first())
                 assertEquals(2, config.getMaxVideoConcurrency())
                 assertNotEquals(image, config.getImageConfig())
@@ -165,7 +158,6 @@ class AgentScopedRoutingBackupTest {
         assertEquals("comic_default", config.activeProviderIdFlow.first())
         assertEquals(3, config.getMaxVideoConcurrency())
         restart.syncBackToLegacyConfig(config)
-        assertEquals(fish, config.getTtsConfig())
     }
 
     @Test fun `native director is not a script fallback and profile edits cannot bypass protocol checks`() = runTest {

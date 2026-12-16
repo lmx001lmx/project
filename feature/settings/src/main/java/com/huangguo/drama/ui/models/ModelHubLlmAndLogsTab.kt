@@ -39,8 +39,6 @@ internal fun LlmAndLogsTab(
     onExportLedgerCsv: (suspend () -> Result<File>)? = null,
     onClearLedger: (suspend () -> Int)? = null
 ) {
-    val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
-    val hasLegacyHistory = followedDramas.isNotEmpty() || validHistory.isNotEmpty()
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     LazyColumn(
@@ -91,11 +89,6 @@ internal fun LlmAndLogsTab(
 
         items(taskLogs, key = { it.id }) { log ->
             TaskLogItemCard(log = log, timeFormat = fmt)
-        }
-
-        if (hasLegacyHistory) {
-            item(key = "collapsed_legacy_history") {
-            }
         }
 
         item(key = "local_storage_management_card") {

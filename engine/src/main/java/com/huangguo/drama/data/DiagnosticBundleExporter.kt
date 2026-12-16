@@ -7,7 +7,6 @@ import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.local.ConfigHealthState
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.media.CodecCapabilityInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,30 +45,6 @@ private data class DiagnosticManifest(
     val crashLogCount: Int,
     val failedTaskCount: Int,
     val redactionApplied: Boolean = true
-)
-
-@Serializable
-private data class SerializableCodecCapability(
-    val mimeType: String,
-    val codecName: String,
-    val isHardwareAccelerated: Boolean,
-    val maxWidth: Int,
-    val maxHeight: Int,
-    val maxFrameRate: Int,
-    val maxBitrateBps: Int
-)
-
-@Serializable
-private data class SerializableCodecDiagnostics(
-    val summaryText: String,
-    val hasHardwareH264: Boolean,
-    val hasHardwareHevc: Boolean,
-    val maxSafeWidth: Int,
-    val maxSafeHeight: Int,
-    val maxSafeFps: Int,
-    val h264Encoders: List<SerializableCodecCapability>,
-    val hevcEncoders: List<SerializableCodecCapability>,
-    val aacEncoders: List<SerializableCodecCapability>
 )
 
 @Serializable
@@ -224,7 +199,6 @@ object DiagnosticBundleExporter {
                     )
                 }
 
-            val codecJson = prettyJson.encodeToString(codecReport.toSerializable())
             val failedTasksJson = prettyJson.encodeToString(failedTasks)
             val manifest = DiagnosticManifest(
                 generatedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()),
@@ -246,7 +220,6 @@ object DiagnosticBundleExporter {
             try {
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZipFile))).use { zos ->
                     writeZipTextEntry(zos, "manifest.json", manifestJson, includedEntries)
-                    writeZipTextEntry(zos, "codec_diagnostics.json", codecJson, includedEntries)
                     writeZipTextEntry(zos, "config_summary_sanitized.json", sanitizedConfigJson, includedEntries)
                     writeZipTextEntry(zos, "failed_task_logs.json", failedTasksJson, includedEntries)
 
@@ -356,26 +329,4 @@ object DiagnosticBundleExporter {
         includedEntries += entryName
     }
 
-        SerializableCodecDiagnostics(
-            summaryText = summaryText,
-            hasHardwareH264 = hasHardwareH264,
-            hasHardwareHevc = hasHardwareHevc,
-            maxSafeWidth = maxSafeWidth,
-            maxSafeHeight = maxSafeHeight,
-            maxSafeFps = maxSafeFps,
-            h264Encoders = h264Encoders.map { it.toSerializable() },
-            hevcEncoders = hevcEncoders.map { it.toSerializable() },
-            aacEncoders = aacEncoders.map { it.toSerializable() }
-        )
-
-    private fun CodecCapabilityInfo.toSerializable(): SerializableCodecCapability =
-        SerializableCodecCapability(
-            mimeType = mimeType,
-            codecName = codecName,
-            isHardwareAccelerated = isHardwareAccelerated,
-            maxWidth = maxWidth,
-            maxHeight = maxHeight,
-            maxFrameRate = maxFrameRate,
-            maxBitrateBps = maxBitrateBps
-        )
 }

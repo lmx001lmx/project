@@ -508,9 +508,6 @@ class AgentModelSlotStore(
 
                 val llmCfg = secureConfigStore.getLlmConfig()
                 val imageCfg = secureConfigStore.getImageConfig()
-                val ttsCfg = secureConfigStore.getTtsConfig()
-                val activeVideoId = secureConfigStore.activeProviderIdFlow.first()
-                val videoCfg = secureConfigStore.getProviderConfig(activeVideoId)
                 val costCfg = secureConfigStore.getCostGovernanceConfig()
 
                 val directorProfile = AgentModelProfile(
@@ -616,8 +613,6 @@ class AgentModelSlotStore(
                             maybeQueueMigration(ALIAS_DIRECTOR_KEY, llmCfg.apiKey)
                             maybeQueueMigration(ALIAS_SCRIPT_KEY, llmCfg.apiKey)
                             maybeQueueMigration(ALIAS_IMAGE_KEY, imageCfg.apiKey)
-                            maybeQueueMigration(ALIAS_VIDEO_KEY, videoCfg.apiKey)
-                            maybeQueueMigration(ALIAS_VOICE_KEY, ttsCfg.apiKey)
                             if (canMigrateVisionFromLlm) {
                                 val visionAlias = activeVisionProfile.apiKeyAlias.trim().ifBlank { ALIAS_VISION_KEY }
                                 maybeQueueMigration(visionAlias, llmCfg.apiKey)
@@ -710,12 +705,6 @@ class AgentModelSlotStore(
         val config = executionConfig(secureConfigStore, inheritMatchingKeys = true)
         config.script?.let { secureConfigStore.saveLlmConfig(it) }
         config.image?.let { secureConfigStore.saveImageConfig(it) }
-        config.video?.let {
-            secureConfigStore.saveProviderConfig(it)
-            secureConfigStore.setActiveDefaultProvider(it.providerType.id)
-        }
-        config.concurrency?.let { secureConfigStore.saveMaxVideoConcurrency(it) }
-        config.voice?.let { secureConfigStore.saveTtsConfig(it) }
     }
 
     suspend fun <T> withExecutionConfig(secureConfigStore: SecureConfigStore, block: suspend () -> T): T {

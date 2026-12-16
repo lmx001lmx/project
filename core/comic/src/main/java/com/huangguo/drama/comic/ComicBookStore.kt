@@ -1599,7 +1599,7 @@ class ComicBookStore(
         }
     }
 
-    // Media paths can be shared with other editions, snapshots, the visual bible and videos.
+    // Media paths can be shared with other editions, snapshots, the visual bible and the comic library.
     // Only move the chapter record and its private history. The record is the visibility boundary.
     private fun moveChapterRecords(source: File, destination: File) {
         val record = File(destination, CHAPTER_FILE_NAME)

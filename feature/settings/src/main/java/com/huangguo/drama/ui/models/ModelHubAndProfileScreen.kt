@@ -166,7 +166,7 @@ fun ModelHubAndProfileScreen(
                             onApplyProfilePreset = onApplyProfilePreset,
                             onExportSanitizedConfig = onExportSanitizedConfig,
                             onImportConfigJson = onImportConfigJson,
-                            onConcurrencyUpdated = { selectedConcurrency = it },
+                            onConcurrencyUpdated = { _ -> },
                             onNotice = { testNotice = it }
                         )
                     }
@@ -271,25 +271,15 @@ fun ModelHubAndProfileScreen(
                 else -> LlmAndLogsTab(
                     llmConfig = llmConfig,
                     taskLogs = taskLogs,
-                    followedDramas = followedDramas,
-                    allDramas = allDramas,
-                    onPlayDrama = onPlayDrama,
-                    onResumeDrama = onResumeDrama ?: onPlayDrama?.let { play ->
-                        { drama, _ -> play(drama) }
-                    },
                     onSaveLlm = { save("AI 编剧模型配置") { onSaveLlmConfig(it) } },
-                    onSaveTts = { save("分角色配音 TTS 配置") { onSaveTtsConfig(it) } },
-                    onSaveLipSync = { save("对口型配置") { onSaveLipSyncConfig(it) } },
                     onNotice = { testNotice = it },
                     onClearLogs = onClearLogs,
                     onProbeLlmConnectivity = onProbeLlmConnectivity,
                     onClearModelLogs = onClearModelLogs,
-                    onProbeTtsConnectivity = onProbeTtsConnectivity,
                     onInspectStorageUsage = onInspectStorageUsage,
                     onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
                     lastCrashLog = lastCrashLog,
                     onClearCrashLog = onClearCrashLog,
-                    onProbeLipSyncConnectivity = onProbeLipSyncConnectivity,
                     modelCallStats = modelCallStats,
                     ledgerSummary = ledgerSummary,
                     ledgerRepository = ledgerRepository,

@@ -283,7 +283,6 @@ class NovelAgentSkillAndCheckToolsTest {
                     missingVideoShotIds = listOf("shot_3", "shot_7"),
                     missingAudioShotIds = listOf("shot_7"),
                     failedShotIds = listOf("shot_7"),
-                    exportedVideoPath = "/tmp/ep1.mp4",
                     exportedVideoValid = false,
                     summary = "第 1 章尚有 2 个镜头未就绪，成片文件待重新合成",
                     issues = listOf("shot_3 缺失首帧图与视频", "shot_7 渲染失败"),

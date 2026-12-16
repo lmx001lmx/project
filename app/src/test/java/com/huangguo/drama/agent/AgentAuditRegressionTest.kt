@@ -164,53 +164,11 @@ class AgentAuditRegressionTest {
     @Test fun reviewBindsSourceAndExactScriptButSurvivesRendering() {
         fun version(s: StoryboardShot) = storyboardReview(chapter, "21:9", listOf(s)).version()
         val granted = version(shot)
-        assertEquals(granted, version(shot.copy(localAudioPath = "voice.wav", updatedAt = 50, status = ShotStatus.COMPLETED)))
+        assertEquals(granted, version(shot.copy(updatedAt = 50, status = ShotStatus.COMPLETED)))
         assertNotEquals(granted, version(shot.copy(dialogue = "我不回来。")))
         assertNotEquals(granted, version(shot.copy(id = "replacement")))
         assertNotEquals(granted, storyboardReview(chapter.copy(sourceNovelText = "新稿"), "21:9", listOf(shot)).version())
         assertNotEquals(granted, storyboardReview(chapter, "9:16", listOf(shot)).version())
-    }
-
-    @Test fun missingSpeechBlocksDeliveryAndEveryRepairTargetsTheCorrectShot() = runTest {
-        val video = files.newFile("v.mp4").apply { writeBytes(ByteArray(4096)) }
-        val silent = shot.copy(id = "silent", dialogue = "", localVideoPath = video.path, status = ShotStatus.COMPLETED)
-        assertTrue(AgentQualityInspector.inspectEpisodeQuality(chapter, listOf(silent)).readyToAssemble)
-        for (path in listOf("", files.newFile("empty.wav").path, "missing.wav")) {
-            val report = AgentQualityInspector.inspectEpisodeQuality(chapter, listOf(silent,
-                silent.copy(id = "voice", shotIndex = 2, narration = "下雨了", localAudioPath = path)))
-            assertFalse(report.readyToAssemble)
-            assertTrue(report.score < 100)
-            assertEquals(listOf("voice"), report.missingAudioShotIds)
-        }
-        val repairs = mutableSetOf<String>()
-        val tools = NovelAgentSkillAndCheckTools.fromCallbacks(regenerateShotMedia = { project, id, kind, _, _ ->
-            assertEquals(chapter.projectId, project)
-            assertEquals(shot.id, id)
-            repairs += kind
-            ShotRegenerationOutcome(true, id, kind, "ok")
-        })
-        val issues = AgentQualityInspector.inspectEpisodeQuality(chapter, listOf(shot)).issues
-        val calls = Regex("(regenerate_shot_media) (\\{[^}]+})")
-        for (issue in issues) for (match in calls.findAll(issue.suggestedAction)) {
-            val name = match.groupValues[1]
-            assertTrue(tools.handlesTool(name))
-            assertTrue(tools.executeTool(name, Json.parseToJsonElement(match.groupValues[2]).jsonObject, "").succeeded)
-        }
-        assertEquals(setOf("voiceover", "image", "video"), repairs)
-    }
-
-    @Test fun onlyCurrentFreshEpisodeExportsCompeteByExportTime() {
-        fun exported(id: String, n: Int, at: Long) = chapter.copy(id = id, episodeNumber = n, exportedAt = at,
-            exportedVideoPath = files.newFile("$id.mp4").apply { writeBytes(ByteArray(4096)) }.path)
-        val recent = exported("ep", 1, 200)
-        val older = exported("second", 2, 100)
-        val rows = listOf(recent, older, exported("other", 3, 300).copy(projectId = "other"), exported("stale", 4, 250))
-        val shots = listOf(shot.copy(episodeId = "stale", updatedAt = 251))
-        fun latest() = currentAgentExports("book", rows, shots).maxByOrNull { it.exportedAt }
-        assertEquals(recent, latest())
-        java.io.File(recent.exportedVideoPath).delete()
-        assertEquals(older, latest())
-        assertTrue(currentAgentExports("newBook", rows, shots).isEmpty())
     }
 
     @Test fun bodySearchAndDeleteAreScopedToOneConversation() = runTest {

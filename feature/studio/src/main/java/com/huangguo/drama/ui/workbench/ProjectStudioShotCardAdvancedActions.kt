@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -109,7 +108,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     onExtractFrameMsDraftChange: (String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
     onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord>,
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
@@ -207,7 +206,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 scope.launch {
                     onWave8BusyChange(true)
                     try {
-                        wave8Actions.onRollbackLipSync(id)
+                        Result.failure(UnsupportedOperationException("漫画工作台暂不支持对口型回滚"))
                             .onSuccess { onStatusMessage("已回滚到口型同步前原片") }
                             .onFailure { onStatusMessage("回滚失败：${it.message ?: "未知错误"}") }
                     } finally {
@@ -424,7 +423,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
 
     val isTakesExpanded = expandedTakesShotId == shot.id
     val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
-    var takeRecords by remember(shot.id) { mutableStateOf<List<ShotTakeRecord>>(emptyList()) }
+    var takeRecords by remember(shot.id) { mutableStateOf<List<Any>>(emptyList()) }
     LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.keyframeLocalPath, takes, shotHasBusyAction) {
         if (isTakesExpanded) {
             takeRecords = withContext(Dispatchers.IO) {

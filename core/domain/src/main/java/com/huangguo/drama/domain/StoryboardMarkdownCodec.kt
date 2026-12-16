@@ -112,7 +112,7 @@ object StoryboardMarkdownCodec {
                     appendLine()
                 }
                 appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |")
-                appendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+                appendLine("| --- | --- | --- | --- | --- | --- | --- | --- |")
 
                 val shots = shotsByEpisodeId[ep.id].orEmpty().sortedBy { it.shotIndex }
                 if (shots.isEmpty()) {
@@ -120,7 +120,7 @@ object StoryboardMarkdownCodec {
                 } else {
                     shots.forEach { shot ->
                         val shotNumCell = "#${shot.shotIndex} <!-- shot:${shot.id} -->"
-                        val scaleCamCell = "${shot.scale.label}/${shot.cameraMovement.label}"
+                        val scaleCamCell = shot.scale.label
                         val charCell = shot.characterIds
                             .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
                             .distinct()
@@ -288,7 +288,7 @@ object StoryboardMarkdownCodec {
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
         foreignShotIds: Set<String> = emptySet(),
-        defaultProviderId: String = "local_demo",
+        defaultProviderId: String = "local_keyframe",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val blocks = decode(markdown)
@@ -318,7 +318,7 @@ object StoryboardMarkdownCodec {
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
         foreignShotIds: Set<String> = emptySet(),
-        defaultProviderId: String = "local_demo",
+        defaultProviderId: String = "local_keyframe",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val sortedExisting = existingShots.sortedBy { it.shotIndex }

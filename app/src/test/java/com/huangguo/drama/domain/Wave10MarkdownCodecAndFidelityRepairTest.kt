@@ -107,7 +107,7 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         val shot = StoryboardShot(
             id = "shot_escape", episodeId = ep.id, projectId = project.id, shotIndex = 2,
             scale = ShotScale.MS,
-            characterIds = listOf(actor.id), visualPrompt = "", dialogue = "a\\|b|c\\", durationSeconds = 5
+            characterIds = listOf(actor.id), visualPrompt = "", dialogue = "a\\|b|c\\"
         )
         val locked = shot.copy(id = "shot_locked", shotIndex = 1)
         val markdown = StoryboardMarkdownCodec.encodeEpisode(project, ep, listOf(shot), listOf(actor))

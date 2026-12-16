@@ -30,8 +30,7 @@ class EpisodeSnapshotStoreTest {
         id: String,
         episodeId: String = "ep_1",
         projectId: String = "proj_1",
-        shotIndex: Int = 1,
-        durationSeconds: Int = 6
+        shotIndex: Int = 1
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,
@@ -42,25 +41,17 @@ class EpisodeSnapshotStoreTest {
         visualPrompt = "暴雨霓虹天台，主角缓缓转身，雨滴在镜头前定格",
         dialogue = "你以为这场游戏真的结束了吗？",
         emotionMood = "冷峻压迫",
-        durationSeconds = durationSeconds,
-        firstFrameUrl = "https://cdn.example.com/frames/$id-first.png",
-        lastFrameUrl = "https://cdn.example.com/frames/$id-last.png",
         providerId = "seedance_v2",
         modelName = "seedance-2.0-pro",
         status = ShotStatus.COMPLETED,
         progressPercent = 100,
         remoteTaskId = "task_$id",
-        remoteVideoUrl = "https://cdn.example.com/videos/$id.mp4",
-        localVideoPath = "/storage/emulated/0/drama/videos/$id.mp4",
         errorMessage = "",
         updatedAt = 1733800000123L + shotIndex,
         sceneId = "scene_rooftop_rain",
         keyframeLocalPath = "/storage/emulated/0/drama/keyframes/$id.jpg",
-        localAudioPath = "/storage/emulated/0/drama/audio/$id.wav",
-        audioDurationMs = 5420L,
         lipSyncedVideoPath = "/storage/emulated/0/drama/lipsync/$id.mp4",
         remotePollEndpoint = "https://api.example.com/v1/tasks/task_$id",
-        sfxCue = "thunder_crack_heavy",
         transitionType = "crossfade",
         trimStartMs = 350L,
         trimEndMs = 5100L,
@@ -71,15 +62,14 @@ class EpisodeSnapshotStoreTest {
     @Test
     fun `saveSnapshot and restoreShots preserve every StoryboardShot field losslessly`() = runBlocking {
         val (store, dir) = newStore()
-        val shot1 = buildRichShot(id = "shot_1", shotIndex = 1, durationSeconds = 6)
-        val shot2 = buildRichShot(id = "shot_2", shotIndex = 2, durationSeconds = 4).copy(
+        val shot1 = buildRichShot(id = "shot_1", shotIndex = 1)
+        val shot2 = buildRichShot(id = "shot_2", shotIndex = 2).copy(
             scale = ShotScale.OTS,
             characterIds = listOf("char_rival"),
             status = ShotStatus.FAILED,
             progressPercent = 42,
             errorMessage = "云端超时，请重试",
             transitionType = "dip_to_black",
-            sfxCue = "heartbeat_low",
             trimStartMs = 0L,
             trimEndMs = 3800L,
             audioOffsetMs = -120L,
@@ -124,8 +114,7 @@ class EpisodeSnapshotStoreTest {
                 id = "shot_v$version",
                 episodeId = "ep_trim",
                 projectId = "proj_1",
-                shotIndex = version,
-                durationSeconds = version
+                shotIndex = version
             )
             created += store.saveSnapshot(
                 projectId = "proj_1",

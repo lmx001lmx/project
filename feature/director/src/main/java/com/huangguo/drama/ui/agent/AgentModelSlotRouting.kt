@@ -51,9 +51,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 private val CORE_SLOTS = listOf(
     AgentModelSlot.DIRECTOR,
-    AgentModelSlot.IMAGE,
-    AgentModelSlot.SCRIPT,
-    AgentModelSlot.VISION
+    AgentModelSlot.IMAGE
 )
 
 private val ADVANCED_SLOTS = listOf(

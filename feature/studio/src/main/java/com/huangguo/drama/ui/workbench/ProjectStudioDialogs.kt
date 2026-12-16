@@ -265,10 +265,6 @@ internal fun EditShotDialog(
 }
 
 @Composable
-
-@Composable
-
-@Composable
 fun ProjectStyleTemplateDialog(
     templates: List<Pair<String, String>>,
     currentProjectTitle: String = "",

@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns

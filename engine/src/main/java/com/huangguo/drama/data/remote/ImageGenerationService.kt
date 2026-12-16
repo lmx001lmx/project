@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.media.moveFileAtomically
 import com.huangguo.drama.lanOnlyCleartext
@@ -393,7 +394,7 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
-        val effectiveSize = if (comicStaging) requireNotNull(comicImageSize(aspectRatio.orEmpty()))
+        val effectiveSize = if (comicStaging) (comicImageSize(aspectRatio.orEmpty()) ?: ComicAspectRatio.fromRatio(aspectRatio.orEmpty()).imageSize)
             else resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }

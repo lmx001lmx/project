@@ -38,8 +38,6 @@ class Wave8StoryboardControlsTest {
         index: Int,
         episodeId: String = "ep_1",
         projectId: String = "proj_1",
-        durationSeconds: Int = 5,
-        localVideoPath: String = "",
         lipSyncedVideoPath: String = ""
     ): StoryboardShot = StoryboardShot(
         id = id,
@@ -48,9 +46,7 @@ class Wave8StoryboardControlsTest {
         shotIndex = index,
         visualPrompt = "测试画面 #$index",
         dialogue = "测试台词 #$index",
-        durationSeconds = durationSeconds,
         status = ShotStatus.COMPLETED,
-        localVideoPath = localVideoPath,
         lipSyncedVideoPath = lipSyncedVideoPath
     )
 
@@ -195,12 +191,10 @@ class Wave8StoryboardControlsTest {
 
         val minValid = validateWave8BatchDuration(1)
         assertTrue(minValid.isValid)
-        assertEquals(1, minValid.durationSeconds)
         assertNull(minValid.errorMessage)
 
         val maxValid = validateWave8BatchDuration(30)
         assertTrue(maxValid.isValid)
-        assertEquals(30, maxValid.durationSeconds)
 
         // 字符串校验
         assertFalse(validateWave8BatchDuration("").isValid)
@@ -212,7 +206,6 @@ class Wave8StoryboardControlsTest {
 
         val parsed = validateWave8BatchDuration(" 12 ")
         assertTrue(parsed.isValid)
-        assertEquals(12, parsed.durationSeconds)
         assertNull(parsed.errorMessage)
 
         // 钳位工具

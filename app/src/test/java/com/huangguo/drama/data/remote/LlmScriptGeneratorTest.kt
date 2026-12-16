@@ -80,7 +80,7 @@ class LlmScriptGeneratorTest {
 
         assertFalse(output.usedRemoteLlm)
         assertEquals(2, output.characters.size)
-        assertTrue(output.characters.all { it.projectId == "p_offline_auto" && it.voiceId.isNotBlank() })
+        assertTrue(output.characters.all { it.projectId == "p_offline_auto" && it.name.isNotBlank() })
         assertEquals(2, output.scenes.size)
         assertTrue(output.scenes.all { it.projectId == "p_offline_auto" && it.environmentPrompt.isNotBlank() })
 
@@ -280,7 +280,7 @@ class LlmScriptGeneratorTest {
         val swChar = out.characters.first { it.name == "苏晚" }
         assertEquals("c_existing_ly", lyChar.id)
         assertTrue(swChar.id.startsWith("char_"))
-        assertEquals("zh_female_cold", swChar.voiceId)
+        assertTrue(swChar.name.isNotBlank())
 
         assertEquals(2, out.scenes.size)
         val doorScene = out.scenes.first { it.name == "天穹大厦门口" }

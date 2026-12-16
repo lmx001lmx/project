@@ -26,7 +26,6 @@ import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.PreflightStatus
 import com.huangguo.drama.domain.ProductionCostEstimate
-import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -38,7 +37,7 @@ import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.queue.GenerationQueueScreen
 import com.huangguo.drama.ui.queue.QueueTaskItem
@@ -214,7 +213,6 @@ class WorkbenchPureModeAndQueueTest {
                 visualPrompt = "雪夜雷达峰远景",
                 dialogue = "",
                 narration = "风雪漫过雷达峰，深空传来微弱脉冲。",
-                durationSeconds = 5,
                 status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
@@ -225,7 +223,6 @@ class WorkbenchPureModeAndQueueTest {
                 visualPrompt = "控制室特写",
                 dialogue = "不要回答！",
                 narration = "他缓缓按下发送键。",
-                durationSeconds = 4,
                 status = ShotStatus.COMPLETED
             )
         )

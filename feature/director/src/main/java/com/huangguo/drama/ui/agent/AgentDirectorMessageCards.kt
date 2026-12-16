@@ -234,9 +234,6 @@ internal fun DirectorMessageCard(
             }
         }
 
-        // Inline Video Preview Card (from message or latest tool invocation)
-            ?.takeIf { it.isNotBlank() }
-
         val comicCardModel = remember(message.toolInvocations) {
             latestComicResultCard(message.toolInvocations)
         }

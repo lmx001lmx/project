@@ -69,23 +69,23 @@ internal fun AgentComposerBar(
                 WarmPaperSandChip(label = "角色定妆") {
                     onQuickPrompt("请检查当前小说主要角色并生成真人定妆照供我确认")
                 }
-                WarmPaperSandChip(label = "生成第1集") {
-                    onQuickPrompt("请按项目实际画幅和影视标准改编并生成第 1 集完整成片")
+                WarmPaperSandChip(label = "绘制第1章") {
+                    onQuickPrompt("请按项目实际画幅忠实改编并绘制第 1 章漫画，完成质检并导出 PDF")
                 }
-                WarmPaperSandChip(label = "继续出片") {
-                    onQuickPrompt("请继续推进当前小说尚未完成的下一集制作并汇报进度")
+                WarmPaperSandChip(label = "继续绘制") {
+                    onQuickPrompt("请继续推进当前小说尚未完成的下一章漫画制作并汇报进度")
                 }
                 if (hasCompletedEpisodes) {
-                    WarmPaperSandChip(label = "合成长片") {
-                        onQuickPrompt("请把当前小说所有已完成章节按顺序合成一部完整长片 MP4")
+                    WarmPaperSandChip(label = "导出合订本") {
+                        onQuickPrompt("请把当前小说所有已完成漫画章节按顺序导出为合订本 PDF 与 CBZ")
                     }
                 }
             } else {
-                WarmPaperSandChip(label = "试做样片") {
-                    onQuickPrompt("帮我创作一段 60 秒赛博修仙雨夜对决短剧，按项目实际画幅和影视标准出片")
+                WarmPaperSandChip(label = "试画样章") {
+                    onQuickPrompt("帮我创作一章赛博修仙雨夜对决短篇漫画，先建角色设定图给我确认")
                 }
                 WarmPaperSandChip(label = "古风悬疑") {
-                    onQuickPrompt("帮我创作一段 60 秒唐代长安雨夜探案短片，先建角色定妆照给我确认")
+                    onQuickPrompt("帮我创作一章唐代长安雨夜探案漫画，先建角色设定图给我确认")
                 }
             }
         }

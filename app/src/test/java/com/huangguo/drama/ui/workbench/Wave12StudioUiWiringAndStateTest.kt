@@ -2,9 +2,7 @@ package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.ExportQualityPreset
-import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.ReframeMode
 import com.huangguo.drama.media.TransitionDurationPreset
 import com.huangguo.drama.media.WatermarkCorner
@@ -31,7 +29,6 @@ class Wave12StudioUiWiringAndStateTest {
         mutated[18] = 99.0f
         val restored = AssembleFinishingUiState.fromPersistableList(mutated)
 
-        assertEquals(FilmColorGrade.NATURAL, restored.selectedColorGrade)
         assertNull(restored.selectedBgmPreset)
         assertEquals(1.0f, restored.bgmVolume, 0.0001f)
         assertEquals(1.35f, restored.subtitleBurnInConfig.fontScale, 0.0001f)
@@ -65,101 +62,4 @@ class Wave12StudioUiWiringAndStateTest {
         firstJob.cancel()
     }
 
-    @Test
-    fun computeAssembleMediaReadinessFiltersCompletedVideosAndExistingAudio() {
-        val shots = listOf(
-            sampleShot(
-                id = "s1",
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/s1.mp4",
-                localAudioPath = "/tmp/s1.wav"
-            ),
-            sampleShot(
-                id = "s2",
-                status = ShotStatus.DRAFT,
-                localVideoPath = "/tmp/s2.mp4",
-                localAudioPath = "/tmp/s2.wav"
-            ),
-            sampleShot(
-                id = "s3",
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/missing.mp4",
-                localAudioPath = "/tmp/missing.wav"
-            )
-        )
-        val existingPaths = setOf("/tmp/s1.mp4", "/tmp/s1.wav", "/tmp/s2.mp4", "/tmp/s2.wav")
-
-        val snapshot = computeAssembleMediaReadiness(shots) { it in existingPaths }
-
-        assertEquals(setOf("s1"), snapshot.readyClipShotIds)
-        assertEquals(2, snapshot.audioReadyCount)
-    }
-
-    @Test
-    fun computeAssembleExportArtifactsSnapshotDetectsNonEmptyFiles() {
-        val nonEmpty = File.createTempFile("wave12_nonempty_", ".mp4").apply {
-            writeBytes(byteArrayOf(1, 2, 3, 4))
-            deleteOnExit()
-        }
-        val empty = File.createTempFile("wave12_empty_", ".srt").apply {
-            writeBytes(ByteArray(0))
-            deleteOnExit()
-        }
-        val missing = File(nonEmpty.parentFile, "wave12_missing_cover_${System.nanoTime()}.png")
-
-        val snapshot = computeAssembleExportArtifactsSnapshot(
-            exportedVideoPath = nonEmpty.absolutePath,
-            lastExportedSrtFile = empty,
-            lastCoverPosterFile = missing,
-            lastJianyingZipFile = nonEmpty
-        )
-
-        assertTrue(snapshot.hasExportedMp4)
-        assertFalse(snapshot.hasExportedSrt)
-        assertFalse(snapshot.hasCoverPoster)
-        assertTrue(snapshot.hasJianyingZip)
-    }
-
-    @Test
-    fun computeShotMediaExistenceChecksAllThreePathsViaInjectedPredicate() {
-        val existing = setOf("/kf.png", "/vid.mp4")
-
-        val snapshot = computeShotMediaExistence(
-            keyframeLocalPath = "/kf.png",
-            localAudioPath = "/audio_missing.wav",
-            localVideoPath = "/vid.mp4",
-            fileExists = { it in existing }
-        )
-
-        assertTrue(snapshot.hasKeyframe)
-        assertFalse(snapshot.hasAudio)
-        assertTrue(snapshot.hasVideo)
-
-        val blankSnapshot = computeShotMediaExistence(
-            keyframeLocalPath = "   ",
-            localAudioPath = "",
-            localVideoPath = "",
-            fileExists = { true }
-        )
-        assertFalse(blankSnapshot.hasKeyframe)
-        assertFalse(blankSnapshot.hasAudio)
-        assertFalse(blankSnapshot.hasVideo)
-    }
-
-    private fun sampleShot(
-        id: String,
-        status: ShotStatus = ShotStatus.DRAFT,
-        localVideoPath: String = "",
-        localAudioPath: String = ""
-    ): StoryboardShot = StoryboardShot(
-        id = id,
-        episodeId = "ep_1",
-        projectId = "proj_1",
-        shotIndex = 1,
-        visualPrompt = "cinematic test shot",
-        dialogue = "hello",
-        status = status,
-        localVideoPath = localVideoPath,
-        localAudioPath = localAudioPath
-    )
 }

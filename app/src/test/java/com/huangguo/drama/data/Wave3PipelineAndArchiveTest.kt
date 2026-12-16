@@ -79,8 +79,7 @@ class Wave3PipelineAndArchiveTest {
         sceneId = sampleScene.id,
         visualPrompt = "沈砚持灯缓步穿过雨巷，回眸凝视暗处",
         dialogue = "玉佩既已碎裂，便再无回头路。",
-        emotionMood = "肃杀凝重",
-        durationSeconds = 5
+        emotionMood = "肃杀凝重"
     )
 
     @Before
@@ -127,7 +126,6 @@ class Wave3PipelineAndArchiveTest {
                 title = "雨夜惊变",
                 synopsis = "沈砚受伤",
                 hookEnding = "玉佩碎裂",
-                exportedVideoPath = "",
                 exportedAt = 0L
             ),
             EpisodeEntity(
@@ -137,7 +135,6 @@ class Wave3PipelineAndArchiveTest {
                 title = "暗巷追凶",
                 synopsis = "追踪幕后黑手",
                 hookEnding = "密信现身",
-                exportedVideoPath = "",
                 exportedAt = 0L
             )
         )

@@ -65,12 +65,12 @@ object AgentContextCompactor {
         "audio_path",
         "image_path",
         "portrait_path",
-        "keyframe_path",
+        "keyframe_path", "exported_pdf_path", "exported_cbz_path", "exported_cover_path", "rendered_path", "rendered_page_path",
         "path"
     )
 
     private val mediaPathRegex = Regex(
-        """(?:/[^\s"'`,;)}\]]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|wav|mp3|m4a|srt|ass|json))""",
+        """(?:/[^\s"'`,;)}\]]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|pdf|cbz|wav|mp3|m4a|srt|ass|json))""",
         RegexOption.IGNORE_CASE
     )
 
@@ -554,7 +554,7 @@ object AgentContextCompactor {
         if (payloadObj != null) {
             val projectId = payloadObj.stringField("project_id")
             val explicitTitle = payloadObj.stringField("project_title")
-            val isEpisodeScoped = payloadObj.containsKey("episode_id") || payloadObj.containsKey("chapter_number")
+            val isEpisodeScoped = (payloadObj.containsKey("episode_id") || payloadObj.containsKey("chapter_id")) || payloadObj.containsKey("chapter_number")
             val fallbackTitle = if (!isEpisodeScoped) payloadObj.stringField("title") else ""
             val title = explicitTitle.ifBlank { fallbackTitle }
             if (title.isNotBlank()) {
@@ -606,7 +606,7 @@ object AgentContextCompactor {
 
     private fun extractChapterInfo(obj: JsonObject, out: MutableSet<String>) {
         val chapterNo = obj.stringField("chapter_number")
-        val episodeId = obj.stringField("episode_id")
+        val episodeId = obj.stringField("episode_id").ifBlank { obj.stringField("chapter_id") }
         val chapterTitle = obj.stringField("chapter_title")
             .ifBlank { obj.stringField("episode_title") }
             .ifBlank {

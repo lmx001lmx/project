@@ -18,7 +18,6 @@ data class StudioWave8Actions(
     val onBatchLockShots: suspend (shotIds: Collection<String>, locked: Boolean) -> Result<Int> = NOOP_BATCH_LOCK_SHOTS,
     val onBatchChangeProvider: suspend (episodeId: String, shotIds: Collection<String>, providerId: String, modelName: String) -> Result<Int> = NOOP_BATCH_CHANGE_PROVIDER,
     val onBatchDeleteShots: suspend (episodeId: String, shotIds: Collection<String>) -> Result<Int> = NOOP_BATCH_DELETE_SHOTS,
-    val onRollbackLipSync: suspend (shotId: String) -> Result<StoryboardShot> = NOOP_ROLLBACK_LIP_SYNC,
     val onImportShotAudio: suspend (shotId: String, audioFile: File) -> Result<StoryboardShot> = NOOP_IMPORT_SHOT_AUDIO,
     val onOpenGlobalSearch: () -> Unit = NOOP_OPEN_GLOBAL_SEARCH,
     val onOpenSingleShotRewrite: (shotId: String) -> Unit = NOOP_OPEN_SINGLE_SHOT_REWRITE,
@@ -27,7 +26,7 @@ data class StudioWave8Actions(
         episodeId: String,
         targetWidth: Int,
         targetHeight: Int,
-        mode: ReframeMode,
+        mode: String,
         horizontalOffsetFraction: Float
     ) -> Result<File> = NOOP_REFRAME_EPISODE_VIDEO,
     val onExportFcpXmlZip: suspend (episodeId: String) -> Result<File> = NOOP_EXPORT_FCPXML_ZIP,
@@ -47,8 +46,7 @@ data class StudioWave8Actions(
             onBatchChangeProvider !== NOOP_BATCH_CHANGE_PROVIDER ||
             onBatchChangeDuration !== NOOP_BATCH_CHANGE_DURATION ||
             onBatchDeleteShots !== NOOP_BATCH_DELETE_SHOTS ||
-            onRollbackLipSync !== NOOP_ROLLBACK_LIP_SYNC ||
-            onImportShotAudio !== NOOP_IMPORT_SHOT_AUDIO ||
+                onImportShotAudio !== NOOP_IMPORT_SHOT_AUDIO ||
             onOpenGlobalSearch !== NOOP_OPEN_GLOBAL_SEARCH ||
             onOpenSingleShotRewrite !== NOOP_OPEN_SINGLE_SHOT_REWRITE ||
             onOpenProjectModelRouting !== NOOP_OPEN_PROJECT_MODEL_ROUTING ||
@@ -101,7 +99,7 @@ data class StudioWave8Actions(
 
         private val NOOP_OPEN_PROJECT_MODEL_ROUTING: (String) -> Unit = {}
 
-        private val NOOP_REFRAME_EPISODE_VIDEO: suspend (String, Int, Int, ReframeMode, Float) -> Result<File> = { _, _, _, _, _ ->
+        private val NOOP_REFRAME_EPISODE_VIDEO: suspend (String, Int, Int, String, Float) -> Result<File> = { _, _, _, _, _ ->
             Result.failure(UnsupportedOperationException("未配置剧集视频重构图回调"))
         }
 

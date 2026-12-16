@@ -124,7 +124,7 @@ internal fun storyboardWiringOnGenerateShotAudio(
                     try {
                         val res = onGenerateShotAudio(shotId)
                         session.statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 配音已生成 (${it.audioDurationMs}ms)！" },
+                            onSuccess = { "镜 #${it.shotIndex} 已更新" },
                             onFailure = { "配音失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {

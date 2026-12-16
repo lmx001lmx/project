@@ -381,13 +381,13 @@ fun rememberAgentDirectorRoute(
                 } else {
                     runCatching {
                         val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(resolvedUri, "video/mp4")
+                            setDataAndType(resolvedUri, if (trimmed.endsWith(".pdf", true)) "application/pdf" else if (trimmed.endsWith(".cbz", true)) "application/vnd.comicbook+zip" else "*/*")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("成片视频", resolvedUri)
+                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
                         }
-                        val chooserIntent = Intent.createChooser(intent, "播放成片").apply {
+                        val chooserIntent = Intent.createChooser(intent, "打开漫画成品").apply {
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("成片视频", resolvedUri)
+                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
                         }
                         context.startActivity(chooserIntent)
                     }.onFailure { err ->
@@ -407,7 +407,7 @@ fun rememberAgentDirectorRoute(
                 val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
                 launchAgentAction {
                     agentCore.sendUserMessage(
-                        text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。",
+                        text = "请把《$title》所有已完成漫画章节按顺序导出为合订本 PDF 与 CBZ，并回报输出路径。",
                         expectedSessionId = sessionId,
                         expectedProjectId = activeProjectId,
                         expectedSessionEpoch = epoch

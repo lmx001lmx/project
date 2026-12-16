@@ -15,7 +15,7 @@ import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.queue.GenerationQueueScreen
 import com.huangguo.drama.ui.queue.QueueTaskItem

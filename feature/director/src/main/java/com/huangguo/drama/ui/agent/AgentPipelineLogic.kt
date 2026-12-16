@@ -102,8 +102,7 @@ internal fun buildPipelineStages(
     )
     val inspectStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY ||
-                it.toolName == RepositoryNovelToolExecutor.TOOL_CHECK_AND_REPAIR_FIDELITY
+            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY
         },
         assetCompleted = false,
         isSessionRunning = isSessionRunning
@@ -169,21 +168,21 @@ internal fun buildPipelineStages(
         ),
         PipelineStageItem(
             stepIndex = 5,
-            title = "视频渲染",
+            title = "分格绘制",
             detail = stageFallbackLabel(videoStatus),
             status = videoStatus
         ),
         PipelineStageItem(
             stepIndex = 6,
-            title = "情感配音",
+            title = "气泡对白",
             detail = stageFallbackLabel(voiceStatus),
             status = voiceStatus
         ),
         PipelineStageItem(
             stepIndex = 7,
-            title = "合成成片",
+            title = "导出成书",
             detail = if (exportedEpisodeCount > 0) {
-                "$exportedEpisodeCount 集已成片"
+                "$exportedEpisodeCount 章已导出"
             } else {
                 stageFallbackLabel(composeStatus)
             },

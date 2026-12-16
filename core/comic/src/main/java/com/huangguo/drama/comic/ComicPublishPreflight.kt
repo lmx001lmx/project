@@ -610,7 +610,7 @@ data class ComicPreflightFinding(
 data class ComicBookPublishConfig(
     val seriesTitle: String = "",
     val authorName: String = "",
-    val publisher: String = "黄果短剧漫画工作室",
+    val publisher: String = "黄果漫画工作室",
     val volumeNumber: Int = 1,
     val synopsis: String = "",
     val copyrightNotice: String = "",

@@ -59,9 +59,7 @@ class PromptCompilerTest {
         characterIds = listOf("char_1"),
         visualPrompt = "男主撑黑伞缓步走上台阶，目光锁定大门",
         dialogue = "属于我的一切，今晚全部拿回来。",
-        emotionMood = "冷冽压迫",
-        durationSeconds = 5,
-        firstFrameUrl = "https://cdn.example.com/first_frame_1.jpg"
+        emotionMood = "冷冽压迫"
     )
 
 

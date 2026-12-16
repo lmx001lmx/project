@@ -12,11 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import com.huangguo.drama.data.CompiledPromptPreview
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
-import com.huangguo.drama.data.remote.AutoProductionProgress
-import com.huangguo.drama.data.remote.AutoProductionSummary
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
@@ -47,11 +43,8 @@ internal fun ProjectStudioStoryboardTabHost(
     onGenerateShotAudio: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
-    onAutoProduceEpisode: suspend (episodeId: String, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary> = { _, _ -> Result.failure(UnsupportedOperationException()) },
     onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
-    onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
-    onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
     onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
@@ -62,7 +55,7 @@ internal fun ProjectStudioStoryboardTabHost(
     onDuplicateShot: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
     onBindLocalShotVideo: (suspend (shotId: String, videoFile: File) -> Result<StoryboardShot>)? = null,
     onApplyPrevShotLastFrame: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
-    onListShotTakes: ((shotId: String) -> List<ShotTakeRecord>)? = null,
+    onListShotTakes: ((shotId: String) -> List<Any>)? = null,
     onRestoreShotTake: (suspend (shotId: String, takePath: String) -> Result<StoryboardShot>)? = null,
     onPreviewCompiledPrompt: (suspend (projectId: String, shotId: String) -> Result<CompiledPromptPreview>)? = null,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
@@ -162,46 +155,8 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
         ),
         onUploadLocalImage = onUploadLocalImage,
-        onAutoProduceEpisode = { epId, enableAutoLipSync ->
-            if (!session.isBatchGenerating) {
-                scope.launch {
-                    session.isBatchGenerating = true
-                    try {
-                        val progressCb: (AutoProductionProgress) -> Unit = { prog ->
-                            scope.launch {
-                                session.statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
-                            }
-                        }
-                        val res = if (onAutoProduceEpisodeWithOptions != null) {
-                            onAutoProduceEpisodeWithOptions(epId, enableAutoLipSync, progressCb)
-                        } else {
-                            onAutoProduceEpisode(epId, progressCb)
-                        }
-                        session.statusBanner = res.fold(
-                            onSuccess = { s ->
-                                val progress = "视频 ${s.videosSucceeded}/${s.totalShots} 镜，配音 ${s.audioGenerated} 镜"
-                                val budgetPauseReason = s.budgetPauseReason
-                                if (budgetPauseReason != null) {
-                                    "制片因预算暂停：$budgetPauseReason。已保留素材，恢复后可继续制作。"
-                                } else if (s.totalShots > 0 && s.videosSucceeded == s.totalShots && s.videosFailed == 0 &&
-                                    !s.exportedComicPath.isNullOrBlank()) {
-                                    "一键全自动制片完成：$progress，已导出单集 MP4" + s.lipSyncSummary()
-                                } else {
-                                    "制片尚未完成：$progress，失败 ${s.videosFailed} 镜，未交付完整 MP4" +
-                                        s.notes.lastOrNull()?.let { "。$it" }.orEmpty()
-                                }
-                            },
-                            onFailure = { "全自动制片失败：${it.message}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "全自动制片失败：${e.message}"
-                    } finally {
-                        session.isBatchGenerating = false
-                    }
-                }
-            }
+        onAutoProduceEpisode = { _, _ ->
+            session.statusBanner = "当前版本专注 AI 漫画创作，请在漫画工坊生成漫画章节"
         },
         onEnqueueBackgroundBatch = storyboardWiringOnEnqueueBackgroundBatch(
             onEnqueueBackgroundBatch,
@@ -252,40 +207,7 @@ internal fun ProjectStudioStoryboardTabHost(
         },
         isAutoProducingAll = session.isAutoProducingAll,
         onAutoProduceAllEpisodes = {
-            if (!session.isBatchGenerating && !session.isAutoProducingAll) {
-                scope.launch {
-                    session.isAutoProducingAll = true
-                    session.statusBanner = "正在启动全剧多集连产..."
-                    try {
-                        val progressCb: (AutoProductionProgress) -> Unit = { prog ->
-                            scope.launch {
-                                session.statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
-                            }
-                        }
-                        val res = onAutoProduceAllEpisodes(project.id, true, enableAutoLipSync, progressCb)
-                        session.statusBanner = res.fold(
-                            onSuccess = { report ->
-                                if (report.totalEpisodes > 0 && report.succeededEpisodes == report.totalEpisodes &&
-                                    report.failedEpisodes == 0 && report.totalVideosFailed == 0) {
-                                    "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜" +
-                                        report.episodeResults.mapNotNull { it.summary }.sumOf { it.lipSyncFailures.size }
-                                            .takeIf { it > 0 }?.let { "，$it 镜口型失败，已使用原片" }.orEmpty()
-                                } else {
-                                    "全剧连产尚未完成：已交付 ${report.succeededEpisodes}/${report.totalEpisodes} 集" +
-                                        report.notes.lastOrNull()?.let { "。$it" }.orEmpty()
-                                }
-                            },
-                            onFailure = { "全剧多集连产失败：${it.message}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "全剧多集连产失败：${e.message}"
-                    } finally {
-                        session.isAutoProducingAll = false
-                    }
-                }
-            }
+            session.statusBanner = "纯漫画工作台模式请前往「AI漫画工坊」批量生成章节漫画"
         },
         isInsertingShot = session.isInsertingShot,
         onInsertStoryboardShot = storyboardWiringOnInsertStoryboardShot(

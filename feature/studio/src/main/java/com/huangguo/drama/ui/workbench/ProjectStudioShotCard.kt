@@ -38,7 +38,6 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
@@ -59,11 +58,10 @@ data class ShotMediaExistenceSnapshot(
 
 fun computeShotMediaExistence(
     keyframeLocalPath: String,
-    keyframeLocalPath: String,
     fileExists: (String) -> Boolean = { path -> File(path).exists() }
 ): ShotMediaExistenceSnapshot = ShotMediaExistenceSnapshot(
     hasKeyframe = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath),
-    hasVideo = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath)
+    hasVideo = false
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -126,7 +124,7 @@ internal fun StoryboardShotCard(
     onToggleShotLocked: (shotId: String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
     onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord>,
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
@@ -202,6 +200,7 @@ internal fun StoryboardShotCard(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
+                    text = shot.scale.label,
                     color = HuangguoColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,

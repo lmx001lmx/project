@@ -7,7 +7,6 @@ import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFormat
-import com.huangguo.drama.comic.ComicMotionConflict
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.needsVisionReview
 import com.huangguo.drama.ui.comic.ComicChatCardModel

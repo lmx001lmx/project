@@ -2,7 +2,6 @@ package com.huangguo.drama.work
 
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
-import com.huangguo.drama.data.remote.AutoProductionSummary
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -158,69 +157,6 @@ class Wave13BatchWorkerEdgeCasesTest {
             assertTrue(progressThenBlip is ListenableWorker.Result.Retry)
             assertEquals(listOf("ep1"), store.load(workName)?.completedEpisodeIds)
             assertEquals(1, store.load(workName)?.transientFailureCount)
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun budgetCapPause_marksCheckpointPausedReturnsPausedStageAndPreservesCheckpointAndManifest() = runTest {
-        val tempDir: File = Files.createTempDirectory("wave13_budget_pause_test").toFile()
-        try {
-            val checkpointsDir = File(tempDir, "checkpoints")
-            val manifestsDir = File(tempDir, "manifests")
-            val checkpointStore = WorkerCheckpointStore(checkpointsDir)
-            val manifestStore = WorkerPayloadManifestStore(manifestsDir)
-
-            val episodeIds = (1..120).map { idx -> "ep_${idx.toString().padStart(3, '0')}" }
-            val workName = "auto_produce_project_budget_cap"
-            val manifestFile = manifestStore.writeEpisodeIds(workName, episodeIds)
-            assertTrue(manifestFile.isFile)
-
-            val executedFirstRun = mutableListOf<String>()
-            // Each episode has 10 shots => 10 * 1.50 = 15.0 CNY; cap at 15.0 pauses right after ep_001
-            val result = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
-                projectId = "proj_budget",
-                episodeIds = episodeIds,
-                maxBudgetCny = 15.0,
-                runAttemptCount = 0,
-                checkpointStore = checkpointStore,
-                workName = workName,
-                manifestPath = manifestFile.absolutePath,
-                produceEpisode = { epId, _, _, _ ->
-                    executedFirstRun += epId
-                    Result.success(
-                        AutoProductionSummary(
-                            totalShots = 10,
-                            audioGenerated = 10,
-                            keyframesReady = 10,
-                            videosSucceeded = 10,
-                            videosFailed = 0,
-                            exportedVideoPath = "/tmp/$epId.mp4"
-                        )
-                    )
-                }
-            )
-
-            assertTrue("Budget pause should return Result.Success", result is ListenableWorker.Result.Success)
-            val out = (result as ListenableWorker.Result.Success).outputData
-            assertEquals(BatchGenerationWorker.STAGE_PAUSED, out.getString(BatchGenerationWorker.KEY_STAGE))
-            assertEquals(BatchGenerationWorker.ERROR_CATEGORY_BUDGET, out.getString(BatchGenerationWorker.KEY_ERROR_CATEGORY))
-            val statusMessage = out.getString(BatchGenerationWorker.KEY_STATUS_MESSAGE).orEmpty()
-            assertTrue("Status message should explain budget pause: $statusMessage", statusMessage.contains("预算熔断上限"))
-            assertEquals(listOf("ep_001"), executedFirstRun)
-
-            // Checkpoint must be preserved with paused = true and completedEpisodeIds = [ep_001]
-            val savedCp = checkpointStore.load(workName)
-            assertNotNull("Checkpoint must be preserved after budget-cap pause", savedCp)
-            assertTrue("Checkpoint paused flag must be true", savedCp!!.paused)
-            assertEquals(listOf("ep_001"), savedCp.completedEpisodeIds)
-            assertTrue(savedCp.lastStage.contains("预算熔断上限"))
-            assertFalse("deleteIfNotPaused must preserve budget-paused checkpoint", checkpointStore.deleteIfNotPaused(workName))
-
-            // Offloaded manifest must still exist and resolve all 120 episodes for later resume
-            assertTrue("Offloaded manifest must be preserved after budget-cap pause", manifestFile.isFile)
-            assertEquals(episodeIds, manifestStore.readEpisodeIds(manifestFile.absolutePath))
         } finally {
             tempDir.deleteRecursively()
         }

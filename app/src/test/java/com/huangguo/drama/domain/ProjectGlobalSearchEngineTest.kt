@@ -38,7 +38,6 @@ class ProjectGlobalSearchEngineTest {
         sceneId: String = "",
         status: ShotStatus = ShotStatus.DRAFT,
         emotionMood: String = "紧张悬念",
-        sfxCue: String = "",
         errorMessage: String = ""
     ): StoryboardShot = StoryboardShot(
         id = id,
@@ -46,14 +45,12 @@ class ProjectGlobalSearchEngineTest {
         projectId = "proj_1",
         shotIndex = shotIndex,
         scale = scale,
-        cameraMovement = camera,
         characterIds = characterIds,
         visualPrompt = visualPrompt,
         dialogue = dialogue,
         emotionMood = emotionMood,
         status = status,
         sceneId = sceneId,
-        sfxCue = sfxCue,
         errorMessage = errorMessage,
         narration = narration
     )

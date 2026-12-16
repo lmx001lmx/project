@@ -228,9 +228,6 @@ internal fun buildAssetEntries(
     artifactPaths: List<String>,
 ): List<ToolAssetEntry> {
     val ordered = LinkedHashSet<String>()
-    if (normalizedPreview.isNotEmpty()) {
-        ordered.add(normalizedPreview)
-    }
     artifactPaths.forEach { path ->
         val trimmed = path.trim()
         if (trimmed.isNotEmpty()) {
@@ -239,13 +236,13 @@ internal fun buildAssetEntries(
     }
     return ordered.map { path ->
         val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
-        val isVideo = path == normalizedPreview || ext in setOf("mp4", "mov", "mkv", "webm", "m4v")
         val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+        val isComic = ext in setOf("pdf", "cbz")
         val kindLabel = when {
-            isVideo -> "视频"
+            isComic -> "漫画"
             isImage -> "图片"
             else -> "资产"
         }
-        ToolAssetEntry(path = path, isVideo = isVideo, kindLabel = kindLabel)
+        ToolAssetEntry(path = path, isVideo = false, kindLabel = kindLabel)
     }
 }

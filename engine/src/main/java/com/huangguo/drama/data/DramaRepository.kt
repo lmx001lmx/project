@@ -1,9 +1,9 @@
 package com.huangguo.drama.data
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
-import com.huangguo.drama.comic.ComicMotionConflict
 
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
@@ -16,9 +16,6 @@ import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.data.remote.AutoProductionProgress
-import com.huangguo.drama.data.remote.AutoProductionSummary
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import android.content.Context
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.ConnectionTestResult
@@ -58,12 +55,9 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import androidx.annotation.OptIn
-import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import android.media.MediaMetadataRetriever
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
-import com.huangguo.drama.media.QaVerdict
-import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -118,12 +112,6 @@ data class StorageUsageReport(
     val tempFilesBytes: Long,
     val totalBytes: Long,
     val fileCount: Int
-)
-
-data class ShotTakeRecord(
-    val filePath: String,
-    val createdAtEpochMs: Long,
-    val label: String
 )
 
 @Serializable
@@ -328,25 +316,6 @@ class DramaRepository(
                 globalSeed = styleControls.globalSeed
             )
         }
-        coordinator.projectVideoRoutingProvider = { pid ->
-            withContext(Dispatchers.IO) {
-                projectModelRoutingStore.getRouting(pid)
-            }
-        }
-        coordinator.archiveBeforeSubmit = { shot ->
-            withContext(Dispatchers.IO) { archiveCurrentShotVideoIfNeeded(shot) }
-        }
-        coordinator.shotBudgetGuard = { projectId, providerType, durationSeconds ->
-            val estimatedCost = estimateVideoShotCostCny(providerType, durationSeconds)
-            if (estimatedCost > 0.0) {
-                assertWithinBudget(
-                    projectId = projectId,
-                    estimatedNextCostCny = estimatedCost,
-                    stageLabel = "视频生成(${providerType.shortBadge})"
-                )
-            }
-        }
-        coordinator.isShotLocked = ::isShotLocked
         scriptGenerator.defaultBudgetGate = { est, label -> assertWithinBudget("", est, label) }
     }
 
@@ -397,84 +366,6 @@ class DramaRepository(
     internal fun isVideoGenerating(shotId: String): Boolean = coordinator.isGenerating(shotId)
 
     suspend fun comicDeletionProtectedPaths(): Set<String> = collectAllReferencedCanonicalPathsWave7(includeComics = false)
-
-    suspend fun inspectComicMotionConflict(projectId: String, episodeId: String): ComicMotionConflict? =
-        requireRoomTransaction {
-            val episode = dao.getEpisode(episodeId)?.toDomain() ?: return@requireRoomTransaction null
-            require(episode.projectId == projectId) { "分集不属于当前工程" }
-            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
-            val takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
-            ComicMotionConflict(episode, shots, takes)
-        }
-
-    /** Only a confirmed snapshot authorizes replacement. Number collisions always allocate another episode. */
-    suspend fun importComicMotion(
-        chapter: ComicChapter,
-        overwrite: ComicMotionConflict? = null,
-        allowStaleArtwork: Boolean = false,
-        beforeCommit: suspend () -> Unit = {}
-    ): Episode = withContext(Dispatchers.IO) {
-        val projectId = chapter.projectId
-        requireProductionAllowed(projectId)
-        require(chapter.panels.isNotEmpty()) { "本话没有可转换的分格" }
-        require(allowStaleArtwork || chapter.panels.none { it.needsRedraw }) {
-            "存在已修改描述但尚未重绘的分格，请先重绘或明确确认沿用旧图后再转动态漫"
-        }
-        val store = ComicBookStore(primarySidecarStoreDir())
-        fun verifySource() {
-            val live = checkNotNull(store.loadChapter(projectId, chapter.id)) { "漫画已删除" }
-            check(live.createdAtMs == chapter.createdAtMs && live.contentVersion == chapter.contentVersion &&
-                live.panels == chapter.panels) { "漫画已修改，请重新确认" }
-        }
-        verifySource()
-        val caller = currentCoroutineContext()
-        var committed = false
-        var snapshot: EpisodeSnapshot? = null
-        try {
-            val requestedId = overwrite?.episode?.id ?: episode.id
-            episodeShotMutationLock(requestedId).withLock {
-                beforeCommit()
-                requireProductionAllowed(projectId)
-                verifySource()
-                caller.ensureActive()
-                // Finish the transaction and set the ownership flag together, even on prompt cancellation.
-                withContext(NonCancellable) {
-                    val saved = requireRoomTransaction {
-                        caller.ensureActive()
-                        check(dao.getProject(projectId) != null) { "工程已删除" }
-                        val target = if (overwrite == null) {
-                            val id = if (dao.getEpisode(requestedId) == null) requestedId else "motion_${UUID.randomUUID()}"
-                            val number = (dao.getProjectEpisodes(projectId).maxOfOrNull { it.episodeNumber } ?: 0) + 1
-                            episode.copy(id = id, episodeNumber = number, title = "动态漫 · ${episode.title}")
-                                .also { dao.insertImportedEpisodes(listOf(it.toEntity())) }
-                        } else {
-                            val live = inspectComicMotionConflict(projectId, requestedId)
-                            check(live != null && live.episode == overwrite.episode && live.shots == overwrite.shots &&
-                                live.takes.sortedBy { it.id } == overwrite.takes.sortedBy { it.id }) { "分集、分镜或拍摄记录已变更，请重新确认" }
-                            live.shots.forEach { requireShotEditable(it) }
-                            snapshot = episodeSnapshotStore.saveSnapshot(projectId, requestedId, "动态漫覆盖前",
-                                live.shots, preserveHistory = true, takes = live.takes, deferRetention = true)
-                            live.episode
-                        }
-                        val converted = shots.map { it.copy(id = UUID.randomUUID().toString(), episodeId = target.id) }
-                        caller.ensureActive()
-                        replaceEpisodeShotsAtomicallyLocked(target.id, converted, overwrite?.shots.orEmpty())
-                        checkNotNull(dao.getEpisode(target.id)).toDomain()
-                    }
-                    committed = true
-                    saved
-                }
-            }
-        } finally {
-            if (!committed) shots.map { it.keyframeLocalPath }.filter { it.isNotBlank() }.forEach { File(it).delete() }
-            snapshot?.let { pending ->
-                withContext(NonCancellable) {
-                    // Keep the extra recovery copy if maintenance fails after Room committed.
-                    runCatching { episodeSnapshotStore.finishDeferredSnapshot(pending, committed) }
-                }
-            }
-        }
-    }
 
     suspend fun replaceEpisodeShotsAtomically(
         episodeId: String,
@@ -539,11 +430,7 @@ class DramaRepository(
     fun findEpisodeSubtitleFiles(projectId: String, episodeId: String): List<File> =
         findEpisodeSubtitleFilesImpl(projectId, episodeId)
 
-        dao.observeTheaterDramas().map { list -> list.map { it.toDomain() } }
 
-        dao.observeAllTheaterEpisodes().map { list -> list.map { it.toDomain() } }
-
-        dao.observeFollowedDramas().map { list -> list.map { it.toDomain() } }
 
 
     val llmConfigFlow: Flow<LlmModelConfig> = configStore.llmConfigFlow
@@ -680,11 +567,7 @@ class DramaRepository(
     suspend fun updateProject(project: DramaProject) {
         runInRoomTransaction {
             val previous = dao.getProject(project.id) ?: return@runInRoomTransaction
-            if (previous.narratorVoiceId.trim() != project.narratorVoiceId.trim()) {
-                invalidateVoiceMedia(project.id, narratorChanged = true)
-            }
-            dao.upsertProject(project.copy(updatedAt = System.currentTimeMillis(),
-                isPublishedToTheater = previous.isPublishedToTheater).toEntity())
+            dao.upsertProject(project.copy(updatedAt = System.currentTimeMillis()).toEntity())
             if (previous.title != project.title || previous.aspectRatio != project.aspectRatio) {
                 dao.invalidateProjectExports(project.id)
             }
@@ -694,7 +577,6 @@ class DramaRepository(
     suspend fun updateProjectProductionSettings(
         projectId: String,
         aspectRatio: String,
-        narratorVoiceId: String,
         storyBibleNotes: String
     ) = runInRoomTransaction {
         val existing = dao.getProject(projectId)?.toDomain() ?: return@runInRoomTransaction
@@ -703,15 +585,11 @@ class DramaRepository(
         } else {
             existing.aspectRatio
         }
-        val resolvedNarratorVoiceId = narratorVoiceId.trim()
-            .ifBlank { existing.narratorVoiceId.ifBlank { "zh_male_calm" } }
         val updated = existing.copy(
             aspectRatio = resolvedAspectRatio,
-            narratorVoiceId = resolvedNarratorVoiceId,
             storyBibleNotes = storyBibleNotes.trim(),
             updatedAt = System.currentTimeMillis()
         )
-        if (resolvedNarratorVoiceId != existing.narratorVoiceId.trim()) invalidateVoiceMedia(projectId, narratorChanged = true)
         dao.upsertProject(updated.toEntity())
         if (resolvedAspectRatio != existing.aspectRatio) dao.invalidateProjectExports(projectId)
     }
@@ -1018,11 +896,6 @@ class DramaRepository(
         runInRoomTransaction {
             val previous = dao.getCharacter(character.id)
             require(previous == null || previous.projectId == character.projectId) { "角色不属于当前项目" }
-            if (previous != null && (previous.voiceId != character.voiceId || previous.voiceStyle != character.voiceStyle ||
-                previous.voiceReferencePath != character.voiceReferencePath || previous.voiceReferenceUrl != character.voiceReferenceUrl ||
-                previous.name != character.name)) {
-                invalidateVoiceMedia(character.projectId, setOf(character.id), renamed = character.takeIf { previous.name != it.name })
-            }
             dao.upsertCharacter(character.toEntity())
             if (previous != null && (previous.name != character.name || previous.accentColor != character.accentColor)) {
                 dao.invalidateProjectExports(character.projectId)
@@ -1037,7 +910,6 @@ class DramaRepository(
             val current = dao.getCharacter(characterId) ?: return@withCharacterRemoval null
             check(current.projectId == projectId) { "角色归属已变更" }
             rewriteCharacterBindings(current.projectId, characterId, null)
-            invalidateVoiceMedia(projectId, setOf(characterId))
             dao.deleteCharacter(characterId)
             current.toDomain()
         } ?: return
@@ -1143,10 +1015,9 @@ class DramaRepository(
             val lastIndex = dao.getEpisodeShots(episode.id).maxOfOrNull { it.shotIndex } ?: 0
             val created = draft.copy(
                 shotIndex = Math.addExact(lastIndex.coerceAtLeast(0), 1),
-                durationSeconds = draft.durationSeconds.coerceIn(1, 30),
                 status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "",
-                remoteTaskId = "", remotePollEndpoint = "", remoteVideoUrl = "", keyframeLocalPath = "",
-                localAudioPath = "", audioDurationMs = 0L, keyframeLocalPath = "", updatedAt = System.currentTimeMillis()
+                remoteTaskId = "", remotePollEndpoint = "", keyframeLocalPath = "",
+                updatedAt = System.currentTimeMillis()
             )
             dao.insertImportedShots(listOf(created.toEntity()))
             dao.invalidateEpisodeExport(episode.id)
@@ -1188,16 +1059,13 @@ class DramaRepository(
         val canChangeProvider = sameVersion && current.status in setOf(ShotStatus.DRAFT, ShotStatus.COMPLETED, ShotStatus.FAILED)
         val merged = current.copy(
             scale = shot.scale,
-            cameraMovement = shot.cameraMovement,
             characterIds = shot.characterIds,
             visualPrompt = shot.visualPrompt,
             dialogue = shot.dialogue,
             narration = shot.narration,
             emotionMood = shot.emotionMood,
-            durationSeconds = shot.durationSeconds,
             sceneId = shot.sceneId,
             providerId = if (canChangeProvider) shot.providerId else current.providerId,
-            firstFrameUrl = if (sameVersion) shot.firstFrameUrl else current.firstFrameUrl,
             keyframeLocalPath = if (sameVersion) shot.keyframeLocalPath else current.keyframeLocalPath,
             updatedAt = System.currentTimeMillis()
         )
@@ -1236,35 +1104,6 @@ class DramaRepository(
             requireShotEditable(dao.getShot(shotId)?.toDomain() ?: return@runInRoomTransaction null)
             dao.updateShotTimelineAtomic(shotId, safeStart, safeEnd, safeOffset, System.currentTimeMillis())
             dao.getShot(shotId)?.toDomain()?.also { dao.invalidateEpisodeExport(it.episodeId) }
-        }
-    }
-
-    suspend fun updateShotLastFrame(
-        shotId: String,
-        lastFrameUrl: String
-    ): StoryboardShot? {
-        return runInRoomTransaction {
-            val shot = dao.getShot(shotId)?.toDomain() ?: return@runInRoomTransaction null
-            if (shot.lastFrameUrl == lastFrameUrl.trim()) return@runInRoomTransaction shot
-            requireShotEditable(shot)
-            val edited = shot.copy(lastFrameUrl = lastFrameUrl.trim(), updatedAt = System.currentTimeMillis())
-                .invalidateChangedMedia(shot)
-            dao.upsertShot(edited.toEntity())
-            dao.invalidateEpisodeExport(shot.episodeId)
-            edited
-        }
-    }
-
-    suspend fun updateEpisodeSubtitleStyle(
-        episodeId: String,
-        subtitleStyleId: String
-    ): Episode? {
-        return runInRoomTransaction {
-            val ep = dao.getEpisode(episodeId)?.toDomain() ?: return@runInRoomTransaction null
-            if (ep.subtitleStyleId == preset.id) return@runInRoomTransaction ep
-            val updated = ep.copy(subtitleStyleId = preset.id, exportedComicPath = "", exportedAt = 0L)
-            dao.upsertEpisode(updated.toEntity())
-            updated
         }
     }
 
@@ -1391,7 +1230,7 @@ class DramaRepository(
         mergeCharactersImpl(projectId, sourceCharacterId, targetCharacterId)
 
     suspend fun autoAssignCharacterVoices(projectId: String): Result<Int> =
-        autoAssignCharacterVoicesImpl(projectId)
+        Result.success(0)
 
     private fun readLockedShotIdsFromDisk(): Set<String> {
         if (!lockedShotsFile.exists() || !lockedShotsFile.isFile) return emptySet()
@@ -1576,8 +1415,7 @@ class DramaRepository(
                 }
                 val deleted = removed.mapTo(hashSetOf()) { it.id }
                 if (deleted.isEmpty()) return@runInRoomTransaction deleted
-                val candidates = removed.flatMap { listOf(it.keyframeLocalPath, it.keyframeLocalPath, it.localAudioPath, it.keyframeLocalPath) } +
-                    dao.getProjectTakes(removed.first().projectId).filter { it.shotId in deleted }.map { it.keyframeLocalPath }
+                val candidates = removed.map { it.keyframeLocalPath }
                 journalDeletion(DeletionCleanup(removed.first().projectId, emptyList(), deleted.toList(),
                     candidates.filter { it.isNotBlank() }.toSet()))
                 deleted.forEach { dao.deleteShotCascade(it) }
@@ -1703,19 +1541,8 @@ class DramaRepository(
     ): Result<Pair<Int, Int>> =
         batchGenerateProjectVisualAssetsImpl(projectId, onProgress)
 
-    suspend fun auditionCharacterVoice(
-        characterId: String,
-        sampleLine: String = ""
-    ): Result<File> =
-        auditionCharacterVoiceImpl(characterId, sampleLine)
-
     suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> =
         generateShotKeyframeImpl(shotId)
-
-    suspend fun extractPreviousTailFrameToShot(shotId: String): Result<StoryboardShot> =
-        extractPreviousTailFrameToShotImpl(shotId)
-
-    suspend fun generateShotAudio(shotId: String): Result<StoryboardShot> = generateShotAudioImpl(shotId)
 
     suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
         val uploader = imageHostUploader ?: error("图床上传服务未初始化")
@@ -1728,30 +1555,6 @@ class DramaRepository(
         uploader.uploadImage(hostCfg, imageFile)
     }
 
-    suspend fun applyLipSyncToShot(shotId: String, audioPublicUrl: String = ""): Result<StoryboardShot> =
-        applyLipSyncToShotImpl(shotId, audioPublicUrl)
-
-    suspend fun generateBuiltInBgm(episodeId: String, preset: BgmMoodPreset): Result<File> =
-        runSuspendCatching {
-            withContext(Dispatchers.IO) {
-                val shots = dao.getEpisodeShots(episodeId)
-                val totalDurationMs = shots.sumOf { shot ->
-                    shot.audioDurationMs.takeIf { it > 0L }
-                        ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L)
-                }
-                val targetDurationMs = totalDurationMs.coerceAtLeast(10_000L)
-                if (!exportsDir.exists()) exportsDir.mkdirs()
-                val outFile = File(exportsDir, "bgm_${episodeId}_${preset.id}.wav")
-                BuiltInBgmSynthesizer.generatePresetWav(preset, targetDurationMs, outFile)
-            }
-        }
-
-    suspend fun estimateEpisodeProductionCost(
-        episodeId: String,
-        enableAutoLipSync: Boolean = true
-    ): ProductionCostEstimate =
-        estimateEpisodeProductionCostImpl(episodeId, enableAutoLipSync)
-
     suspend fun exportProjectBackupJson(
         projectId: String,
         outputDir: File? = null
@@ -1760,13 +1563,6 @@ class DramaRepository(
 
     suspend fun importProjectBackupJson(backupFile: File): Result<DramaProject> =
         importProjectBackupJsonImpl(backupFile)
-
-    suspend fun estimateBookRemainingCost(
-        projectId: String,
-        targetShotsPerUnadaptedChapter: Int = 8,
-        enableAutoLipSync: Boolean = false
-    ): ProductionCostEstimate =
-        estimateBookRemainingCostImpl(projectId, targetShotsPerUnadaptedChapter, enableAutoLipSync)
 
     suspend fun checkProjectLongFormReadiness(projectId: String): List<PreflightCheckItem> {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
@@ -1805,150 +1601,11 @@ class DramaRepository(
     suspend fun importPortableProjectArchive(zipFile: File): Result<DramaProject> =
         importPortableProjectArchiveImpl(zipFile)
 
-    suspend fun importAudioFirstChapter(
-        projectId: String,
-        title: String,
-        audioFile: File?,
-        subtitleText: String? = null,
-        subtitleFormat: String? = null,
-        enrichPromptsWithLlm: Boolean = false
-    ): Result<Episode> =
-        importAudioFirstChapterImpl(projectId, title, audioFile, subtitleText, subtitleFormat, targetShotMs, enrichPromptsWithLlm)
-
-    suspend fun produceEpisodeAuto(
-        episodeId: String,
-        burnSubtitles: Boolean = true,
-        bgmFile: File? = null,
-        enableAutoLipSync: Boolean = false,
-        onProgress: (AutoProductionProgress) -> Unit = {}
-    ): Result<AutoProductionSummary> = withContext(currentCoroutineContext()[OperationCosts] ?: OperationCosts()) {
-        produceEpisodeAutoImpl(episodeId, burnSubtitles, bgmFile, enableAutoLipSync, onProgress)
-    }
-
-    suspend fun autoProduceAllEpisodes(
-        projectId: String,
-        burnSubtitles: Boolean = true,
-        enableAutoLipSync: Boolean = false,
-        maxBudgetCny: Double = 0.0,
-        onProgress: (AutoProductionProgress) -> Unit = {}
-    ): Result<MultiEpisodeProductionReport> =
-        autoProduceAllEpisodesImpl(projectId, burnSubtitles, enableAutoLipSync, maxBudgetCny, onProgress)
-
-    suspend fun generateShotVideo(shotId: String, forceNewSubmit: Boolean = false, expected: StoryboardShot? = null): Result<StoryboardShot> {
-        if (shotId.isBlank()) {
-            return Result.failure(IllegalArgumentException("分镜 ID 不能为空"))
-        }
-        return coordinator.generateShot(shotId, forceNewSubmit, expected = expected)
-    }
-
-    suspend fun generateAllShotsInEpisode(
-        episodeId: String,
-        enableTailFrameChaining: Boolean = true
-    ): Pair<Int, Int> =
-        generateAllShotsInEpisodeImpl(episodeId, enableTailFrameChaining)
-
-    suspend fun retryFailedShotsInEpisode(episodeId: String): Result<Int> =
-        retryFailedShotsInEpisodeImpl(episodeId)
-
-    suspend fun assembleEpisodeVideo(
-        episodeId: String,
-        exportToGallery: Boolean = true,
-        burnSubtitles: Boolean = true,
-        bgmFile: File? = null,
-        bgmVolume: Float = 0.22f,
-        includeCliffhangerEndCard: Boolean = false,
-        filmColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
-        includeChapterTitleCard: Boolean = false,
-        watermarkText: String = "",
-        qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
-        reuseCachedIfUnchanged: Boolean = false,
-        finishing: EpisodeFinishingOptions = EpisodeFinishingOptions(),
-        requireVoiceover: Boolean = false,
-        expectedBgmPath: String? = null,
-        onProgress: (Int) -> Unit = {}
-    ): Result<String> =
-        assembleEpisodeVideoImpl(episodeId, exportToGallery, burnSubtitles, bgmFile, bgmVolume,
-            includeCliffhangerEndCard, filmColorGrade, includeChapterTitleCard, watermarkText,
-            qualityPreset, reuseCachedIfUnchanged, finishing, requireVoiceover, expectedBgmPath, onProgress)
-
-    suspend fun inspectExportedEpisode(episodeId: String): Result<EpisodeQaReport> =
-        runSuspendCatching {
-            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-            val exportedPath = episode.exportedComicPath.trim()
-            require(exportedPath.isNotBlank()) { "当前剧集尚未合成导出成片 MP4" }
-            withContext(Dispatchers.IO) {
-                VideoQualityInspector.inspectExportedEpisode(File(exportedPath))
-            }
-        }
-
-    suspend fun generateEpisodeCoverPoster(episodeId: String): Result<File> =
-        generateEpisodeCoverPosterImpl(episodeId)
-
-    suspend fun exportJianyingDraft(episodeId: String, bgmFile: File? = null): Result<String> =
-        exportJianyingDraftImpl(episodeId, bgmFile)
-
-    suspend fun exportJianyingDraftZip(episodeId: String, bgmFile: File? = null): Result<File> =
-        exportJianyingDraftZipImpl(episodeId, bgmFile)
-
-    suspend fun exportEpisodeSrt(episodeId: String): Result<File> = exportEpisodeSrtImpl(episodeId)
-
-    suspend fun mergeChaptersToLongFilm(
-        projectId: String,
-        episodeIds: List<String>,
-        onProgress: (Int) -> Unit = {}
-    ): Result<Pair<File, File>> =
-        mergeChaptersToLongFilmImpl(projectId, episodeIds, onProgress)
-
-    suspend fun buildLongFilmChapterTimestamps(
-        projectId: String,
-        episodeIds: List<String> = emptyList()
-    ): Result<String> =
-        buildLongFilmChapterTimestampsImpl(projectId, episodeIds)
-
     suspend fun exportStoryboardScriptMarkdown(
         projectId: String,
         episodeId: String? = null
     ): Result<File> =
         exportStoryboardScriptMarkdownImpl(projectId, episodeId)
-
-    suspend fun exportLongFilmToGallery(
-        videoPath: String,
-        displayTitle: String
-    ): Result<String> =
-        exportLongFilmToGalleryImpl(videoPath, displayTitle)
-
-    /**
-     * 派发「全书后台多章连制」任务。
-     *
-     * 统一走 [BatchGenerationScheduler]，与单章后台任务共用无网络、充电和电量门槛的调度。
-     *
-     * @return WorkManager 唯一任务名。
-     */
-    suspend fun enqueueAutoProduceProjectWork(
-        projectId: String,
-        episodeIds: List<String> = emptyList(),
-        burnSubtitles: Boolean = true,
-        enableLipSync: Boolean = false,
-        maxBudgetCny: Double = 0.0,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
-    ): String {
-        val cleanProjectId = projectId.trim()
-        require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-        val resolvedContext = appContext
-            ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
-            ?: error("Application Context 未初始化，无法派发后台整书自动生产任务")
-        return BatchGenerationScheduler.enqueueAutoProduceProject(
-            context = resolvedContext,
-            projectId = cleanProjectId,
-            episodeIds = episodeIds,
-            burnSubtitles = burnSubtitles,
-            enableAutoLipSync = enableLipSync,
-            maxBudgetCny = maxBudgetCny,
-            policy = policy,
-            ignorePowerLimits = ignorePowerLimits
-        )
-    }
 
     suspend fun enqueueBatchAdaptChaptersWork(
         projectId: String,
@@ -2257,15 +1914,8 @@ class DramaRepository(
             status = ShotStatus.DRAFT,
             progressPercent = 0,
             remoteTaskId = "",
-            remoteVideoUrl = "",
             keyframeLocalPath = "",
             errorMessage = "",
-            keyframeLocalPath = "",
-            firstFrameUrl = "",
-            lastFrameUrl = "",
-            localAudioPath = "",
-            audioDurationMs = 0L,
-            keyframeLocalPath = "",
             remotePollEndpoint = "",
             updatedAt = now
         )
@@ -2398,12 +2048,7 @@ class DramaRepository(
     suspend fun cleanupUnusedProjectAssets(projectId: String): Result<Int> =
         assetPreviews.remove(projectId)?.let { cleanupUnusedProjectAssetsImpl(projectId, it) } ?: Result.success(0)
 
-    fun listShotTakes(shotId: String): List<ShotTakeRecord> = listShotTakesImpl(shotId)
 
-    // Archives are only pruned by reference-aware cleanup. The implementation checks
-    // editability before copying media and rechecks the source shot at commit time.
-    suspend fun restoreShotTake(shotId: String, takeFilePath: String): Result<StoryboardShot> =
-        restoreShotTakeImpl(shotId, takeFilePath)
 
     fun getProjectGlossary(projectId: String): ProjectGlossaryConfig = getProjectGlossaryImpl(projectId)
 
@@ -2535,17 +2180,6 @@ class DramaRepository(
         }
     }
 
-    suspend fun probeVideoConnectivity(): Result<String> = runSuspendCatching {
-        val activeId = configStore.activeProviderIdFlow.first()
-        val cfg = configStore.getProviderConfig(activeId)
-        val res = testProviderConnection(cfg)
-        if (!res.success) {
-            error("视频引擎连通探测失败（${cfg.providerType.displayName}）：${res.message}")
-        }
-        "视频引擎连通正常（${cfg.providerType.displayName}）：${res.message}"
-    }
-
-
     suspend fun summarizeModelCallLogs(): ModelCallStats {
         val logs = dao.observeTaskLogs().first().map { it.toDomain() }
         val total = logs.size
@@ -2617,31 +2251,14 @@ class DramaRepository(
 
     suspend fun applyProductionProfilePreset(preset: ProductionProfilePreset): Result<String> =
         runSuspendCatching {
-            val activeProviderId = configStore.activeProviderIdFlow.first()
-            val videoCfg = configStore.getProviderConfig(activeProviderId)
-            val lipCfg = configStore.getLipSyncConfig()
             when (preset) {
                 ProductionProfilePreset.DRAFT_LOW_COST -> {
-                    configStore.saveProviderConfig(
-                        videoCfg.copy(
-                            defaultResolution = "720p",
-                            defaultDuration = 5
-                        )
-                    )
-                    configStore.saveLipSyncConfig(
-                    )
                     setMaxVideoConcurrency(1)
-                    "已切换至「低成本草稿」生产档位（720p / 5s / 关闭对口型 / 并发=1）"
+                    "已切换至「低成本草稿」档位（并发=1）"
                 }
                 ProductionProfilePreset.CINEMA_PRODUCTION -> {
-                    configStore.saveProviderConfig(
-                        videoCfg.copy(
-                            defaultResolution = "1080p",
-                            defaultDuration = 8
-                        )
-                    )
                     setMaxVideoConcurrency(3)
-                    "已切换至「电影精制」生产档位（1080p / 8s / 并发=3）"
+                    "已切换至「精制漫画」档位（并发=3）"
                 }
             }
         }

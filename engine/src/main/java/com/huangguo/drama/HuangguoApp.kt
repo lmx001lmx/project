@@ -68,7 +68,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private set
     lateinit var repository: DramaRepository
         private set
-        private set
     lateinit var agentModelSlotStore: AgentModelSlotStore
         private set
     lateinit var agentSessionStore: AgentSessionStore
@@ -130,7 +129,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             dao = database.dramaDao(),
             configStore = configStore,
             scriptGenerator = scriptGenerator,
-            episodeAssembler = assembler,
+            theaterCacheDir = File(cacheDir, "theater"),
             exportsDir = exportsDir,
             imageService = imageService,
             imageHostUploader = imageHostUploader,

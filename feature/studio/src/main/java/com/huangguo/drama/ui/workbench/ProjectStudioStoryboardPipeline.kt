@@ -30,7 +30,6 @@ import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.data.TakeCandidateInfo
 import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
@@ -93,7 +92,7 @@ internal fun StoryboardPipelineTab(
     onDuplicateShot: (shotId: String) -> Unit = {},
     onBindLocalShotVideo: suspend (shotId: String, videoFile: File) -> Unit = { _, _ -> },
     onApplyPrevShotLastFrame: (shotId: String) -> Unit = {},
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord> = { emptyList() },
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit = { _, _ -> },
     compiledPromptsByShot: Map<String, CompiledPromptPreview> = emptyMap(),
     onPreviewCompiledPrompt: (shotId: String) -> Unit = {},
