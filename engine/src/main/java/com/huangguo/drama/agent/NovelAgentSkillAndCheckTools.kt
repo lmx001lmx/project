@@ -29,14 +29,12 @@ data class ExtendedToolResult(
     val summary: String,
     val payloadJson: String,
     val artifactPaths: List<String> = emptyList(),
-    val previewVideoPath: String? = null
 ) {
     fun toAgentToolExecutionResult(): AgentToolExecutionResult = AgentToolExecutionResult(
         ok = succeeded,
         summary = summary,
         payloadJson = payloadJson,
         artifactPaths = artifactPaths,
-        previewVideoPath = previewVideoPath
     )
 }
 
@@ -95,7 +93,7 @@ data class EpisodeQualitySnapshot(
     val missingVideoShotIds: List<String> = emptyList(),
     val missingAudioShotIds: List<String> = emptyList(),
     val failedShotIds: List<String> = emptyList(),
-    val exportedVideoPath: String = "",
+    val exportedComicPath: String = "",
     val exportedVideoValid: Boolean = false,
     val summary: String = "",
     val issues: List<String> = emptyList(),
@@ -167,8 +165,8 @@ class RepositoryShotMediaRegenerator(
                 )
             }
 
-            val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO
-            val voice = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER
+            val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME
+            val voice = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME
             require(!voice || (normalizedPrompt.isEmpty() && (targetShot.dialogue.isNotBlank() || targetShot.narration.isNotBlank()))) {
                 "配音需有台词或旁白且不接受画面提示词"
             }
@@ -189,10 +187,10 @@ class RepositoryShotMediaRegenerator(
             val expected = if (promptApplied) repository.applyRegenerationPrompt(targetShot, normalizedPrompt) else targetShot
 
             when (mediaType) {
-                NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER -> {
+                NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME -> {
                     val updated = repository.generateShotAudioImpl(shotId, expected).getOrThrow()
-                    check(AgentQualityInspector.validMedia(updated.localAudioPath)) { "配音文件无效" }
-                    ShotRegenerationOutcome(true, shotId, mediaType, updated.localAudioPath, "分镜 $shotId 配音完成")
+                    check(AgentQualityInspector.validMedia(updated.keyframeLocalPath)) { "配音文件无效" }
+                    ShotRegenerationOutcome(true, shotId, mediaType, updated.keyframeLocalPath, "分镜 $shotId 配音完成")
                 }
                 NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE -> {
                     val result = withCommittedShot(targetShot, expected) { repository.generateShotKeyframeImpl(shotId, expected) }
@@ -223,7 +221,7 @@ class RepositoryShotMediaRegenerator(
                     )
                 }
 
-                NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO -> {
+                NovelAgentSkillAndCheckTools.MEDIA_TYPE_KEYFRAME -> {
                     val result = withCommittedShot(targetShot, expected) {
                         repository.generateShotVideo(shotId, forceNewSubmit, expected)
                     }
@@ -238,7 +236,7 @@ class RepositoryShotMediaRegenerator(
                             promptApplied = promptApplied
                         )
                     }
-                    val path = updated.localVideoPath.trim()
+                    val path = updated.keyframeLocalPath.trim()
                     ShotRegenerationOutcome(
                         succeeded = path.isNotEmpty(),
                         shotId = updated.id,
@@ -584,7 +582,7 @@ class NovelAgentSkillAndCheckTools(
                 "failed_shot_ids",
                 buildJsonArray { report.failedShotIds.forEach { add(JsonPrimitive(it)) } }
             )
-            put("exported_video_path", report.exportedVideoPath)
+            put("exported_video_path", report.exportedComicPath)
             put("exported_video_valid", report.exportedVideoValid)
             put("summary", report.summary)
             put(
@@ -601,7 +599,7 @@ class NovelAgentSkillAndCheckTools(
             val statusLabel = if (report.passed) "通过" else "未通过"
             "分集质检$statusLabel（评分 ${report.score}，完成 ${report.completedShots}/${report.totalShots} 镜，失败 ${report.failedShotIds.size} 镜）"
         }
-        val validPreviewPath = report.exportedVideoPath.trim()
+        val validPreviewPath = report.exportedComicPath.trim()
             .takeIf { report.exportedVideoValid && it.isNotEmpty() }
 
         return ExtendedToolResult(
@@ -609,7 +607,6 @@ class NovelAgentSkillAndCheckTools(
             summary = summaryText,
             payloadJson = payload.toString(),
             artifactPaths = validPreviewPath?.let(::listOf).orEmpty(),
-            previewVideoPath = validPreviewPath
         )
     }
 
@@ -625,7 +622,7 @@ class NovelAgentSkillAndCheckTools(
         }
 
         val mediaType = arguments.str("media_type").trim().lowercase(Locale.ROOT)
-        if (mediaType != MEDIA_TYPE_IMAGE && mediaType != MEDIA_TYPE_VIDEO && mediaType != MEDIA_TYPE_VOICEOVER) {
+        if (mediaType != MEDIA_TYPE_IMAGE && mediaType != MEDIA_TYPE_KEYFRAME && mediaType != MEDIA_TYPE_KEYFRAME) {
             return errorResult("参数校验失败：media_type 仅支持 image、video 或 voiceover，当前传入：'$mediaType'")
         }
 
@@ -664,7 +661,7 @@ class NovelAgentSkillAndCheckTools(
             )
         }
 
-        val mediaLabel = when (mediaType) { MEDIA_TYPE_IMAGE -> "首帧图"; MEDIA_TYPE_VOICEOVER -> "配音"; else -> "视频" }
+        val mediaLabel = when (mediaType) { MEDIA_TYPE_IMAGE -> "首帧图"; MEDIA_TYPE_KEYFRAME -> "配音"; else -> "视频" }
         val summaryText = outcome.summary.trim().ifBlank {
             "分镜 $shotId ${mediaLabel}定点重绘完成"
         }
@@ -673,7 +670,6 @@ class NovelAgentSkillAndCheckTools(
             summary = summaryText,
             payloadJson = payload.toString(),
             artifactPaths = cleanPath.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty(),
-            previewVideoPath = if (mediaType == MEDIA_TYPE_VIDEO) cleanPath.takeIf { it.isNotEmpty() } else null
         )
     }
 
@@ -710,8 +706,8 @@ class NovelAgentSkillAndCheckTools(
         const val TOOL_REGENERATE_SHOT_MEDIA = "regenerate_shot_media"
 
         const val MEDIA_TYPE_IMAGE = "image"
-        const val MEDIA_TYPE_VIDEO = "video"
-        const val MEDIA_TYPE_VOICEOVER = "voiceover"
+        const val MEDIA_TYPE_KEYFRAME = "video"
+        const val MEDIA_TYPE_KEYFRAME = "voiceover"
 
         val SUPPORTED_TOOL_NAMES: Set<String> = setOf(
             TOOL_LIST_SKILLS,

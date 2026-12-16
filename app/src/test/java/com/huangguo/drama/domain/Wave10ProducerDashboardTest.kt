@@ -5,7 +5,6 @@ import com.huangguo.drama.data.LedgerGroupSummary
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.CostGovernanceConfig
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -94,7 +93,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "烛火摇曳下的青年近景",
                 dialogue = "今晚必须查明真相。",
                 durationSeconds = 5,
@@ -109,7 +107,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.MS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "大堂中景，两人对峙",
                 dialogue = "你确定账本在这里？",
                 durationSeconds = 4,
@@ -124,7 +121,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.ORBIT,
                 visualPrompt = "古镇长街全景，细雨朦胧",
                 dialogue = "",
                 narration = "夜色渐深，雨声未歇。",
@@ -139,7 +135,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = "门廊剪影与灯笼晃动",
                 dialogue = "",
                 narration = "",
@@ -342,7 +337,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "清晨阳光洒在青石长街全景",
                 dialogue = "",
                 durationSeconds = 5,
@@ -355,7 +349,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "战场特写，鲜血四溅，血肉模糊的恐怖画面",
                 dialogue = "快撤退！",
                 durationSeconds = 5,
@@ -439,7 +432,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = idx,
                 scale = ShotScale.MS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = "室内对话中景 #$idx",
                 dialogue = "台词 $idx",
                 durationSeconds = 5,
@@ -495,7 +487,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "晨雾庭院远景",
                 dialogue = "",
                 durationSeconds = 4,
@@ -508,7 +499,6 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "主角微笑特写",
                 dialogue = "一切尘埃落定了。",
                 durationSeconds = 6,

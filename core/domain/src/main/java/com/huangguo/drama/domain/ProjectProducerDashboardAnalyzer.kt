@@ -165,21 +165,21 @@ object ProjectProducerDashboardAnalyzer {
 
         val totalShots = projectShots.size
         val completedVideoShots = projectShots.count {
-            it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank()
+            it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank()
         }
         val failedVideoShots = projectShots.count { it.status == ShotStatus.FAILED }
 
         val speechShotList = projectShots.filter { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val speechShots = speechShotList.size
-        val voicedShots = speechShotList.count { it.localAudioPath.isNotBlank() }
+        val voicedShots = speechShotList.count { false }
 
         val eligibleLipSyncList = projectShots.filter {
             it.dialogue.isNotBlank() && it.scale in LIP_SYNC_ELIGIBLE_SCALES
         }
         val eligibleLipSyncShots = eligibleLipSyncList.size
-        val lipSyncedShots = eligibleLipSyncList.count { it.lipSyncedVideoPath.isNotBlank() }
+        val lipSyncedShots = eligibleLipSyncList.count { false }
 
-        val exportedEpisodes = projectEpisodes.count { it.exportedVideoPath.isNotBlank() }
+        val exportedEpisodes = projectEpisodes.count { it.exportedComicPath.isNotBlank() }
 
         val funnel = ProductionFunnelMetrics(
             scriptAdaptedEpisodes = scriptAdaptedEpisodes,
@@ -405,7 +405,7 @@ object ProjectProducerDashboardAnalyzer {
                 targetTab = TAB_STORYBOARD,
                 episodeId = firstFailedShot.episodeId,
                 shotId = firstFailedShot.id,
-                title = "${funnel.failedVideoShots} 个分镜视频生成失败",
+                title = "${funnel.failedVideoShots} 个漫画分格生成失败",
                 detail = "首个失败镜头：$epLabel 镜 #${firstFailedShot.shotIndex}${firstFailedShot.errorMessage.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}",
                 actionLabel = "重试分镜"
             )
@@ -535,9 +535,9 @@ object ProjectProducerDashboardAnalyzer {
         // Episodes ready to assemble & export -> Tab 3 (Assemble)
         val readyToExport = episodes.filter { ep ->
             val epShots = shotsByEpisode[ep.id].orEmpty()
-            ep.exportedVideoPath.isBlank() &&
+            ep.exportedComicPath.isBlank() &&
                 epShots.isNotEmpty() &&
-                epShots.all { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() }
+                epShots.all { it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank() }
         }
         if (readyToExport.isNotEmpty()) {
             val firstReady = readyToExport.first()
@@ -548,7 +548,7 @@ object ProjectProducerDashboardAnalyzer {
                 episodeId = firstReady.id,
                 shotId = null,
                 title = "${readyToExport.size} 个章节已就绪待合成成片",
-                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已成片，可直接合成交付 MP4",
+                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已成片，可直接导出漫画 PDF / CBZ",
                 actionLabel = "去合成"
             )
         }

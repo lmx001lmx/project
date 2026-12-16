@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.media.PublishPlatformPreset
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -24,7 +23,7 @@ data class ProjectStyleTemplate(
     val moodboardPrompt: String = "",
     val globalSeed: Long? = null,
     val customPresetsJson: String = "[]",
-    val defaultPlatformName: String = PublishPlatformPreset.BILIBILI_1080P.name,
+    val defaultPlatformName: String = "COMIC_PAGE",
     val assFontName: String = "Noto Sans CJK SC",
     val assFontSize: Int = 52,
     val createdAtMs: Long = System.currentTimeMillis()
@@ -62,7 +61,7 @@ object ProjectTemplateManager {
             put("customPresetsJson", template.customPresetsJson.trim().ifEmpty { "[]" })
             put(
                 "defaultPlatformName",
-                template.defaultPlatformName.trim().ifEmpty { PublishPlatformPreset.BILIBILI_1080P.name }
+                template.defaultPlatformName.trim().ifEmpty { "COMIC_PAGE" }
             )
             put("assFontName", template.assFontName.trim().ifEmpty { DEFAULT_FONT_NAME })
             put("assFontSize", template.assFontSize.coerceAtLeast(16))
@@ -143,8 +142,8 @@ object ProjectTemplateManager {
 
         val defaultPlatformName = obj.optString(
             "defaultPlatformName",
-            PublishPlatformPreset.BILIBILI_1080P.name
-        ).trim().ifEmpty { PublishPlatformPreset.BILIBILI_1080P.name }
+            "COMIC_PAGE"
+        ).trim().ifEmpty { "COMIC_PAGE" }
 
         val customPresetsJson = obj.optString("customPresetsJson", "[]").trim().ifEmpty { "[]" }
         val assFontName = obj.optString("assFontName", DEFAULT_FONT_NAME).trim().ifEmpty { DEFAULT_FONT_NAME }
@@ -235,7 +234,7 @@ object ProjectTemplateManager {
             moodboardPrompt = "Wuxia nocturnal courtyard under cold silver moonlight, desaturated teal-slate cinematic grade, subtle mist over dark roof tiles, 35mm anamorphic film grain",
             globalSeed = 20260815L,
             customPresetsJson = "[]",
-            defaultPlatformName = PublishPlatformPreset.BILIBILI_1080P.name,
+            defaultPlatformName = "COMIC_PAGE",
             assFontName = "Noto Serif CJK SC",
             assFontSize = 52,
             createdAtMs = 1_700_000_001_000L
@@ -249,7 +248,7 @@ object ProjectTemplateManager {
             moodboardPrompt = "Modern luxury penthouse at golden hour overlooking city skyline, warm champagne key light, crisp architectural shadows, tailored couture fabric texture, clean editorial grade",
             globalSeed = 20260901L,
             customPresetsJson = "[]",
-            defaultPlatformName = PublishPlatformPreset.DOUYIN_VERTICAL.name,
+            defaultPlatformName = "COMIC_STRIP",
             assFontName = DEFAULT_FONT_NAME,
             assFontSize = 56,
             createdAtMs = 1_700_000_002_000L
@@ -263,7 +262,7 @@ object ProjectTemplateManager {
             moodboardPrompt = "Rain-soaked cyberpunk neon alley at midnight, high-contrast magenta and cyan rim light, wet asphalt reflections, volumetric fog, 24mm wide dynamic framing",
             globalSeed = 20261024L,
             customPresetsJson = "[]",
-            defaultPlatformName = PublishPlatformPreset.YOUTUBE_4K_READY.name,
+            defaultPlatformName = "COMIC_PAGE",
             assFontName = DEFAULT_FONT_NAME,
             assFontSize = 50,
             createdAtMs = 1_700_000_003_000L

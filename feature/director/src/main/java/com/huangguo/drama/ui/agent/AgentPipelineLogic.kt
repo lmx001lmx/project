@@ -76,14 +76,12 @@ internal fun buildPipelineStages(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     isSessionRunning: Boolean,
-    latestPreviewVideoPath: String?
 ): List<PipelineStageItem> {
     val portraitReadyCount = characters.count { it.referenceImageUrl.isNotBlank() }
     val sceneImageReadyCount = scenes.count {
         it.localImagePath.isNotBlank() || it.referenceImageUrl.isNotBlank()
     }
-    val exportedEpisodeCount = episodes.count { it.exportedVideoPath.isNotBlank() }
-    val hasExportedVideo = exportedEpisodeCount > 0 || !latestPreviewVideoPath.isNullOrBlank()
+    val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
 
     val parseStatus = resolveStageStatus(
         matching = invocations.filter {
@@ -119,22 +117,22 @@ internal fun buildPipelineStages(
     )
     val videoStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VIDEOS
+            it.toolName == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS
         },
         assetCompleted = hasExportedVideo,
         isSessionRunning = isSessionRunning
     )
     val voiceStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VOICEOVER
+            it.toolName == NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES
         },
         assetCompleted = hasExportedVideo,
         isSessionRunning = isSessionRunning
     )
     val composeStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_COMPOSE_CHAPTER_VIDEO ||
-                it.toolName == RepositoryNovelToolExecutor.TOOL_MERGE_LONG_FILM
+            it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER ||
+                it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_OMNIBUS
         },
         assetCompleted = hasExportedVideo,
         isSessionRunning = isSessionRunning

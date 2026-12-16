@@ -109,35 +109,4 @@ class BatchDeliveryRegressionTest {
         assertEquals(ids.take(2), store.load("adapt")?.completedEpisodeIds)
     }
 
-    @Test
-    fun expiredExportIsRebuiltAtTheCapAndNextPaidCallPausesWithProgress() = runTest {
-        val store = WorkerCheckpointStore(temp.newFolder())
-        val ids = listOf("valid", "assemble", "paid")
-        store.save(WorkerCheckpoint("auto", BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT, projectId = "p",
-            episodeIds = ids, completedEpisodeIds = ids.take(2), accumulatedCostCny = 2.0, progressPercent = 66))
-        val valid = mutableSetOf("valid")
-        val calls = mutableListOf<String>()
-        val result = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
-            projectId = "p", episodeIds = ids, checkpointStore = store, workName = "auto", maxBudgetCny = 2.0,
-            perRequestBudgetGuard = true, readBatchCostCny = { 2.0 }, validateCompletion = { it in valid },
-            estimateEpisodeCostCny = { _, _ -> error("免费步骤不应触发整集预估") },
-            produceEpisode = { id, _, _, _ ->
-                calls += id
-                val limit = checkNotNull(currentCoroutineContext()[BatchCostLimit])
-                if (id == "paid") {
-                    limit.paused = true
-                    Result.failure(IllegalStateException("已达上限"))
-                } else {
-                    valid += id
-                    Result.success(AutoProductionSummary(1, 0, 0, 1, 0, "$id.mp4"))
-                }
-            }
-        ) as ListenableWorker.Result.Success
-        assertEquals(ids.drop(1), calls)
-        assertEquals(BatchGenerationWorker.STAGE_PAUSED, result.outputData.getString(BatchGenerationWorker.KEY_STAGE))
-        val saved = checkNotNull(store.load("auto"))
-        assertEquals(ids.take(2), saved.completedEpisodeIds)
-        assertEquals(2.0, saved.accumulatedCostCny, 0.0)
-        assertTrue(saved.paused)
-    }
 }

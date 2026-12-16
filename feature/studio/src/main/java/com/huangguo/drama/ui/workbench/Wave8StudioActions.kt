@@ -1,8 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
-import com.huangguo.drama.data.EpisodeAssemblyOptions
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.ReframeMode
 import java.io.File
 
 /**
@@ -19,7 +17,6 @@ data class StudioWave8Actions(
     val onMoveShot: suspend (episodeId: String, shotId: String, targetIndex: Int) -> Result<Unit> = NOOP_MOVE_SHOT,
     val onBatchLockShots: suspend (shotIds: Collection<String>, locked: Boolean) -> Result<Int> = NOOP_BATCH_LOCK_SHOTS,
     val onBatchChangeProvider: suspend (episodeId: String, shotIds: Collection<String>, providerId: String, modelName: String) -> Result<Int> = NOOP_BATCH_CHANGE_PROVIDER,
-    val onBatchChangeDuration: suspend (episodeId: String, shotIds: Collection<String>, durationSeconds: Int) -> Result<Int> = NOOP_BATCH_CHANGE_DURATION,
     val onBatchDeleteShots: suspend (episodeId: String, shotIds: Collection<String>) -> Result<Int> = NOOP_BATCH_DELETE_SHOTS,
     val onRollbackLipSync: suspend (shotId: String) -> Result<StoryboardShot> = NOOP_ROLLBACK_LIP_SYNC,
     val onImportShotAudio: suspend (shotId: String, audioFile: File) -> Result<StoryboardShot> = NOOP_IMPORT_SHOT_AUDIO,
@@ -37,8 +34,6 @@ data class StudioWave8Actions(
     val onEnqueueBackgroundAssemble: suspend (episodeId: String, burnSubtitles: Boolean) -> String = NOOP_ENQUEUE_BACKGROUND_ASSEMBLE,
     val onEnqueueBackgroundMergeLongFilm: suspend (projectId: String, episodeIds: List<String>) -> String = NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM,
     val onBatchArchiveEpisodes: suspend (projectId: String, episodeIds: List<String>, archiveFormat: String) -> Result<File> = NOOP_BATCH_ARCHIVE_EPISODES,
-    val onRenderEpisode: (suspend (String, Boolean, EpisodeAssemblyOptions, File?, (Int) -> Unit) -> Result<String>)? = null,
-    val onQueueEpisodeRender: (suspend (String, Boolean, EpisodeAssemblyOptions) -> String)? = null
 ) {
 
     /**

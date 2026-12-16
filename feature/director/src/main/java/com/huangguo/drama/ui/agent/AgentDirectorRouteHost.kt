@@ -40,7 +40,6 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.work.BackgroundJobSpec
 import java.io.File
@@ -77,7 +76,6 @@ fun rememberAgentDirectorRoute(
     val registryState by modelSlotStore.registryState.collectAsState()
     val comicRequiresVision = registryState.profileFor(AgentModelSlot.VISION) != null
     val configuredKeyAliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
-    val episodeVideoAssembler = remember(context) { EpisodeVideoAssembler(context.applicationContext) }
 
     val activeProjectId = sessionState.projectId
     val activeProject = remember(projects, activeProjectId) {
@@ -401,28 +399,7 @@ fun rememberAgentDirectorRoute(
                 if (isExportingVideo) {
                     Toast.makeText(context, "正在导出相册，请稍候", Toast.LENGTH_SHORT).show()
                 } else {
-                    isExportingVideo = true
-                    scope.launch {
-                        try {
-                            val destination = withVideoExportSource(context, path) { file, name ->
-                                val result = episodeVideoAssembler.saveToPublicMovies(file, name)
-                                check(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.startsWith("content://")) {
-                                    "系统相册不可写"
-                                }
-                                result
-                            }
-                            val message = if (destination.startsWith("content://")) {
-                                "已导出至系统相册（Movies/HuangguoDrama）"
-                            } else "已保存至 $destination"
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "导出相册失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-                        } finally {
-                            isExportingVideo = false
-                        }
-                    }
+                    Toast.makeText(context, "当前版本专注 AI 漫画创作，请使用漫画导出功能", Toast.LENGTH_SHORT).show()
                 }
             },
             onMergeLongFilm = {
@@ -461,7 +438,6 @@ fun rememberAgentDirectorRoute(
             onCancelComicBusy = { runtime.cancelComicBusy() },
             onShareComic = { chapterId, paths -> runtime.shareComic(chapterId, paths) },
             onShareComicPanel = { panelId -> runtime.shareComicPanel(panelId) },
-            onConvertComicToMotion = { chapterId -> runtime.convertComicToMotion(chapterId) },
             onToggleComicFormat = { newFormat -> runtime.toggleComicFormat(newFormat) },
             onRegenerateComicPanel = { panelId, promptOverride -> runtime.regenerateComicPanel(panelId, promptOverride) },
             onRenderMissingComicPanels = { runtime.renderMissingComicPanels() },

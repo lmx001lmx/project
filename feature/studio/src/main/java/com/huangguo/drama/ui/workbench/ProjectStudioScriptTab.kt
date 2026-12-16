@@ -33,12 +33,10 @@ internal fun ProjectStudioScriptTabHost(
     onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
-    onUpdateProjectSettings: ((projectId: String, aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
-    onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
     bookRemainingCost: ProductionCostEstimate?,
     projectActualCostCny: Double?,
     longFormReadinessItems: List<PreflightCheckItem>,
@@ -209,12 +207,6 @@ internal fun ProjectStudioScriptTabHost(
                 }.invokeOnCompletion { runCatching { file.delete() } }
             } else {
                 runCatching { file.delete() }
-            }
-        },
-        onUpdateProjectSettings = { aspectRatio, narratorVoiceId, storyBibleNotes ->
-            val updater = onUpdateProjectSettings
-            if (updater != null) {
-                updater(project.id, aspectRatio, narratorVoiceId, storyBibleNotes)
             }
         },
         onStatusMessage = { msg -> session.statusBanner = msg },
@@ -407,16 +399,6 @@ internal fun ProjectStudioScriptTabHost(
                 } else {
                     "当前环境不支持此后台多章连制任务"
                 }
-            }
-        },
-        onPreviewNarratorVoice = { sampleText, voiceId ->
-            val previewer = onPreviewNarratorVoice
-            if (previewer != null) {
-                previewer(sampleText, voiceId)
-                session.statusBanner = "系统朗读预览，非云端配音；实际使用音色见提示"
-            } else {
-                onSpeakDialogue(sampleText)
-                session.statusBanner = "正在使用系统朗读试听旁白..."
             }
         },
         isAnalyzingFidelity = session.isAnalyzingFidelity,

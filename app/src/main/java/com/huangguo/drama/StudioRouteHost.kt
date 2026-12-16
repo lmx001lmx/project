@@ -27,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.EpisodeFinishingOptions
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.StoryboardUndoRedoManager
@@ -44,13 +43,6 @@ import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.DramaCoverPosterGenerator
-import com.huangguo.drama.media.PublishPlatformPreset
-import com.huangguo.drama.media.SubtitleBurnInConfig
-import com.huangguo.drama.media.TransitionDurationPreset
-import com.huangguo.drama.media.WatermarkConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
 import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
@@ -68,19 +60,13 @@ internal fun StudioRouteContent(
     repository: DramaRepository,
     context: Context,
     scope: CoroutineScope,
-    videoConfigs: List<VideoModelConfig>,
     backgroundPolicy: BackgroundWorkPolicy,
     undoRedoManager: StoryboardUndoRedoManager,
     availableStyleTemplates: List<Pair<String, String>>,
-    selectedPublishPlatform: PublishPlatformPreset,
-    onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
     onTemplateRefresh: () -> Unit,
     onBack: () -> Unit,
-    onSpeakDialogue: (String) -> Unit,
-    onGoToModelHub: () -> Unit,
-    onOpenTheater: (String) -> Unit,
+        onGoToModelHub: () -> Unit,
     onRenderingActiveChanged: (Boolean) -> Unit,
-    onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
 ) {
     fun launchEdit(action: suspend () -> Unit) {
         scope.launch {
@@ -95,7 +81,6 @@ internal fun StudioRouteContent(
     val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
     val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
     val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
-    var autoLipSync by rememberSaveable(projectId) { mutableStateOf(false) }
     var bibleCoverage by remember(projectId) { mutableStateOf<String?>(null) }
     bibleCoverage?.let { coverage ->
         androidx.compose.material3.AlertDialog(
@@ -167,7 +152,6 @@ internal fun StudioRouteContent(
 
     val status = rememberStudioProjectStatus(
         projectId, repository, project, eps, shots, chars, scenes, wave8ProjectRouting,
-        videoConfigs, studioImageConfig, studioLlmConfig, autoLipSync, ledgerVersion
     )
 
     val activeProj = project
@@ -176,25 +160,18 @@ internal fun StudioRouteContent(
         val activeStudioEpisodeId = resolveActiveEpisodeIdForUndo(
             episodeState.selectedId.ifBlank { initialEpisodeId.orEmpty() }, eps
         )
-        var finishingSubtitleConfig by remember(projectId) { mutableStateOf(SubtitleBurnInConfig()) }
-        var finishingTransitionPreset by remember(projectId) { mutableStateOf(TransitionDurationPreset.STANDARD) }
-        var finishingWatermarkConfig by remember(projectId) { mutableStateOf(WatermarkConfig()) }
-        fun finishingOptions() = EpisodeFinishingOptions(finishingSubtitleConfig, finishingTransitionPreset, finishingWatermarkConfig)
         var finishingCoverAspect by remember(projectId) {
-            mutableStateOf(CoverAspectPreset.fromRatio(activeProj.aspectRatio))
+            mutableStateOf(activeProj.aspectRatio.ifBlank { "3:4" })
         }
         val episodeProgressById by repository
             .observeProjectEpisodeProgress(activeProj.id)
             .collectAsState(initial = emptyMap())
         val assetPreview = status.unusedProjectAssets
         ProjectStudioScreen(
-            autoLipSync = autoLipSync,
-            onAutoLipSyncChange = { autoLipSync = it },
             project = activeProj,
             characters = chars,
             episodes = eps,
             allShots = shots,
-            videoConfigs = videoConfigs,
             onBack = onBack,
             onGenerateScript = { premise, epCount, shotsPerEp ->
                 repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
@@ -254,44 +231,17 @@ internal fun StudioRouteContent(
                     }
                 }
             },
-            onGenerateShotVideo = { shotId ->
-                val target = shots.firstOrNull { it.id == shotId }
-                if (target == null) Result.failure(IllegalStateException("分镜已删除"))
-                else repository.generateShotVideo(
-                    shotId, forceNewSubmit = target.status == ShotStatus.COMPLETED && !target.hasPendingRemoteTask(),
-                    expected = target
-                )
-            },
             onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
-            onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
-                repository.assembleEpisodeVideo(
-                    episodeId = epId,
-                    finishing = finishingOptions(),
-                    exportToGallery = true,
-                    burnSubtitles = burnSubtitles,
-                    bgmFile = bgmFile,
-                    watermarkText = finishingWatermarkConfig.text.trim(),
-                    onProgress = onProgress
-                )
-            },
             onPublishToTheater = { epId ->
                 repository.publishEpisodeToTheater(projectId, epId).map { }
             },
-            onSpeakDialogue = onSpeakDialogue,
             onGoToModelHub = onGoToModelHub,
-            onOpenTheater = { onOpenTheater(activeStudioEpisodeId) },
             scenes = scenes,
             takes = takes,
             onSaveScene = { sc -> launchEdit { repository.saveScene(sc) } },
             onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
-            onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
-            onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
-            onApplyLipSync = { shotId -> repository.applyLipSyncToShot(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-            onAutoProduceEpisode = { epId, onProg ->
-                repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
-            },
             onSelectShotTake = { shotId, take -> launchEdit { repository.selectShotTake(shotId, take) } },
             onEnqueueBackgroundBatch = { epId ->
                 BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
@@ -299,7 +249,6 @@ internal fun StudioRouteContent(
             onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
             onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
-            onExportEpisodeSrt = { epId -> repository.exportEpisodeSrt(epId) },
             onAutoProduceEpisodeWithOptions = { epId, enableAutoLipSync, onProg ->
                 repository.produceEpisodeAuto(
                     episodeId = epId,
@@ -338,17 +287,8 @@ internal fun StudioRouteContent(
                     episodeState.undoVersion++
                 }
             },
-            onGenerateBuiltInBgm = { epId, preset ->
-                repository.generateBuiltInBgm(epId, preset)
-            },
             onUpdateCharacterOutfitState = { charId, outfitState ->
                 repository.updateCharacterOutfitState(projectId, charId, outfitState)
-            },
-            onBindCharacterVoiceRef = { charId, audioFile ->
-                repository.bindCharacterVoiceReference(projectId, charId, audioFile)
-            },
-            onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
-                repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
             },
             onGenerateCoverPoster = { epId ->
                 repository.generateEpisodeCoverPoster(epId)
@@ -356,44 +296,20 @@ internal fun StudioRouteContent(
             onExportJianyingZip = { epId, bgmFile ->
                 repository.exportJianyingDraftZip(epId, bgmFile)
             },
-            onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
-                repository.updateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
-            },
             onUpdateEpisodeSubtitleStyle = { epId, styleId ->
                 repository.updateEpisodeSubtitleStyle(epId, styleId)
             },
-            onUpdateEpisodeBgmPath = { epId, bgmPath ->
-                checkNotNull(repository.updateEpisodeBgmPath(epId, bgmPath)) { "剧集不存在，无法保存配乐" }
-            },
-            onLoadEpisodeBgmPath = { epId -> repository.getEpisodeBgmPath(epId) },
             onGenerateNextEpisode = { projId ->
                 repository.generateNextEpisode(projId)
             },
             onInspectExportedEpisode = { epId ->
                 repository.inspectExportedEpisode(epId)
             },
-            onApplyLiveActionPreset = { projId ->
-                repository.applyLiveActionStylePreset(projId)
-            },
             onBatchGenerateCharactersAndScenes = { projId ->
                 repository.generateAllProjectCharacterPortraitsAndScenes(projId)
             },
-            onAutoProduceAllEpisodes = { projId, burnSubtitles, enableAutoLipSync, onProg ->
-                repository.autoProduceAllEpisodes(
-                    projectId = projId,
-                    burnSubtitles = burnSubtitles,
-                    enableAutoLipSync = enableAutoLipSync,
-                    onProgress = onProg
-                )
-            },
-            onAuditionCharacterVoice = { charId, sampleLine ->
-                repository.auditionCharacterVoice(charId, sampleLine)
-            },
             onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
                 repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
-            },
-            onUpdateShotLastFrame = { shotId, lastFrameUrl ->
-                repository.updateShotLastFrame(shotId, lastFrameUrl)
             },
             onEnqueueProductionWithOptions = { epId, lipSync ->
                 BatchGenerationScheduler.enqueueAutoProduceEpisode(
@@ -417,16 +333,6 @@ internal fun StudioRouteContent(
                     "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
                 }
             },
-            onUpdateProjectSettings = { projId, aspectRatio, narratorVoiceId, storyBibleNotes ->
-                launchEdit {
-                    repository.updateProjectProductionSettings(
-                        projId,
-                        aspectRatio,
-                        narratorVoiceId,
-                        storyBibleNotes
-                    )
-                }
-            },
             onAdaptChapterFaithfully = { epId, targetShotCount ->
                 repository.adaptImportedChapterFaithfully(epId, targetShotCount)
             },
@@ -435,9 +341,6 @@ internal fun StudioRouteContent(
                     bibleCoverage = runCatchingCancellable { withContext(Dispatchers.IO) { repository.storyBibleCoverage(projId) } }
                         .getOrDefault("设定覆盖范围暂不可用，请检查已提取章节")
                 }
-            },
-            onMergeChaptersToLongFilm = { projId, episodeIds ->
-                repository.mergeChaptersToLongFilm(projId, episodeIds)
             },
             onCleanupProjectCache = { projId ->
                 repository.cleanupCompletedEpisodeTempCache(projId)
@@ -448,9 +351,6 @@ internal fun StudioRouteContent(
                     episodeIds = episodeIds,
                     targetShotCount = targetShotCount
                 )
-            },
-            onBuildLongFilmChapters = { projId, episodeIds ->
-                repository.buildLongFilmChapterTimestamps(projId, episodeIds)
             },
             onBatchGenerateVisualAssets = { projId ->
                 repository.batchGenerateProjectVisualAssets(
@@ -500,21 +400,13 @@ internal fun StudioRouteContent(
                     episodeId = epId
                 )
             },
-            onExportLongFilmToGallery = { videoPath, displayTitle ->
-                repository.exportLongFilmToGallery(
-                    videoPath = videoPath,
-                    displayTitle = displayTitle
-                )
-            },
             onEnqueueAutoProduceProject = { projId, episodeIds ->
                 repository.enqueueAutoProduceProjectWork(
                     projectId = projId,
                     episodeIds = episodeIds,
-                    enableLipSync = autoLipSync,
                     policy = backgroundPolicy
                 )
             },
-            onPreviewNarratorVoice = onPreviewNarratorVoice,
             onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
@@ -552,14 +444,10 @@ internal fun StudioRouteContent(
                     targetCharacterId = targetCharacterId
                 )
             },
-            onAutoAssignCharacterVoices = { projId ->
-                repository.autoAssignCharacterVoices(projId)
-            },
             onEnqueueAutoProduceProjectWithBudget = { projId, episodeIds, maxBudgetCny ->
                 repository.enqueueAutoProduceProjectWork(
                     projectId = projId,
                     episodeIds = episodeIds,
-                    enableLipSync = autoLipSync,
                     maxBudgetCny = maxBudgetCny,
                     policy = backgroundPolicy
                 )
@@ -586,9 +474,6 @@ internal fun StudioRouteContent(
                     undoRedoManager.recordEdit(step)
                     episodeState.undoVersion++
                 }
-            },
-            onBindLocalShotVideo = { shotId, videoFile ->
-                repository.bindLocalShotVideo(shotId, videoFile)
             },
             onApplyPrevShotLastFrame = { shotId ->
                 repository.applyPreviousShotLastFrameAsStartFrame(shotId)
@@ -621,26 +506,8 @@ internal fun StudioRouteContent(
                     withContext(Dispatchers.IO) { repository.getProjectGlossary(projId) }
                 }.getOrNull()
             },
-            onInspectAudioVideoSync = { epId ->
-                repository.inspectAudioVideoDurationSync(epId)
-            },
-            onCalibrateShotDurations = { epId ->
-                repository.calibrateShotDurationsToAudio(epId)
-            },
-            onExportAudiobook = { epId ->
-                repository.exportEpisodeAudiobook(epId)
-            },
-            onExportWebVtt = { epId ->
-                repository.exportEpisodeWebVtt(epId)
-            },
-            onImportEditedSrt = { epId, srtContent ->
-                repository.importEditedSrtToEpisode(epId, srtContent)
-            },
             onExportStoryboardHtml = { epId ->
                 repository.exportStoryboardHtml(epId)
-            },
-            onExportMultiChapterJianying = { projId, episodeIds ->
-                repository.exportMultiChapterJianyingDraft(projId, episodeIds)
             },
             onGenerateCustomLongFilmCover = { projId, customTitle, customSubtitle, badgeText ->
                 repository.generateCustomLongFilmCover(projId, customTitle, customSubtitle, badgeText)
@@ -666,15 +533,6 @@ internal fun StudioRouteContent(
             },
             onRenderingActiveChanged = onRenderingActiveChanged,
             episodeProgressById = episodeProgressById,
-            onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
-                repository.importAudioFirstChapter(
-                    projectId = activeProj.id,
-                    title = title,
-                    audioFile = audioFile,
-                    subtitleText = subtitleText,
-                    subtitleFormat = subtitleFormat
-                )
-            },
             onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
@@ -695,7 +553,6 @@ internal fun StudioRouteContent(
             wave2Actions = remember(repository) { buildStudioWave2Actions(repository) },
             wave3Actions = studioProductionActions(
                 projectId, repository, context, eps, chars, shots, undoRedoManager,
-                episodeState, activeStudioEpisodeId, availableStyleTemplates, selectedPublishPlatform,
                 finishingCoverAspect, onSelectPublishPlatform, onTemplateRefresh, finishingSubtitleConfig
             ),
             wave8Actions = buildStudioWave8Actions(
@@ -842,7 +699,6 @@ internal fun StudioRouteContent(
             characters = chars,
             scenes = scenes,
             llmConfig = studioLlmConfig,
-            globalDefaultVideoProviderId = videoConfigs.firstOrNull { it.enabled }?.providerType?.id.orEmpty(),
             globalDefaultImageModel = studioImageConfig.modelName,
             showGlobalSearch = showWave8GlobalSearch,
             onDismissGlobalSearch = { showWave8GlobalSearch = false },

@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -48,7 +47,7 @@ internal fun NovelImportAndSettingsCard(
     episodes: List<Episode>,
     unadaptedEpisodeIds: List<String>,
     currentEp: Episode?,
-    activeAspectRatio: VideoAspectRatio,
+    activeAspectRatio: ComicAspectRatio,
     isGenerating: Boolean,
     isImportingNovel: Boolean,
     isImportingNovelFile: Boolean,
@@ -62,9 +61,7 @@ internal fun NovelImportAndSettingsCard(
     onMaxBudgetCnyChange: (Double) -> Unit,
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
-    onUpdateProjectSettings: (aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit,
     onStatusMessage: (String) -> Unit,
-    onPreviewNarratorVoice: (sampleText: String, voiceId: String) -> Unit,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit,
     onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
@@ -121,12 +118,11 @@ internal fun NovelImportAndSettingsCard(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            VideoAspectRatio.entries.forEach { ratio ->
+            ComicAspectRatio.entries.forEach { ratio ->
                 ChipButton(
                     label = ratio.displayName,
                     selected = activeAspectRatio == ratio
                 ) {
-                    onUpdateProjectSettings(ratio.ratio, project.narratorVoiceId, project.storyBibleNotes)
                     onStatusMessage("已切换全书画幅：${ratio.displayName}")
                 }
             }
@@ -144,22 +140,12 @@ internal fun NovelImportAndSettingsCard(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            NARRATOR_VOICE_PRESETS.forEach { (voiceId, label) ->
-                ChipButton(
-                    label = label,
-                    selected = project.narratorVoiceId == voiceId
-                ) {
-                    onUpdateProjectSettings(project.aspectRatio, voiceId, project.storyBibleNotes)
-                    onStatusMessage("已切换旁白讲述人音色：$label")
-                }
-            }
             ChipButton(
                 label = "试听旁白",
                 selected = false
             ) {
                 onPreviewNarratorVoice(
                     buildNarratorPreviewSample(currentEp, project.logline),
-                    project.narratorVoiceId
                 )
             }
         }

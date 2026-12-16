@@ -2,7 +2,6 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.sync.withLock
 
@@ -51,19 +50,9 @@ internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: Sto
     )
 }
 
-fun ShotTake.isOriginalFor(shot: StoryboardShot): Boolean =
     shotId == shot.id && projectId == shot.projectId && remoteVideoUrl == shot.remoteVideoUrl &&
         (id.startsWith("take_pre_lipsync_") || note.contains("对口型前"))
 
-/** A random historical Take may predate the current script; only use a marked backup. */
-internal fun DramaRepository.originalBeforeLipSync(shot: StoryboardShot, takes: List<ShotTake>): ShotTake? {
-    if (shot.lipSyncedVideoPath.isBlank()) return null
-    val synced = canonicalOrAbsolute(shot.lipSyncedVideoPath)
-    return takes.firstOrNull { take ->
-        take.isOriginalFor(shot) && validateExistingMediaPath(take.localVideoPath).isNotEmpty() &&
-            canonicalOrAbsolute(take.localVideoPath) != synced
-    }
-}
 
 internal suspend fun DramaRepository.applyRegenerationPrompt(expected: StoryboardShot, prompt: String): StoryboardShot =
     lockedShotsMutex.withLock {
@@ -88,10 +77,10 @@ internal fun StoryboardShot.invalidateChangedMedia(previous: StoryboardShot): St
     return copy(
         localAudioPath = if (voiceChanged) "" else localAudioPath,
         audioDurationMs = if (voiceChanged) 0L else audioDurationMs,
-        lipSyncedVideoPath = "",
+        keyframeLocalPath = "",
         keyframeLocalPath = if (artworkChanged && previous.keyframeLocalPath == keyframeLocalPath) "" else keyframeLocalPath,
         firstFrameUrl = if (artworkChanged && previous.firstFrameUrl == firstFrameUrl) "" else firstFrameUrl,
-        status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "", localVideoPath = "",
+        status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "", keyframeLocalPath = "",
         remoteTaskId = "", remoteVideoUrl = "", remotePollEndpoint = ""
     )
 }

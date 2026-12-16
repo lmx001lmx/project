@@ -10,7 +10,6 @@ import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.data.DiagnosticBundleResult
 import com.huangguo.drama.data.OrphanedStorageCleanupResult
 import com.huangguo.drama.data.OrphanedStorageReport
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.remote.CircuitState
 import com.huangguo.drama.data.remote.ProviderHealthStatus
@@ -159,35 +158,6 @@ class Wave8ModelHubPanelsTest {
         assertArrayEquals("restoreKey88".toCharArray(), importedChars)
     }
 
-    @Test
-    fun audioHostConfigCard_savesConfig() {
-        var savedConfig: AudioHostConfig? = null
-
-        composeRule.setContent {
-            HuangguoTheme {
-                Wave8AudioHostConfigCard(
-                    config = AudioHostConfig(
-                        enabled = true,
-                        uploadUrl = "https://cdn.example.com/upload",
-                        apiKey = "tok_123",
-                        responseUrlJsonPath = "result.url"
-                    ),
-                    onSaveAudioHostConfig = { savedConfig = it }
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("公网音频托管 (LipSync)").assertIsDisplayed()
-        composeRule.onNodeWithText("已就绪").assertIsDisplayed()
-        composeRule.onNodeWithText("保存音频托管配置").performClick()
-        composeRule.waitForIdle()
-
-        assertNotNull(savedConfig)
-        assertTrue(savedConfig!!.enabled)
-        assertEquals("https://cdn.example.com/upload", savedConfig!!.uploadUrl)
-        assertEquals("tok_123", savedConfig!!.apiKey)
-        assertEquals("result.url", savedConfig!!.responseUrlJsonPath)
-    }
 
     @Test
     fun costGovernanceAndBreakerCard_savesBudgetAndResetsCircuitBreaker() {

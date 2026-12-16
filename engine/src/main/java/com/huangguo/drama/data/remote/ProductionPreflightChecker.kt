@@ -2,7 +2,6 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.lanOnlyCleartext
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.model.DramaProject
@@ -12,14 +11,7 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
-import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
@@ -83,11 +75,7 @@ class ProductionPreflightChecker(
         .build()
 
     suspend fun runPreflightCheck(
-        videoConfig: VideoModelConfig,
-        backupVideoConfigs: List<VideoModelConfig>,
         imageConfig: ImageModelConfig,
-        ttsConfig: TtsModelConfig,
-        lipSyncConfig: LipSyncModelConfig,
         imageHostConfig: ImageHostConfig,
         llmConfig: LlmModelConfig,
         probeRemote: Boolean = true,
@@ -96,7 +84,6 @@ class ProductionPreflightChecker(
         continuityWarnings: List<Pair<String, String>> = emptyList(),
         shots: List<StoryboardShot> = emptyList(),
         circuitBreakerHealths: List<ProviderHealthStatus> = emptyList(),
-        audioHostConfig: AudioHostConfig = AudioHostConfig()
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
@@ -151,7 +138,6 @@ class ProductionPreflightChecker(
             it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR
         }
         val readyForCloudProduction =
-            videoConfig.providerType != VideoProviderType.LOCAL_DEMO &&
                 videoItem.status != PreflightStatus.ERROR &&
                 imageHostItem.status != PreflightStatus.ERROR &&
                 !hasPromptSafetyError
@@ -177,9 +163,8 @@ class ProductionPreflightChecker(
     fun checkLongFormReadiness(
         project: DramaProject,
         llmConfig: LlmModelConfig,
-        ttsConfig: TtsModelConfig
     ): List<PreflightCheckItem> {
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val aspectItem = if (aspect.isLandscape) {
             PreflightCheckItem(
                 stage = STAGE_LONGFORM_ASPECT,
@@ -199,7 +184,6 @@ class ProductionPreflightChecker(
 
         val voiceId = project.narratorVoiceId.trim()
         val ttsProviderName = ttsConfig.providerType.displayName
-        val isCloudTts = ttsConfig.providerType != TtsProviderType.LOCAL_SYNTH_TTS
         val isCloudTtsReady = isCloudTts &&
             ttsConfig.apiKey.trim().isNotBlank() &&
             isValidHttpUrl(ttsConfig.baseUrl)
@@ -535,32 +519,16 @@ class ProductionPreflightChecker(
     }
 
     private suspend fun checkVideoStage(
-        videoConfig: VideoModelConfig,
-        backupVideoConfigs: List<VideoModelConfig>,
         probeRemote: Boolean
     ): PreflightCheckItem {
         val providerName = videoConfig.providerType.displayName
         val readyBackupCount = backupVideoConfigs.count { backup ->
-            backup.providerType != VideoProviderType.LOCAL_DEMO &&
                 backup.providerType != videoConfig.providerType &&
                 backup.enabled &&
                 backup.apiKey.isNotBlank() &&
                 isValidHttpUrl(backup.baseUrl)
         }
 
-        if (videoConfig.providerType == VideoProviderType.LOCAL_DEMO) {
-            return PreflightCheckItem(
-                stage = STAGE_VIDEO,
-                providerName = providerName,
-                status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "当前默认使用本地 MediaCodec 演练引擎（免 Key），已就绪备用云端模型：$readyBackupCount 个",
-                actionHint = if (readyBackupCount > 0) {
-                    "已有 $readyBackupCount 个云端视频模型就绪，可随时设为默认出片引擎"
-                } else {
-                    "在「第三方视频模型」配置 Seedance / 可灵 / 海螺等 API Key 即可切换云端高清出片"
-                }
-            )
-        }
 
         val apiKey = videoConfig.apiKey.trim()
         val baseUrl = videoConfig.baseUrl.trim()
@@ -628,19 +596,9 @@ class ProductionPreflightChecker(
     }
 
     private suspend fun checkTtsStage(
-        config: TtsModelConfig,
         probeRemote: Boolean
     ): PreflightCheckItem {
         val providerName = config.providerType.displayName
-        if (config.providerType == TtsProviderType.LOCAL_SYNTH_TTS) {
-            return PreflightCheckItem(
-                stage = STAGE_TTS,
-                providerName = providerName,
-                status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "使用本地 Android TTS 录音兜底（免 Key）",
-                actionHint = "配置 MiniMax / 百炼 CosyVoice / Fish Speech / OpenAI TTS 可提升角色情感配音表现"
-            )
-        }
 
         val apiKey = config.apiKey.trim()
         val baseUrl = config.baseUrl.trim()
@@ -687,10 +645,8 @@ class ProductionPreflightChecker(
 
     private fun checkImageHostStage(
         config: ImageHostConfig,
-        videoConfig: VideoModelConfig
     ): PreflightCheckItem {
         val providerName = config.mode.displayName
-        val isCloudVideo = videoConfig.providerType != VideoProviderType.LOCAL_DEMO
 
         if (config.mode == ImageHostMode.LITTERBOX_FREE) {
             val customUrl = config.uploadUrl.trim()
@@ -767,21 +723,10 @@ class ProductionPreflightChecker(
     }
 
     suspend fun checkLipSyncStage(
-        config: LipSyncModelConfig,
         probeRemote: Boolean,
-        audioHostConfig: AudioHostConfig = AudioHostConfig(),
         imageHostConfig: ImageHostConfig? = null
     ): PreflightCheckItem {
         val providerName = config.providerType.displayName
-        if (config.providerType == LipSyncProviderType.DISABLED) {
-            return PreflightCheckItem(
-                stage = STAGE_LIP_SYNC,
-                providerName = providerName,
-                status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "当前未启用自动对口型（可选增强模块）",
-                actionHint = "可按需在「编剧LLM & 日志」开启可灵口型或 MuseTalk 1.5"
-            )
-        }
 
         val apiKey = config.apiKey.trim()
         val baseUrl = config.baseUrl.trim()
@@ -830,8 +775,6 @@ class ProductionPreflightChecker(
             return checkedBase
         }
 
-        val audioHostWarning = "未配置音频托管（AudioHostConfig）或可用图床外链，云端对口型可能无法获取公网音频直链"
-        val audioHostHint = "请在设置中启用并配置独立音频托管上传地址（AudioHostConfig），或配置免配置临时图床/自定义图床作为音频托管兜底"
         val mergedDetail = if (checkedBase.detail.isNotBlank()) {
             "${checkedBase.detail}；$audioHostWarning"
         } else {
@@ -849,14 +792,6 @@ class ProductionPreflightChecker(
         )
     }
 
-    private fun hasUsableAudioHost(config: AudioHostConfig): Boolean {
-        if (!config.enabled) return false
-        val overrideUrl = config.publicUrlOverride.trim()
-        if (overrideUrl.isNotBlank()) {
-            return isValidHttpUrl(overrideUrl)
-        }
-        return config.uploadUrl.isNotBlank() && isValidHttpUrl(config.uploadUrl)
-    }
 
     private fun hasUsableFallbackImageHost(config: ImageHostConfig?): Boolean {
         if (config == null) return false

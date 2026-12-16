@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.TakeCandidateInfo
 import com.huangguo.drama.data.TakeCleanupReport
-import com.huangguo.drama.data.TakeStorageCleaner
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -169,7 +168,6 @@ internal fun EpisodeCostEstimateCard(
     productionCostEstimate: ProductionCostEstimate?,
     onEstimateEpisodeCost: (episodeId: String) -> Unit
 ) {
-    val duration = remember(shots) { shots.sumOf { it.durationSeconds.coerceAtLeast(0) } }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -255,62 +253,4 @@ internal fun StoryboardAbCompareDialogHost(
     onStatusMessage: (String) -> Unit,
     scope: CoroutineScope
 ) {
-    ShotTakeComparisonDialog(
-        shotTitle = "镜 #${targetShot.shotIndex}",
-        candidates = candidates,
-        onDismiss = onDismiss,
-        onSelectFinalTake = { takeId ->
-            val selector = onSelectFinalTake
-            if (selector == null) {
-                onStatusMessage("当前环境暂未接入定稿 Take 切换服务")
-            } else {
-                scope.launch {
-                    try {
-                        selector(targetShot.id, takeId).fold(
-                            onSuccess = {
-                                onStatusMessage("已将所选 Take 设为镜 #${targetShot.shotIndex} 定稿")
-                                onLoadShotTakes?.let { loader ->
-                                    onCandidatesUpdated(runCatchingCancellable { loader(targetShot.id) }.getOrElse { candidates })
-                                }
-                            },
-                            onFailure = { err ->
-                                onStatusMessage("设置定稿失败：${err.message ?: "未知错误"}")
-                            }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        onStatusMessage("设置定稿失败：${e.message ?: "未知错误"}")
-                    }
-                }
-            }
-        },
-        onCleanupObsoleteTakes = { keepTakeId ->
-            val cleaner = onCleanupObsoleteTakes
-            if (cleaner == null) {
-                onStatusMessage("当前环境暂未接入废弃 Take 清理服务")
-            } else {
-                scope.launch {
-                    try {
-                        cleaner(targetShot.id, keepTakeId).fold(
-                            onSuccess = { report ->
-                                val freed = TakeStorageCleaner.formatMegabytes(report.reclaimedBytes)
-                                onStatusMessage("已清理 ${report.deletedCount} 个废弃 Take，释放 $freed")
-                                onLoadShotTakes?.let { loader ->
-                                    onCandidatesUpdated(runCatchingCancellable { loader(targetShot.id) }.getOrElse { candidates })
-                                }
-                            },
-                            onFailure = { err ->
-                                onStatusMessage("清理废弃 Take 失败：${err.message ?: "未知错误"}")
-                            }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        onStatusMessage("清理废弃 Take 失败：${e.message ?: "未知错误"}")
-                    }
-                }
-            }
-        }
-    )
 }

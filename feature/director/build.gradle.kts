@@ -16,7 +16,6 @@ dependencies {
     implementation(project(":core:database"))
     implementation(project(":core:agent"))
     implementation(project(":core:comic"))
-    implementation(project(":core:media"))
     implementation(project(":core:design"))
     implementation(project(":engine"))
     implementation(project(":feature:comic"))

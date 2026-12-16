@@ -83,11 +83,6 @@ fun buildStudioWave8Actions(
             runCatchingCancellable { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
         }
     },
-    onBatchChangeDuration = { episodeId, shotIds, durationSeconds ->
-        withContext(Dispatchers.IO) {
-            runCatchingCancellable { repo.batchUpdateShotsDuration(episodeId, shotIds, durationSeconds) }
-        }
-    },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.batchDeleteShots(episodeId, shotIds) }
@@ -251,7 +246,6 @@ fun Wave8StudioModalHost(
                             repo.applySingleShotRewrite(
                                 shotId = targetShot.id,
                                 visualPrompt = proposal.visualPrompt,
-                                cameraMovement = proposal.cameraMovement,
                                 dialogue = proposal.dialogue,
                                 expectedShot = targetShot
                             )

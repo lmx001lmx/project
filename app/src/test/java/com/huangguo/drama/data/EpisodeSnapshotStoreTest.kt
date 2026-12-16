@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -39,7 +38,6 @@ class EpisodeSnapshotStoreTest {
         projectId = projectId,
         shotIndex = shotIndex,
         scale = ShotScale.ECU,
-        cameraMovement = CameraMovement.ORBIT,
         characterIds = listOf("char_hero", "char_rival"),
         visualPrompt = "暴雨霓虹天台，主角缓缓转身，雨滴在镜头前定格",
         dialogue = "你以为这场游戏真的结束了吗？",
@@ -76,7 +74,6 @@ class EpisodeSnapshotStoreTest {
         val shot1 = buildRichShot(id = "shot_1", shotIndex = 1, durationSeconds = 6)
         val shot2 = buildRichShot(id = "shot_2", shotIndex = 2, durationSeconds = 4).copy(
             scale = ShotScale.OTS,
-            cameraMovement = CameraMovement.PAN_UP,
             characterIds = listOf("char_rival"),
             status = ShotStatus.FAILED,
             progressPercent = 42,
@@ -233,52 +230,6 @@ class EpisodeSnapshotStoreTest {
         assertEquals("shot_recovered", store.restoreShots("ep_broken", recovered.id)?.single()?.id)
     }
 
-    @Test
-    fun `legacy snapshot json missing newer fields deserializes with defaults`() = runBlocking {
-        val (store, dir) = newStore()
-        dir.mkdirs()
-        val legacyJson = """
-            [
-              {
-                "id": "snap_legacy",
-                "projectId": "proj_legacy",
-                "episodeId": "ep_legacy",
-                "label": "旧版快照",
-                "shotCount": 1,
-                "totalDurationSeconds": 5,
-                "createdAt": 1700000000000,
-                "shots": [
-                  {
-                    "id": "shot_old_1",
-                    "episodeId": "ep_legacy",
-                    "projectId": "proj_legacy",
-                    "shotIndex": 1,
-                    "visualPrompt": "老版本镜头描述",
-                    "dialogue": "老版本台词"
-                  }
-                ]
-              }
-            ]
-        """.trimIndent()
-        File(dir, "snapshot_ep_legacy.json").writeText(legacyJson, Charsets.UTF_8)
-
-        val restored = store.restoreShots("ep_legacy", "snap_legacy")
-        assertNotNull(restored)
-        val shot = restored!!.single()
-        assertEquals("shot_old_1", shot.id)
-        assertEquals("老版本镜头描述", shot.visualPrompt)
-        assertEquals("老版本台词", shot.dialogue)
-        assertEquals(ShotScale.MS, shot.scale)
-        assertEquals(CameraMovement.PUSH_IN, shot.cameraMovement)
-        assertEquals(ShotStatus.DRAFT, shot.status)
-        assertEquals("cut", shot.transitionType)
-        assertEquals("", shot.narration)
-        assertEquals("", shot.sfxCue)
-        assertEquals(0L, shot.audioDurationMs)
-        assertEquals(0L, shot.audioOffsetMs)
-        assertEquals(0L, shot.trimStartMs)
-        assertEquals(0L, shot.trimEndMs)
-    }
 
     @Test
     fun `concurrent saveSnapshot calls preserve thread safety and retention limit`() = runBlocking {

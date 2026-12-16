@@ -7,7 +7,6 @@ import com.huangguo.drama.domain.NovelCharacterNameExtractor
 
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -20,7 +19,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -500,7 +498,7 @@ class LlmScriptGenerator(
             } else {
                 "$base/chat/completions"
             }
-            val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
                 "暂无预设角色，请依据作品与原文自然提取真实人物"
@@ -789,7 +787,7 @@ class LlmScriptGenerator(
             } else {
                 "$base/chat/completions"
             }
-            val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
                 "暂无预设角色，请严格从原文提取真实出场人物，严禁杜撰不存在的角色"
@@ -1478,7 +1476,7 @@ class LlmScriptGenerator(
             "$base/chat/completions"
         }
 
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val characterContext = if (existingCharacters.isEmpty()) {
             "暂无已有角色，请严格依据原著正文提取本章出场的真实人物，严禁杜撰不存在的角色"
         } else {
@@ -1902,7 +1900,7 @@ class LlmScriptGenerator(
             targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
         }
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${safeChapterNumber}章" }
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
         val shotSegments = splitChapterIntoFaithfulSegments(trimmedChapter, safeTargetCount)
         val epId = "ep_${UUID.randomUUID().toString().take(8)}"
@@ -1933,11 +1931,6 @@ class LlmScriptGenerator(
                 else -> ShotScale.CU
             }
             val camera = when {
-                idx == 0 && !hasDialogue -> CameraMovement.PULL_OUT
-                hasDialogue -> if (idx % 2 == 0) CameraMovement.FIXED else CameraMovement.PUSH_IN
-                idx == shotSegments.lastIndex -> CameraMovement.PULL_OUT
-                idx % 2 == 0 -> CameraMovement.FOLLOW
-                else -> CameraMovement.FIXED
             }
             val mood = when {
                 idx == 0 -> "开篇氛围"
@@ -2301,7 +2294,7 @@ class LlmScriptGenerator(
         activeCharacters: List<CharacterAsset>,
         activeScenes: List<SceneAsset>
     ): List<StoryboardShot> {
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val targetCount = computeDynamicShotCount(segment.length).coerceIn(4, 24)
         val shotSegments = splitChapterIntoFaithfulSegments(segment, targetCount)
             .ifEmpty { listOf(segment.trim()) }
@@ -2325,11 +2318,6 @@ class LlmScriptGenerator(
                 else -> ShotScale.CU
             }
             val camera = when {
-                idx == 0 && !hasDialogue -> CameraMovement.PULL_OUT
-                hasDialogue -> if (idx % 2 == 0) CameraMovement.FIXED else CameraMovement.PUSH_IN
-                idx == shotSegments.lastIndex -> CameraMovement.PULL_OUT
-                idx % 2 == 0 -> CameraMovement.FOLLOW
-                else -> CameraMovement.FIXED
             }
             val mood = when {
                 idx == 0 -> "开篇氛围"
@@ -2376,7 +2364,7 @@ class LlmScriptGenerator(
         targetShotCount: Int = 0,
         note: String
     ): GeneratedScriptResult {
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val trimmedSource = sourceNovelText.trim()
         if (trimmedSource.isNotEmpty()) {
             val resolvedCount = if (targetShotCount > 0) {
@@ -2447,22 +2435,18 @@ class LlmScriptGenerator(
         val baseBeats = listOf(
             Triple(
                 ShotScale.WS,
-                CameraMovement.PULL_OUT,
                 "承接上章「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（衔接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}停步观察四周环境"
             ),
             Triple(
                 ShotScale.OTS,
-                CameraMovement.FIXED,
                 "过肩镜头（OTS）：${leadName}${leadOutfitHint}与${foilName}沿180°轴线相对而立，神情凝重交换信息"
             ),
             Triple(
                 ShotScale.CU,
-                CameraMovement.PUSH_IN,
                 "特写镜头（CU）：${foilName}微微抬眼注视${leadName}，细节动作显露内心波澜"
             ),
             Triple(
                 ShotScale.MS,
-                CameraMovement.FOLLOW,
                 "中景跟拍（MS）：${leadName}${leadOutfitHint}收敛神色转身迈步，自然过渡到下一段落"
             )
         )
@@ -3031,8 +3015,6 @@ class LlmScriptGenerator(
                         shotIndex = sIdx + 1,
                         scale = runCatching { ShotScale.valueOf(sItem.scale.trim().uppercase()) }
                             .getOrDefault(ShotScale.MS),
-                        cameraMovement = runCatching { CameraMovement.valueOf(sItem.camera.trim().uppercase()) }
-                            .getOrDefault(CameraMovement.PUSH_IN),
                         characterIds = matchedCharIds,
                         visualPrompt = sItem.visualPrompt,
                         dialogue = sItem.dialogue,
@@ -3443,11 +3425,6 @@ class LlmScriptGenerator(
                     else -> ShotScale.CU
                 }
                 val cam = when {
-                    sIdx == 0 -> CameraMovement.PULL_OUT
-                    hasDialogue -> CameraMovement.FIXED
-                    sIdx == totalShotsInEp - 1 -> CameraMovement.PULL_OUT
-                    sIdx % 2 == 0 -> CameraMovement.FOLLOW
-                    else -> CameraMovement.PUSH_IN
                 }
                 val mentionedChars = activeCharacters.filter { ch ->
                     ch.name.isNotBlank() && piece.contains(ch.name.trim())

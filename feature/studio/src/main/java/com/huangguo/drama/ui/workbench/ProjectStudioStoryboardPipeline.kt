@@ -40,9 +40,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -63,14 +61,12 @@ internal fun StoryboardPipelineTab(
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     shots: List<StoryboardShot>,
     characters: List<CharacterAsset>,
-    videoConfigs: List<VideoModelConfig>,
     busyShotActions: Set<String>,
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
     onGenerateShot: (String) -> Unit,
     isBatchGenerating: Boolean,
     onBatchGenerate: (String) -> Unit,
-    takes: List<ShotTake>,
     scenes: List<SceneAsset>,
     onGenerateKeyframe: (String) -> Unit,
     onExtractPrevTailFrame: (String) -> Unit,
@@ -78,14 +74,10 @@ internal fun StoryboardPipelineTab(
     onApplyLipSync: (String) -> Unit,
     onUploadLocalImage: suspend (File) -> Result<String>,
     onAutoProduceEpisode: (String, Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onEnqueueBackgroundBatch: (String) -> Unit,
     onEnqueueBackgroundProduction: (String) -> Unit = {},
-    onUpdateShotLastFrame: (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
-    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
-    onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     isOptimizingPacing: Boolean = false,
     isEstimatingCost: Boolean = false,
     productionCostEstimate: ProductionCostEstimate? = null,
@@ -181,7 +173,6 @@ internal fun StoryboardPipelineTab(
     var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val audioPlayback = remember { StoryboardShotAudioPlaybackController(scope) }
     DisposableEffect(selectedEpisodeId) {
         onDispose {
             audioPlayback.dispose()
@@ -420,7 +411,6 @@ internal fun StoryboardPipelineTab(
                         selectedEpisodeId = selectedEpisodeId,
                         shots = shots,
                         filteredShots = filteredShots,
-                        videoConfigs = videoConfigs,
                         projectVideoOverride = projectVideoOverride,
                         projectModelOverride = projectModelOverride,
                         lockedShotIds = lockedShotIds,
@@ -508,7 +498,6 @@ internal fun StoryboardPipelineTab(
                     selectedEpisodeId = selectedEpisodeId,
                     characters = characters,
                     scenes = scenes,
-                    videoConfigs = videoConfigs,
                     takes = takes,
                     busyShotActions = busyShotActions,
                     lockedShotIds = lockedShotIds,

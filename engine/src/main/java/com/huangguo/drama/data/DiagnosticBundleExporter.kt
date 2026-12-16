@@ -8,8 +8,6 @@ import com.huangguo.drama.data.local.ConfigHealthState
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.media.CodecCapabilityInfo
-import com.huangguo.drama.media.DeviceCodecDiagnostics
-import com.huangguo.drama.media.DeviceCodecReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -190,7 +188,6 @@ object DiagnosticBundleExporter {
         configStore: SecureConfigStore,
         taskLogs: List<TaskLogEntry> = emptyList(),
         outputDir: File = File((context.applicationContext ?: context).filesDir, DIAGNOSTICS_DIR_NAME),
-        codecReportProvider: () -> DeviceCodecReport = { DeviceCodecDiagnostics.probeDeviceCodecs() }
     ): Result<DiagnosticBundleResult> = withContext(Dispatchers.IO) {
         try {
             val appFilesDir = (context.applicationContext ?: context).filesDir
@@ -202,7 +199,6 @@ object DiagnosticBundleExporter {
             val zipFile = File(outputDir, "huangguo_diag_$timestampStr.zip")
 
             val codecReport = runCatching { codecReportProvider() }
-                .getOrElse { DeviceCodecDiagnostics.probeDeviceCodecs() }
             val configHealth: ConfigHealthState = runCatching { configStore.getConfigHealthState() }
                 .getOrDefault(ConfigHealthState())
             val sanitizedConfigJson = sanitizeText(
@@ -360,7 +356,6 @@ object DiagnosticBundleExporter {
         includedEntries += entryName
     }
 
-    private fun DeviceCodecReport.toSerializable(): SerializableCodecDiagnostics =
         SerializableCodecDiagnostics(
             summaryText = summaryText,
             hasHardwareH264 = hasHardwareH264,

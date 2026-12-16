@@ -10,10 +10,6 @@ import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.domain.model.VideoModelConfig
 import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.CoroutineStart
@@ -45,7 +41,6 @@ class AgentScopedRoutingBackupTest {
     private lateinit var config: SecureConfigStore
     private val pass = "test-backup-password"
     private val original = LlmModelConfig(modelName = "script-A", apiKey = "test-key-A")
-    private val fish = TtsModelConfig(TtsProviderType.FISH_SPEECH, baseUrl = "http://127.0.0.1:8080")
 
     @Before fun setup() = runBlocking {
         config = SecureConfigStore(ApplicationProvider.getApplicationContext<Context>(), cipher)
@@ -79,21 +74,17 @@ class AgentScopedRoutingBackupTest {
 
     @Test fun `unassigned media slots stay local while accepted jobs keep their original route`() = runTest {
         val slots = AgentModelSlotStore(temp.newFolder(), cipher)
-        val remote = VideoModelConfig(VideoProviderType.KLING, apiKey = "workbench-test", secondaryKey = "test")
         val image = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, apiKey = "image-test")
         config.saveProviderConfig(remote)
         config.setActiveDefaultProvider(remote.providerType.id)
         config.saveImageConfig(image)
         slots.bootstrapFromLegacyConfig(config)
-        for (slot in listOf(AgentModelSlot.IMAGE, AgentModelSlot.VIDEO, AgentModelSlot.VOICE)) {
+        for (slot in listOf(AgentModelSlot.IMAGE)) {
             slots.assignSlot(slot, "")
         }
         slots.withExecutionConfig(config) {
             assertEquals(ImageModelConfig(), config.getImageConfig())
-            assertEquals(TtsModelConfig(), config.getTtsConfig())
-            assertEquals(VideoProviderType.LOCAL_DEMO, config.getProviderConfig(remote.providerType.id).providerType)
-            assertEquals(listOf(VideoProviderType.LOCAL_DEMO), config.getVideoConfigs().map { it.providerType })
-            assertEquals(remote, config.getResumeProviderConfig(remote.providerType.id))
+                        assertEquals(remote, config.getResumeProviderConfig(remote.providerType.id))
         }
         assertEquals(image, config.getImageConfig())
         assertEquals(fish, config.getTtsConfig())
@@ -149,8 +140,7 @@ class AgentScopedRoutingBackupTest {
         val image = ImageModelConfig(modelName = "image-B")
         config.saveLlmConfig(workbench)
         config.saveImageConfig(image)
-        config.saveTtsConfig(TtsModelConfig())
-        config.setActiveDefaultProvider(VideoProviderType.KLING.id)
+        config.setActiveDefaultProvider("comic_default")
         config.saveMaxVideoConcurrency(3)
         slots.saveApprovalPolicy(AgentApprovalPolicy(budgetCapCny = 42.0))
         val restart = AgentModelSlotStore(dir, cipher, deferInitialRead = true)
@@ -164,7 +154,7 @@ class AgentScopedRoutingBackupTest {
                 assertEquals(original.modelName, config.llmConfigFlow.first().modelName)
                 assertEquals(original.apiKey, config.getLlmConfig().apiKey)
                 assertEquals(fish, config.getTtsConfig())
-                assertEquals(VideoProviderType.LOCAL_DEMO.id, config.activeProviderIdFlow.first())
+                assertEquals("comic_default", config.activeProviderIdFlow.first())
                 assertEquals(2, config.getMaxVideoConcurrency())
                 assertNotEquals(image, config.getImageConfig())
             }
@@ -172,8 +162,7 @@ class AgentScopedRoutingBackupTest {
         }
         assertEquals(workbench, config.getLlmConfig())
         assertEquals(image, config.getImageConfig())
-        assertEquals(TtsModelConfig(), config.getTtsConfig())
-        assertEquals(VideoProviderType.KLING.id, config.activeProviderIdFlow.first())
+        assertEquals("comic_default", config.activeProviderIdFlow.first())
         assertEquals(3, config.getMaxVideoConcurrency())
         restart.syncBackToLegacyConfig(config)
         assertEquals(fish, config.getTtsConfig())

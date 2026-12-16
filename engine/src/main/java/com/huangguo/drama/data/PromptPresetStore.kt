@@ -1,7 +1,6 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.StoryboardShotEntity
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.Serializable
@@ -36,7 +35,6 @@ data class PromptPreset(
     val lensSpec: String,
     val lightingSpec: String,
     val colorGradeSpec: String,
-    val cameraMovement: CameraMovement = CameraMovement.FIXED,
     val promptSuffix: String,
     val isBuiltIn: Boolean = false
 )
@@ -144,9 +142,7 @@ class PromptPresetStore(private val baseDir: File) {
         shot: StoryboardShotEntity,
         category: PresetCategory = PresetCategory.CUSTOM
     ): PromptPreset {
-        val cameraMovement = CameraMovement.entries.firstOrNull {
             it.name.equals(shot.cameraMovementName.trim(), ignoreCase = true)
-        } ?: CameraMovement.FIXED
         val scale = ShotScale.entries.firstOrNull {
             it.name.equals(shot.scaleName.trim(), ignoreCase = true)
         } ?: ShotScale.MS
@@ -306,7 +302,6 @@ class PromptPresetStore(private val baseDir: File) {
         visualPrompt: String,
         emotionMood: String,
         scale: ShotScale,
-        cameraMovement: CameraMovement
     ): PromptPreset {
         val clauses = splitPromptClauses(visualPrompt)
         val lensClauses = mutableListOf<String>()
@@ -447,7 +442,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "ARRI Alexa 50mm f/1.4定焦浅景深",
                 lightingSpec = "清冷月光轮廓逆光，轻薄夜雾丁达尔光束，暗部层次克制",
                 colorGradeSpec = "青灰冷月调，低饱和墨蓝阴影，微银高光",
-                cameraMovement = CameraMovement.PUSH_IN,
                 promptSuffix = "真人实拍古装电影质感，月夜逆光勾勒发丝与衣袂轮廓，自然胶片颗粒",
                 isBuiltIn = true
             ),
@@ -458,7 +452,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "35mm变形宽银幕电影镜头，水平拉丝炫光",
                 lightingSpec = "暴雨湿滑路面霓虹倒影，青蓝与洋红双色边缘光强对比",
                 colorGradeSpec = "高对比赛博青橙洋红调色，深邃暗部",
-                cameraMovement = CameraMovement.FOLLOW,
                 promptSuffix = "真人实拍暴雨霓虹夜景，湿润反光地面与雨滴细节，电影级暗夜氛围",
                 isBuiltIn = true
             ),
@@ -469,7 +462,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "28mm广角低机位仰拍，前景遮挡景深压迫",
                 lightingSpec = "低键硬光侧逆布光，半脸隐入浓重阴影",
                 colorGradeSpec = "冷绿灰悬疑色调，高反差压暗高光",
-                cameraMovement = CameraMovement.PUSH_IN,
                 promptSuffix = "缓慢压迫感推进镜头，紧张悬疑电影张力，真实面部微表情",
                 isBuiltIn = true
             ),
@@ -480,7 +472,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "85mm f/1.2人像定焦极浅景深，奶油焦外光斑",
                 lightingSpec = "1/4黑柔滤镜散射暖光，眼神光通透柔和",
                 colorGradeSpec = "暖粉琥珀浪漫色调，柔和肤色过渡",
-                cameraMovement = CameraMovement.PUSH_IN,
                 promptSuffix = "真人实拍电影级浪漫特写，自然肌肤纹理与细腻眼神交流，柔光氛围",
                 isBuiltIn = true
             ),
@@ -491,7 +482,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "35mm肩扛手摇纪实镜头，呼吸感微晃动",
                 lightingSpec = "硝烟火光跳动侧光，尘埃粒子逆光悬浮",
                 colorGradeSpec = "漂白旁路低饱和粗粝战损调色，铁锈暗黄与冷灰",
-                cameraMovement = CameraMovement.FOLLOW,
                 promptSuffix = "真人实拍战争动作纪实感，汗水尘土与粗粝胶片颗粒，临场冲击力",
                 isBuiltIn = true
             ),
@@ -502,7 +492,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "40mm电影定焦，水晶吊灯与落地窗纵深构图",
                 lightingSpec = "暖金环境主光配合伦勃朗侧光，高光细腻有质感",
                 colorGradeSpec = "香槟暖金与深胡桃木奢华电影调色",
-                cameraMovement = CameraMovement.ORBIT,
                 promptSuffix = "真人实拍豪门都市电影质感，考究材质反光与高级室内空间层次",
                 isBuiltIn = true
             ),
@@ -513,7 +502,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "24mm广角电影实景镜头，大景深空气透视",
                 lightingSpec = "破晓低角度晨光穿透薄雾，柔和自然漫反射",
                 colorGradeSpec = "清新冷蓝转淡金晨曦调色，通透自然",
-                cameraMovement = CameraMovement.PULL_OUT,
                 promptSuffix = "真人实拍自然风光与人物融合，清晨薄雾层次分明，电影开场史诗感",
                 isBuiltIn = true
             ),
@@ -524,7 +512,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "32mm倾斜荷兰角构图，失衡斜线空间透视",
                 lightingSpec = "闪烁冷白顶光与深黑硬影交替，压抑逼仄",
                 colorGradeSpec = "病态青黄低饱和心理惊悚调色",
-                cameraMovement = CameraMovement.PAN_UP,
                 promptSuffix = "倾斜构图强化心理失衡与压迫感，真人实拍细节锐利，窒息紧张氛围",
                 isBuiltIn = true
             ),
@@ -535,7 +522,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "50mm复古柔焦镜头，边缘轻微暗角与光晕",
                 lightingSpec = "高调逆光轻微过曝，窗纱漫射午后阳光",
                 colorGradeSpec = "褪色暖黄怀旧胶片调色，抬高暗部灰阶",
-                cameraMovement = CameraMovement.FIXED,
                 promptSuffix = "复古胶片回忆质感，柔焦过曝高光溢散，温柔怅惘情绪氛围",
                 isBuiltIn = true
             ),
@@ -546,7 +532,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "28mm稳定器高速贴身跟拍，45度快门锐利定格",
                 lightingSpec = "强轮廓背光分离主体，高速动态飞溅物清晰可见",
                 colorGradeSpec = "高对比冷钢蓝与炽橙动作大片调色",
-                cameraMovement = CameraMovement.FOLLOW,
                 promptSuffix = "高帧率动作电影跟拍质感，凌厉动态张力，清晰肌肉与衣褶运动轨迹",
                 isBuiltIn = true
             ),
@@ -557,7 +542,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "50mm中近景对称锁定机位，冷峻克制构图",
                 lightingSpec = "单盏钨丝顶光垂直聚光，明暗比悬殊，四周沉入纯黑",
                 colorGradeSpec = "极高对比冷灰与昏黄顶光明暗对照",
-                cameraMovement = CameraMovement.FIXED,
                 promptSuffix = "经典黑色电影审讯室顶光明暗质感，强烈戏剧心理博弈氛围",
                 isBuiltIn = true
             ),
@@ -568,7 +552,6 @@ class PromptPresetStore(private val baseDir: File) {
                 lensSpec = "21mm超广角大远景，黄金比例史诗留白构图",
                 lightingSpec = "暮色黄金时刻长阴影，天际余晖与剪影层次",
                 colorGradeSpec = "史诗蓝金暮色胶片调色，沉稳大气",
-                cameraMovement = CameraMovement.PULL_OUT,
                 promptSuffix = "电影终局大远景史诗定格，人物与宏大环境遥相呼应，余韵悠长",
                 isBuiltIn = true
             )

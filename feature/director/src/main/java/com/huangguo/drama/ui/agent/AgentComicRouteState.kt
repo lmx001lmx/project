@@ -26,7 +26,6 @@ internal class AgentComicRouteState {
     var comicReloadJob by mutableStateOf<Job?>(null)
     var incompleteBatchesReloadJob: Job? = null
     var shareChapter by mutableStateOf<ComicChapter?>(null)
-    var motionRequest by mutableStateOf<MotionRequest?>(null)
     var omnibusFiles by mutableStateOf<List<File>>(emptyList())
     var incompleteComicBatches by mutableStateOf<List<ComicIncompleteBatch>>(emptyList())
     var pendingImageReplaceTarget by mutableStateOf<Triple<ComicChapter, String, Long>?>(null)

@@ -240,12 +240,8 @@ object ComicBookPlanner {
         }
     }
 
-    // ComicMotionBridge appends a provenance line to generated episodes. A supplied novel takes precedence.
-    private fun Episode.isMotionDerivative(): Boolean = sourceNovelText.isBlank() &&
-        synopsis.trimEnd().substringAfterLast('\n').let { it.startsWith("[sourceComicChapterId=") && it.endsWith(']') }
-
     fun sourceText(episode: Episode): String =
-        if (episode.isMotionDerivative()) "" else episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
+        episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
 
     private fun partsForEpisode(
         episode: Episode,
@@ -373,7 +369,7 @@ object ComicBookPlanner {
         maxBudgetCny: Double = 0.0,
         requireVision: Boolean = false
     ): ComicBookProductionPlan {
-        val sortedEps = episodes.filter { it.projectId == projectId && !it.isMotionDerivative() }.sortedBy { it.episodeNumber }
+        val sortedEps = episodes.filter { it.projectId == projectId }.sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)
         val safeCostPerPanel = costPerPanelCny.coerceAtLeast(0.0)
@@ -503,7 +499,7 @@ object ComicBookPlanner {
         val requested = chapterNumbers.toSet()
         if (requested.isEmpty()) return emptyList()
         val sortedEps = episodes
-            .filter { it.projectId == projectId && it.episodeNumber in requested && !it.isMotionDerivative() }
+            .filter { it.projectId == projectId && it.episodeNumber in requested }
             .sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)
@@ -845,7 +841,7 @@ object ComicPublishExporter {
         val title = esc(config.seriesTitle.ifBlank { "Huangguo Comic Release" })
         val notes = esc(listOfNotNull(
             config.copyrightNotice.trim().takeIf { it.isNotEmpty() },
-            "Published by ${config.publisher.ifBlank { "Huangguo Drama Studio" }}"
+            "Published by ${config.publisher.ifBlank { "Huangguo Comic Studio" }}"
         ).joinToString(" | "))
         val mangaTag = if (rightToLeft) "YesAndRightToLeft" else "Yes"
 

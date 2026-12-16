@@ -12,7 +12,6 @@ import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -143,11 +142,11 @@ suspend fun importNovelFileCreatingProject(
             title = safeTitle,
             genre = genre,
             logline = "从本地小说文件《$safeTitle》导入的长篇影视项目",
-            visualStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图",
+            visualStyle = "精致国漫厚涂质感，35mm自然光影，16:9长篇小说影视化构图",
             providerId = providerId
         )
         try {
-            val resolvedRatio = VideoAspectRatio.fromRatio(aspectRatio).ratio
+            val resolvedRatio = ComicAspectRatio.fromRatio(aspectRatio).ratio
             val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
             if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
                 repository.updateProjectProductionSettings(
@@ -242,7 +241,7 @@ suspend fun importExternalDocument(
         "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
         else -> importNovelFileCreatingProject(
             repository, file, document.title, DramaGenre.NOVEL_GENERAL,
-            VideoAspectRatio.LANDSCAPE_16_9.ratio, "zh_male_narrator_warm", activeProviderId
+            ComicAspectRatio.LANDSCAPE_16_9.ratio, "zh_male_narrator_warm", activeProviderId
         )
     }.getOrThrow()
 }

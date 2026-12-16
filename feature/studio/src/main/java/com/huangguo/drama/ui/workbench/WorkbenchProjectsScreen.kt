@@ -45,9 +45,6 @@ import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,8 +56,6 @@ import java.io.InputStream
 @Composable
 fun WorkbenchProjectsScreen(
     projects: List<DramaProject>,
-    videoConfigs: List<VideoModelConfig>,
-    activeDefaultProviderId: String,
     onOpenProject: (String) -> Unit,
     onCreateProject: (title: String, genre: DramaGenre, logline: String, style: String, providerId: String) -> Unit,
     onDeleteProject: (String) -> Unit,
@@ -71,9 +66,6 @@ fun WorkbenchProjectsScreen(
     onImportPortableZip: (suspend (zipFile: File) -> Result<DramaProject>)? = null,
     projectProgressMap: Map<String, Pair<Int, Int>> = emptyMap(),
     onUpdateProjectMetadata: (suspend (projectId: String, title: String, genre: DramaGenre, aspectRatio: String) -> Result<DramaProject>)? = null,
-    onImportNovelDocx: (suspend (inputStream: InputStream, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
-    onImportNovelMarkdown: (suspend (rawText: String, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
-    onImportNovelFileAsProject: (suspend (file: File, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
     modifier: Modifier = Modifier,
     availableTemplates: List<Pair<String, String>> = emptyList(),
@@ -94,8 +86,7 @@ fun WorkbenchProjectsScreen(
     var draftGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var draftLogline by remember { mutableStateOf("") }
     var draftStyle by remember { mutableStateOf("电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图") }
-    var draftAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9) }
-    var draftProviderId by remember(activeDefaultProviderId) { mutableStateOf(activeDefaultProviderId) }
+    var draftAspectRatio by remember { mutableStateOf(ComicAspectRatio.LANDSCAPE_16_9) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isImportingBackup by remember { mutableStateOf(false) }
     var isImportingPortableZip by remember { mutableStateOf(false) }
@@ -107,7 +98,7 @@ fun WorkbenchProjectsScreen(
     var editingProjectId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
     var editGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
-    var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
+    var editAspectRatio by remember { mutableStateOf(ComicAspectRatio.LANDSCAPE_16_9.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
     var pendingPurgeProject by remember { mutableStateOf<DramaProject?>(null) }
@@ -221,9 +212,6 @@ fun WorkbenchProjectsScreen(
         }
     }
 
-    val readyRemoteCount = remember(videoConfigs) {
-        videoConfigs.count { it.providerType != VideoProviderType.LOCAL_DEMO && it.isReadyForRemote() }
-    }
 
     Box(modifier = modifier.fillMaxSize().background(HuangguoColors.ObsidianBg)) {
         LazyColumn(
@@ -245,8 +233,7 @@ fun WorkbenchProjectsScreen(
                             draftGenre = DramaGenre.NOVEL_GENERAL
                             draftLogline = ""
                             draftStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图"
-                            draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
-                            draftProviderId = activeDefaultProviderId
+                            draftAspectRatio = ComicAspectRatio.LANDSCAPE_16_9
                             selectedTemplateId = null
                             showCreateDialog = true
                         }
@@ -308,8 +295,7 @@ fun WorkbenchProjectsScreen(
                         draftGenre = genre
                         draftLogline = logline
                         draftStyle = style
-                        draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
-                        draftProviderId = activeDefaultProviderId
+                        draftAspectRatio = ComicAspectRatio.LANDSCAPE_16_9
                         selectedTemplateId = null
                         showCreateDialog = true
                     }
@@ -344,7 +330,7 @@ fun WorkbenchProjectsScreen(
                             text = if (activeLifecycleTab == ProjectLifecycleFilterTab.TRASH) {
                                 "回收站项目可恢复或彻底删除"
                             } else {
-                                "点击项目进入分镜导演台"
+                                "点击项目进入漫画工作台"
                             },
                             color = HuangguoColors.TextMuted,
                             fontSize = 11.sp

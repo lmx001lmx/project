@@ -3,13 +3,11 @@ package com.huangguo.drama.data
 import kotlinx.serialization.Serializable
 
 /**
- * 导演审片批注问题分类标签。
+ * 漫画分格审稿批注问题分类标签。
  */
 @Serializable
 enum class ReviewIssueTag(val id: String, val label: String) {
     ARTIFACT("artifact", "穿帮"),
-    LIP_SYNC("lip_sync", "口型"),
-    PACING("pacing", "节奏"),
     OUTFIT("outfit", "服装"),
     COMPOSITION("composition", "构图"),
     DIALOGUE("dialogue", "台词"),
@@ -22,7 +20,7 @@ enum class ReviewIssueTag(val id: String, val label: String) {
 }
 
 /**
- * 单条导演审片批注记录。
+ * 单条漫画分格审稿批注记录。
  */
 @Serializable
 data class ShotReviewNote(
@@ -34,8 +32,7 @@ data class ShotReviewNote(
     val comment: String,
     val resolved: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val resolvedAt: Long = 0L,
-    val timestampMs: Long = -1L
+    val resolvedAt: Long = 0L
 ) {
     val tag: ReviewIssueTag get() = ReviewIssueTag.fromId(tagId)
 }

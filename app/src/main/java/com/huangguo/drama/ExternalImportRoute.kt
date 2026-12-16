@@ -28,7 +28,6 @@ internal fun rememberNovelImporter(
     onExternalUriConsumed: (Uri) -> Unit,
     agentCore: NovelAgentCore?,
     agentEnabled: Boolean,
-    activeProviderId: String,
     currentRoute: String?,
     navController: NavHostController,
     scope: CoroutineScope,
@@ -65,7 +64,6 @@ internal fun rememberNovelImporter(
                 scope.launch {
                     externalImportBanner = "正在导入外部文件..."
                     runCatchingCancellable {
-                        importExternalDocument(context, repository, document, activeProviderId)
                     }.onSuccess { imported ->
                         externalImportBanner = "已导入外部项目：${imported.title}"
                         navController.navigate(buildStudioRoute(imported.id))
@@ -85,7 +83,7 @@ internal fun rememberNovelImporter(
                     scope.launch {
                         runCatchingCancellable {
                             agentCore.sendUserMessage(
-                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再按项目画幅全自动出片。",
+                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的角色设定图等我确认，确认后再按项目画幅全自动生成漫画。",
                                 attachedNovelTitle = novel.title,
                                 attachedNovelText = novel.text,
                                 attachedBook = novel.book,

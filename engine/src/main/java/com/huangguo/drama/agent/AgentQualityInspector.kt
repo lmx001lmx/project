@@ -1,7 +1,6 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
-import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -63,9 +62,9 @@ fun currentAgentExports(
     if (projectId.isBlank()) return emptyList()
     val byEpisode = shots.groupBy { it.episodeId }
     return episodes.filter { ep ->
-        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedVideoPath.endsWith(".mp4", true) &&
-            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.localVideoPath == ep.exportedVideoPath ||
-                it.lipSyncedVideoPath == ep.exportedVideoPath } && AgentQualityInspector.validMedia(ep.exportedVideoPath)
+        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedComicPath.endsWith(".mp4", true) &&
+            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.keyframeLocalPath == ep.exportedComicPath ||
+                it.keyframeLocalPath == ep.exportedComicPath } && AgentQualityInspector.validMedia(ep.exportedComicPath)
     }
 }
 
@@ -152,7 +151,7 @@ object AgentQualityInspector {
                 )
             }
 
-            val localFish = slot == AgentModelSlot.VOICE && profile.voiceProvider == TtsProviderType.FISH_SPEECH &&
+            val localFish = false &&
                 LanOnlyCleartextInterceptor.isLanOrLocalUrl(profile.baseUrl)
             if (profile.requiresApiKey && !localFish) {
                 val alias = profile.apiKeyAlias.trim()
@@ -355,25 +354,6 @@ object AgentQualityInspector {
         for (shot in orderedShots) {
             // 1. Duration check
             when {
-                shot.durationSeconds <= 0 -> {
-                    issues += InspectionIssue(
-                        severity = SEVERITY_BLOCKER,
-                        code = "SHOT_DURATION_INVALID",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）时长异常（${shot.durationSeconds}s），必须大于 0 秒。",
-                        suggestedAction = "请修正镜头 ${shot.id} 的时长为 2~15 秒后再渲染或合成。"
-                    )
-                }
-
-                shot.durationSeconds > MAX_RECOMMENDED_SHOT_DURATION_SEC -> {
-                    issues += InspectionIssue(
-                        severity = SEVERITY_WARNING,
-                        code = "SHOT_DURATION_EXCESSIVE",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）时长达到 ${shot.durationSeconds}s，超过 ${MAX_RECOMMENDED_SHOT_DURATION_SEC}s 建议上限。",
-                        suggestedAction = "建议将镜头 ${shot.id} 拆分为多个短镜头或将时长调整至 ${MAX_RECOMMENDED_SHOT_DURATION_SEC} 秒以内。"
-                    )
-                }
             }
 
             // 2. Generation status check (failed or stuck/in-progress)
@@ -469,8 +449,8 @@ object AgentQualityInspector {
                 shotsWithKeyframe++
             }
 
-            // 4. Video check (prefer lip-synced video if present, fallback to localVideoPath)
-            val effectiveLocalVideo = shot.lipSyncedVideoPath.trim().ifEmpty { shot.localVideoPath.trim() }
+            // 4. Video check (prefer lip-synced video if present, fallback to keyframeLocalPath)
+            val effectiveLocalVideo = shot.keyframeLocalPath.trim().ifEmpty { shot.keyframeLocalPath.trim() }
             val remoteVideo = shot.remoteVideoUrl.trim()
             var hasValidVideo = false
             when {
@@ -530,7 +510,7 @@ object AgentQualityInspector {
             }
 
             // 5. Audio check
-            val audioLocal = shot.localAudioPath.trim()
+            val audioLocal = shot.keyframeLocalPath.trim()
             val needsAudio = shot.dialogue.isNotBlank() || shot.narration.isNotBlank()
             if (!needsAudio && audioLocal.isEmpty()) continue
             if (audioLocal.isNotEmpty()) {

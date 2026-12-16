@@ -6,8 +6,6 @@ import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -494,18 +492,7 @@ class AgentModelSlotStore(
                 })
                 if (!forceOverwrite && current.schemaVersion >= 2) return@withLock current.registry
                 if (!forceOverwrite && current.registry.profiles.isNotEmpty() && current.registry.assignments.isNotEmpty()) {
-                    val tts = secureConfigStore.getTtsConfig()
-                    val registry = current.registry.withCompatibleAssignments().let { state ->
-                        state.copy(profiles = state.profiles.map { profile ->
-                            val migratedFish = profile.id == "profile_voice_default" &&
-                                profile.name == TtsProviderType.FISH_SPEECH.displayName
-                            val matchesFish = tts.providerType == TtsProviderType.FISH_SPEECH &&
-                                normalizeBaseUrl(profile.baseUrl) == normalizeBaseUrl(tts.baseUrl)
-                            if (profile.providerKind == AgentProviderKind.CLOUD_TTS && profile.voiceProvider == null &&
-                                (migratedFish || matchesFish)
-                            ) profile.copy(voiceProvider = TtsProviderType.FISH_SPEECH) else profile
-                        })
-                    }
+                    val registry = current.registry.withCompatibleAssignments()
                     migrateVisionKeyIfEligibleLocked(
                         registry = registry,
                         clearedAliases = current.clearedKeyAliases,
@@ -566,39 +553,12 @@ class AgentModelSlotStore(
                     timeoutSec = 120
                 )
 
-                val videoProfile = AgentModelProfile(
-                    id = "profile_video_default",
-                    name = videoCfg.providerType.displayName,
-                    providerKind = mapVideoProviderKind(videoCfg.providerType),
-                    baseUrl = videoCfg.baseUrl.ifBlank { videoCfg.providerType.defaultBaseUrl },
-                    modelName = videoCfg.modelName.ifBlank { videoCfg.providerType.defaultModel },
-                    apiKeyAlias = ALIAS_VIDEO_KEY,
-                    maxConcurrency = secureConfigStore.getMaxVideoConcurrency().coerceIn(1, 4),
-                    rpmLimit = 10,
-                    timeoutSec = 240
-                )
-
-                val voiceProfile = AgentModelProfile(
-                    id = "profile_voice_default",
-                    name = ttsCfg.providerType.displayName,
-                    providerKind = mapTtsProviderKind(ttsCfg.providerType),
-                    voiceProvider = ttsCfg.providerType,
-                    baseUrl = ttsCfg.baseUrl.ifBlank { ttsCfg.providerType.defaultBaseUrl },
-                    modelName = ttsCfg.modelName.ifBlank { ttsCfg.providerType.defaultModel },
-                    apiKeyAlias = ALIAS_VOICE_KEY,
-                    maxConcurrency = 3,
-                    rpmLimit = 40,
-                    timeoutSec = 90
-                )
-
                 val visionProfile = buildDefaultVisionProfile(llmCfg.baseUrl, llmCfg.modelName)
 
                 val defaultSlotProfiles = linkedMapOf(
                     AgentModelSlot.DIRECTOR to directorProfile,
                     AgentModelSlot.SCRIPT to scriptProfile,
                     AgentModelSlot.IMAGE to imageProfile,
-                    AgentModelSlot.VIDEO to videoProfile,
-                    AgentModelSlot.VOICE to voiceProfile,
                     AgentModelSlot.VISION to visionProfile
                 )
 
@@ -815,70 +775,7 @@ class AgentModelSlotStore(
             )
         }
 
-        val videoProfile = registry.profileFor(AgentModelSlot.VIDEO)
-        val video = videoProfile?.let {
-            val targetType = toLegacyVideoProviderType(videoProfile.providerKind)
-            val existingVideo = secureConfigStore.getProviderConfig(targetType.id)
-            val targetBaseUrl = videoProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
-            val existingBaseUrl = existingVideo.baseUrl.trim().ifBlank { existingVideo.providerType.defaultBaseUrl }
-            val resolvedKey = if (targetType == VideoProviderType.LOCAL_DEMO) {
-                ""
-            } else {
-                resolveLegacySyncApiKey(
-                    profile = videoProfile,
-                    targetBaseUrl = targetBaseUrl,
-                    existingBaseUrl = existingBaseUrl,
-                    providerMatches = existingVideo.providerType == targetType,
-                    existingApiKey = if (inheritMatchingKeys) existingVideo.apiKey else ""
-                )
-            }
-            existingVideo.copy(
-                providerType = targetType,
-                enabled = true,
-                baseUrl = targetBaseUrl,
-                modelName = videoProfile.modelName.ifBlank { targetType.defaultModel },
-                secondaryKey = existingVideo.secondaryKey.takeIf {
-                    resolvedKey.isNotBlank() && resolvedKey == existingVideo.apiKey &&
-                        normalizeBaseUrl(existingBaseUrl) == normalizeBaseUrl(targetBaseUrl)
-                }.orEmpty(),
-                apiKey = resolvedKey
-            )
-        }
-
-        val voiceProfile = registry.profileFor(AgentModelSlot.VOICE)
-        val voice = voiceProfile?.let {
-            val existingTts = secureConfigStore.getTtsConfig()
-            val voiceProvider = voiceProfile.voiceProvider
-            val targetType = when {
-                voiceProfile.providerKind != AgentProviderKind.CLOUD_TTS ->
-                    toLegacyTtsProviderType(voiceProfile.providerKind, voiceProfile.baseUrl)
-                voiceProvider != null -> voiceProvider
-                existingTts.providerType == TtsProviderType.FISH_SPEECH &&
-                    normalizeBaseUrl(existingTts.baseUrl) == normalizeBaseUrl(voiceProfile.baseUrl) -> TtsProviderType.FISH_SPEECH
-                else -> toLegacyTtsProviderType(voiceProfile.providerKind, voiceProfile.baseUrl)
-            }
-            val targetBaseUrl = voiceProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
-            val existingBaseUrl = existingTts.baseUrl.trim().ifBlank { existingTts.providerType.defaultBaseUrl }
-            val resolvedKey = if (targetType == TtsProviderType.LOCAL_SYNTH_TTS) {
-                ""
-            } else {
-                resolveLegacySyncApiKey(
-                    profile = voiceProfile,
-                    targetBaseUrl = targetBaseUrl,
-                    existingBaseUrl = existingBaseUrl,
-                    providerMatches = existingTts.providerType == targetType,
-                    existingApiKey = if (inheritMatchingKeys) existingTts.apiKey else ""
-                )
-            }
-            existingTts.copy(
-                providerType = targetType,
-                baseUrl = targetBaseUrl,
-                modelName = voiceProfile.modelName.ifBlank { targetType.defaultModel },
-                apiKey = resolvedKey
-            )
-        }
-
-        AgentExecutionConfig(script, image, video, videoProfile?.maxConcurrency?.coerceIn(1, 3), voice, scriptProfile)
+        AgentExecutionConfig(script, image, imageProfile?.maxConcurrency?.coerceIn(1, 3), scriptProfile)
     }
 
     private fun resolveLegacySyncApiKey(
@@ -1199,49 +1096,6 @@ class AgentModelSlotStore(
         else -> ImageProviderType.OPENAI_COMPAT
     }
 
-    private fun mapVideoProviderKind(type: VideoProviderType): AgentProviderKind = when (type) {
-        VideoProviderType.SEEDANCE -> AgentProviderKind.SEEDANCE
-        VideoProviderType.KLING -> AgentProviderKind.KLING
-        VideoProviderType.HAILUO -> AgentProviderKind.MINIMAX_HAILUO
-        VideoProviderType.WANX -> AgentProviderKind.DASHSCOPE_WANX
-        VideoProviderType.RUNWAY -> AgentProviderKind.RUNWAY
-        VideoProviderType.CUSTOM_REST -> AgentProviderKind.OPENAI_COMPATIBLE
-        VideoProviderType.LOCAL_DEMO -> AgentProviderKind.LOCAL_BUILTIN
-    }
-
-    private fun toLegacyVideoProviderType(kind: AgentProviderKind): VideoProviderType = when (kind) {
-        AgentProviderKind.SEEDANCE -> VideoProviderType.SEEDANCE
-        AgentProviderKind.KLING -> VideoProviderType.KLING
-        AgentProviderKind.MINIMAX_HAILUO -> VideoProviderType.HAILUO
-        AgentProviderKind.DASHSCOPE_WANX -> VideoProviderType.WANX
-        AgentProviderKind.RUNWAY -> VideoProviderType.RUNWAY
-        AgentProviderKind.LOCAL_BUILTIN -> VideoProviderType.LOCAL_DEMO
-        else -> VideoProviderType.CUSTOM_REST
-    }
-
-    private fun mapTtsProviderKind(type: TtsProviderType): AgentProviderKind = when (type) {
-        TtsProviderType.LOCAL_SYNTH_TTS -> AgentProviderKind.LOCAL_BUILTIN
-        TtsProviderType.DASHSCOPE_COSYVOICE -> AgentProviderKind.DASHSCOPE_WANX
-        TtsProviderType.MINIMAX_TTS -> AgentProviderKind.MINIMAX_HAILUO
-        TtsProviderType.OPENAI_COMPAT_TTS,
-        TtsProviderType.FISH_SPEECH -> AgentProviderKind.CLOUD_TTS
-    }
-
-    private fun toLegacyTtsProviderType(kind: AgentProviderKind, baseUrl: String): TtsProviderType {
-        val lowerUrl = baseUrl.lowercase(Locale.ROOT)
-        return when (kind) {
-            AgentProviderKind.LOCAL_BUILTIN -> TtsProviderType.LOCAL_SYNTH_TTS
-            AgentProviderKind.DASHSCOPE_WANX -> TtsProviderType.DASHSCOPE_COSYVOICE
-            AgentProviderKind.MINIMAX_HAILUO -> TtsProviderType.MINIMAX_TTS
-            else -> when {
-                lowerUrl.contains("fish.audio") -> TtsProviderType.FISH_SPEECH
-                lowerUrl.contains("dashscope") -> TtsProviderType.DASHSCOPE_COSYVOICE
-                lowerUrl.contains("minimaxi") -> TtsProviderType.MINIMAX_TTS
-                else -> TtsProviderType.OPENAI_COMPAT_TTS
-            }
-        }
-    }
-
     companion object {
         const val REGISTRY_FILE_NAME = "agent_model_registry.json"
         const val SECRETS_FILE_NAME = "agent_model_secrets.enc"
@@ -1249,8 +1103,6 @@ class AgentModelSlotStore(
         const val ALIAS_DIRECTOR_KEY = "slot_director_api_key"
         const val ALIAS_SCRIPT_KEY = "slot_script_api_key"
         const val ALIAS_IMAGE_KEY = "slot_image_api_key"
-        const val ALIAS_VIDEO_KEY = "slot_video_api_key"
-        const val ALIAS_VOICE_KEY = "slot_voice_api_key"
         const val ALIAS_VISION_KEY = "slot_vision_api_key"
     }
 }

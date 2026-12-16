@@ -233,7 +233,7 @@ fun AgentDirectorScreen(
             }
             return if (ready) "$label$thinkingTag" else "$label(缺密钥)"
         }
-        "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 视频 ${slotShort(AgentModelSlot.VIDEO)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
+        "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 质检 ${slotShort(AgentModelSlot.VISION)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
     }
 
     val completedEpisodes = validExports.filter { it.projectId == activeProject?.id }
@@ -264,7 +264,7 @@ fun AgentDirectorScreen(
     fun deliver(episode: Episode, action: (String) -> Unit) {
         scope.launch {
             if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
-                action(episode.exportedVideoPath)
+                action(episode.exportedComicPath)
             } else Toast.makeText(context, "成片已失效，请重新合成", Toast.LENGTH_SHORT).show()
         }
     }
@@ -773,7 +773,6 @@ fun AgentDirectorScreen(
                     onRenameChapter = onRenameComicChapter,
                     onDeleteChapter = { onDeleteComicChapter(activeComicChapter) },
                     onShareChapter = { onShareComic(activeComicChapter.id, activeComicChapter.exportPaths()) },
-                    onConvertToMotionComic = { onConvertComicToMotion(activeComicChapter.id) },
                     onCancelBusy = onCancelComicBusy,
                     onChangePageLayout = onChangeComicPageLayout,
                     onMovePanelUp = onMoveComicPanelUp,

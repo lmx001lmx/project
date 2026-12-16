@@ -1,6 +1,5 @@
 package com.huangguo.drama.domain
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -15,14 +14,12 @@ data class ParsedMarkdownShotRow(
     val shotId: String? = null,
     val shotIndex: Int? = null,
     val scaleRaw: String = "",
-    val cameraMovementRaw: String = "",
     val characterNames: List<String> = emptyList(),
     val sceneName: String = "",
     val emotionMood: String = "",
     val visualPrompt: String = "",
     val narration: String = "",
     val dialogue: String = "",
-    val durationSeconds: Int? = null,
     val isLegacySixColumn: Boolean = false
 )
 
@@ -84,7 +81,6 @@ object StoryboardMarkdownCodec {
             appendLine("- **题材类型**：${project.genre.label}")
             appendLine("- **画幅比例**：${project.aspectRatio}")
             appendLine("- **视觉风格**：${project.visualStyle}")
-            appendLine("- **旁白音色**：${project.narratorVoiceId}")
             appendLine("- **核心梗概**：${project.logline}")
             appendLine()
 
@@ -144,7 +140,7 @@ object StoryboardMarkdownCodec {
                         appendLine(
                             "| $shotNumCell | ${escapeCell(scaleCamCell)} | ${escapeCell(charCell)} | " +
                                 "${escapeCell(sceneCell)} | ${escapeCell(moodCell)} | $visualCell | " +
-                                "$narrationCell | $dialogueCell | ${shot.durationSeconds}s |"
+                                "$narrationCell | $dialogueCell |"
                         )
                     }
                 }
@@ -370,7 +366,6 @@ object StoryboardMarkdownCodec {
                 }
 
                 val newScale = parseShotScale(row.scaleRaw) ?: matchedExisting.scale
-                val newCamera = parseCameraMovement(row.cameraMovementRaw) ?: matchedExisting.cameraMovement
                 val newCharacterIds = if (!row.isLegacySixColumn) {
                     if (row.characterNames.isEmpty()) {
                         emptyList()
@@ -415,30 +410,25 @@ object StoryboardMarkdownCodec {
                 val newVisualPrompt = row.visualPrompt.ifBlank { matchedExisting.visualPrompt }
                 val newNarration = row.narration
                 val newDialogue = row.dialogue
-                val newDuration = row.durationSeconds?.coerceIn(1, 60) ?: matchedExisting.durationSeconds
 
                 val hasEditorialChange = newScale != matchedExisting.scale ||
-                    newCamera != matchedExisting.cameraMovement ||
                     newCharacterIds != matchedExisting.characterIds ||
                     newSceneId != matchedExisting.sceneId ||
                     newEmotion != matchedExisting.emotionMood ||
                     newVisualPrompt != matchedExisting.visualPrompt ||
                     newNarration != matchedExisting.narration ||
-                    newDialogue != matchedExisting.dialogue ||
-                    newDuration != matchedExisting.durationSeconds
+                    newDialogue != matchedExisting.dialogue
 
                 val updatedShot = if (hasEditorialChange) {
                     updatedCount++
                     matchedExisting.copy(
                         scale = newScale,
-                        cameraMovement = newCamera,
                         characterIds = newCharacterIds,
                         sceneId = newSceneId,
                         emotionMood = newEmotion,
                         visualPrompt = newVisualPrompt,
                         narration = newNarration,
                         dialogue = newDialogue,
-                        durationSeconds = newDuration,
                         updatedAt = nowMs
                     )
                 } else {
@@ -489,12 +479,10 @@ object StoryboardMarkdownCodec {
                         projectId = projectId,
                         shotIndex = mergedList.size + 1,
                         scale = parseShotScale(row.scaleRaw) ?: ShotScale.MS,
-                        cameraMovement = parseCameraMovement(row.cameraMovementRaw) ?: CameraMovement.PUSH_IN,
                         characterIds = resolvedCharacterIds.distinct(),
                         visualPrompt = row.visualPrompt,
                         dialogue = row.dialogue,
                         emotionMood = row.emotionMood.ifBlank { "紧张悬念" },
-                        durationSeconds = (row.durationSeconds ?: 5).coerceIn(1, 60),
                         providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         updatedAt = nowMs,
@@ -603,14 +591,12 @@ object StoryboardMarkdownCodec {
             shotId = shotId,
             shotIndex = shotIndex,
             scaleRaw = scaleRaw,
-            cameraMovementRaw = cameraRaw,
             characterNames = characterNames,
             sceneName = sceneName,
             emotionMood = emotionMood,
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            durationSeconds = durationSec,
             isLegacySixColumn = false
         )
     }
@@ -635,11 +621,9 @@ object StoryboardMarkdownCodec {
             shotId = shotId,
             shotIndex = shotIndex,
             scaleRaw = scaleRaw,
-            cameraMovementRaw = cameraRaw,
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            durationSeconds = durationSec,
             isLegacySixColumn = true
         )
     }
@@ -659,14 +643,6 @@ object StoryboardMarkdownCodec {
         val clean = raw.trim()
         if (clean.isEmpty()) return null
         return ShotScale.entries.firstOrNull {
-            it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
-        }
-    }
-
-    private fun parseCameraMovement(raw: String): CameraMovement? {
-        val clean = raw.trim()
-        if (clean.isEmpty()) return null
-        return CameraMovement.entries.firstOrNull {
             it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
         }
     }

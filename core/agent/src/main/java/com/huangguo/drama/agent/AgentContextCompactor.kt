@@ -45,7 +45,7 @@ object AgentContextCompactor {
     private const val COMPACTED_SUMMARY_MESSAGE_ID = "sys_compacted_context_digest"
 
     private const val SECTION_USER_GOALS = "## 1. 用户核心要求"
-    private const val SECTION_ASSETS = "## 2. 项目/角色/章节与成片路径"
+    private const val SECTION_ASSETS = "## 2. 项目/角色/章节与漫画产物路径"
     private const val SECTION_APPROVALS = "## 3. 关键审批决定"
     private const val SECTION_FAILURES = "## 4. 失败教训"
     private const val SECTION_TOOLS = "## 5. 已执行工具概览"
@@ -510,11 +510,9 @@ object AgentContextCompactor {
         msg: AgentChatMessage,
         artifactPaths: MutableSet<String>
     ) {
-        msg.previewVideoPath?.trim()?.takeIf { it.isNotEmpty() }?.let { artifactPaths.add(it) }
         msg.artifactPaths.map { it.trim() }.filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
         extractRegexPaths(msg.content, artifactPaths)
         for (inv in msg.toolInvocations) {
-            inv.previewVideoPath?.trim()?.takeIf { it.isNotEmpty() }?.let { artifactPaths.add(it) }
             inv.artifactPaths.map { it.trim() }.filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
             extractRegexPaths(inv.summary, artifactPaths)
             extractRegexPaths(inv.payloadJson, artifactPaths)

@@ -1,9 +1,7 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.coroutines.CancellationException
@@ -30,7 +28,6 @@ data class SnapshotShotRecord(
     val projectId: String,
     val shotIndex: Int,
     val scale: String = ShotScale.MS.name,
-    val cameraMovement: String = CameraMovement.PUSH_IN.name,
     val characterIds: List<String> = emptyList(),
     val visualPrompt: String = "",
     val dialogue: String = "",
@@ -44,14 +41,14 @@ data class SnapshotShotRecord(
     val progressPercent: Int = 0,
     val remoteTaskId: String = "",
     val remoteVideoUrl: String = "",
-    val localVideoPath: String = "",
+    val keyframeLocalPath: String = "",
     val errorMessage: String = "",
     val updatedAt: Long = 0L,
     val sceneId: String = "",
     val keyframeLocalPath: String = "",
     val localAudioPath: String = "",
     val audioDurationMs: Long = 0L,
-    val lipSyncedVideoPath: String = "",
+    val keyframeLocalPath: String = "",
     val remotePollEndpoint: String = "",
     val sfxCue: String = "",
     val transitionType: String = "cut",
@@ -66,7 +63,6 @@ data class SnapshotShotRecord(
         projectId = projectId,
         shotIndex = shotIndex,
         scale = ShotScale.entries.firstOrNull { it.name == scale } ?: ShotScale.MS,
-        cameraMovement = CameraMovement.entries.firstOrNull { it.name == cameraMovement } ?: CameraMovement.PUSH_IN,
         characterIds = characterIds,
         visualPrompt = visualPrompt,
         dialogue = dialogue,
@@ -80,14 +76,14 @@ data class SnapshotShotRecord(
         progressPercent = progressPercent,
         remoteTaskId = remoteTaskId,
         remoteVideoUrl = remoteVideoUrl,
-        localVideoPath = localVideoPath,
+        keyframeLocalPath = keyframeLocalPath,
         errorMessage = errorMessage,
         updatedAt = updatedAt,
         sceneId = sceneId,
         keyframeLocalPath = keyframeLocalPath,
         localAudioPath = localAudioPath,
         audioDurationMs = audioDurationMs,
-        lipSyncedVideoPath = lipSyncedVideoPath,
+        keyframeLocalPath = keyframeLocalPath,
         remotePollEndpoint = remotePollEndpoint,
         sfxCue = sfxCue,
         transitionType = transitionType,
@@ -118,14 +114,14 @@ data class SnapshotShotRecord(
             progressPercent = shot.progressPercent,
             remoteTaskId = shot.remoteTaskId,
             remoteVideoUrl = shot.remoteVideoUrl,
-            localVideoPath = shot.localVideoPath,
+            keyframeLocalPath = shot.keyframeLocalPath,
             errorMessage = shot.errorMessage,
             updatedAt = shot.updatedAt,
             sceneId = shot.sceneId,
             keyframeLocalPath = shot.keyframeLocalPath,
             localAudioPath = shot.localAudioPath,
             audioDurationMs = shot.audioDurationMs,
-            lipSyncedVideoPath = shot.lipSyncedVideoPath,
+            keyframeLocalPath = shot.keyframeLocalPath,
             remotePollEndpoint = shot.remotePollEndpoint,
             sfxCue = shot.sfxCue,
             transitionType = shot.transitionType,
@@ -151,7 +147,6 @@ data class EpisodeSnapshot(
     val createdAt: Long = System.currentTimeMillis(),
     val shots: List<SnapshotShotRecord> = emptyList(),
     // null denotes snapshots written before Take history was recorded.
-    val takes: List<ShotTake>? = null
 ) {
     internal fun hasValidTakes(): Boolean {
         val records = takes ?: return true
@@ -185,7 +180,6 @@ class EpisodeSnapshotStore(
         label: String,
         shots: List<StoryboardShot>,
         preserveHistory: Boolean = false,
-        takes: List<ShotTake>? = null,
         deferRetention: Boolean = false
     ): EpisodeSnapshot = withContext(Dispatchers.IO) {
         val normalizedProjectId = projectId.trim()

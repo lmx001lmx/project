@@ -43,11 +43,7 @@ fun finishedComicBatchIds(projectId: String, jobs: List<WorkInfo>): Set<UUID> = 
 }
 
 internal data class ComicUiTask(val id: UUID, val type: String, val job: Job)
-internal data class MotionRequest(
-    val chapter: ComicChapter,
-    val conflict: ComicMotionConflict?,
-    val allowStaleArtwork: Boolean = false
-)
+
 
 internal fun formatComicDocumentDelivery(
     label: String,

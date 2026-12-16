@@ -2,10 +2,8 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.EpisodeEntity
-import com.huangguo.drama.data.local.ShotSfxMixStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
@@ -20,31 +18,14 @@ import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.media.BuiltInSfxSynthesizer
-import com.huangguo.drama.media.FilmColorGrade
 import androidx.annotation.OptIn
-import androidx.media3.common.util.UnstableApi
-import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import android.media.MediaMetadataRetriever
-import com.huangguo.drama.media.EpisodeMediaComposer
-import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
-import com.huangguo.drama.media.SubtitleBurnInConfig
-import com.huangguo.drama.media.TransitionDurationPreset
-import com.huangguo.drama.media.WatermarkConfig
 import com.huangguo.drama.media.StorageSpaceGuard
-import com.huangguo.drama.media.VideoQualityInspector
 import com.huangguo.drama.media.QaVerdict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,8 +40,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import com.huangguo.drama.domain.model.LipSyncProviderType
-import com.huangguo.drama.media.ExportQualityPreset
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -316,7 +295,6 @@ internal suspend fun DramaRepository.extractPreviousTailFrameToShotImpl(
 }
 
 private data class PlannedSpeechSegment(
-    val config: TtsModelConfig,
     val text: String,
     val voiceId: String,
     val emotion: String = "neutral",
@@ -325,60 +303,8 @@ private data class PlannedSpeechSegment(
 )
 
 /** Build the actual utterances, including pronunciation replacements and per-speaker settings. */
-private suspend fun DramaRepository.speechSegments(shot: StoryboardShot, ttsCfg: TtsModelConfig): List<PlannedSpeechSegment> {
-    val hasNarration = shot.narration.isNotBlank()
-    val hasDialogue = shot.dialogue.isNotBlank()
-    require(hasNarration || hasDialogue) { "当前分镜没有台词或旁白，无法生成配音" }
-    val glossary = withContext(Dispatchers.IO) { getProjectGlossary(shot.projectId) }
-    val spokenNarration = applyPronunciationGlossary(shot.narration, glossary.pronunciationMap)
-    val chars = if (hasDialogue) dao.getCharacters(shot.projectId).map { it.toDomain() } else emptyList()
-    val dialogueTurns = if (hasDialogue) {
-        DramaRepository.parseDialogueTurns(shot.dialogue, chars, shot.characterIds)
-            .map { turn ->
-                turn.copy(text = applyPronunciationGlossary(turn.text, glossary.pronunciationMap))
-            }
-            .filter { it.text.isNotBlank() }
-    } else {
-        emptyList()
-    }
-    val speeds = if (hasDialogue) getCharacterVoiceSpeedMap() else emptyMap()
-    return buildList {
-        if (hasNarration && spokenNarration.isNotBlank()) {
-            val project = dao.getProject(shot.projectId)?.toDomain()
-            val narratorVoiceId = project?.narratorVoiceId?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: ttsCfg.defaultVoiceId
-            add(
-                PlannedSpeechSegment(
-                    config = ttsCfg,
-                    text = spokenNarration,
-                    voiceId = narratorVoiceId,
-                    emotion = "neutral"
-                )
-            )
-        }
-        dialogueTurns.forEach { turn ->
-            val speaker = turn.speaker
-            val voiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
-            val speakerSpeed = speaker?.id?.let { (speeds[it] ?: 1.0f).coerceIn(0.75f, 1.35f) } ?: ttsCfg.speed
-            add(
-                PlannedSpeechSegment(
-                    config = ttsCfg.copy(speed = speakerSpeed),
-                    text = turn.text,
-                    voiceId = voiceId,
-                    emotion = shot.emotionMood,
-                    referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
-                    referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
-                )
-            )
-        }
-    }
-}
 
-internal suspend fun DramaRepository.estimateShotSpeechCostCny(shot: StoryboardShot, config: TtsModelConfig): Double =
     speechSegments(shot, config).sumOf { estimateTtsCallCostCny(it.config, it.text) }
-
-@OptIn(UnstableApi::class)
 internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String, expected: StoryboardShot? = null): Result<StoryboardShot> = runSuspendCatching {
     val tts = cloudTtsService ?: error("配音服务未初始化")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
@@ -517,15 +443,15 @@ suspend fun DramaRepository.persistReplacementVoice(
 internal suspend fun DramaRepository.persistVoiceAndResetLipSync(
     shot: StoryboardShot, audioPath: String, durationMs: Long, requireOriginal: Boolean = false
 ): StoryboardShot {
-    val synced = shot.lipSyncedVideoPath.trim()
-    val needsBackup = synced.isNotEmpty() && (validateExistingMediaPath(shot.localVideoPath).isEmpty() ||
-        canonicalOrAbsolute(synced) == canonicalOrAbsolute(shot.localVideoPath))
+    val synced = shot.keyframeLocalPath.trim()
+    val needsBackup = synced.isNotEmpty() && (validateExistingMediaPath(shot.keyframeLocalPath).isEmpty() ||
+        canonicalOrAbsolute(synced) == canonicalOrAbsolute(shot.keyframeLocalPath))
     val original = if (needsBackup) originalBeforeLipSync(shot, dao.getShotTakes(shot.id).map { it.toDomain() }) else null
     val lostVideo = needsBackup && original == null
     check(!requireOriginal || !lostVideo) { "未找到对应的原片备份，请从历史版本手动选片" }
     val updated = shot.copy(
-        localAudioPath = audioPath, audioDurationMs = durationMs, lipSyncedVideoPath = "",
-        localVideoPath = if (needsBackup) original?.localVideoPath.orEmpty() else shot.localVideoPath,
+        localAudioPath = audioPath, audioDurationMs = durationMs, keyframeLocalPath = "",
+        keyframeLocalPath = if (needsBackup) original?.keyframeLocalPath.orEmpty() else shot.keyframeLocalPath,
         remoteVideoUrl = if (needsBackup) original?.remoteVideoUrl.orEmpty() else shot.remoteVideoUrl,
         providerId = original?.providerId ?: shot.providerId,
         modelName = original?.modelName ?: shot.modelName,
@@ -630,50 +556,26 @@ internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audi
         val latestShot = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
             ?: return@saveProducedMedia null
         if (latestShot != shot || isShotLocked(shotId) || latestShot.hasActiveVideoWork() || isVideoGenerating(shotId)) return@saveProducedMedia null
-        val originalVideoPath = latestShot.localVideoPath.trim()
+        val originalVideoPath = latestShot.keyframeLocalPath.trim()
         if (originalVideoPath.isNotBlank() &&
             originalVideoPath != syncedFile.absolutePath &&
-            originalVideoPath != latestShot.lipSyncedVideoPath.trim()
+            originalVideoPath != latestShot.keyframeLocalPath.trim()
         ) {
             val existingTakes = dao.getShotTakes(latestShot.id)
             val alreadyBackedUp = existingTakes.any { it.id.startsWith("take_pre_lipsync_") &&
-                it.localVideoPath.trim() == originalVideoPath && it.remoteVideoUrl == latestShot.remoteVideoUrl }
+                it.keyframeLocalPath.trim() == originalVideoPath && it.remoteVideoUrl == latestShot.remoteVideoUrl }
             if (!alreadyBackedUp) {
                 withContext(Dispatchers.IO) {
                     archiveCurrentShotVideoIfNeeded(latestShot)
                 }
                 dao.upsertShotTake(
-                    ShotTake(
-                        id = "take_pre_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                        shotId = latestShot.id,
-                        projectId = latestShot.projectId,
-                        providerId = latestShot.providerId,
-                        modelName = latestShot.modelName,
-                        remoteVideoUrl = latestShot.remoteVideoUrl,
-                        localVideoPath = originalVideoPath,
-                        isSelected = false,
-                        createdAt = System.currentTimeMillis(),
-                        note = "对口型前原视频备份"
-                    ).toEntity()
                 )
             }
         }
         val now = System.currentTimeMillis()
-        val lipSyncTake = ShotTake(
-            id = "take_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-            shotId = latestShot.id,
-            projectId = latestShot.projectId,
-            providerId = latestShot.providerId,
-            modelName = cfg.providerType.id.ifBlank { latestShot.modelName },
-            remoteVideoUrl = latestShot.remoteVideoUrl,
-            localVideoPath = syncedFile.absolutePath,
-            isSelected = true,
-            createdAt = now,
-            note = "对口型成片"
-        )
         val updated = latestShot.copy(
-            lipSyncedVideoPath = syncedFile.absolutePath,
-            localVideoPath = syncedFile.absolutePath,
+            keyframeLocalPath = syncedFile.absolutePath,
+            keyframeLocalPath = syncedFile.absolutePath,
             audioOffsetMs = 0L,
             updatedAt = now
         )
@@ -687,7 +589,6 @@ internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audi
 private fun videoRoutes(shots: List<StoryboardShot>, overrideId: String) = shots.associate { shot ->
     val resuming = shot.hasPendingRemoteTask()
     val id = if (resuming) shot.providerId else overrideId.ifBlank { shot.providerId }
-    shot.id to (VideoProviderType.entries.firstOrNull { it.id == id.trim() } ?: VideoProviderType.LOCAL_DEMO)
 }
 
 internal suspend fun DramaRepository.estimateEpisodeProductionCostImpl(
@@ -705,11 +606,8 @@ internal suspend fun DramaRepository.estimateEpisodeProductionCostImpl(
     val activeProviderId = configStore.activeProviderIdFlow.first()
     val resolvedProviderId = when {
         routedVideoProviderId.isNotBlank() -> routedVideoProviderId
-        activeProviderId != VideoProviderType.LOCAL_DEMO.id -> activeProviderId
         else -> shots.firstOrNull { it.providerId.isNotBlank() }?.providerId ?: activeProviderId
     }
-    val videoProvider = VideoProviderType.entries.firstOrNull { it.id == resolvedProviderId }
-        ?: VideoProviderType.LOCAL_DEMO
     val imgCfg = if (projectId.isNotBlank()) resolveImageConfigForProject(projectId) else configStore.getImageConfig()
     val ttsCfg = if (projectId.isNotBlank()) estimateTtsConfigForProject(projectId) else configStore.getTtsConfig()
     val lipSyncCfg = if (projectId.isNotBlank()) estimateLipSyncConfigForProject(projectId) else configStore.getLipSyncConfig()
@@ -740,7 +638,6 @@ internal suspend fun DramaRepository.estimateBookRemainingCostImpl(
     val activeProviderId = configStore.activeProviderIdFlow.first()
     val resolvedProviderId = when {
         routedVideoProviderId.isNotBlank() -> routedVideoProviderId
-        activeProviderId != VideoProviderType.LOCAL_DEMO.id -> activeProviderId
         else -> project.defaultProviderId.ifBlank { activeProviderId }
     }
     val baseVideoConfig = configStore.getProviderConfig(resolvedProviderId)
@@ -768,9 +665,6 @@ internal suspend fun DramaRepository.estimateBookRemainingCostImpl(
 
 // Only the reservation immediately before a paid request can tell a cache hit or
 // a resumed task from a new charge. Whole-episode estimates are for display.
-private fun DramaRepository.episodeDirector() = AutoEpisodeDirector { rejected ->
-    generateShotVideo(rejected.id, forceNewSubmit = true, expected = rejected)
-}
 
 internal suspend fun DramaRepository.produceEpisodeAutoImpl(
     episodeId: String,
@@ -957,7 +851,6 @@ internal suspend fun DramaRepository.generateAllShotsInEpisodeImpl(
             continue
         }
         val alreadyCompleted = shot.status == ShotStatus.COMPLETED && withContext(Dispatchers.IO) {
-            resolveShotVideoFile(shot)?.let { it.isFile && it.canRead() && it.length() >= AutoEpisodeDirector.MIN_VALID_VIDEO_BYTES } == true
         }
         if (alreadyCompleted) {
             ok++
@@ -1020,28 +913,15 @@ internal suspend fun DramaRepository.retryFailedShotsInEpisodeImpl(episodeId: St
 
 @kotlinx.serialization.Serializable
 data class EpisodeFinishingOptions(
-    val subtitles: SubtitleBurnInConfig = SubtitleBurnInConfig(),
     val transition: TransitionDurationPreset = TransitionDurationPreset.STANDARD,
     val watermark: WatermarkConfig = WatermarkConfig()
 )
 
 /** Snapshot the user's export choices before switching dispatchers or queuing work. */
 @kotlinx.serialization.Serializable
-data class EpisodeAssemblyOptions(
-    val finishing: EpisodeFinishingOptions = EpisodeFinishingOptions(),
-    val bgmVolume: Float = 0.22f,
-    val includeCliffhangerEndCard: Boolean = false,
-    val includeChapterTitleCard: Boolean = false,
-    val filmColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
-    val qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
-    val reuseCachedIfUnchanged: Boolean = false,
-    val requireVoiceover: Boolean = false,
-    // null: legacy request using the current binding; empty: explicitly no music.
-    val expectedBgmPath: String? = null
-)
 
 suspend fun DramaRepository.renderEpisode(
-    episodeId: String, burnSubtitles: Boolean, options: EpisodeAssemblyOptions,
+    episodeId: String, burnSubtitles: Boolean, optionsJson: String = "",
     bgmFile: File? = null, onProgress: (Int) -> Unit
 ): Result<String> = assembleEpisodeVideo(
     episodeId = episodeId, burnSubtitles = burnSubtitles, bgmFile = bgmFile,
@@ -1129,11 +1009,10 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
         resolveExistingLocalFile(glossary.introVideoPath) to
             resolveExistingLocalFile(glossary.outroVideoPath)
     }
-    val resolvedSubtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId)
-    val resolvedAspectRatio = project?.aspectRatio?.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
-        ?: VideoAspectRatio.LANDSCAPE_16_9.ratio
+    val resolvedAspectRatio = project?.aspectRatio?.ifBlank { ComicAspectRatio.LANDSCAPE_16_9.ratio }
+        ?: ComicAspectRatio.LANDSCAPE_16_9.ratio
     val subtitles = finishing.subtitles.normalized()
-    val resolvedRespectVerticalSafeArea = resolvedAspectRatio == VideoAspectRatio.PORTRAIT_9_16.ratio &&
+    val resolvedRespectVerticalSafeArea = resolvedAspectRatio == ComicAspectRatio.PORTRAIT_9_16.ratio &&
         subtitles.respectVerticalSafeArea
     val resolvedHookBanner = if (includeCliffhangerEndCard) episode.hookEnding.trim() else ""
     val resolvedColdOpenTitle = if (includeChapterTitleCard) {
@@ -1149,12 +1028,6 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     }
     val resolvedWatermark = watermarkText.trim().ifBlank { finishing.watermark.text.trim() }
     val watermark = finishing.watermark.copy(text = resolvedWatermark)
-    val watermarkSignature = EpisodeMediaComposer.buildWatermarkSignature(
-        watermarkText = resolvedWatermark, corner = watermark.corner, opacity = watermark.opacity
-    )
-    val chapterCardSignature = EpisodeMediaComposer.buildChapterCardSignature(
-        titleText = resolvedColdOpenTitle
-    )
 
     suspend fun inputFingerprint() = withContext(Dispatchers.IO) {
             RenderFingerprintCache.computeFingerprint(
@@ -1184,7 +1057,7 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     val fingerprint = inputFingerprint()
     suspend fun commitIfCurrent(file: File): Boolean {
         if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
-        val existing = if (episode.exportedVideoPath == file.absolutePath) loadFilmPlayback(episode.id, episode.exportedAt) else null
+        val existing = if (episode.exportedComicPath == file.absolutePath) loadFilmPlayback(episode.id, episode.exportedAt) else null
         val exportTime = existing?.exportedAt ?: persistFilmTimeline(episode.id, file, shots, glossary, sfxMixSpecs)
         if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
         return runInRoomTransaction {
@@ -1357,9 +1230,9 @@ internal suspend fun DramaRepository.bindLocalShotVideoImpl(
         dao.clearSelectedTakes(shot.id)
         dao.invalidateEpisodeExport(shot.episodeId)
         val row = latest.copy(
-            localVideoPath = destFile.absolutePath,
+            keyframeLocalPath = destFile.absolutePath,
             remoteVideoUrl = "", remoteTaskId = "", remotePollEndpoint = "",
-            lipSyncedVideoPath = "",
+            keyframeLocalPath = "",
             status = ShotStatus.COMPLETED,
             progressPercent = 100,
             errorMessage = "",
@@ -1423,9 +1296,9 @@ internal suspend fun DramaRepository.restoreShotTakeImpl(shotId: String, takeFil
             dao.clearSelectedTakes(shot.id)
             dao.invalidateEpisodeExport(shot.episodeId)
             val row = latest.copy(
-                localVideoPath = restoredFile.absolutePath,
+                keyframeLocalPath = restoredFile.absolutePath,
                 remoteVideoUrl = "", remoteTaskId = "", remotePollEndpoint = "",
-                lipSyncedVideoPath = "",
+                keyframeLocalPath = "",
                 status = ShotStatus.COMPLETED,
                 progressPercent = 100,
                 errorMessage = "",
@@ -1437,8 +1310,6 @@ internal suspend fun DramaRepository.restoreShotTakeImpl(shotId: String, takeFil
         _readyVideoUris.update { it + restoredFile.absolutePath }
         updated
     }
-
-@OptIn(UnstableApi::class)
 internal suspend fun DramaRepository.inspectAudioVideoDurationSyncImpl(episodeId: String): List<AudioVideoSyncIssue> {
     if (episodeId.isBlank()) return emptyList()
     val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
@@ -1464,8 +1335,6 @@ internal suspend fun DramaRepository.inspectAudioVideoDurationSyncImpl(episodeId
         }
     }
 }
-
-@OptIn(UnstableApi::class)
 internal suspend fun DramaRepository.calibrateShotDurationsToAudioImpl(episodeId: String): Result<Int> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
@@ -1612,18 +1481,6 @@ internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: Stri
     }
 }
 
-internal fun DramaRepository.estimateVideoShotCostCny(providerType: VideoProviderType, durationSeconds: Int): Double {
-    val perSec = when (providerType) {
-        VideoProviderType.LOCAL_DEMO -> 0.0
-        VideoProviderType.WANX -> 0.24
-        VideoProviderType.CUSTOM_REST -> 0.30
-        VideoProviderType.SEEDANCE -> 0.36
-        VideoProviderType.HAILUO -> 0.40
-        VideoProviderType.KLING -> 0.48
-        VideoProviderType.RUNWAY -> 0.56
-    }
-    return perSec * ProductionCostEstimator.billableVideoSeconds(providerType, durationSeconds)
-}
 
 fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double {
     if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) return 0.0
@@ -1634,29 +1491,7 @@ fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double {
     }
 }
 
-internal fun DramaRepository.estimateTtsCallCostCny(config: TtsModelConfig, text: String): Double {
-    if (config.providerType == TtsProviderType.LOCAL_SYNTH_TTS || config.apiKey.isBlank()) return 0.0
-    val charCount = text.trim().length
-    if (charCount <= 0) return 0.0
-    val perThousand = when (config.providerType) {
-        TtsProviderType.LOCAL_SYNTH_TTS -> 0.0
-        TtsProviderType.DASHSCOPE_COSYVOICE -> 0.10
-        TtsProviderType.OPENAI_COMPAT_TTS -> 0.12
-        TtsProviderType.FISH_SPEECH -> 0.15
-        TtsProviderType.MINIMAX_TTS -> 0.18
-    }
-    return (charCount / 1000.0) * perThousand
-}
 
-internal fun DramaRepository.estimateLipSyncCallCostCny(config: LipSyncModelConfig): Double {
-    if (config.providerType == LipSyncProviderType.DISABLED || config.apiKey.isBlank()) return 0.0
-    return when (config.providerType) {
-        LipSyncProviderType.DISABLED -> 0.0
-        LipSyncProviderType.MUSETALK_COMPAT -> 0.15
-        LipSyncProviderType.FAL_LATENTSYNC -> 0.65
-        LipSyncProviderType.KLING_LIPSYNC -> 0.80
-    }
-}
 
 /**
  * 为一次可能产生费用的远端调用做原子“校验 + 在途预留”。
@@ -1930,16 +1765,12 @@ internal fun DramaRepository.parseTakeTimestamp(file: File): Long {
     val match = Regex("^take_(\\d+)_").find(file.name)
     return match?.groupValues?.getOrNull(1)?.toLongOrNull() ?: file.lastModified()
 }
-
-@OptIn(UnstableApi::class)
 internal fun DramaRepository.resolveActualShotAudioDurationMs(shot: StoryboardShot): Long {
     if (shot.audioDurationMs > 0L) return shot.audioDurationMs
     val audioFile = resolveExistingLocalFile(shot.localAudioPath) ?: return 0L
     return runCatching { GainAndFadeAudioProcessor.readWavDurationMs(audioFile) }
         .getOrDefault(0L)
 }
-
-@OptIn(UnstableApi::class)
 internal fun DramaRepository.resolveShotAudioOrFallbackDurationMs(shot: StoryboardShot): Long {
     val actual = resolveActualShotAudioDurationMs(shot)
     return if (actual > 0L) actual else shot.durationSeconds.coerceAtLeast(1) * 1000L
@@ -1994,7 +1825,7 @@ suspend fun DramaRepository.extractShotFrameAtMsImpl(
     suspend fun matchesFilm(): Boolean = film == null || (position?.shotId == shotId &&
         film.episodeId == shot.episodeId && loadFilmPlayback(shot.episodeId, film.exportedAt)?.plan == film.plan)
     require(matchesFilm()) { "成片已变更或当前位置不属于分镜，请重新打开成片" }
-    val videoPath = if (film == null) shot.localVideoPath.trim() else withContext(Dispatchers.IO) {
+    val videoPath = if (film == null) shot.keyframeLocalPath.trim() else withContext(Dispatchers.IO) {
         resolveShotVideoFile(shot)?.absolutePath.orEmpty()
     }
     require(videoPath.isNotBlank()) { "当前分镜尚未生成本地视频，无法精准抽帧" }

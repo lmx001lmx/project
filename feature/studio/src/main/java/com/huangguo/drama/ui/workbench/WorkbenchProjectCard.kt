@@ -47,8 +47,6 @@ import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -84,9 +82,8 @@ internal fun WorkbenchProjectCard(
     onCancelEdit: () -> Unit,
     onSaveMetadata: () -> Unit
 ) {
-    val providerName = VideoProviderType.entries
         .firstOrNull { it.id == proj.defaultProviderId }?.displayName ?: proj.defaultProviderId
-    val aspectRatioPreset = VideoAspectRatio.fromRatio(proj.aspectRatio)
+    val aspectRatioPreset = ComicAspectRatio.fromRatio(proj.aspectRatio)
     val doneChapters = progressPair?.first ?: 0
     val totalChapters = progressPair?.second ?: 0
     val totalShotCount = shotProgressRow?.totalShots ?: 0
@@ -639,7 +636,7 @@ internal fun ProjectInlineMetadataEditor(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            VideoAspectRatio.entries.forEach { ratio ->
+            ComicAspectRatio.entries.forEach { ratio ->
                 val selected = ratio.ratio == editAspectRatio
                 Text(
                     text = ratio.displayName,

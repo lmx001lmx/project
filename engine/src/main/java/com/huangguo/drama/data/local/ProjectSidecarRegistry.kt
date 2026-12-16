@@ -309,12 +309,9 @@ object ProjectSidecarRegistry {
         ),
         SidecarStoreDescriptor(
             id = ID_SHOT_SFX_MIX,
-            storeClassName = "ShotSfxMixStore",
-            displayName = "分镜音效偏移与增益混音 (ShotSfxMixStore)",
             scope = SidecarScope.PROJECT_SCOPED,
             storageLayout = SidecarStorageLayout.SHARED_MULTI_PROJECT_FILE,
             subdirectory = "",
-            filePattern = ShotSfxMixStore.DEFAULT_FILE_NAME,
             filePrefix = "",
             fileSuffix = ".json",
             includeInPortableBackup = true,
@@ -416,7 +413,6 @@ object ProjectSidecarRegistry {
     /**
      * Safely deletes all cascade-deletable project-scoped sidecar files for [projectId] and
      * prunes project-owned records from all shared multi-project sidecar stores
-     * (`ProjectLifecycleStore`, `ShotReviewNoteStore`, and `ShotSfxMixStore` via [shotIds]).
      */
     fun purgeProjectSidecars(
         baseDir: File,
@@ -507,19 +503,16 @@ object ProjectSidecarRegistry {
             }
         }
 
-        // Prune shared multi-project ShotSfxMixStore records for the project's shots
         val normalizedShotIds = shotIds.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
         if (normalizedShotIds.isNotEmpty()) {
-            val sfxMixFile = File(baseDir, ShotSfxMixStore.DEFAULT_FILE_NAME)
             withCanonicalPathLock(sfxMixFile) {
                 if (sfxMixFile.exists() && sfxMixFile.isFile) {
                     val canonicalSfx = runCatching { sfxMixFile.canonicalFile }.getOrNull()
                     if (canonicalSfx != null && isWithinDirectory(canonicalBase, canonicalSfx)) {
                         runCatching {
-                            prunedSharedRecordCount += ShotSfxMixStore(baseDir).removeShots(normalizedShotIds)
                         }.onFailure { err ->
                             errors += "Failed to prune ${sfxMixFile.name}: ${err.message}"
                         }

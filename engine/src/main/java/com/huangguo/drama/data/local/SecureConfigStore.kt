@@ -19,11 +19,7 @@ import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.work.BackgroundNetworkPolicy
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
@@ -87,13 +83,9 @@ class LegacyConfigMigration(private val cipher: SecretCipher) : DataMigration<Pr
             val raw = currentData[key]?.takeIf(::isCandidate) ?: continue
             try {
                 when (key) {
-                    videoConfigsKey -> Json.decodeFromString<List<VideoModelConfig>>(raw)
                     llmConfigKey -> Json.decodeFromString<LlmModelConfig>(raw)
                     imageConfigKey -> Json.decodeFromString<ImageModelConfig>(raw)
-                    ttsConfigKey -> Json.decodeFromString<TtsModelConfig>(raw)
-                    lipSyncConfigKey -> Json.decodeFromString<LipSyncModelConfig>(raw)
                     imageHostConfigKey -> Json.decodeFromString<ImageHostConfig>(raw)
-                    audioHostConfigKey -> Json.decodeFromString<AudioHostConfig>(raw)
                     costGovernanceConfigKey -> decodeBudget(raw)
                     else -> continue
                 }
@@ -182,32 +174,15 @@ data class ExportedBackgroundWorkPolicy(
  * 独立音频托管配置（用于对口型/云端音频链路上传 WAV/MP3 获取公网直链）。
  */
 @Serializable
-data class AudioHostConfig(
-    val enabled: Boolean = false,
-    val uploadUrl: String = "",
-    val apiKey: String = "",
-    val authHeaderName: String = "Authorization",
-    val authValuePrefix: String = "Bearer ",
-    val formFieldName: String = "file",
-    val responseUrlJsonPath: String = "data.url",
-    val publicUrlOverride: String = ""
-) {
-    fun isConfigured(): Boolean = enabled && uploadUrl.isNotBlank()
-}
 
 @Serializable
 data class ExportedConfigBundle(
     val schemaVersion: Int = 2,
     val includesSecrets: Boolean = false,
-    val activeDefaultProviderId: String = VideoProviderType.LOCAL_DEMO.id,
     val maxVideoConcurrency: Int = 2,
-    val videoConfigs: List<VideoModelConfig> = emptyList(),
     val llmConfig: LlmModelConfig? = null,
     val imageConfig: ImageModelConfig? = null,
-    val ttsConfig: TtsModelConfig? = null,
-    val lipSyncConfig: LipSyncModelConfig? = null,
     val imageHostConfig: ImageHostConfig? = null,
-    val audioHostConfig: AudioHostConfig? = null,
     val costGovernanceConfig: CostGovernanceConfig? = null,
     val backgroundWorkPolicy: ExportedBackgroundWorkPolicy? = null
 )
@@ -256,10 +231,6 @@ class SecureConfigStore(
             "无法读取配置，已暂停付费调用，请检查存储后重试。"))
     }
 
-    val videoConfigsFlow: Flow<List<VideoModelConfig>> = safeDataFlow.map { prefs ->
-        val video = currentCoroutineContext()[AgentExecutionConfig]?.selectedVideo
-        if (video == null) decodeVideoConfigs(prefs[videoConfigsKey]) else listOf(video)
-    }
 
     val llmConfigFlow: Flow<LlmModelConfig> = safeDataFlow.map { prefs ->
         val execution = currentCoroutineContext()[AgentExecutionConfig]
@@ -271,21 +242,12 @@ class SecureConfigStore(
         currentCoroutineContext()[AgentExecutionConfig]?.selectedImage ?: decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
     }
 
-    val ttsConfigFlow: Flow<TtsModelConfig> = safeDataFlow.map { prefs ->
-        currentCoroutineContext()[AgentExecutionConfig]?.selectedVoice ?: decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
-    }
 
-    val lipSyncConfigFlow: Flow<LipSyncModelConfig> = safeDataFlow.map { prefs ->
-        decodeOrDefault(prefs[lipSyncConfigKey], LipSyncModelConfig())
-    }
 
     val imageHostConfigFlow: Flow<ImageHostConfig> = safeDataFlow.map { prefs ->
         decodeOrDefault(prefs[imageHostConfigKey], ImageHostConfig())
     }
 
-    val audioHostConfigFlow: Flow<AudioHostConfig> = safeDataFlow.map { prefs ->
-        decodeOrDefault(prefs[audioHostConfigKey], AudioHostConfig())
-    }
 
     val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = safeDataFlow.map { prefs ->
         decodeOrDefault(prefs[costGovernanceConfigKey], CostGovernanceConfig()).sanitized()
@@ -305,11 +267,6 @@ class SecureConfigStore(
 
     private fun activeProvider(prefs: Preferences): String {
         val normalized = prefs[activeProviderIdKey]?.trim().orEmpty()
-        return if (normalized.isNotEmpty() && VideoProviderType.entries.any { it.id == normalized }) {
-            normalized
-        } else {
-            VideoProviderType.LOCAL_DEMO.id
-        }
     }
 
     val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = safeDataFlow.map { backgroundPolicy(it) }
@@ -353,28 +310,10 @@ class SecureConfigStore(
         }
     }
 
-    suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
 
-    suspend fun getProviderConfig(providerId: String): VideoModelConfig {
-        currentCoroutineContext()[AgentExecutionConfig]?.let { return it.selectedVideo }
-        val normalized = providerId.trim()
-        val all = getVideoConfigs()
-        return all.firstOrNull { it.providerType.id == normalized }
-            ?: all.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
-            ?: VideoModelConfig(providerType = VideoProviderType.LOCAL_DEMO)
-    }
 
     /** Only for polling/downloading a task already accepted by this provider. */
-    suspend fun getResumeProviderConfig(providerId: String): VideoModelConfig {
-        val selected = getProviderConfig(providerId)
-        if (selected.providerType.id == providerId || currentCoroutineContext()[AgentExecutionConfig] == null) return selected
-        return decodeVideoConfigs(safeDataFlow.first()[videoConfigsKey]).firstOrNull { it.providerType.id == providerId }
-            ?: VideoModelConfig(VideoProviderType.LOCAL_DEMO)
-    }
 
-    suspend fun saveProviderConfig(updated: VideoModelConfig) {
-        saveProviderConfigInternal(updated, allowOverwriteInvalidated = false)
-    }
 
     private fun ensureKeystoreHealthyForWrite(
         prefs: Preferences,
@@ -434,7 +373,6 @@ class SecureConfigStore(
     }
 
     private suspend fun saveProviderConfigInternal(
-        updated: VideoModelConfig,
         allowOverwriteInvalidated: Boolean
     ) {
         appContext.modelConfigDataStore.edit { prefs ->
@@ -457,8 +395,6 @@ class SecureConfigStore(
 
     suspend fun setActiveDefaultProvider(providerId: String) {
         val normalized = providerId.trim()
-        val validId = VideoProviderType.entries.firstOrNull { it.id == normalized }?.id
-            ?: VideoProviderType.LOCAL_DEMO.id
         appContext.modelConfigDataStore.edit { prefs ->
             prefs[activeProviderIdKey] = validId
         }
@@ -476,17 +412,9 @@ class SecureConfigStore(
         saveEncryptedConfigInternal(imageConfigKey, config, allowOverwriteInvalidated = false)
     }
 
-    suspend fun getTtsConfig(): TtsModelConfig = ttsConfigFlow.first()
 
-    suspend fun saveTtsConfig(config: TtsModelConfig) {
-        saveEncryptedConfigInternal(ttsConfigKey, config, allowOverwriteInvalidated = false)
-    }
 
-    suspend fun getLipSyncConfig(): LipSyncModelConfig = lipSyncConfigFlow.first()
 
-    suspend fun saveLipSyncConfig(config: LipSyncModelConfig) {
-        saveEncryptedConfigInternal(lipSyncConfigKey, config, allowOverwriteInvalidated = false)
-    }
 
     suspend fun getImageHostConfig(): ImageHostConfig = imageHostConfigFlow.first()
 
@@ -494,11 +422,7 @@ class SecureConfigStore(
         saveEncryptedConfigInternal(imageHostConfigKey, config, allowOverwriteInvalidated = false)
     }
 
-    suspend fun getAudioHostConfig(): AudioHostConfig = audioHostConfigFlow.first()
 
-    suspend fun saveAudioHostConfig(config: AudioHostConfig) {
-        saveEncryptedConfigInternal(audioHostConfigKey, config, allowOverwriteInvalidated = false)
-    }
 
     suspend fun getCostGovernanceConfig(): CostGovernanceConfig = costGovernanceConfigFlow.first()
 
@@ -565,7 +489,6 @@ class SecureConfigStore(
     suspend fun exportSanitizedConfigJson(includeSecrets: Boolean = false): String {
         // Read and decrypt each value once. A successful health check cannot guarantee a later read.
         val prefs = appContext.modelConfigDataStore.data.first()
-        val stored = decodeForExport(prefs, videoConfigsKey, emptyList<VideoModelConfig>(), includeSecrets)
         val videoConfigs = mergeWithDefaults(stored).map { cfg ->
             if (includeSecrets) cfg else cfg.copy(apiKey = "", secondaryKey = "")
         }
@@ -573,14 +496,9 @@ class SecureConfigStore(
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
         val imgCfg = decodeForExport(prefs, imageConfigKey, ImageModelConfig(), includeSecrets)
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val ttsCfg = decodeForExport(prefs, ttsConfigKey, TtsModelConfig(), includeSecrets)
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val lipCfg = decodeForExport(prefs, lipSyncConfigKey, LipSyncModelConfig(), includeSecrets).let {
-            if (includeSecrets) it else it.copy(apiKey = "", secondaryKey = "")
-        }
         val hostCfg = decodeForExport(prefs, imageHostConfigKey, ImageHostConfig(), includeSecrets)
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val audioHostCfg = decodeForExport(prefs, audioHostConfigKey, AudioHostConfig(), includeSecrets)
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
         val costCfg = readBudget(prefs)
         val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
@@ -659,11 +577,6 @@ class SecureConfigStore(
             val agent = Json.decodeFromString<AgentConfigBackup>(agentFields.toString())
             val budget = decodeBudget(fields.getValue("costGovernanceConfig").toString())
             requireNotNull(bundle.backgroundWorkPolicy).toDomain()
-            require(bundle.videoConfigs.map { it.providerType }.toSet() == VideoProviderType.entries.toSet() &&
-                bundle.videoConfigs.size == VideoProviderType.entries.size &&
-                bundle.videoConfigs.any { it.providerType.id == bundle.activeDefaultProviderId } &&
-                bundle.maxVideoConcurrency in MIN_MAX_VIDEO_CONCURRENCY..MAX_MAX_VIDEO_CONCURRENCY &&
-                "activeDefaultProviderId" in fields && "maxVideoConcurrency" in fields) { "视频路由备份不完整" }
             // A full encrypted snapshot replaces even blank keys. Never inherit credentials from the target device.
             val encrypted = buildMap<Preferences.Key<String>, String> {
                 put(videoConfigsKey, cipher.encrypt(json.encodeToString(bundle.videoConfigs)))
@@ -797,7 +710,6 @@ class SecureConfigStore(
                 }
 
                 bundle.ttsConfig?.let { imported ->
-                    val existing = decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
                     putEncrypted(
                         prefs,
                         key = ttsConfigKey,
@@ -815,7 +727,6 @@ class SecureConfigStore(
                 }
 
                 bundle.lipSyncConfig?.let { imported ->
-                    val existing = decodeOrDefault(prefs[lipSyncConfigKey], LipSyncModelConfig())
                     putEncrypted(
                         prefs,
                         key = lipSyncConfigKey,
@@ -857,7 +768,6 @@ class SecureConfigStore(
                 }
 
                 bundle.audioHostConfig?.let { imported ->
-                    val existing = decodeOrDefault(prefs[audioHostConfigKey], AudioHostConfig())
                     putEncrypted(
                         prefs,
                         key = audioHostConfigKey,
@@ -895,9 +805,7 @@ class SecureConfigStore(
                 }
 
                 if ("activeDefaultProviderId" in obj && bundle.activeDefaultProviderId.isNotBlank()) {
-                    prefs[activeProviderIdKey] = VideoProviderType.entries.firstOrNull {
                         it.id == bundle.activeDefaultProviderId.trim()
-                    }?.id ?: VideoProviderType.LOCAL_DEMO.id
                     updatedCount++
                 }
 
@@ -1005,25 +913,6 @@ class SecureConfigStore(
         }
     }
 
-    private fun decodeVideoConfigs(raw: String?): List<VideoModelConfig> {
-        val stored = if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                val decoded = cipher.decrypt(raw).trim()
-                if (decoded.isEmpty()) {
-                    emptyList()
-                } else {
-                    json.decodeFromString<List<VideoModelConfig>>(decoded)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
-        return mergeWithDefaults(stored)
-    }
 
     private inline fun <reified T> decodeOrDefault(raw: String?, default: T): T {
         if (raw.isNullOrBlank()) return default
@@ -1041,15 +930,6 @@ class SecureConfigStore(
         }
     }
 
-    private fun mergeWithDefaults(stored: List<VideoModelConfig>): List<VideoModelConfig> {
-        val byType = stored.associateBy { it.providerType }
-        return VideoProviderType.entries.map { type ->
-            byType[type] ?: VideoModelConfig(
-                providerType = type,
-                enabled = type == VideoProviderType.LOCAL_DEMO || type == VideoProviderType.SEEDANCE || type == VideoProviderType.KLING
-            )
-        }
-    }
 
     companion object {
         private const val MIN_MAX_VIDEO_CONCURRENCY = 1

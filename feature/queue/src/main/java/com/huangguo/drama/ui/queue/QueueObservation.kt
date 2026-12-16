@@ -52,27 +52,13 @@ private fun WorkInfo.toQueueTaskItem(
         ?: jobSpec?.mode
         ?: ""
     val resolvedMode = when {
-        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-            tags.any {
-                it == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-                    it.startsWith("auto_produce_project_") ||
-                    it.startsWith("auto_project_")
-            } -> BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
-        rawMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
-            tags.any { it.startsWith("merge_long_film_") } -> BatchGenerationWorker.MODE_MERGE_LONG_FILM
         rawMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
             tags.any { it.startsWith("batch_adapt_") } -> BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
         rawMode == BatchGenerationWorker.MODE_BATCH_COMIC ||
             tags.any { it.startsWith("batch_comic_") } -> BatchGenerationWorker.MODE_BATCH_COMIC
-        rawMode == BatchGenerationWorker.MODE_ASSEMBLE_EPISODE ||
-            tags.any { it.startsWith("assemble_ep_") } -> BatchGenerationWorker.MODE_ASSEMBLE_EPISODE
-        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE ||
-            tags.any { it.startsWith("auto_produce_") } -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
-        else -> BatchGenerationWorker.MODE_SHOTS_ONLY
+        else -> BatchGenerationWorker.MODE_BATCH_COMIC
     }
-    val isProjectScoped = resolvedMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-        resolvedMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
-        resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
+    val isProjectScoped = resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
         resolvedMode == BatchGenerationWorker.MODE_BATCH_COMIC
     val targetId = if (isProjectScoped) {
         jobSpec?.projectId?.takeIf { it.isNotBlank() }
@@ -128,12 +114,8 @@ private fun WorkInfo.toQueueTaskItem(
     val epLabel = episodeTitleById[targetId]
         ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"
     val title = when (resolvedMode) {
-        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "全书后台多章连制 · $projLabel"
-        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "后台长片合集 · $projLabel"
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编 · $projLabel"
         BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画 · $projLabel"
-        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "后台单集成片 · $epLabel"
-        BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "全自动出片 · $epLabel"
         else -> "批量分镜生成 · $epLabel"
     }
     val errorMessage = outputData.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
@@ -152,7 +134,6 @@ private fun WorkInfo.toQueueTaskItem(
         waitingReason = waitingReason,
         workName = workName,
         errorMessage = errorMessage,
-        lipSyncWarning = outputData.getString(BatchGenerationWorker.KEY_LIP_SYNC_WARNING).orEmpty(),
         errorCategory = errorCategory
     )
 }

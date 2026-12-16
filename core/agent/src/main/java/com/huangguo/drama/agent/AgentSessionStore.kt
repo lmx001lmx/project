@@ -66,7 +66,6 @@ class AgentSessionStore(
         val projectTitle: String = "",
         val messages: List<MessagePreview> = emptyList(),
         val pendingApproval: ApprovalPreview? = null,
-        val latestPreviewVideoPath: String? = null,
         val updatedAtMs: Long = 0L
     )
 
@@ -454,7 +453,6 @@ class AgentSessionStore(
             messageCount = messages.size,
             lastMessagePreview = AgentContextCompactor.safeHeadSlice(lastVisible, 120),
             hasPendingApproval = pendingApproval != null,
-            latestPreviewVideoPath = latestPreviewVideoPath,
             updatedAtMs = updatedAtMs.takeIf { it > 0 } ?: file.lastModified()
         )
     }

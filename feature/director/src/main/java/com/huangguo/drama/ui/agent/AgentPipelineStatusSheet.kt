@@ -69,7 +69,6 @@ fun AgentPipelineStatusSheet(
         characters,
         scenes,
         sessionState.isRunning,
-        sessionState.latestPreviewVideoPath
     ) {
         buildPipelineStages(
             invocations = allInvocations,
@@ -77,7 +76,6 @@ fun AgentPipelineStatusSheet(
             characters = characters,
             scenes = scenes,
             isSessionRunning = sessionState.isRunning,
-            latestPreviewVideoPath = sessionState.latestPreviewVideoPath
         )
     }
     val toolSummary = remember(allInvocations) {

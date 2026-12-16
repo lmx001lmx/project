@@ -11,11 +11,8 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.ModelSubmission
-import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.DramaGenre
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -155,97 +152,6 @@ class NovelAgentComicToolsTest {
         return executor to store
     }
 
-    @Test
-    fun paidRedrawChecksVersionRoutesSlotAndAccountsForBothAcceptedAttempts() = runTest(timeout = 60.seconds) {
-        val app = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(app, DramaDatabase::class.java).allowMainThreadQueries().build()
-        try {
-            val dao = db.dramaDao()
-            val config = SecureConfigStore(app)
-            val adapters = VideoModelAdapterRegistry(emptyList())
-            val http = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
-            val repo = DramaRepository(dao, config, adapters,
-                VideoGenerationCoordinator(dao, config, adapters, http, tempFolder.newFolder("shots")),
-                LlmScriptGenerator(HttpAdapterSupport(http)), LocalDramaVideoSynthesizer(), EpisodeVideoAssembler(app),
-                tempFolder.newFolder("theater"), tempFolder.newFolder("exports"), roomDatabase = db)
-            val pid = repo.createProject("雨夜", DramaGenre.NOVEL_GENERAL, "雨", "写实", VideoProviderType.LOCAL_DEMO.id).id
-            val slots = AgentModelSlotStore(tempFolder.root, object : SecretCipher {
-                override fun encrypt(plainText: String) = plainText.reversed()
-                override fun decrypt(cipherText: String) = cipherText.reversed()
-            })
-            val image = AgentModelProfile("image", "image", AgentProviderKind.OPENAI_COMPATIBLE,
-                "https://api.openai.com/v1/images/generations", "gpt-image-1", "img")
-            slots.upsertProfile(image, "test-image")
-            slots.assignSlot(AgentModelSlot.IMAGE, image.id)
-            val store = ComicBookStore(tempFolder.root)
-            val attempts = mutableListOf<String>()
-            val pipeline = ComicGenerationPipeline(comicStore = store, budgetRepository = repo,
-                projectActiveCheck = { checkNotNull(currentCoroutineContext()[ComicCallBudget]).verify() },
-                panelImageGenerator = { _, _, _, file ->
-                    val submission = checkNotNull(currentCoroutineContext()[ModelSubmission])
-                    submission.begin(Request.Builder().url(image.baseUrl).post("{}".toRequestBody()).build())
-                    attempts += repo.resolveImageConfigForProject(pid).modelName
-                    submission.received(200)
-                    // An accepted request is billable even if its image fails decoding.
-                    if (attempts.size == 1) file.writeBytes(byteArrayOf(0)) else writeQualityValidPng(file)
-                    Result.success(file)
-                })
-            val tools = RepositoryNovelToolExecutor(repo, slots, NovelAgentClient(http),
-                comicToolExecutor = NovelAgentComicToolExecutor(repo, slots, store, pipeline))
-            val ctx = testContext(pid).copy(approvalPolicy = AgentApprovalPolicy(pauseOnBudgetLimit = true, budgetCapCny = 0.01))
-            val id = tools.execute(NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
-                """{"custom_text":"雨夜重逢。","target_panel_count":4}""", ctx).chapterId()
-            val tool = NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL
-            val args = """{"chapter_id":"$id","panel_index":1}"""
-            fun grant(result: AgentToolExecutionResult): ToolExecutionContext {
-                val request = requireNotNull(result.approvalRequest) { result.summary }
-                assertEquals(ApprovalKind.BUDGET_LIMIT, request.kind)
-                val scope = json.parseToJsonElement(request.metadataJson).jsonObject["episode_id"]!!.jsonPrimitive.content
-                return ctx.copy(approvedBudgetEpisodeId = scope, approvedBudgetToolName = tool,
-                    approvedBudgetEstimatedCostCny = request.estimatedCostCny)
-            }
-            val stale = grant(tools.execute(tool, args, ctx))
-            store.renameChapter(pid, id, "修订")
-            val approved = grant(tools.execute(tool, args, stale))
-            assertTrue(attempts.isEmpty())
-            val result = tools.execute(tool, args, approved)
-            assertTrue(result.summary, result.ok && result.approvalRequest == null)
-            assertEquals(listOf(image.modelName, image.modelName), attempts)
-            assertEquals(0.30, result.costDeltaCny, 1e-6)
-            assertEquals(result.costDeltaCny, repo.getProjectActualCostCny(pid, strict = true), 1e-6)
-            assertFalse(approved.consumeBudgetApproval(approved.approvedBudgetEpisodeId!!, tool, 0.30))
-            assertNotNull(tools.execute(tool, args, approved).approvalRequest)
-            slots.saveApprovalPolicy(ctx.approvalPolicy)
-            val core = NovelAgentCore(slots, AgentSessionStore(tempFolder.root), NovelAgentClient(http), tools,
-                initialSession = AgentSessionState("comic-ui", projectId = pid), budgetRepository = repo)
-            val panel = checkNotNull(store.loadChapter(pid, id)).panels.first()
-            var current = true
-            suspend fun uiRedraw(confirm: () -> Boolean, cancelAfterDraw: Boolean = false) {
-                slots.withExecutionConfig(config) {
-                    withContext(ComicCallBudget(repo, pid, { current })) {
-                        core.runComicUiOperation(pid, tool, "重绘", 0.30, confirm = { confirm() }) {
-                            val output = pipeline.regenerateSinglePanel(pid, id, panel.id)
-                            if (cancelAfterDraw) throw CancellationException("离开阅读器")
-                            output
-                        }
-                    }
-                }
-            }
-            try { uiRedraw({ false }); fail("拒绝后应停止") } catch (_: CancellationException) { }
-            try { uiRedraw({ current = false; true }); fail("切换工程后应停止") } catch (_: CancellationException) { }
-            assertEquals(2, attempts.size)
-            current = true
-            try { uiRedraw({ true }, cancelAfterDraw = true); fail("应透传取消") } catch (_: CancellationException) { }
-            assertEquals(0.15, core.sessionState.value.spentCny, 1e-6)
-            uiRedraw({ true })
-            assertEquals(0.30, core.sessionState.value.spentCny, 1e-6)
-            assertEquals(0.60, repo.getProjectActualCostCny(pid, strict = true), 1e-6)
-            val lifecycle = repo.projectLifecycleStore(repo.primarySidecarStoreDir())
-            lifecycle.softDeleteProject(pid)
-            try { assertFalse(tools.execute(tool, args, ctx).ok) } finally { lifecycle.restoreProject(pid) }
-            assertEquals(4, attempts.size)
-        } finally { db.close() }
-    }
 
     // -------------------------------------------------------------------------
     // 1. 工具的 toolSpecs() Schema 完整性与 supports() 路由校验

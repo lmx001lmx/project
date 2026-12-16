@@ -18,9 +18,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -228,7 +226,6 @@ data class ProjectBackupPayload(
     val scenes: List<SceneAsset> = emptyList(),
     val episodes: List<Episode> = emptyList(),
     val shots: List<StoryboardShot> = emptyList(),
-    val takes: List<ShotTake> = emptyList()
 )
 
 data class RemappedProjectBackup(
@@ -237,7 +234,6 @@ data class RemappedProjectBackup(
     val scenes: List<SceneAsset>,
     val episodes: List<Episode>,
     val shots: List<StoryboardShot>,
-    val takes: List<ShotTake>,
     val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V1,
     val sidecar: SidecarRestorePayload = SidecarRestorePayload(archiveVersion = archiveVersion),
     internal val sourceProjectId: String = project.id
@@ -359,7 +355,6 @@ object ProjectBackupManager {
         scenes: List<SceneAsset>,
         episodes: List<Episode>,
         shots: List<StoryboardShot>,
-        takes: List<ShotTake>,
         outputDir: File
     ): ProjectBackupSummary {
         if (!outputDir.exists() && !outputDir.mkdirs()) {
@@ -390,7 +385,6 @@ object ProjectBackupManager {
         scenes: List<SceneAsset>,
         episodes: List<Episode>,
         shots: List<StoryboardShot>,
-        takes: List<ShotTake>,
         outputFile: File
     ): ProjectBackupSummary {
         outputFile.parentFile?.let { parent ->
@@ -401,7 +395,7 @@ object ProjectBackupManager {
 
         val now = System.currentTimeMillis()
         val normalizedProject = project.copy(
-            aspectRatio = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
+            aspectRatio = project.aspectRatio.ifBlank { ComicAspectRatio.LANDSCAPE_16_9.ratio },
             narratorVoiceId = project.narratorVoiceId,
             storyBibleNotes = project.storyBibleNotes
         )
@@ -460,7 +454,6 @@ object ProjectBackupManager {
         shots: List<StoryboardShot>,
         outputZipFile: File,
         sidecar: SidecarExportBundle? = null,
-        takes: List<ShotTake> = emptyList()
     ): File = exportPortableArchiveZip(
         project = project,
         characters = characters,
@@ -480,7 +473,6 @@ object ProjectBackupManager {
         shots: List<StoryboardShot>,
         outputZipFile: File,
         sidecar: SidecarExportBundle? = null,
-        takes: List<ShotTake> = emptyList()
     ): File = exportPortableArchiveZipInternal(
         project = project,
         characters = characters,
@@ -500,7 +492,6 @@ object ProjectBackupManager {
         shots: List<StoryboardShot>,
         outputZipFile: File,
         sidecar: SidecarExportBundle? = null,
-        takes: List<ShotTake> = emptyList(),
         outputStreamFactory: (File) -> OutputStream = { FileOutputStream(it) }
     ): File {
         outputZipFile.parentFile?.let { parent ->
@@ -611,11 +602,11 @@ object ProjectBackupManager {
                 val shotTag = sanitizeFileSegment(shot.id).ifBlank { "shot" }
                 shot.copy(
                     localAudioPath = packLocalAsset(shot.localAudioPath, "shot_audio_$shotTag"),
-                    localVideoPath = packLocalAsset(shot.localVideoPath, "shot_video_$shotTag"),
+                    keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_video_$shotTag"),
                     keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_keyframe_$shotTag"),
                     firstFrameUrl = packLocalAsset(shot.firstFrameUrl, "shot_first_$shotTag"),
                     lastFrameUrl = packLocalAsset(shot.lastFrameUrl, "shot_last_$shotTag"),
-                    lipSyncedVideoPath = packLocalAsset(shot.lipSyncedVideoPath, "shot_lipsync_$shotTag"),
+                    keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_lipsync_$shotTag"),
                     sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ") { packLocalAsset(it, "shot_sfx_$shotTag") },
                     narration = shot.narration
                 )
@@ -627,7 +618,7 @@ object ProjectBackupManager {
                 owner = shotLabels[take.shotId].orEmpty()
                 val takeTag = sanitizeFileSegment(take.id).ifBlank { "take" }
                 take.copy(
-                    localVideoPath = packLocalAsset(take.localVideoPath, "take_video_$takeTag")
+                    keyframeLocalPath = packLocalAsset(take.keyframeLocalPath, "take_video_$takeTag")
                 )
             }
 
@@ -887,7 +878,7 @@ object ProjectBackupManager {
         )
 
         val normalizedProject = project.copy(
-            aspectRatio = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
+            aspectRatio = project.aspectRatio.ifBlank { ComicAspectRatio.LANDSCAPE_16_9.ratio },
             narratorVoiceId = project.narratorVoiceId,
             storyBibleNotes = project.storyBibleNotes
         )
@@ -901,7 +892,7 @@ object ProjectBackupManager {
             episodes = episodes.sortedBy { it.episodeNumber }.map { episode ->
                 owner = "第${episode.episodeNumber}章成片"
                 episode.copy(
-                    exportedVideoPath = packLocalAsset(episode.exportedVideoPath, "episode_video_${sanitizeFileSegment(episode.id)}"),
+                    exportedComicPath = packLocalAsset(episode.exportedComicPath, "episode_video_${sanitizeFileSegment(episode.id)}"),
                     sourceNovelText = episode.sourceNovelText
                 )
             },
@@ -1312,21 +1303,21 @@ object ProjectBackupManager {
                 )
             },
             episodes = parsedPayload.episodes.map { episode ->
-                episode.copy(exportedVideoPath = restoreAssetPath(episode.exportedVideoPath))
+                episode.copy(exportedComicPath = restoreAssetPath(episode.exportedComicPath))
             },
             shots = parsedPayload.shots.map { shot ->
                 shot.copy(
                     localAudioPath = restoreAssetPath(shot.localAudioPath),
-                    localVideoPath = restoreAssetPath(shot.localVideoPath),
+                    keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
                     keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
                     firstFrameUrl = restoreAssetPath(shot.firstFrameUrl),
                     lastFrameUrl = restoreAssetPath(shot.lastFrameUrl),
-                    lipSyncedVideoPath = restoreAssetPath(shot.lipSyncedVideoPath),
+                    keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
                     sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ", transform = ::restoreAssetPath)
                 )
             },
             takes = parsedPayload.takes.map { take ->
-                val restoredTakePath = restoreAssetPath(take.localVideoPath).let { candidate ->
+                val restoredTakePath = restoreAssetPath(take.keyframeLocalPath).let { candidate ->
                     val norm = candidate.trim().replace('\\', '/')
                     if (norm.startsWith(ARCHIVE_SIDECAR_PREFIX)) {
                         resolveExtractedSidecarFile(norm)?.takeIf { it.length() > 0L }?.absolutePath
@@ -1335,7 +1326,7 @@ object ProjectBackupManager {
                         candidate
                     }
                 }
-                take.copy(localVideoPath = restoredTakePath)
+                take.copy(keyframeLocalPath = restoredTakePath)
             }
         )
 
@@ -1878,7 +1869,7 @@ object ProjectBackupManager {
         val remappedProject = payload.project.copy(
             id = newProjectId,
             title = payload.project.title.ifBlank { "导入短剧" },
-            aspectRatio = payload.project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
+            aspectRatio = payload.project.aspectRatio.ifBlank { ComicAspectRatio.LANDSCAPE_16_9.ratio },
             narratorVoiceId = payload.project.narratorVoiceId,
             storyBibleNotes = payload.project.storyBibleNotes,
             isPublishedToTheater = false,
@@ -2263,10 +2254,10 @@ object ProjectBackupManager {
                     sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ", transform = restoreAsset),
                     firstFrameUrl = restoreAsset(shot.firstFrameUrl),
                     lastFrameUrl = restoreAsset(shot.lastFrameUrl),
-                    localVideoPath = restoreAsset(shot.localVideoPath),
+                    keyframeLocalPath = restoreAsset(shot.keyframeLocalPath),
                     keyframeLocalPath = restoreAsset(shot.keyframeLocalPath),
                     localAudioPath = restoreAsset(shot.localAudioPath),
-                    lipSyncedVideoPath = restoreAsset(shot.lipSyncedVideoPath)
+                    keyframeLocalPath = restoreAsset(shot.keyframeLocalPath)
                 ))
             }
             val takes = snapshot.takes?.map { take ->
@@ -2274,7 +2265,7 @@ object ProjectBackupManager {
                     id = takeIdMap.remapTakeId(take.id),
                     projectId = newProjectId,
                     shotId = shotIdMap.getValue(take.shotId),
-                    localVideoPath = restoreAsset(take.localVideoPath)
+                    keyframeLocalPath = restoreAsset(take.keyframeLocalPath)
                 )
             }
             snapshot.copy(id = newId("snap"), projectId = newProjectId, episodeId = episodeId, shots = shots, takes = takes)
@@ -2320,8 +2311,8 @@ object ProjectBackupManager {
     }
 
     private val SNAPSHOT_MEDIA_PATH_KEYS = setOf(
-        "firstFrameUrl", "lastFrameUrl", "localVideoPath", "keyframeLocalPath",
-        "localAudioPath", "lipSyncedVideoPath"
+        "firstFrameUrl", "lastFrameUrl", "keyframeLocalPath", "keyframeLocalPath",
+        "localAudioPath", "keyframeLocalPath"
     )
 
     private fun remapProjectScopedSidecarJson(

@@ -1,16 +1,10 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.media.AssStyleConfig
-import com.huangguo.drama.media.AssSubtitleExporter
 import com.huangguo.drama.media.FcpXmlExportOptions
 import com.huangguo.drama.media.FcpXmlExportResult
-import com.huangguo.drama.media.FcpXmlTimelineExporter
-import com.huangguo.drama.media.PublishPackageGenerator
 import com.huangguo.drama.media.PublishPackageRequest
 import com.huangguo.drama.media.PublishPackageResult
-import com.huangguo.drama.media.PublishPlatformPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -32,7 +26,7 @@ import java.nio.file.attribute.BasicFileAttributes
  */
 
 private fun projectFcpOptions(aspectRatio: String): FcpXmlExportOptions {
-    val aspect = VideoAspectRatio.fromRatio(aspectRatio)
+    val aspect = ComicAspectRatio.fromRatio(aspectRatio)
     return FcpXmlExportOptions(width = aspect.width, height = aspect.height)
 }
 
@@ -60,19 +54,6 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
     val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
 
     return withContext(Dispatchers.IO) {
-        FcpXmlTimelineExporter().exportEpisodeFcpXml(
-            project = project.toEntity(),
-            episode = episode.toEntity(),
-            shots = timeline.selectShots(shots).map { it.toEntity() },
-            reviewNotes = reviewNotes,
-            outputFile = outputFile,
-            options = (options ?: projectFcpOptions(project.aspectRatio)).copy(
-                sfxMixSpecs = loadShotSfxMixSpecs(shots.mapTo(hashSetOf()) { it.id }) + options?.sfxMixSpecs.orEmpty()
-            ),
-            bgmFile = bgmFile,
-            shotPlans = timeline.shotPlans,
-            boundaries = timeline.boundaries
-        )
     }
 }
 
@@ -115,18 +96,6 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
     }
 
     return withContext(Dispatchers.IO) {
-        FcpXmlTimelineExporter().exportMultiChapterFcpXml(
-            project = project.toEntity(),
-            episodesWithShots = episodesWithShots,
-            reviewNotes = reviewNotes,
-            outputFile = outputFile,
-            options = (options ?: projectFcpOptions(project.aspectRatio)).copy(
-                sfxMixSpecs = loadShotSfxMixSpecs(shotsByEpisode.values.flatten().mapTo(hashSetOf()) { it.id }) + options?.sfxMixSpecs.orEmpty()
-            ),
-            bgmFilesByEpisodeId = bgmFilesByEpisodeId,
-            shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId },
-            boundariesByEpisode = timelines.mapValues { it.value.boundaries }
-        )
     }
 }
 
@@ -139,7 +108,7 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
     episodeId: String,
     outputFile: File,
     translations: Map<String, String> = emptyMap(),
-    config: AssStyleConfig = AssStyleConfig()
+    styleName: String = "comic_default"
 ): File {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -161,18 +130,6 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
     require(timelineShots.isNotEmpty()) { "当前剧集暂无可导出的分镜，无法导出字幕" }
 
     return withContext(Dispatchers.IO) {
-        AssSubtitleExporter.exportAss(
-            episodeTitle = episodeTitle,
-            shots = timelineShots.map { it.toEntity() },
-            translations = translations,
-            outputFile = if (timeline.isDraft && outputFile.parentFile == exportsDir) {
-                File(timeline.subtitleDir(exportsDir), outputFile.name)
-            } else outputFile,
-            config = config,
-            characterNameById = characterNameById,
-            plannedShotDurationsMs = timeline.entries.associate { it.shotId to it.durationMs },
-            introDurationMs = if (timeline.hasFilmShots) timeline.introDurationMs else 0L
-        )
     }
 }
 
@@ -234,7 +191,7 @@ suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
  */
 suspend fun DramaRepository.buildProjectPublishPackage(
     projectId: String,
-    platform: PublishPlatformPreset,
+    platformName: String = "COMIC_PAGE",
     videoFile: File?,
     coverFile: File?,
     outputRootDir: File,
@@ -258,7 +215,7 @@ suspend fun DramaRepository.buildProjectPublishPackage(
         val shots = if (target == null) dao.getProjectShots(cleanProjectId) else dao.getEpisodeShots(target)
         val nativeCover = if (target != null && coverFile != null) {
             val supported = platform.coverAspectRatio.split('/').map { it.trim() }
-            val ratio = com.huangguo.drama.media.CoverAspectPreset.entries.map { it.ratio }.firstOrNull {
+            val ratio = listOf("3:4", "9:16", "16:9", "1:1").firstOrNull {
                 (it in supported || "ORIGINAL" in supported) && episodeCoverFile(exportsDir, cleanProjectId, target, it) == coverFile
             }
             require(ratio != null && coverFile.isFile && coverFile.canRead() && coverFile.length() > 0L) {

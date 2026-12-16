@@ -20,7 +20,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
-import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -37,69 +36,6 @@ class Wave5UiPanelsTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    @Test
-    fun proExportPanelSwitchesPlatformPresetsAndTriggersPublishPack() {
-        var selectedPlatform by mutableStateOf(PublishPlatformPreset.BILIBILI_1080P)
-        val selectedHistory = mutableListOf<PublishPlatformPreset>()
-        var publishPackClicked = 0
-
-        composeRule.setContent {
-            HuangguoTheme {
-                ProExportAndPublishPanel(
-                    onExportFcpxml = {},
-                    onExportAssSubtitle = {},
-                    onGeneratePublishPack = { publishPackClicked++ },
-                    selectedPlatform = selectedPlatform,
-                    onSelectPlatform = { preset ->
-                        selectedPlatform = preset
-                        selectedHistory += preset
-                    }
-                )
-            }
-        }
-
-        // 五个平台预设芯片均展示
-        PublishPlatformPreset.entries.forEach { preset ->
-            composeRule.onNodeWithTag("wave5_platform_${preset.name}").assertIsDisplayed()
-        }
-
-        // 依次切换平台预设并校验回调与文案更新
-        composeRule.onNodeWithTag("wave5_platform_${PublishPlatformPreset.YOUTUBE_4K_READY.name}")
-            .performClick()
-        composeRule.waitForIdle()
-        assertEquals(PublishPlatformPreset.YOUTUBE_4K_READY, selectedPlatform)
-
-        composeRule.onNodeWithTag("wave5_platform_${PublishPlatformPreset.DOUYIN_VERTICAL.name}")
-            .performClick()
-        composeRule.waitForIdle()
-        assertEquals(PublishPlatformPreset.DOUYIN_VERTICAL, selectedPlatform)
-
-        composeRule.onNodeWithTag("wave5_platform_${PublishPlatformPreset.XIAOHONGSHU_PORTRAIT.name}")
-            .performClick()
-        composeRule.waitForIdle()
-        assertEquals(PublishPlatformPreset.XIAOHONGSHU_PORTRAIT, selectedPlatform)
-
-        composeRule.onNodeWithTag("wave5_platform_${PublishPlatformPreset.UNIVERSAL_ARCHIVE.name}")
-            .performClick()
-        composeRule.waitForIdle()
-        assertEquals(PublishPlatformPreset.UNIVERSAL_ARCHIVE, selectedPlatform)
-        composeRule.onNodeWithText("目标发行平台：通用归档发行包（ORIGINAL）").assertIsDisplayed()
-
-        assertEquals(
-            listOf(
-                PublishPlatformPreset.YOUTUBE_4K_READY,
-                PublishPlatformPreset.DOUYIN_VERTICAL,
-                PublishPlatformPreset.XIAOHONGSHU_PORTRAIT,
-                PublishPlatformPreset.UNIVERSAL_ARCHIVE
-            ),
-            selectedHistory
-        )
-
-        // 发行包按钮回调保持正常
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_PUBLISH_PACK_BTN).performClick()
-        composeRule.waitForIdle()
-        assertEquals(1, publishPackClicked)
-    }
 
     @Test
     fun storyboardUndoRedoBarRespectsEnabledStatesAndTriggersCallbacks() {
@@ -217,69 +153,4 @@ class Wave5UiPanelsTest {
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_CONTENT).assertDoesNotExist()
     }
 
-    @Test
-    fun wave5PanelsMountInsideLazyColumnWithoutNestedScrollException() {
-        var optimizeClicked = false
-
-        composeRule.setContent {
-            HuangguoTheme {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("wave5_host_lazy_column"),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item(key = "undo_redo") {
-                        StoryboardUndoRedoBar(
-                            canUndo = true,
-                            canRedo = true,
-                            undoCount = 2,
-                            redoCount = 1,
-                            nextUndoLabel = "批量应用光影预设",
-                            onUndo = {},
-                            onRedo = {}
-                        )
-                    }
-                    item(key = "safety_pacing") {
-                        PromptSafetyAndPacingPanel(
-                            riskyShotCount = 1,
-                            highRiskCount = 0,
-                            lintSummary = "1 镜存在轻度提示词风险。",
-                            pacingScore = 86,
-                            pacingSummary = "整体景别与时长节奏均衡。",
-                            initiallyExpanded = true,
-                            onRunPromptLint = {},
-                            onAutoSanitizePrompts = {},
-                            onAnalyzePacing = {},
-                            onAutoOptimizePacing = { optimizeClicked = true }
-                        )
-                    }
-                    item(key = "export") {
-                        ProExportAndPublishPanel(
-                            onExportFcpxml = {},
-                            onExportAssSubtitle = {},
-                            onGeneratePublishPack = {},
-                            selectedPlatform = PublishPlatformPreset.DOUYIN_VERTICAL,
-                            onSelectPlatform = {}
-                        )
-                    }
-                }
-            }
-        }
-
-        composeRule.onNodeWithTag("wave5_host_lazy_column")
-            .performScrollToNode(hasTestTag(Wave5TestTags.UNDO_REDO_BAR))
-        composeRule.onNodeWithTag(Wave5TestTags.UNDO_REDO_BAR).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("wave5_host_lazy_column")
-            .performScrollToNode(hasTestTag(Wave5TestTags.AUTO_OPTIMIZE_PACING_BTN))
-        composeRule.onNodeWithTag(Wave5TestTags.AUTO_OPTIMIZE_PACING_BTN).performClick()
-        composeRule.waitForIdle()
-        assertTrue(optimizeClicked)
-
-        composeRule.onNodeWithTag("wave5_host_lazy_column")
-            .performScrollToNode(hasTestTag("wave5_platform_${PublishPlatformPreset.DOUYIN_VERTICAL.name}"))
-        composeRule.onNodeWithTag("wave5_platform_${PublishPlatformPreset.DOUYIN_VERTICAL.name}").assertIsDisplayed()
-    }
 }

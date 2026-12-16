@@ -35,13 +35,7 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
-import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
@@ -49,13 +43,10 @@ internal fun ModelHubHeader(
     onBack: (() -> Unit)?,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
-    videoConfigs: List<VideoModelConfig>,
     activeDefaultProviderId: String,
     imageConfig: ImageModelConfig,
     imageHostConfig: ImageHostConfig,
     llmConfig: LlmModelConfig,
-    ttsConfig: TtsModelConfig,
-    lipSyncConfig: LipSyncModelConfig
 ) {
     Column(
         modifier = Modifier
@@ -78,15 +69,10 @@ internal fun ModelHubHeader(
             fontSize = 11.5.sp
         )
         Spacer(modifier = Modifier.height(10.dp))
-        val activeVideoCfg = videoConfigs.firstOrNull { it.providerType.id == activeDefaultProviderId }
-            ?: videoConfigs.firstOrNull()
         val readinessItems = listOf(
-            Triple("视频", activeVideoCfg != null && (activeVideoCfg.providerType == VideoProviderType.LOCAL_DEMO || activeVideoCfg.apiKey.isNotBlank()), 0),
             Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isNotBlank(), 1),
             Triple("图床", imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE || imageHostConfig.uploadUrl.isNotBlank(), 1),
             Triple("编剧", llmConfig.apiKey.isNotBlank(), 2),
-            Triple("配音", ttsConfig.providerType == TtsProviderType.LOCAL_SYNTH_TTS || ttsConfig.apiKey.isNotBlank(), 2),
-            Triple("口型", lipSyncConfig.providerType != LipSyncProviderType.DISABLED && lipSyncConfig.apiKey.isNotBlank(), 2)
         )
         Row(
             modifier = Modifier
@@ -154,7 +140,7 @@ internal fun ModelHubTabRow(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit
 ) {
-    val tabs = listOf("视频 & 体检", "生图 & 图床", "编剧/语音 & 日志")
+    val tabs = listOf("漫改体检 & 治理", "生图 & 图床", "编剧 & 日志")
     TabRow(
         selectedTabIndex = selectedTab,
         containerColor = HuangguoColors.SurfaceDark,

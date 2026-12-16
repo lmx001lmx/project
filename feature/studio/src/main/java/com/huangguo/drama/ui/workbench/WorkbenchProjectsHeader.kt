@@ -89,7 +89,7 @@ internal fun WorkbenchProjectsTopBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "小说 AI 影视工作台",
+                    text = "小说 AI 漫画工作台",
                     color = HuangguoColors.MangoGold,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -118,7 +118,7 @@ internal fun WorkbenchProjectsTopBar(
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = "整本小说导入 · 原著忠实还原 · 16:9 真人电影级 AI 长视频制作",
+                text = "整本小说导入 · 原著忠实还原 · 长篇小说 AI 漫画创作",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )

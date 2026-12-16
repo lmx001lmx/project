@@ -8,8 +8,6 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 
 data class CompiledShotPrompt(
     val prompt: String,
@@ -56,7 +54,6 @@ object PromptCompiler {
     }
 
     fun compileShotPrompt(
-        providerType: VideoProviderType = VideoProviderType.SEEDANCE,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -229,7 +226,6 @@ object PromptCompiler {
     }
 
     fun compileVideoPrompt(
-        providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -240,15 +236,6 @@ object PromptCompiler {
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         return when (providerType) {
-            VideoProviderType.RUNWAY -> compileRunwayPrompt(
-                project = project,
-                shot = shot,
-                characters = activeCharacters,
-                scene = scene,
-                turnaroundCharacterIds = turnaroundCharacterIds,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-            )
             else -> compileChineseDirectorPrompt(
                 providerType = providerType,
                 project = project,
@@ -407,8 +394,8 @@ object PromptCompiler {
         return lines.joinToString("\n")
     }
 
-    private fun resolveAspectRatio(project: DramaProject): VideoAspectRatio =
-        VideoAspectRatio.fromRatio(project.aspectRatio)
+    private fun resolveAspectRatio(project: DramaProject): ComicAspectRatio =
+        ComicAspectRatio.fromRatio(project.aspectRatio)
 
     private fun sanitizeStoryBibleNotes(raw: String): String =
         raw.replace(STORY_BIBLE_WHITESPACE_REGEX, " ").trim().take(MAX_STORY_BIBLE_CHARS)
@@ -561,7 +548,6 @@ object PromptCompiler {
     }
 
     private fun compileChineseDirectorPrompt(
-        providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -673,7 +659,6 @@ object PromptCompiler {
         }
 
         val supportsStrictFirstFrame =
-            providerType == VideoProviderType.SEEDANCE || providerType == VideoProviderType.KLING
         if (shot.firstFrameUrl.isNotBlank() && supportsStrictFirstFrame) {
             sections += "严格保持首帧人物五官与服装连贯"
         }

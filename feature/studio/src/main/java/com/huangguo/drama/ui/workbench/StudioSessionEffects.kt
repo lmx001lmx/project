@@ -54,7 +54,6 @@ internal fun StudioSessionEffects(
     LaunchedEffect(projectId, characterCount, wave2Actions.onLoadCharacterVoiceSpeeds) {
         val loader = wave2Actions.onLoadCharacterVoiceSpeeds
         if (loader != null) {
-            session.characterVoiceSpeeds = runCatchingCancellable { loader() }.getOrElse { emptyMap() }
         }
     }
 }

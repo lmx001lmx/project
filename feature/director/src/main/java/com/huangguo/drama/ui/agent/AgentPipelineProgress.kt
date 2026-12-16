@@ -55,7 +55,7 @@ internal fun PipelineProgressCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "7 阶段总脑执行流水线",
+                    text = "漫画创作流水线",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = HuangguoColors.TextPrimary

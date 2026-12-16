@@ -5,7 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.BatchReplacePreview
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeSnapshot
@@ -13,11 +12,6 @@ import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.NovelFidelityReport
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.EpisodeQaReport
-import com.huangguo.drama.media.SubtitleBurnInConfig
-import com.huangguo.drama.media.TransitionDurationPreset
-import com.huangguo.drama.media.WatermarkConfig
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,7 +120,6 @@ internal class ProjectStudioSessionState {
     var isBuildingPublishKit by mutableStateOf(false)
     var turnaroundCharacterIds by mutableStateOf<Set<String>>(emptySet())
     var styleControls by mutableStateOf(ProjectStyleControls())
-    var characterVoiceSpeeds by mutableStateOf<Map<String, Float>>(emptyMap())
     var isSavingSnapshot by mutableStateOf(false)
     var isRestoringSnapshot by mutableStateOf(false)
     var isBatchReplacing by mutableStateOf(false)
@@ -143,10 +136,9 @@ internal class ProjectStudioSessionState {
     var lastWave8ExportFile by mutableStateOf<File?>(null)
     var lastWave8ExportLabel by mutableStateOf("")
     val exportJobTracker = StudioExportJobTracker()
-    var lastFinishingSubtitleConfig by mutableStateOf(SubtitleBurnInConfig())
-    var lastFinishingTransitionPreset by mutableStateOf(TransitionDurationPreset.STANDARD)
+        var lastFinishingTransitionPreset by mutableStateOf(TransitionDurationPreset.STANDARD)
     var lastFinishingWatermarkConfig by mutableStateOf(WatermarkConfig())
-    var lastFinishingCoverAspect by mutableStateOf(CoverAspectPreset.LANDSCAPE_16_9)
+    var lastFinishingCoverAspect by mutableStateOf("3:4")
 }
 
 internal class ProjectStudioEpisodeState {

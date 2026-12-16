@@ -3,7 +3,6 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.data.ScriptRequestBudget
 import kotlinx.coroutines.currentCoroutineContext
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.lanOnlyCleartext
@@ -66,16 +65,6 @@ data class ShotRewriteProposal(
     val dialogue: String,
     val rationale: String
 ) {
-    fun resolvedCameraMovement(fallback: CameraMovement): CameraMovement {
-        val normalized = cameraMovement.trim()
-        if (normalized.isEmpty()) return fallback
-        return CameraMovement.entries.firstOrNull {
-            it.name.equals(normalized, ignoreCase = true) ||
-                it.label == normalized ||
-                normalized.contains(it.name, ignoreCase = true) ||
-                normalized.contains(it.label)
-        } ?: fallback
-    }
 }
 
 /**

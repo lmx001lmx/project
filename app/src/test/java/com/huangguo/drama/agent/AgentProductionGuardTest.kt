@@ -13,13 +13,10 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -51,8 +48,7 @@ class AgentProductionGuardTest {
         val adapters = VideoModelAdapterRegistry(emptyList())
         val client = OkHttpClient.Builder().addInterceptor { error("No remote calls expected") }.build()
         repo = DramaRepository(dao, config, adapters,
-            VideoGenerationCoordinator(dao, config, adapters, client, files.newFolder("shots")),
-            LlmScriptGenerator(HttpAdapterSupport(client)), LocalDramaVideoSynthesizer(), EpisodeVideoAssembler(context),
+                LlmScriptGenerator(HttpAdapterSupport(client)),
             files.newFolder("theater"), files.newFolder("exports"), roomDatabase = db)
         executor = RepositoryNovelToolExecutor(repo, AgentModelSlotStore(files.root), NovelAgentClient(client))
     }
@@ -60,7 +56,7 @@ class AgentProductionGuardTest {
     @After fun close() = db.close()
 
     @Test fun approvalReplayPreservesShotIdsAndRevisionOrMissingDialoguePreventsDispatch() = runTest {
-        val project = repo.createProject("雨夜", DramaGenre.NOVEL_GENERAL, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val project = repo.createProject("雨夜", DramaGenre.NOVEL_GENERAL, "梗概", "写实", "comic_default")
         val episode = Episode("ep", project.id, 1, "归途", "雨夜", sourceNovelText = "“等我回来。”")
         val shot = StoryboardShot("original", "ep", project.id, 1, visualPrompt = "雨夜", dialogue = "等我回来。")
         val dao = db.dramaDao()
@@ -93,7 +89,7 @@ class AgentProductionGuardTest {
 
     @Test fun importVerificationRollsBackNewProjectAndAppendedRowsTogether() = runTest {
         val dao = db.dramaDao()
-        val project = repo.createProject("已存在", DramaGenre.NOVEL_GENERAL, "简介", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val project = repo.createProject("已存在", DramaGenre.NOVEL_GENERAL, "简介", "写实", "comic_default")
         val original = Episode("original", project.id, 1, "第一章", "简介", sourceNovelText = "旧稿").toEntity()
         dao.upsertEpisode(original)
         db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER corrupt_import AFTER INSERT ON episodes BEGIN

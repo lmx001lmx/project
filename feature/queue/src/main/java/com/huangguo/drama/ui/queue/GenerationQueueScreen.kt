@@ -162,7 +162,7 @@ fun GenerationQueueScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "后台批量出片监控 · 全链路模型调用日志与排障",
+                        text = "后台批量漫改监控 · 全链路模型调用日志与排障",
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp
                     )

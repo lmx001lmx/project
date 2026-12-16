@@ -30,7 +30,6 @@ import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,7 +51,6 @@ internal fun ScriptAndAiSplitTab(
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit = { _, _ -> },
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit = {},
     onImportNovelFile: (File) -> Unit = {},
-    onUpdateProjectSettings: (aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit = {},
     onApplyLiveActionPreset: () -> Unit,
     onContinueNext: () -> Unit,
@@ -68,7 +66,6 @@ internal fun ScriptAndAiSplitTab(
     onSplitEpisodeInHalf: (episodeId: String) -> Unit = {},
     onMergeEpisodeWithNext: (episodeId: String) -> Unit = {},
     onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit = {},
-    onPreviewNarratorVoice: (sampleText: String, voiceId: String) -> Unit = { _, _ -> },
     isAnalyzingFidelity: Boolean = false,
     fidelityReport: NovelFidelityReport? = null,
     fidelityReportsByEpisode: Map<String, NovelFidelityReport> = emptyMap(),
@@ -111,7 +108,7 @@ internal fun ScriptAndAiSplitTab(
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     var maxBudgetCny by remember(project.id) { mutableStateOf(0.0) }
-    val activeAspectRatio = VideoAspectRatio.fromRatio(project.aspectRatio)
+    val activeAspectRatio = ComicAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
     var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
     var isEditingNovelSource by remember(currentEp?.id) { mutableStateOf(false) }
@@ -159,7 +156,7 @@ internal fun ScriptAndAiSplitTab(
     var outroVideoPathDraft by remember(project.id, projectGlossary) {
         mutableStateOf(projectGlossary?.outroVideoPath.orEmpty())
     }
-    val exportedEpisodeCount = episodes.count { it.exportedVideoPath.isNotBlank() }
+    val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
     val bookProgress = if (episodes.isNotEmpty()) {
         (exportedEpisodeCount.toFloat() / episodes.size.toFloat()).coerceIn(0f, 1f)
     } else {

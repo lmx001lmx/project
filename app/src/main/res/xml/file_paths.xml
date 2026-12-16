@@ -5,13 +5,8 @@
     <files-path name="drama_covers" path="covers/" />
     <files-path name="drama_shots" path="shots/" />
     <files-path name="drama_keyframes" path="keyframes/" />
-    <files-path name="drama_audio" path="audio/" />
-    <files-path name="drama_lipsync" path="lipsync/" />
-    <files-path name="drama_theater_cache" path="theater_cache/" />
-    <files-path name="drama_movies" path="Movies/" />
     <files-path name="drama_downloads" path="Downloads/" />
     <cache-path name="drama_cache_exports" path="exports/" />
-    <external-files-path name="external_movies" path="Movies/" />
     <external-files-path name="external_downloads" path="Download/" />
     <cache-path name="comic_share" path="comic_share/" />
 </paths>

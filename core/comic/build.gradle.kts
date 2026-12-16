@@ -9,7 +9,6 @@ android { namespace = "com.huangguo.drama.core.comic" }
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:agent"))
-    implementation(project(":core:media"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

@@ -7,7 +7,6 @@ import com.huangguo.drama.domain.DialogueStatus
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.MarkdownImportPreview
 import com.huangguo.drama.domain.StoryboardMarkdownCodec
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -213,7 +212,6 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                             projectId = episode.projectId,
                             shotIndex = working.size + 1,
                             scale = ShotScale.CU,
-                            cameraMovement = CameraMovement.PUSH_IN,
                             characterIds = patch.characterIds.ifEmpty { anchorShot.characterIds }.distinct(),
                             visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
                             dialogue = cleanDialogue,

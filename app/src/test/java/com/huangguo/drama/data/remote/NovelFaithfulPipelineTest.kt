@@ -1,7 +1,6 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.ScriptRequestBudget
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -12,7 +11,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -319,69 +317,6 @@ class NovelFaithfulPipelineTest {
         assertTrue(reqBody.contains("narration"))
     }
 
-    @Test
-    fun `PromptCompiler 16_9 widescreen outputs live-action cinema framing and blends narration without breaking character or 180-degree OTS rules`() {
-        val shot = StoryboardShot(
-            id = "shot_widescreen_1",
-            episodeId = "ep_3",
-            projectId = widescreenNovelProject.id,
-            shotIndex = 2,
-            scale = ShotScale.OTS,
-            cameraMovement = CameraMovement.PUSH_IN,
-            characterIds = listOf("char_smy", "char_lqz"),
-            visualPrompt = "油灯暖光下，沈明远将泛黄账册递向林青芷，两人目光克制交汇",
-            dialogue = "「十年前那艘货船的账册，我终于找到了。」",
-            narration = "秋雨沿着屋檐滴落，渡口陷入久违的寂静，仿佛时间回到了十年前的那个夜晚。",
-            emotionMood = "克制凝重",
-            durationSeconds = 6,
-            firstFrameUrl = "https://cdn.example.com/widescreen_frame_01.png"
-        )
-
-        val chineseVideoPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = widescreenNovelProject,
-            shot = shot,
-            characters = existingCharacters,
-            scene = existingScenes.first()
-        )
-        assertTrue(chineseVideoPrompt.contains("16:9 widescreen cinema framing"))
-        assertTrue(chineseVideoPrompt.contains("35mm live-action film photography"))
-        assertTrue(chineseVideoPrompt.contains("natural skin texture"))
-        assertTrue(chineseVideoPrompt.contains("realistic cinematic lighting"))
-        assertTrue(chineseVideoPrompt.contains("faithful novel atmosphere"))
-        assertTrue(chineseVideoPrompt.contains("秋雨沿着屋檐滴落"))
-        assertTrue(chineseVideoPrompt.contains("沈明远"))
-        assertTrue(chineseVideoPrompt.contains("林青芷"))
-        assertTrue(chineseVideoPrompt.contains("180°轴线正反打构图"))
-        assertFalse(chineseVideoPrompt.contains("9:16竖屏微短剧"))
-
-        val runwayPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = widescreenNovelProject,
-            shot = shot,
-            characters = existingCharacters,
-            scene = existingScenes.first()
-        )
-        assertTrue(runwayPrompt.contains("16:9 widescreen cinema framing"))
-        assertTrue(runwayPrompt.contains("35mm live-action film photography"))
-        assertTrue(runwayPrompt.contains("faithful novel atmosphere"))
-        assertTrue(runwayPrompt.contains("narrative atmosphere"))
-        assertTrue(runwayPrompt.contains("秋雨沿着屋檐滴落"))
-        assertTrue(runwayPrompt.contains("180-degree shot-reverse-shot eyeline continuity"))
-
-        val keyframePrompt = PromptCompiler.compileKeyframePrompt(
-            project = widescreenNovelProject,
-            shot = shot,
-            characters = existingCharacters,
-            scene = existingScenes.first()
-        )
-        assertTrue(keyframePrompt.contains("16:9电影宽屏首帧构图"))
-        assertTrue(keyframePrompt.contains("16:9 widescreen cinema framing"))
-        assertTrue(keyframePrompt.contains("35mm live-action film photography"))
-        assertTrue(keyframePrompt.contains("秋雨沿着屋檐滴落"))
-        assertTrue(keyframePrompt.contains("180°轴线正反打构图"))
-        assertFalse(keyframePrompt.contains("竖屏微短剧首帧构图"))
-    }
 
     @Test
     fun `ImageGenerationService auto-selects 1280x720 for 16_9 and 720x1280 for 9_16 when config size is default while preserving custom size`() = runTest {

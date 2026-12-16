@@ -43,10 +43,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.hasPendingRemoteTask
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -62,13 +59,11 @@ data class ShotMediaExistenceSnapshot(
 
 fun computeShotMediaExistence(
     keyframeLocalPath: String,
-    localAudioPath: String,
-    localVideoPath: String,
+    keyframeLocalPath: String,
     fileExists: (String) -> Boolean = { path -> File(path).exists() }
 ): ShotMediaExistenceSnapshot = ShotMediaExistenceSnapshot(
     hasKeyframe = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath),
-    hasAudio = localAudioPath.isNotBlank() && fileExists(localAudioPath),
-    hasVideo = localVideoPath.isNotBlank() && fileExists(localVideoPath)
+    hasVideo = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath)
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,8 +75,6 @@ internal fun StoryboardShotCard(
     selectedEpisodeId: String,
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
-    videoConfigs: List<VideoModelConfig>,
-    takes: List<ShotTake>,
     busyShotActions: Set<String>,
     lockedShotIds: Set<String>,
     episodeReviewNotes: List<ShotReviewNote>,
@@ -128,10 +121,7 @@ internal fun StoryboardShotCard(
     onExtractPrevTailFrame: (String) -> Unit,
     onGenerateShotAudio: (String) -> Unit,
     onApplyLipSync: (String) -> Unit,
-    onUpdateShotLastFrame: (shotId: String, lastFrameUrl: String) -> Unit,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
-    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
-    onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     onUpdateShotAssetBindings: (shotId: String, characterIds: List<String>, sceneId: String) -> Unit,
     onToggleShotLocked: (shotId: String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
@@ -142,7 +132,6 @@ internal fun StoryboardShotCard(
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
     onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onSpeakDialogue: (String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
@@ -153,10 +142,7 @@ internal fun StoryboardShotCard(
 ) {
     val resume = shot.hasPendingRemoteTask()
     val requestedProvider = if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }.trim()
-    val config = videoConfigs.firstOrNull { it.providerType.id == requestedProvider }
-        ?: if (resume) null else videoConfigs.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
     val providerId = config?.providerType?.id ?: requestedProvider
-    val provider = VideoProviderType.entries.firstOrNull { it.id == providerId }
     val providerBadge = provider?.shortBadge ?: providerId
     val model = (if (resume) shot.modelName else projectModelOverride).ifBlank {
         config?.modelName ?: provider?.defaultModel.orEmpty()
@@ -172,16 +158,14 @@ internal fun StoryboardShotCard(
     LaunchedEffect(
         shot.id,
         shot.keyframeLocalPath,
-        shot.localAudioPath,
-        shot.localVideoPath,
+        shot.keyframeLocalPath,
         shot.status,
         shotHasBusyAction
     ) {
         mediaExistence = withContext(Dispatchers.IO) {
             computeShotMediaExistence(
                 keyframeLocalPath = shot.keyframeLocalPath,
-                localAudioPath = shot.localAudioPath,
-                localVideoPath = shot.localVideoPath
+                keyframeLocalPath = shot.keyframeLocalPath
             )
         }
     }
@@ -218,7 +202,6 @@ internal fun StoryboardShotCard(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    text = "${shot.scale.label} · ${shot.cameraMovement.label} · ${shot.durationSeconds}s",
                     color = HuangguoColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -373,28 +356,6 @@ internal fun StoryboardShotCard(
         }
         Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(VideoProviderType.entries, key = { it.id }) { p ->
-                val active = providerId == p.id
-                val cfg = videoConfigs.firstOrNull { it.providerType == p }
-                val ready = p == VideoProviderType.LOCAL_DEMO || cfg?.isReadyForRemote() == true
-                Text(
-                    text = if (ready) p.shortBadge else "${p.shortBadge}(未配Key)",
-                    color = when {
-                        active -> Color.White
-                        ready -> HuangguoColors.TextSecondary
-                        else -> HuangguoColors.TextMuted
-                    },
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                        .clickable(enabled = !isBusy && !resume && !isShotLocked && !active && projectVideoOverride.isBlank()) {
-                            onSaveShot(shot.copy(providerId = p.id))
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
         }
 
         if (shot.errorMessage.isNotBlank()) {

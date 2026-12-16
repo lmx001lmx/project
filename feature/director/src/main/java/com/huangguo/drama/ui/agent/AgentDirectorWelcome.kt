@@ -91,14 +91,14 @@ internal fun AgentEmptyWelcomeHero(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "长篇小说 AI 影视总导演",
+                text = "长篇小说 AI 漫画主编",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "严格忠实原著情节与对白 · 6 模型专家协同编排 · 定妆照与预算上限双闸门审批，其余工序全自动连续出片",
+                text = "严格忠实原著情节与对白 · 4 槽位漫画模型协同编排 · 定妆照与预算上限双闸门审批，其余工序全自动连续出片",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -112,7 +112,7 @@ internal fun AgentEmptyWelcomeHero(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WelcomeBadge("原著忠实校验")
-            WelcomeBadge("6 槽位协同")
+            WelcomeBadge("4 槽位漫画协同")
             WelcomeBadge("定妆 & 预算双闸门")
         }
 
@@ -198,7 +198,7 @@ internal fun AgentEmptyWelcomeHero(
                 icon = HuangguoIcons.AutoAwesome,
                 title = "严格按原著制作第 1–3 章",
                 subtitle = if (isDirectorReady) {
-                    "自动完成剧本改编、角色定妆确认、分镜视频渲染与合片"
+                    "自动完成剧本改编、角色定妆确认、漫画分格绘制与 PDF/CBZ 导出"
                 } else {
                     "需先配置总导演 API Key · 点击前往配置"
                 },
@@ -209,7 +209,7 @@ internal fun AgentEmptyWelcomeHero(
                 icon = Icons.Rounded.Person,
                 title = "先提取全书角色并出定妆照",
                 subtitle = if (isDirectorReady) {
-                    "先锁定主要角色外貌、服饰与声线，再批量启动章节制作"
+                    "先锁定主要角色外貌、服饰与画风设定，再批量启动章节制作"
                 } else {
                     "需先配置总导演 API Key · 点击前往配置"
                 },

@@ -68,7 +68,6 @@ import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.supportsSlot
-import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.launch
@@ -97,7 +96,6 @@ internal fun AgentModelProfileEditorDialog(
     val connection = providerKind to AgentProviderCatalog.normalizeConnectionUrl(baseUrl)
     val sameConnection = seed?.sameConnection(providerKind, baseUrl) == true
     val hasStoredKey = sameConnection && seedHasKey
-    var voiceProvider by remember(providerKind) { mutableStateOf(seed?.voiceProvider.takeIf { seed?.providerKind == providerKind }) }
     var apiKeyInput by remember(connection) { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
     var clearedExistingKey by remember(connection) { mutableStateOf(false) }
@@ -310,13 +308,7 @@ internal fun AgentModelProfileEditorDialog(
                         }
                     }
 
-                    if (providerKind == AgentProviderKind.CLOUD_TTS) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Fish Speech / OpenAudio 协议", modifier = Modifier.weight(1f))
-                            Switch(checked = voiceProvider == TtsProviderType.FISH_SPEECH,
-                                onCheckedChange = { voiceProvider = if (it) TtsProviderType.FISH_SPEECH else TtsProviderType.OPENAI_COMPAT_TTS })
-                        }
-                    }
+
                     if (providerKind !in availableKinds) Text("当前地址与已绑定槽位不兼容", color = HuangguoColors.CrimsonHot)
                     if (requiresApiKey) {
                         OutlinedTextField(
@@ -637,7 +629,6 @@ internal fun AgentModelProfileEditorDialog(
                                 timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
                                 maxTokens = parsedMaxTokens?.takeIf { it > 0 } ?: 0,
-                                voiceProvider = voiceProvider.takeIf { providerKind == AgentProviderKind.CLOUD_TTS },
                                 thinkingEnabled = thinkingEnabled,
                                 thinkingEffort = thinkingEffort
                             )

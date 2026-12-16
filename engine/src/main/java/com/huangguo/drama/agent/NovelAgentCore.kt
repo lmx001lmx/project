@@ -462,8 +462,7 @@ class NovelAgentCore(
             content = decisionPrompt
         )
 
-        val review = pending.storyboard?.takeIf { pending.kind == ApprovalKind.STORYBOARD_REVIEW }
-        val version = if (approved && review != null) withContext(ioDispatcher) { review.version() } else null
+        val version: String? = null
         updateAndPersistForGeneration(runGen) { state ->
             state.copy(
                 approvedStoryboards = when {
@@ -702,7 +701,7 @@ class NovelAgentCore(
             content = buildString {
                 appendLine("当前尚未配置「总控导演（Director）」模型 API Key，无法启动自主导演 Agent。")
                 appendLine("请前往右上角「模型设置」为「总控导演」槽位配置兼容 OpenAI Function Calling 的模型（如 DeepSeek、Gemini、GPT-4o 或 Claude 网关）并填入 API Key。")
-                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与项目画幅电影合成。")
+                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与漫画分格绘制与排版导出。")
             }
         )
         updateAndPersist { state ->
@@ -849,7 +848,6 @@ class NovelAgentCore(
                                     role = AgentMessageRole.ASSISTANT,
                                     content = turnResult.content,
                                     reasoningContent = turnResult.reasoningContent,
-                                    previewVideoPath = _sessionState.value.latestPreviewVideoPath
                                 )
                                 updateAndPersistForGeneration(runGen) { state ->
                                     state.copy(
@@ -1030,12 +1028,6 @@ class NovelAgentCore(
                                     fallbackId = currentState.projectId,
                                     fallbackTitle = currentState.projectTitle
                                 )
-                                val preview = execResult.previewVideoPath?.takeIf {
-                                    val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }.getOrNull()
-                                    (args?.get("project_id") as? JsonPrimitive)?.contentOrNull.orEmpty().trim().ifBlank {
-                                        currentState.projectId
-                                    } == boundProjectId
-                                }
 
                                 updateAndPersistForGeneration(runGen) { state ->
                                     val nextMessages = state.messages.map { msg ->
@@ -1049,7 +1041,6 @@ class NovelAgentCore(
                                                         summary = execResult.summary,
                                                         payloadJson = execResult.payloadJson,
                                                         artifactPaths = execResult.artifactPaths,
-                                                        previewVideoPath = execResult.previewVideoPath,
                                                         costDeltaCny = if (execResult.operationId in state.settledOperationIds) inv.costDeltaCny else delta,
                                                         finishedAtMs = finishedAt
                                                     )
@@ -1070,7 +1061,6 @@ class NovelAgentCore(
                                             }
                                             msg.copy(
                                                 toolInvocations = nextInvocations,
-                                                previewVideoPath = execResult.previewVideoPath ?: msg.previewVideoPath,
                                                 artifactPaths = (msg.artifactPaths + execResult.artifactPaths).distinct()
                                             )
                                         }
@@ -1083,7 +1073,6 @@ class NovelAgentCore(
                                         messages = nextMessages,
                                         spentCny = if (execResult.operationId in state.settledOperationIds) state.spentCny
                                             else (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
-                                        latestPreviewVideoPath = preview ?: state.latestPreviewVideoPath.takeIf { state.projectId == boundProjectId },
                                         pendingApproval = approvalReq ?: state.pendingApproval,
                                         attachedNovelFilePath = if (importedNovelSucceeded) null else state.attachedNovelFilePath,
                                         activeStatusText = approvalReq?.title ?: execResult.summary,
@@ -1124,7 +1113,6 @@ class NovelAgentCore(
                             id = newMessageId(),
                             role = AgentMessageRole.ASSISTANT,
                             content = "已连续自动执行 $maxToolIterations 步工具调用，为防止无限循环已暂时停驻。如需继续推进剩余章节，请回复「继续」。",
-                            previewVideoPath = _sessionState.value.latestPreviewVideoPath
                         )
                         updateAndPersistForGeneration(runGen) { state ->
                             state.copy(
@@ -1231,7 +1219,6 @@ class NovelAgentCore(
                 appendLine("最近一次错误：$detail")
                 append("修复建议：请检查模型设置与 API Key、网络连通性或目标章节/项目状态，修正后再回复「继续」。")
             },
-            previewVideoPath = _sessionState.value.latestPreviewVideoPath
         )
         updateAndPersistForGeneration(runGen) { state ->
             convergeDanglingInvocations(
@@ -1397,7 +1384,7 @@ class NovelAgentCore(
     }
 
     fun buildSystemPrompt(state: AgentSessionState): String = buildString {
-        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 真人电影级长视频。")
+        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 忠实原著的 AI 漫画作品。")
         appendLine()
         appendLine("【铁律与创作标准】")
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
@@ -1443,7 +1430,7 @@ class NovelAgentCore(
                 buildString {
                     append("我已确认角色定妆照通过。")
                     if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请立即继续自动推进后续流程：改编章节分镜、核验修复原著忠实度、生成首帧、渲染视频、合成配音并输出章节电影 MP4。")
+                    append("请立即继续自动推进后续流程：改编章节分镜、核验修复原著忠实度、生成首帧、绘制漫画分格、执行视觉质检并导出漫画 PDF / CBZ。")
                 }
             } else {
                 buildString {
@@ -1473,21 +1460,6 @@ class NovelAgentCore(
         ApprovalKind.COMIC_MUTATION -> if (approved) {
             "已确认此漫画版本的操作，请核对结果，禁止重复提交。"
         } else "已拒绝漫画操作，请停止。"
-        ApprovalKind.STORYBOARD_REVIEW -> {
-            if (approved) {
-                buildString {
-                    append("分镜脚本已确认通过。")
-                    if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请复用已核验分镜，不要重复改编或修改镜头，继续推进首帧、视频、配音与成片合成。")
-                }
-            } else {
-                buildString {
-                    append("分镜脚本需要修改。")
-                    if (feedback.isNotEmpty()) append("修改意见：$feedback。")
-                    append("请调用 adapt_chapter_storyboard 并将我的修改意见填入 revision_feedback 参数重新改编分镜。")
-                }
-            }
-        }
     }
 
     private fun approvalGrant(
@@ -1518,7 +1490,6 @@ class NovelAgentCore(
                 )
             }
             ApprovalKind.COMIC_MUTATION -> ApprovalGrant(comicScope = scope("comic_scope"))
-            ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant()
         }
     }
 

@@ -3,11 +3,9 @@ package com.huangguo.drama.ui.workbench
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.BgmMoodPreset
-import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.ReframeMode
-import com.huangguo.drama.media.SubtitleBurnInConfig
 import com.huangguo.drama.media.TransitionDurationPreset
 import com.huangguo.drama.media.WatermarkCorner
 import kotlinx.coroutines.Job
@@ -20,47 +18,6 @@ import java.io.File
 
 class Wave12StudioUiWiringAndStateTest {
 
-    @Test
-    fun assembleFinishingUiStateRoundTripPreservesAllFields() {
-        val original = AssembleFinishingUiState(
-            burnSubtitles = false,
-            enableSuspenseEndCard = false,
-            enableChapterTitleCard = false,
-            selectedColorGrade = FilmColorGrade.COLD_NOIR,
-            selectedQualityPreset = ExportQualityPreset.DRAFT_720P,
-            selectedReframeMode = ReframeMode.BLUR_PILLARBOX,
-            watermarkText = "@MangoStudio",
-            reuseCachedIfUnchanged = false,
-            showImportSrtPanel = true,
-            importSrtDraft = "1\n00:00:00,000 --> 00:00:02,000\nHello",
-            showCustomCoverPanel = true,
-            showBatchArchiveDialog = true,
-            customCoverTitle = "霸总归来",
-            customCoverSubtitle = "全 12 集典藏版",
-            customCoverBadge = "4K 精修",
-            selectedBgmPreset = BgmMoodPreset.TENSE_SUSPENSE,
-            bgmVolume = 0.62f,
-            showFinishingControls = true,
-            subtitleBurnInConfig = SubtitleBurnInConfig(
-                fontScale = 1.25f,
-                strokeWidthScale = 1.4f,
-                respectVerticalSafeArea = false,
-                showSpeakerBadge = false,
-                verticalOffsetNdc = 0.12f
-            ),
-            selectedTransitionPreset = TransitionDurationPreset.CINEMATIC,
-            episodeDefaultTransition = "fade_black",
-            watermarkCorner = WatermarkCorner.TOP_LEFT,
-            watermarkOpacity = 0.30f,
-            selectedCoverAspect = CoverAspectPreset.PORTRAIT_3_4
-        )
-
-        val serialized = original.toPersistableList()
-        val restored = AssembleFinishingUiState.fromPersistableList(serialized)
-
-        assertEquals(original, restored)
-        assertEquals(original.copy(watermarkOpacity = 0.65f), AssembleFinishingUiState.fromPersistableList(serialized.take(27)))
-    }
 
     @Test
     fun assembleFinishingUiStateHandlesInvalidOrTruncatedSavedDataGracefully() {
@@ -80,20 +37,6 @@ class Wave12StudioUiWiringAndStateTest {
         assertEquals(1.35f, restored.subtitleBurnInConfig.fontScale, 0.0001f)
     }
 
-    @Test
-    fun assembleFinishingUiStateDefaultForPopulatesProjectAndEpisodeDefaults() {
-        val defaults = AssembleFinishingUiState.defaultFor(
-            projectTitle = "夜色迷城",
-            projectAspectRatio = "9:16",
-            episodeCount = 8,
-            episodeBurnSubtitles = false
-        )
-
-        assertFalse(defaults.burnSubtitles)
-        assertEquals("夜色迷城", defaults.customCoverTitle)
-        assertEquals("共 8 章完整合集", defaults.customCoverSubtitle)
-        assertEquals(CoverAspectPreset.PORTRAIT_9_16, defaults.selectedCoverAspect)
-    }
 
     @Test
     fun studioExportJobTrackerLifecycleTracksClearsAndCancelsSafely() {

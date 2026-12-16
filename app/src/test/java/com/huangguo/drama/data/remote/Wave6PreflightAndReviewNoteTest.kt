@@ -6,14 +6,8 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
-import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -32,26 +26,10 @@ class Wave6PreflightAndReviewNoteTest {
 
     private val checker = ProductionPreflightChecker(OkHttpClient())
 
-    private fun readyVideoConfig() = VideoModelConfig(
-        providerType = VideoProviderType.SEEDANCE,
-        baseUrl = "https://api.example.com/v1",
-        apiKey = "sk-video-ready"
-    )
-
     private fun readyImageConfig() = ImageModelConfig(
         providerType = ImageProviderType.OPENAI_COMPAT,
         baseUrl = "https://api.example.com/v1",
         apiKey = "sk-image-ready"
-    )
-
-    private fun readyTtsConfig() = TtsModelConfig(
-        providerType = TtsProviderType.OPENAI_COMPAT_TTS,
-        baseUrl = "https://api.example.com/v1",
-        apiKey = "sk-tts-ready"
-    )
-
-    private fun readyLipSyncConfig() = LipSyncModelConfig(
-        providerType = LipSyncProviderType.DISABLED
     )
 
     private fun readyImageHostConfig() = ImageHostConfig(

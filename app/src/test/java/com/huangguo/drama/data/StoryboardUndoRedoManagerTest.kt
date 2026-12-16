@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import org.junit.Assert.assertEquals
@@ -19,7 +18,6 @@ class StoryboardUndoRedoManagerTest {
         visualPrompt: String = "雨夜街头霓虹倒影",
         dialogue: String = "你终于来了。",
         scale: ShotScale = ShotScale.MS,
-        cameraMovement: CameraMovement = CameraMovement.PUSH_IN
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,

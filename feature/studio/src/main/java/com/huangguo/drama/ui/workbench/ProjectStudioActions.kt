@@ -3,14 +3,12 @@ package com.huangguo.drama.ui.workbench
 import com.huangguo.drama.data.BatchReplaceFieldScope
 import com.huangguo.drama.data.BatchReplacePreview
 import com.huangguo.drama.data.EpisodeSnapshot
-import com.huangguo.drama.data.FilmPlayback
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.TakeCandidateInfo
 import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.PublishPlatformPreset
 import java.io.File
 
 data class ProjectStudioWave2Actions(
@@ -61,8 +59,6 @@ data class ProjectStudioWave3Actions(
     val onApplyStyleTemplate: (suspend (projectId: String, templateId: String) -> Result<String>)? = null,
     val onExportCurrentTemplate: (suspend (projectId: String, templateName: String) -> Result<File>)? = null,
     // 平台选择发行（方案 Q）
-    val selectedPublishPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
-    val onSelectPublishPlatform: ((PublishPlatformPreset) -> Unit)? = null,
     // 撤销/重做（方案 S）
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,

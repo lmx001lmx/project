@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -48,7 +47,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     selectedEpisodeId: String,
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
-    videoConfigs: List<VideoModelConfig>,
     projectVideoOverride: String = "",
     projectModelOverride: String = "",
     lockedShotIds: Set<String>,
@@ -250,7 +248,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                                     onWave8BusyChange(true)
                                     try {
                                         val modelName = projectModelOverride.ifBlank {
-                                            videoConfigs.firstOrNull { it.providerType.id == providerId }?.modelName.orEmpty()
                                         }
                                         wave8Actions.onBatchChangeProvider(selectedEpisodeId, ids, providerId, modelName)
                                             .onSuccess { n -> onStatusMessage("已更新 $n 个分镜的首选模型：$providerId · $modelName") }

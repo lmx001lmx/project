@@ -18,7 +18,6 @@ data class QueueTaskItem(
     val workName: String = "",
     val errorMessage: String = "",
     val errorCategory: String = "",
-    val lipSyncWarning: String = ""
 )
 
 data class BatchCheckpointUiItem(
@@ -78,11 +77,6 @@ fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpoin
 
 fun formatWorkModeLabel(workMode: String, fallback: String = "后台批处理"): String {
     return when (workMode.trim().lowercase(Locale.ROOT)) {
-        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "全书后台多章连制"
-        BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "单章全自动出片"
-        BatchGenerationWorker.MODE_SHOTS_ONLY -> "批量分镜生成"
-        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "后台单集成片"
-        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "后台长片合集"
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编"
         BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画"
         else -> fallback.trim().ifEmpty { "后台批处理" }
@@ -148,13 +142,8 @@ fun isResumableCheckpoint(
 fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
     val normalized = workMode.trim().lowercase(Locale.ROOT)
     return when {
-        normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
             title.contains("全书后台多章连制") -> "全书后台多章连制"
-        normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "单章全自动出片"
-        normalized == BatchGenerationWorker.MODE_SHOTS_ONLY -> "批量分镜生成"
-        normalized == BatchGenerationWorker.MODE_ASSEMBLE_EPISODE ||
             title.contains("后台单集成片") -> "后台单集成片"
-        normalized == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
             title.contains("后台长片合集") -> "后台长片合集"
         normalized == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
             title.contains("后台批量改编") -> "后台批量改编"

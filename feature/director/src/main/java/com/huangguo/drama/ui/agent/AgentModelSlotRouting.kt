@@ -52,8 +52,8 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 private val CORE_SLOTS = listOf(
     AgentModelSlot.DIRECTOR,
     AgentModelSlot.IMAGE,
-    AgentModelSlot.VIDEO,
-    AgentModelSlot.VOICE
+    AgentModelSlot.SCRIPT,
+    AgentModelSlot.VISION
 )
 
 private val ADVANCED_SLOTS = listOf(
@@ -136,7 +136,7 @@ internal fun SlotRoutingTabContent(
                         }
                     }
                     Text(
-                        text = "在「服务商与模型」填一次 API Key 即可复用多个模型；未配绘图/视频/配音时自动用本地演练兜底。",
+                        text = "在「服务商与模型」填一次 API Key 即可复用多个模型；未配绘图模型时自动用本地演练兜底。",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp

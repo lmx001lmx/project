@@ -112,9 +112,6 @@ internal class AgentComicRuntime(
     var shareChapter: ComicChapter?
         get() = state.shareChapter
         set(value) { state.shareChapter = value }
-    var motionRequest: MotionRequest?
-        get() = state.motionRequest
-        set(value) { state.motionRequest = value }
     var omnibusFiles: List<File>
         get() = state.omnibusFiles
         set(value) { state.omnibusFiles = value }

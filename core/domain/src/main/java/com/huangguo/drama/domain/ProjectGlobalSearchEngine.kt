@@ -303,16 +303,11 @@ object ProjectGlobalSearchEngine {
     private fun buildCameraActionField(shot: StoryboardShot): SearchField? {
         val displayParts = buildList {
             add(shot.scale.label)
-            add(shot.cameraMovement.label)
             if (shot.emotionMood.isNotBlank()) add(shot.emotionMood.trim())
-            if (shot.sfxCue.isNotBlank()) add("音效:${shot.sfxCue.trim()}")
         }
         val matchParts = buildList {
             addAll(displayParts)
             add(shot.scale.name)
-            add(shot.cameraMovement.name)
-            add(shot.cameraMovement.promptHint)
-            if (shot.transitionType.isNotBlank()) add(shot.transitionType.trim())
         }
         val displayText = displayParts.joinToString(" · ")
         val matchText = matchParts.joinToString(" ")
@@ -393,7 +388,6 @@ object ProjectGlobalSearchEngine {
         val fallbackText = shot.dialogue.takeIf { it.isNotBlank() }
             ?: shot.visualPrompt.takeIf { it.isNotBlank() }
             ?: shot.narration.takeIf { it.isNotBlank() }
-            ?: "${shot.scale.label} · ${shot.cameraMovement.label}"
 
         return when (filter) {
             SearchScopeFilter.HAS_REVIEW_NOTE ->

@@ -24,7 +24,7 @@ data class LedgerGroupSummary(
 /**
  * 实际花费账本汇总。
  *
- * 金额口径与 [com.huangguo.drama.data.remote.VideoGenerationCoordinator] 写入时一致：
+ * 金额口径与 [com.huangguo.drama.data.remote.BudgetLedgerCoordinator] 写入时一致：
  * 仅「已被云端受理并成功」的提交计入金额，被拒绝的提交金额为 0 但保留记录用于排障。
  */
 data class ActualCostLedgerSummary(
@@ -78,7 +78,7 @@ object ActualCostLedgerAnalyzer {
 
     const val UNKNOWN_PROJECT_KEY = "__unknown_project__"
     const val UNKNOWN_EPISODE_KEY = "__unknown_episode__"
-    const val DEFAULT_STAGE = "video"
+    const val DEFAULT_STAGE = "image"
 
     private val lenientJson = Json {
         ignoreUnknownKeys = true

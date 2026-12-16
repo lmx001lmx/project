@@ -149,7 +149,7 @@ internal fun DirectorMessageCard(
                 )
             }
             Text(
-                text = "AI 影视总导演",
+                text = "AI 漫画主编",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -235,16 +235,7 @@ internal fun DirectorMessageCard(
         }
 
         // Inline Video Preview Card (from message or latest tool invocation)
-        val videoPath = message.previewVideoPath
             ?.takeIf { it.isNotBlank() }
-            ?: message.toolInvocations.lastOrNull { !it.previewVideoPath.isNullOrBlank() }?.previewVideoPath
-        if (!videoPath.isNullOrBlank()) {
-            InlineVideoPreviewCard(
-                videoPath = videoPath,
-                onPlayVideo = { onPlayVideo(videoPath) },
-                onExportVideo = { onExportVideo(videoPath) }
-            )
-        }
 
         val comicCardModel = remember(message.toolInvocations) {
             latestComicResultCard(message.toolInvocations)
@@ -256,7 +247,6 @@ internal fun DirectorMessageCard(
                 onOpenPanel = onOpenComicPanel,
                 onExportPdf = onExportComicPdf,
                 onShareComic = onShareComic,
-                onConvertToMotionComic = onConvertComicToMotion
             )
         }
     }

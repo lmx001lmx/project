@@ -46,7 +46,6 @@ internal fun CharacterAssetCard(
     busyAssetActions: Set<String>,
     characterAppearanceIndex: Map<String, Pair<List<Int>, Int>>,
     turnaroundCharacterIds: Set<String>,
-    characterVoiceSpeeds: Map<String, Float>,
     editingOutfitCharId: String?,
     outfitDraft: String,
     mergingSourceCharId: String?,
@@ -137,7 +136,6 @@ internal fun CharacterAssetCard(
             }
             val outfitBusy = "outfit:${char.id}" in busyAssetActions
             val voiceBusy = "voice:${char.id}" in busyAssetActions
-            val hasVoiceRef = char.voiceReferencePath.isNotBlank() || char.voiceReferenceUrl.isNotBlank()
             val appearance = characterAppearanceIndex[char.id]
             if (appearance != null && (appearance.first.isNotEmpty() || appearance.second > 0)) {
                 val chaptersText = if (appearance.first.isNotEmpty()) {
@@ -158,7 +156,6 @@ internal fun CharacterAssetCard(
             }
             Text("外貌锚点：${char.appearancePrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
             Text(
-                text = "服饰造型：${char.wardrobePrompt} · ${if (char.voiceId.isBlank()) "音色待确认" else "音色ID：${char.voiceId}"}",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )
@@ -202,7 +199,6 @@ internal fun CharacterAssetCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
-            val activeVoiceSpeed = characterVoiceSpeeds[char.id] ?: 1.0f
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),

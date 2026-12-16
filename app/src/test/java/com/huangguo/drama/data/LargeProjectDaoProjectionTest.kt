@@ -10,7 +10,6 @@ import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.data.local.StoryboardShotEntity
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
@@ -253,7 +252,6 @@ class LargeProjectDaoProjectionTest {
             projectId = projectId,
             shotIndex = shotIndex,
             scaleName = ShotScale.MS.name,
-            cameraMovementName = CameraMovement.PUSH_IN.name,
             characterIdsJson = "[]",
             visualPrompt = "镜头画面提示词 $shotIndex",
             dialogue = "台词 $shotIndex",

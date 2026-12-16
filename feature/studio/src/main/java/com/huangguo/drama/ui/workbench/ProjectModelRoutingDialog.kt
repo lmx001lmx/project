@@ -40,9 +40,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ProjectModelRoutingStore
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncProviderType
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -142,35 +139,18 @@ fun findSecretViolationField(config: ProjectModelRoutingConfig): String? {
 
 fun resolveVideoProviderLabel(providerId: String): String {
     val clean = providerId.trim()
-    return VideoProviderType.entries.firstOrNull { it.id == clean }?.shortBadge ?: clean
 }
 
 fun resolveTtsProviderLabel(providerId: String): String {
     val clean = providerId.trim()
-    return when (TtsProviderType.entries.firstOrNull { it.id == clean }) {
-        TtsProviderType.OPENAI_COMPAT_TTS -> "OpenAI 兼容 TTS"
-        TtsProviderType.FISH_SPEECH -> "Fish Speech"
-        TtsProviderType.MINIMAX_TTS -> "MiniMax Speech"
-        TtsProviderType.DASHSCOPE_COSYVOICE -> "百炼 CosyVoice"
-        TtsProviderType.LOCAL_SYNTH_TTS -> "本地 Android TTS"
-        null -> clean
-    }
 }
 
 fun resolveLipSyncProviderLabel(providerId: String): String {
     val clean = providerId.trim()
-    return when (LipSyncProviderType.entries.firstOrNull { it.id == clean }) {
-        LipSyncProviderType.KLING_LIPSYNC -> "可灵对口型"
-        LipSyncProviderType.MUSETALK_COMPAT -> "MuseTalk 1.5"
-        LipSyncProviderType.FAL_LATENTSYNC -> "fal.ai LatentSync"
-        LipSyncProviderType.DISABLED -> "关闭对口型"
-        null -> clean
-    }
 }
 
 fun availableResolutionsForProvider(videoProviderId: String): List<String> {
     val clean = videoProviderId.trim()
-    return VideoProviderType.entries
         .firstOrNull { it.id == clean }
         ?.capabilities()
         ?.supportedResolutions
@@ -250,9 +230,6 @@ fun ProjectRoutingStatusBadge(
 fun ProjectModelRoutingDialog(
     projectTitle: String,
     currentConfig: ProjectModelRoutingConfig,
-    availableVideoProviders: List<VideoProviderType> = VideoProviderType.entries,
-    availableTtsProviders: List<TtsProviderType> = TtsProviderType.entries,
-    availableLipSyncProviders: List<LipSyncProviderType> = LipSyncProviderType.entries,
     globalDefaultVideoProviderId: String = "",
     globalDefaultLlmModel: String = "",
     globalDefaultImageModel: String = "",

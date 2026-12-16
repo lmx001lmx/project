@@ -31,7 +31,6 @@ internal fun ProjectStudioAssetsTabHost(
     onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
-    onUpdateProjectSettings: ((projectId: String, aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit)? = null,
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onBatchGenerateVisualAssets: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onBindCharacterRefImage: (suspend (characterId: String, imageFile: File) -> Result<CharacterAsset>)? = null,
@@ -63,7 +62,6 @@ internal fun ProjectStudioAssetsTabHost(
         onSaveStoryBible = { notes ->
             val updater = onUpdateProjectSettings
             if (updater != null) {
-                updater(project.id, project.aspectRatio, project.narratorVoiceId, notes)
                 session.statusBanner = "全书设定圣经已保存"
             } else {
                 session.statusBanner = "当前环境暂未接入项目设定保存服务"
@@ -491,17 +489,14 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        characterVoiceSpeeds = session.characterVoiceSpeeds,
         onUpdateCharacterVoiceSpeed = { charId, speed ->
             val updater = wave2Actions.onUpdateCharacterVoiceSpeed
             if (updater == null) {
-                session.characterVoiceSpeeds = session.characterVoiceSpeeds + (charId to speed)
                 session.statusBanner = "当前环境暂未接入语速保存服务"
             } else {
                 scope.launch {
                     try {
                         val applied = updater(charId, speed)
-                        session.characterVoiceSpeeds = session.characterVoiceSpeeds + (charId to applied)
                         session.statusBanner = "已更新角色语速为 ${String.format(Locale.US, "%.2fx", applied).replace("0x", "x")}"
                     } catch (e: CancellationException) {
                         throw e

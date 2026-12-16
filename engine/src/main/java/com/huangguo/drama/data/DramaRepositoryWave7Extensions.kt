@@ -105,8 +105,8 @@ suspend fun DramaRepository.splitStoryboardShot(
         remoteTaskId = "",
         remoteVideoUrl = "",
         remotePollEndpoint = "",
-        localVideoPath = "",
-        lipSyncedVideoPath = "",
+        keyframeLocalPath = "",
+        keyframeLocalPath = "",
         localAudioPath = "",
         audioDurationMs = 0L,
         errorMessage = "",
@@ -126,8 +126,8 @@ suspend fun DramaRepository.splitStoryboardShot(
         remoteTaskId = "",
         remoteVideoUrl = "",
         remotePollEndpoint = "",
-        localVideoPath = "",
-        lipSyncedVideoPath = "",
+        keyframeLocalPath = "",
+        keyframeLocalPath = "",
         localAudioPath = "",
         audioDurationMs = 0L,
         keyframeLocalPath = "",
@@ -213,8 +213,8 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
         remoteTaskId = "",
         remoteVideoUrl = "",
         remotePollEndpoint = "",
-        localVideoPath = "",
-        lipSyncedVideoPath = "",
+        keyframeLocalPath = "",
+        keyframeLocalPath = "",
         localAudioPath = "",
         audioDurationMs = 0L,
         errorMessage = "",
@@ -223,12 +223,12 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
         updatedAt = now
     )
 
-    val laterTakePaths = dao.getShotTakes(later.id).map { it.localVideoPath }
+    val laterTakePaths = dao.getShotTakes(later.id).map { it.keyframeLocalPath }
     val laterMediaPaths = listOf(
-        later.localVideoPath,
+        later.keyframeLocalPath,
         later.keyframeLocalPath,
         later.localAudioPath,
-        later.lipSyncedVideoPath
+        later.keyframeLocalPath
     ) + laterTakePaths
 
     val remaining = episodeShots
@@ -394,7 +394,7 @@ suspend fun DramaRepository.rollbackLipSyncToOriginal(
         runInRoomTransaction {
             val shot = dao.getShot(cleanShotId)?.toDomain() ?: error("未找到指定分镜: $cleanShotId")
             requireShotEditable(shot)
-            require(shot.lipSyncedVideoPath.isNotBlank()) { "当前分镜尚未应用对口型，无需回滚" }
+            require(shot.keyframeLocalPath.isNotBlank()) { "当前分镜尚未应用对口型，无需回滚" }
             persistVoiceAndResetLipSync(shot, shot.localAudioPath, shot.audioDurationMs, requireOriginal = true)
         }
     }
@@ -715,7 +715,7 @@ internal fun File.portableAssetDirectories() = listFiles().orEmpty().filter {
 private fun File.hasPendingPortableImport(): Boolean =
     File(parentFile, "portable_imports/${name.removePrefix("portable_assets_")}.json").exists()
 
-internal fun StoryboardShot.localMediaPaths() = (listOf(localVideoPath, lipSyncedVideoPath, keyframeLocalPath,
+internal fun StoryboardShot.localMediaPaths() = (listOf(keyframeLocalPath, keyframeLocalPath, keyframeLocalPath,
     localAudioPath, firstFrameUrl, lastFrameUrl) + soundEffectParts(sfxCue)).absoluteMediaPaths()
 
 internal fun SceneAsset.localMediaPaths() = listOf(localImagePath, referenceImageUrl).absoluteMediaPaths()
@@ -759,7 +759,7 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
         if (project.id == excludedProjectId) continue
         val episodes = dao.getEpisodeSummaries(project.id)
         episodes.forEach { episode ->
-            recordIfLocal(episode.exportedVideoPath)
+            recordIfLocal(episode.exportedComicPath)
             recordIfLocal(getEpisodeBgmPath(episode.id))
         }
         observeProjectShots(project.id).first().forEach { shot ->
@@ -768,11 +768,11 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
         }
         observeProjectTakes(project.id).first().forEach { take ->
             if (take.shotId == excludedShotId) return@forEach
-            recordIfLocal(take.localVideoPath)
+            recordIfLocal(take.keyframeLocalPath)
         }
         episodes.forEach { episode ->
             episodeSnapshotStore.snapshotsForReferences(project.id, episode.id).forEach { snapshot ->
-                snapshot.takes.orEmpty().forEach { recordIfLocal(it.localVideoPath) }
+                snapshot.takes.orEmpty().forEach { recordIfLocal(it.keyframeLocalPath) }
                 snapshot.shots.forEach { recordShot(it.toStoryboardShot()) }
             }
         }
@@ -808,9 +808,9 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
             runCatching { ProjectBackupManager.importProjectBackup(backupFile) }
                 .getOrNull()
                 ?.let { backup ->
-                    backup.episodes.forEach { recordIfLocal(it.exportedVideoPath) }
+                    backup.episodes.forEach { recordIfLocal(it.exportedComicPath) }
                     backup.shots.forEach(::recordShot)
-                    backup.takes.forEach { recordIfLocal(it.localVideoPath) }
+                    backup.takes.forEach { recordIfLocal(it.keyframeLocalPath) }
                     backup.characters.forEach { character ->
                         character.localMediaPaths().forEach(::recordIfLocal)
                     }

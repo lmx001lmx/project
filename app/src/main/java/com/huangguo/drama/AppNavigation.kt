@@ -35,8 +35,8 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 internal enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
-    DIRECTOR("agent_director", "总导演", HuangguoIcons.AutoAwesome),
-    WORKBENCH("workbench", "工作台", HuangguoIcons.MovieCreation),
+    DIRECTOR("agent_director", "AI漫改", HuangguoIcons.AutoAwesome),
+    WORKBENCH("workbench", "漫画书架", HuangguoIcons.Bookmark),
     QUEUE("queue", "队列", HuangguoIcons.CloudQueue),
     MODELS("models", "模型", HuangguoIcons.Tune)
 }
@@ -46,14 +46,6 @@ internal fun mainTabs(agentEnabled: Boolean) = TopTab.entries.filter { agentEnab
 internal const val ROUTE_ROLES = "model_roles"
 internal const val ROUTE_ENGINES = "workbench_engines"
 
-internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): String {
-    val encodedId = Uri.encode(dramaId.trim())
-    return if (episodeNumber != null && episodeNumber > 0) {
-        "player/$encodedId?episode=$episodeNumber"
-    } else {
-        "player/$encodedId"
-    }
-}
 
 internal fun buildStudioRoute(projectId: String): String =
     "studio/${Uri.encode(projectId.trim())}"

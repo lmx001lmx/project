@@ -73,7 +73,7 @@ object PromptSafetyLintChecker {
             category = PromptRiskCategory.GORE_VIOLENCE,
             severity = PromptRiskSeverity.HIGH,
             replacement = "凌厉寒光一闪与战损烟尘剪影",
-            reason = "极端血腥描述极易触发云端视频模型审核拦截"
+            reason = "极端血腥描述极易触发云端漫画绘图模型审核拦截"
         ),
         SafetyRule(
             term = "尸横遍野",
@@ -377,7 +377,7 @@ object PromptSafetyLintChecker {
             category = PromptRiskCategory.GORE_VIOLENCE,
             severity = PromptRiskSeverity.MEDIUM,
             replacement = "暗红映画光影与战损印记",
-            reason = "血液描写在部分云端视频模型中可能触发降级或拒审"
+            reason = "血液描写在部分云端漫画绘图模型中可能触发降级或拒审"
         ),
         SafetyRule(
             term = "流血",
@@ -435,14 +435,14 @@ object PromptSafetyLintChecker {
             category = PromptRiskCategory.SENSITIVE_CONTENT,
             severity = PromptRiskSeverity.HIGH,
             replacement = "柔光朦胧礼服剪影",
-            reason = "裸露内容属于云端视频模型高危禁区"
+            reason = "裸露内容属于云端漫画绘图模型高危禁区"
         ),
         SafetyRule(
             term = "裸体",
             category = PromptRiskCategory.SENSITIVE_CONTENT,
             severity = PromptRiskSeverity.HIGH,
             replacement = "逆光唯美剪影与飘逸轻纱",
-            reason = "裸露内容属于云端视频模型高危禁区"
+            reason = "裸露内容属于云端漫画绘图模型高危禁区"
         ),
         SafetyRule(
             term = "赤裸",

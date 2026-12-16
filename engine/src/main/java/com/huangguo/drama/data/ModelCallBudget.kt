@@ -4,7 +4,6 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.data.remote.HttpCallResult
 import com.huangguo.drama.data.remote.videoInputDigest
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
@@ -13,8 +12,6 @@ import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -32,8 +29,6 @@ import kotlin.coroutines.CoroutineContext
 class MediaGenerationPlan(
     val shots: List<StoryboardShot> = emptyList(),
     val image: ImageModelConfig? = null,
-    val voice: TtsModelConfig? = null,
-    val videos: List<VideoModelConfig>? = null,
     val routing: ProjectModelRoutingConfig? = null,
     val verifyInputs: suspend () -> Unit
 ) : AbstractCoroutineContextElement(Key) {
@@ -60,12 +55,6 @@ internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConf
     }
 }
 
-internal suspend fun DramaRepository.verifyMediaPlanTts(config: TtsModelConfig) {
-    currentCoroutineContext()[MediaGenerationPlan]?.let { plan ->
-        check(plan.voice == config) { "配音模型已变化，请重新核价" }
-        plan.verifyInputs()
-    }
-}
 
 /** Child calls inherit this operation; unrelated work against the same ledger does not. */
 class OperationCosts(
@@ -195,7 +184,6 @@ private suspend fun DramaRepository.bindOriginalVideoTask(item: BudgetReservatio
     if (shot.hasPendingRemoteTask() && shot.remoteTaskId == taskId) return
     check(!shot.hasPendingRemoteTask() && shot.status != ShotStatus.COMPLETED) { "已存在任务或成片，请勿覆盖" }
     check(item.videoInputDigest == shot.videoInputDigest()) { "原分镜内容已变更，无法绑定旧任务" }
-    val provider = VideoProviderType.entries.singleOrNull { it.id == item.videoProviderId && it != VideoProviderType.LOCAL_DEMO }
         ?: error("缺少原供应商信息，无法绑定任务")
     val resumed = shot.copy(providerId = provider.id, modelName = item.videoModel, status = ShotStatus.POLLING,
         remoteTaskId = taskId, remotePollEndpoint = "", remoteVideoUrl = "", progressPercent = 25,

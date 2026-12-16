@@ -3,7 +3,6 @@ package com.huangguo.drama.data
 import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
-import com.huangguo.drama.comic.ComicMotionBridge
 import com.huangguo.drama.comic.ComicMotionConflict
 
 import com.huangguo.drama.data.local.DramaDao
@@ -11,28 +10,21 @@ import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
-import com.huangguo.drama.data.local.ShotSfxMixStore
-import com.huangguo.drama.data.local.ShotTakeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.SeedDataFactory
-import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
-import com.huangguo.drama.data.remote.CloudTtsService
 import android.content.Context
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
-import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
@@ -47,15 +39,12 @@ import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.ShotPromptContext
-import com.huangguo.drama.data.remote.VideoGenerationCoordinator
-import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
-import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -63,45 +52,19 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.domain.model.TheaterDramaItem
-import com.huangguo.drama.domain.model.TheaterEpisodeItem
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.media.AudioFirstChapterSplitter
-import com.huangguo.drama.media.BgmMoodPreset
-import com.huangguo.drama.media.BuiltInBgmSynthesizer
-import com.huangguo.drama.media.BuiltInSfxSynthesizer
-import com.huangguo.drama.media.DramaCoverPosterGenerator
-import com.huangguo.drama.media.EpisodeMediaComposer
-import com.huangguo.drama.media.EpisodeVideoAssembler
-import com.huangguo.drama.media.FilmColorGrade
 import androidx.annotation.OptIn
-import androidx.media3.common.util.UnstableApi
-import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.GainAndFadeAudioProcessor
-import com.huangguo.drama.media.JianyingDraftExporter
 import android.media.MediaMetadataRetriever
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
-import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.QaVerdict
-import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.StorageSpaceGuard
-import com.huangguo.drama.media.SrtSubtitleExporter
-import com.huangguo.drama.media.EpisodeQaReport
-import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -136,8 +99,6 @@ import android.util.Base64
 import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
-import com.huangguo.drama.domain.model.LipSyncProviderType
-import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.serialization.Serializable
@@ -281,19 +242,11 @@ class ActualCostLedgerWriter(
 class DramaRepository(
     val dao: DramaDao,
     val configStore: SecureConfigStore,
-    private val adapterRegistry: VideoModelAdapterRegistry,
-    private val coordinator: VideoGenerationCoordinator,
     val scriptGenerator: LlmScriptGenerator,
-    private val synthesizer: LocalDramaVideoSynthesizer,
-    internal val episodeAssembler: EpisodeVideoAssembler,
     private val theaterCacheDir: File,
     val exportsDir: File,
     internal val imageService: ImageGenerationService? = null,
     internal val imageHostUploader: ImageHostUploader? = null,
-    val cloudTtsService: CloudTtsService? = null,
-    internal val lipSyncService: LipSyncService? = null,
-    internal val mediaComposer: EpisodeMediaComposer? = null,
-    internal val jianyingExporter: JianyingDraftExporter = JianyingDraftExporter(),
     val keyframesDir: File = File(exportsDir.parentFile ?: exportsDir, "keyframes"),
     val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
@@ -409,7 +362,6 @@ class DramaRepository(
     fun observeScenes(projectId: String): Flow<List<SceneAsset>> =
         dao.observeScenes(projectId).map { list -> list.map { it.toDomain() } }
 
-    fun observeProjectTakes(projectId: String): Flow<List<ShotTake>> =
         dao.observeProjectTakes(projectId).map { list -> list.map { it.toDomain() } }
 
     fun observeEpisodes(projectId: String): Flow<List<Episode>> =
@@ -476,9 +428,6 @@ class DramaRepository(
         }
         verifySource()
         val caller = currentCoroutineContext()
-        val (episode, shots) = ComicMotionBridge.buildMotionEpisodeAndShots(chapter, projectId,
-            chapter.chapterNumber, targetKeyframesDir = keyframesDir,
-            allowStaleArtwork = allowStaleArtwork, checkActive = { caller.ensureActive() })
         var committed = false
         var snapshot: EpisodeSnapshot? = null
         try {
@@ -590,24 +539,16 @@ class DramaRepository(
     fun findEpisodeSubtitleFiles(projectId: String, episodeId: String): List<File> =
         findEpisodeSubtitleFilesImpl(projectId, episodeId)
 
-    val theaterDramasFlow: Flow<List<TheaterDramaItem>> =
         dao.observeTheaterDramas().map { list -> list.map { it.toDomain() } }
 
-    val allTheaterEpisodesFlow: Flow<List<TheaterEpisodeItem>> =
         dao.observeAllTheaterEpisodes().map { list -> list.map { it.toDomain() } }
 
-    val followedDramasFlow: Flow<List<TheaterDramaItem>> =
         dao.observeFollowedDramas().map { list -> list.map { it.toDomain() } }
 
-    val watchHistoryFlow: Flow<List<WatchHistoryEntity>> = dao.observeWatchHistory()
 
-    val videoConfigsFlow: Flow<List<VideoModelConfig>> = configStore.videoConfigsFlow
     val llmConfigFlow: Flow<LlmModelConfig> = configStore.llmConfigFlow
     val imageConfigFlow: Flow<ImageModelConfig> = configStore.imageConfigFlow
-    val ttsConfigFlow: Flow<TtsModelConfig> = configStore.ttsConfigFlow
-    val lipSyncConfigFlow: Flow<LipSyncModelConfig> = configStore.lipSyncConfigFlow
     val imageHostConfigFlow: Flow<ImageHostConfig> = configStore.imageHostConfigFlow
-    val audioHostConfigFlow: Flow<AudioHostConfig> = configStore.audioHostConfigFlow
     val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = configStore.costGovernanceConfigFlow
     val activeProviderIdFlow: Flow<String> = configStore.activeProviderIdFlow
     val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = configStore.backgroundWorkPolicyFlow
@@ -708,55 +649,6 @@ class DramaRepository(
         firstEp?.let { ensureTheaterEpisodeReady(it) }
     }
 
-    suspend fun ensureTheaterEpisodeReady(ep: TheaterEpisodeItem) {
-        val uri = ep.videoUri
-        if (uri.isBlank()) return
-        if (!uri.startsWith("/")) {
-            _readyVideoUris.update { it + uri }
-            return
-        }
-        val file = File(uri)
-        val alreadyReady = withContext(Dispatchers.IO) { file.isFile && file.canRead() && file.length() >= 1024L }
-        if (alreadyReady) {
-            _readyVideoUris.update { it + uri }
-            return
-        }
-        // Published videos point at the user's actual export. Only bundled previews can be regenerated.
-        if (ep.id.startsWith("te_user_") || ep.dramaId.startsWith("user_drama_") ||
-            !withContext(Dispatchers.IO) { isFileInsideDirectory(file, theaterCacheDir) }) {
-            _readyVideoUris.update { it - uri }
-            return
-        }
-        val mutex = synthesisLocks.computeIfAbsent(uri) { Mutex() }
-        mutex.withLock {
-            val readyInLock = withContext(Dispatchers.IO) { file.exists() && file.length() >= 1024L }
-            if (readyInLock) {
-                _readyVideoUris.update { it + uri }
-                return
-            }
-            val drama = dao.getTheaterDrama(ep.dramaId)?.toDomain()
-            runSuspendCatching {
-                withContext(Dispatchers.IO) {
-                    file.parentFile?.let { parent ->
-                        if (!parent.exists()) parent.mkdirs()
-                    }
-                    synthesizer.synthesizeVerticalClip(
-                        outputFile = file,
-                        titleLabel = ep.title,
-                        scenePrompt = ep.synopsis,
-                        dialogue = ep.danmakuList.firstOrNull()?.text ?: ep.synopsis.take(28),
-                        durationSeconds = 5,
-                        accentColor = drama?.coverPaletteStart ?: 0xFFFFB800,
-                        secondaryColor = drama?.coverPaletteEnd ?: 0xFFEA580C
-                    )
-                }
-            }
-            val synthesizedOk = withContext(Dispatchers.IO) { file.exists() && file.length() > 0L }
-            if (synthesizedOk) {
-                _readyVideoUris.update { it + uri }
-            }
-        }
-    }
 
     suspend fun createProject(
         title: String,
@@ -778,7 +670,6 @@ class DramaRepository(
             genre = genre,
             logline = logline.ifBlank { "高能反转竖屏微短剧" },
             visualStyle = visualStyle.ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16" },
-            defaultProviderId = providerId.trim().ifBlank { VideoProviderType.LOCAL_DEMO.id },
             coverColorStart = palette.first,
             coverColorEnd = palette.second
         )
@@ -808,7 +699,7 @@ class DramaRepository(
     ) = runInRoomTransaction {
         val existing = dao.getProject(projectId)?.toDomain() ?: return@runInRoomTransaction
         val resolvedAspectRatio = if (aspectRatio.isNotBlank()) {
-            VideoAspectRatio.fromRatio(aspectRatio).ratio
+            ComicAspectRatio.fromRatio(aspectRatio).ratio
         } else {
             existing.aspectRatio
         }
@@ -1032,12 +923,12 @@ class DramaRepository(
         val pathsToDelete = buildSet {
             projectShots.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectTakes.forEach { take ->
-                if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
+                if (take.keyframeLocalPath.isNotBlank()) add(take.keyframeLocalPath)
             }
             projectScenes.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectCharacters.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectEpisodes.forEach { ep ->
-                if (ep.exportedVideoPath.isNotBlank()) add(ep.exportedVideoPath)
+                if (ep.exportedComicPath.isNotBlank()) add(ep.exportedComicPath)
             }
             publishedEpisodes.forEach { te ->
                 if (te.videoUri.startsWith("/")) add(te.videoUri)
@@ -1082,7 +973,7 @@ class DramaRepository(
         deleteEpisodeWithPrefetched(
             episodeId = episodeId,
             projectId = episode.projectId,
-            exportedVideoPath = episode.exportedVideoPath,
+            exportedComicPath = episode.exportedComicPath,
             episodeShots = episodeShots,
             episodeTakes = episodeTakes,
             publishedTheaterEpId = publishedTheaterEpId,
@@ -1093,17 +984,16 @@ class DramaRepository(
     private suspend fun deleteEpisodeWithPrefetched(
         episodeId: String,
         projectId: String,
-        exportedVideoPath: String,
+        exportedComicPath: String,
         episodeShots: List<StoryboardShotEntity>,
-        episodeTakes: List<ShotTakeEntity>,
         publishedTheaterEpId: String,
         publishedTheaterVideoUri: String?
     ) {
         val pathsToDelete = buildSet {
-            if (exportedVideoPath.isNotBlank()) add(exportedVideoPath)
+            if (exportedComicPath.isNotBlank()) add(exportedComicPath)
             episodeShots.forEach { addAll(it.toDomain().localMediaPaths()) }
             episodeTakes.forEach { take ->
-                if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
+                if (take.keyframeLocalPath.isNotBlank()) add(take.keyframeLocalPath)
             }
             if (!publishedTheaterVideoUri.isNullOrBlank() && publishedTheaterVideoUri.startsWith("/")) {
                 add(publishedTheaterVideoUri)
@@ -1112,7 +1002,7 @@ class DramaRepository(
 
         deleteChaptersAtomically {
             check(dao.getEpisode(episodeId)?.projectId == projectId &&
-                dao.getEpisode(episodeId)?.exportedVideoPath == exportedVideoPath &&
+                dao.getEpisode(episodeId)?.exportedComicPath == exportedComicPath &&
                 dao.getProjectTakes(projectId).filter { take -> episodeShots.any { it.id == take.shotId } } == episodeTakes &&
                 dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex } == episodeShots.sortedBy { it.shotIndex }) { "删除期间章节已变更，请重试" }
             episodeShots.forEach { requireShotEditable(it.toDomain()) }
@@ -1255,8 +1145,8 @@ class DramaRepository(
                 shotIndex = Math.addExact(lastIndex.coerceAtLeast(0), 1),
                 durationSeconds = draft.durationSeconds.coerceIn(1, 30),
                 status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "",
-                remoteTaskId = "", remotePollEndpoint = "", remoteVideoUrl = "", localVideoPath = "",
-                localAudioPath = "", audioDurationMs = 0L, lipSyncedVideoPath = "", updatedAt = System.currentTimeMillis()
+                remoteTaskId = "", remotePollEndpoint = "", remoteVideoUrl = "", keyframeLocalPath = "",
+                localAudioPath = "", audioDurationMs = 0L, keyframeLocalPath = "", updatedAt = System.currentTimeMillis()
             )
             dao.insertImportedShots(listOf(created.toEntity()))
             dao.invalidateEpisodeExport(episode.id)
@@ -1371,9 +1261,8 @@ class DramaRepository(
     ): Episode? {
         return runInRoomTransaction {
             val ep = dao.getEpisode(episodeId)?.toDomain() ?: return@runInRoomTransaction null
-            val preset = SubtitleStylePreset.fromId(subtitleStyleId)
             if (ep.subtitleStyleId == preset.id) return@runInRoomTransaction ep
-            val updated = ep.copy(subtitleStyleId = preset.id, exportedVideoPath = "", exportedAt = 0L)
+            val updated = ep.copy(subtitleStyleId = preset.id, exportedComicPath = "", exportedAt = 0L)
             dao.upsertEpisode(updated.toEntity())
             updated
         }
@@ -1413,7 +1302,6 @@ class DramaRepository(
      * 以及 `exports/bgm_<episodeId>_*` 内置情绪 BGM，避免删除章节后残留孤儿音频。
      */
     private suspend fun removeShotMixes(ids: Collection<String>) = withContext(Dispatchers.IO) {
-        listOf(sidecarRootDir, primarySidecarStoreDir()).distinct().forEach { ShotSfxMixStore(it).removeShots(ids) }
     }
 
     internal suspend fun cleanupEpisodeBgmAssets(episodeIds: Collection<String>, retained: Set<String> = emptySet()) {
@@ -1600,8 +1488,6 @@ class DramaRepository(
                     visualPrompt = visualPrompt.trim(),
                     dialogue = dialogue.trim(),
                     narration = narration.trim(),
-                    providerId = project?.defaultProviderId?.ifBlank { VideoProviderType.LOCAL_DEMO.id }
-                        ?: VideoProviderType.LOCAL_DEMO.id,
                     status = ShotStatus.DRAFT,
                     updatedAt = now
                 )
@@ -1690,8 +1576,8 @@ class DramaRepository(
                 }
                 val deleted = removed.mapTo(hashSetOf()) { it.id }
                 if (deleted.isEmpty()) return@runInRoomTransaction deleted
-                val candidates = removed.flatMap { listOf(it.localVideoPath, it.keyframeLocalPath, it.localAudioPath, it.lipSyncedVideoPath) } +
-                    dao.getProjectTakes(removed.first().projectId).filter { it.shotId in deleted }.map { it.localVideoPath }
+                val candidates = removed.flatMap { listOf(it.keyframeLocalPath, it.keyframeLocalPath, it.localAudioPath, it.keyframeLocalPath) } +
+                    dao.getProjectTakes(removed.first().projectId).filter { it.shotId in deleted }.map { it.keyframeLocalPath }
                 journalDeletion(DeletionCleanup(removed.first().projectId, emptyList(), deleted.toList(),
                     candidates.filter { it.isNotBlank() }.toSet()))
                 deleted.forEach { dao.deleteShotCascade(it) }
@@ -1713,51 +1599,7 @@ class DramaRepository(
             deleted.size
     }
 
-    suspend fun selectShotTake(shotId: String, take: ShotTake) = runInRoomTransaction {
-        val shot = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
-        requireShotEditable(shot)
-        require(take.shotId == shotId && take.projectId == shot.projectId && dao.getShotTakes(shotId).any {
-            it.toDomain().copy(isSelected = take.isSelected) == take
-        }) { "历史版本已变更或不属于此镜头" }
-        require(if (take.localVideoPath.isBlank()) take.remoteVideoUrl.isNotBlank()
-            else validateExistingMediaPath(take.localVideoPath).isNotEmpty()) { "历史版本文件已丢失" }
-        val resolvedLipSyncedPath = if (isLipSyncTake(take, shot)) {
-            take.localVideoPath.trim()
-        } else {
-            ""
-        }
-        val updatedShot = shot.copy(
-            localVideoPath = take.localVideoPath,
-            remoteVideoUrl = take.remoteVideoUrl,
-            remoteTaskId = "", remotePollEndpoint = "", errorMessage = "",
-            lipSyncedVideoPath = resolvedLipSyncedPath,
-            providerId = take.providerId,
-            modelName = take.modelName,
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.selectShotTakeAtomic(shotId, take.id, updatedShot.toEntity())
-        dao.invalidateEpisodeExport(shot.episodeId)
-    }
 
-    internal fun isLipSyncTake(take: ShotTake, currentShot: StoryboardShot): Boolean {
-        val idLower = take.id.trim().lowercase(Locale.US)
-        if (idLower.startsWith("take_pre_lipsync_")) return false
-        if (idLower.startsWith("take_lipsync_")) return true
-        val note = take.note.trim()
-        if (note.contains("对口型前") || note.contains("原视频")) return false
-        if (note.contains("对口型") || note.contains("口型同步") || note.contains("lipsync", ignoreCase = true)) {
-            return true
-        }
-        val takePath = take.localVideoPath.trim()
-        val currentLipPath = currentShot.lipSyncedVideoPath.trim()
-        if (takePath.isNotEmpty() && currentLipPath.isNotEmpty() && takePath == currentLipPath) {
-            return true
-        }
-        val fileName = File(takePath).name.lowercase(Locale.US)
-        return fileName.startsWith("lipsync_") || fileName.contains("_lipsync")
-    }
 
     suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
         val globalCfg = configStore.getLlmConfig()
@@ -1777,60 +1619,17 @@ class DramaRepository(
         return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
     }
 
-    suspend fun resolveTtsConfigForProject(projectId: String): TtsModelConfig =
         routedTtsConfig(projectId, forEstimate = false)
 
     // Estimates only need a price band. Missing credentials for an unused stage must not
     // prevent polling or downloading an already-paid video.
-    suspend fun estimateTtsConfigForProject(projectId: String): TtsModelConfig =
         routedTtsConfig(projectId, forEstimate = true)
 
-    private suspend fun routedTtsConfig(projectId: String, forEstimate: Boolean): TtsModelConfig {
-        val globalCfg = configStore.getTtsConfig()
-        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) {
-            return if (forEstimate) TtsModelConfig(globalCfg.providerType) else globalCfg
-        }
-        val overrideRaw = withContext(Dispatchers.IO) {
-            projectModelRoutingStore.getRouting(projectId)?.ttsProviderType?.trim().orEmpty()
-        }
-        if (overrideRaw.isEmpty()) return if (forEstimate) TtsModelConfig(globalCfg.providerType) else globalCfg
-        val resolvedType = TtsProviderType.entries.firstOrNull {
-            it.id.equals(overrideRaw, ignoreCase = true) || it.name.equals(overrideRaw, ignoreCase = true)
-        } ?: if (forEstimate) globalCfg.providerType else error("项目配音路由已失效，请在项目模型路由中重新选择配音服务")
-        if (forEstimate) return TtsModelConfig(resolvedType)
-        val config = if (resolvedType == globalCfg.providerType) globalCfg else TtsModelConfig(resolvedType)
-        val local = resolvedType == TtsProviderType.LOCAL_SYNTH_TTS ||
-            (resolvedType == TtsProviderType.FISH_SPEECH && LanOnlyCleartextInterceptor.isLanOrLocalUrl(config.baseUrl))
-        check(local || (config.apiKey.isNotBlank() && config.baseUrl.isNotBlank() && config.modelName.isNotBlank())) {
-            "项目配音服务 ${resolvedType.displayName} 未配置，请在「模型与我」选择该服务并填写地址、模型与 API Key，或切换到本地配音"
-        }
-        return config
-    }
 
-    suspend fun resolveLipSyncConfigForProject(projectId: String): LipSyncModelConfig =
         routedLipSyncConfig(projectId, forEstimate = false)
 
-    suspend fun estimateLipSyncConfigForProject(projectId: String): LipSyncModelConfig =
         routedLipSyncConfig(projectId, forEstimate = true)
 
-    private suspend fun routedLipSyncConfig(projectId: String, forEstimate: Boolean): LipSyncModelConfig {
-        val globalCfg = configStore.getLipSyncConfig()
-        val overrideRaw = withContext(Dispatchers.IO) {
-            projectModelRoutingStore.getRouting(projectId)?.lipSyncProviderType?.trim().orEmpty()
-        }
-        if (overrideRaw.isEmpty()) return if (forEstimate) LipSyncModelConfig(globalCfg.providerType) else globalCfg
-        val resolvedType = LipSyncProviderType.entries.firstOrNull {
-            it.id.equals(overrideRaw, ignoreCase = true) || it.name.equals(overrideRaw, ignoreCase = true)
-        } ?: if (forEstimate) globalCfg.providerType else error("项目对口型路由已失效，请在项目模型路由中重新选择对口型服务")
-        if (forEstimate) return LipSyncModelConfig(resolvedType)
-        val config = if (resolvedType == globalCfg.providerType) globalCfg else LipSyncModelConfig(resolvedType)
-        val local = resolvedType == LipSyncProviderType.DISABLED ||
-            (resolvedType == LipSyncProviderType.MUSETALK_COMPAT && LanOnlyCleartextInterceptor.isLanOrLocalUrl(config.baseUrl))
-        check(local || (config.apiKey.isNotBlank() && config.baseUrl.isNotBlank())) {
-            "项目对口型服务 ${resolvedType.displayName} 未配置，请在「模型与我」选择该服务并填写地址及凭据，或关闭对口型"
-        }
-        return config
-    }
 
     suspend fun generateScriptAndStoryboard(
         projectId: String,
@@ -2012,7 +1811,6 @@ class DramaRepository(
         audioFile: File?,
         subtitleText: String? = null,
         subtitleFormat: String? = null,
-        targetShotMs: Long = AudioFirstChapterSplitter.DEFAULT_TARGET_SHOT_MS,
         enrichPromptsWithLlm: Boolean = false
     ): Result<Episode> =
         importAudioFirstChapterImpl(projectId, title, audioFile, subtitleText, subtitleFormat, targetShotMs, enrichPromptsWithLlm)
@@ -2076,7 +1874,7 @@ class DramaRepository(
     suspend fun inspectExportedEpisode(episodeId: String): Result<EpisodeQaReport> =
         runSuspendCatching {
             val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-            val exportedPath = episode.exportedVideoPath.trim()
+            val exportedPath = episode.exportedComicPath.trim()
             require(exportedPath.isNotBlank()) { "当前剧集尚未合成导出成片 MP4" }
             withContext(Dispatchers.IO) {
                 VideoQualityInspector.inspectExportedEpisode(File(exportedPath))
@@ -2179,7 +1977,6 @@ class DramaRepository(
 
     suspend fun cleanupOrphanedTempFiles(): Result<Long> = cleanupOrphanedTempFilesImpl()
 
-    suspend fun publishEpisodeToTheater(projectId: String, episodeId: String): Result<TheaterDramaItem> =
         runSuspendCatching {
             val projectRow = dao.getProject(projectId) ?: error("项目不存在")
             val project = projectRow.toDomain()
@@ -2189,25 +1986,24 @@ class DramaRepository(
             val shotRows = dao.getEpisodeShots(episodeId)
             val shots = shotRows.map { it.toDomain() }
 
-            val hasExportedVideo = episode.exportedVideoPath.isNotBlank() && (shots.isEmpty() || episode.exportedAt > 0L) &&
+            val hasExportedVideo = episode.exportedComicPath.isNotBlank() && (shots.isEmpty() || episode.exportedAt > 0L) &&
                 shots.none { it.updatedAt > episode.exportedAt } &&
                 withContext(Dispatchers.IO) {
                     VideoQualityInspector.inspectExportedEpisode(
-                        File(episode.exportedVideoPath),
+                        File(episode.exportedComicPath),
                         expectedMinDurationMs = 1L
                     ).verdict == QaVerdict.PASSED
                 }
             val videoPath = if (hasExportedVideo) {
-                episode.exportedVideoPath
+                episode.exportedComicPath
             } else {
                 assembleEpisodeVideo(episodeId, exportToGallery = false, burnSubtitles = episode.burnSubtitles,
                     requireVoiceover = true).getOrThrow()
             }
 
             val publishedRow = if (hasExportedVideo) episodeRow else dao.getEpisode(episodeId) ?: error("章节已删除")
-            check(publishedRow.copy(exportedVideoPath = episodeRow.exportedVideoPath, exportedAt = episodeRow.exportedAt) == episodeRow &&
-                publishedRow.exportedVideoPath == videoPath) { "合成期间章节已变化，请重试" }
-            val providerBadge = VideoProviderType.entries
+            check(publishedRow.copy(exportedComicPath = episodeRow.exportedComicPath, exportedAt = episodeRow.exportedAt) == episodeRow &&
+                publishedRow.exportedComicPath == videoPath) { "合成期间章节已变化，请重试" }
                 .firstOrNull { it.id == project.defaultProviderId }?.shortBadge ?: "AI工作台"
             val dramaId = "user_drama_${project.id}"
             val theaterEpId = "te_user_${episode.id}"
@@ -2225,24 +2021,6 @@ class DramaRepository(
                 allProjectEpisodes.size,
                 updatedEpCount
             )
-            val drama = TheaterDramaItem(
-                id = dramaId,
-                title = project.title,
-                subtitle = project.logline,
-                genre = project.genre,
-                totalEpisodes = totalEpCount,
-                updatedEpisodes = updatedEpCount,
-                rating = existingDrama?.rating ?: 9.9f,
-                hotScoreLabel = existingDrama?.hotScoreLabel ?: "工作台新作",
-                modelBadge = providerBadge,
-                rankNumber = existingDrama?.rankNumber,
-                isFollowed = existingDrama?.isFollowed ?: true,
-                isUserCreated = true,
-                sourceProjectId = project.id,
-                coverPaletteStart = project.coverColorStart,
-                coverPaletteEnd = project.coverColorEnd,
-                tags = listOf(project.genre.label, "我的作品", providerBadge)
-            )
 
             val existingEp = dao.getTheaterEpisode(theaterEpId)?.toDomain()
             val videoReport = withContext(Dispatchers.IO) {
@@ -2252,22 +2030,6 @@ class DramaRepository(
                 "成片视频校验失败（${videoReport.summary}），请重新导出后再上架"
             }
             val durationMs = videoReport.durationMs
-            val theaterEp = TheaterEpisodeItem(
-                id = theaterEpId,
-                dramaId = dramaId,
-                episodeNumber = episode.episodeNumber,
-                title = episode.title,
-                synopsis = episode.synopsis,
-                videoUri = videoPath,
-                durationMs = durationMs,
-                likesCount = existingEp?.likesCount ?: 1024,
-                isLiked = existingEp?.isLiked ?: false,
-                modelLabel = "$providerBadge · ${project.aspectRatio}",
-                danmakuList = existingEp?.danmakuList ?: listOf(
-                    DanmakuComment("ud1", "导演亲自下场拍的短剧太有排面了！", 400L, 0xFFFFB800, true),
-                    DanmakuComment("ud2", "前排围观工作台自制大片", 1800L, 0xFFFFFFFF)
-                )
-            )
 
             dao.publishEpisodeToTheaterAtomic(
                 drama = drama.toEntity(),
@@ -2285,98 +2047,15 @@ class DramaRepository(
         dao.updateDramaFollow(dramaId, !currentlyFollowed)
     }
 
-    suspend fun toggleLikeEpisode(episode: TheaterEpisodeItem) {
-        val lock = theaterEpisodeLocks.computeIfAbsent(episode.id) { Mutex() }
-        lock.withLock {
-            val latest = dao.getTheaterEpisode(episode.id)?.toDomain() ?: return@withLock
-            val nextLiked = !latest.isLiked
-            val nextCount = if (nextLiked) latest.likesCount + 1 else (latest.likesCount - 1).coerceAtLeast(0)
-            dao.updateEpisodeLike(latest.id, nextLiked, nextCount)
-        }
-    }
 
-    suspend fun appendDanmaku(episode: TheaterEpisodeItem, text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val lock = theaterEpisodeLocks.computeIfAbsent(episode.id) { Mutex() }
-        lock.withLock {
-            val latest = dao.getTheaterEpisode(episode.id)?.toDomain() ?: return@withLock
-            val next = latest.danmakuList + DanmakuComment(
-                id = "dm_${UUID.randomUUID().toString().take(6)}",
-                text = trimmed,
-                timeOffsetMs = 500L,
-                colorHex = 0xFFFFB800,
-                isHighlight = true
-            )
-            dao.updateEpisodeDanmaku(latest.id, latest.copy(danmakuList = next).toEntity().danmakuJson)
-        }
-    }
 
     suspend fun recordWatchHistory(dramaId: String, episodeNumber: Int) {
         if (dramaId.isBlank()) return
         dao.upsertWatchHistory(
-            WatchHistoryEntity(dramaId, episodeNumber.coerceAtLeast(1), System.currentTimeMillis())
         )
     }
 
-    suspend fun forkDramaIntoWorkbench(drama: TheaterDramaItem, episodes: List<TheaterEpisodeItem>): DramaProject {
-        val project = createProject(
-            title = "${drama.title}·二创魔改版",
-            genre = drama.genre,
-            logline = "基于《${drama.title}》二创：${drama.subtitle}",
-            visualStyle = "黄果AI二创魔改风格，高饱和暖金氛围，9:16竖屏节奏",
-            providerId = configStore.getVideoConfigs().firstOrNull { it.isReadyForRemote() }?.providerType?.id
-                ?: VideoProviderType.LOCAL_DEMO.id
-        )
-        val lead = CharacterAsset(
-            id = "char_${UUID.randomUUID().toString().take(8)}",
-            projectId = project.id,
-            name = "主角一号",
-            roleTag = "二创主视角",
-            appearancePrompt = "高颜值东亚青年，轮廓立体，戏剧张力眼神",
-            wardrobePrompt = "暗黑高定西装或赛博风衣",
-            accentColor = drama.coverPaletteStart
-        )
-        dao.upsertCharacter(lead.toEntity())
-        val ep = Episode(
-            id = "ep_${UUID.randomUUID().toString().take(8)}",
-            projectId = project.id,
-            episodeNumber = 1,
-            title = "第1集：平行时空二创开篇",
-            synopsis = episodes.firstOrNull()?.synopsis ?: drama.subtitle
-        )
-        dao.upsertEpisode(ep.toEntity())
-        val shots = listOf(
-            StoryboardShot(
-                id = "shot_${UUID.randomUUID().toString().take(8)}",
-                episodeId = ep.id,
-                projectId = project.id,
-                shotIndex = 1,
-                characterIds = listOf(lead.id),
-                visualPrompt = "魔改反转开场：${drama.subtitle}，电影级暖金光影冲破屏幕",
-                dialogue = "「这一次，剧本由我重写！」",
-                emotionMood = "强反转二创",
-                providerId = project.defaultProviderId
-            ),
-            StoryboardShot(
-                id = "shot_${UUID.randomUUID().toString().take(8)}",
-                episodeId = ep.id,
-                projectId = project.id,
-                shotIndex = 2,
-                characterIds = listOf(lead.id),
-                visualPrompt = "高能对峙特写，镜头急剧推进，背景全息光粒子炸裂",
-                dialogue = "「所有人都以为我输了，其实游戏才刚开始。」",
-                emotionMood = "爽感爆发",
-                providerId = project.defaultProviderId
-            )
-        )
-        dao.upsertShots(shots.map { it.toEntity() })
-        return project
-    }
 
-    suspend fun saveVideoModelConfig(config: VideoModelConfig) {
-        configStore.saveProviderConfig(config)
-    }
 
     suspend fun setActiveDefaultProvider(providerId: String) {
         configStore.setActiveDefaultProvider(providerId)
@@ -2390,43 +2069,17 @@ class DramaRepository(
         configStore.saveImageConfig(config)
     }
 
-    suspend fun saveTtsConfig(config: TtsModelConfig) {
-        configStore.saveTtsConfig(config)
-    }
 
-    suspend fun saveLipSyncConfig(config: LipSyncModelConfig) {
-        configStore.saveLipSyncConfig(config)
-    }
 
     suspend fun saveImageHostConfig(config: ImageHostConfig) {
         configStore.saveImageHostConfig(config)
     }
 
-    suspend fun saveAudioHostConfig(config: AudioHostConfig) {
-        configStore.saveAudioHostConfig(config)
-    }
 
     suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
         configStore.saveCostGovernanceConfig(config)
     }
 
-    suspend fun testProviderConnection(config: VideoModelConfig): ConnectionTestResult {
-        val adapter = adapterRegistry.get(config.providerType)
-        val res = adapter.testConnection(config)
-        dao.insertTaskLog(
-            TaskLogEntry(
-                id = UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                providerName = config.providerType.displayName,
-                shotId = "health_check",
-                action = "TEST",
-                httpCode = res.httpCode,
-                success = res.success,
-                message = res.message
-            ).toEntity()
-        )
-        return res
-    }
 
     suspend fun clearTaskLogs() {
         dao.clearTaskLogs()
@@ -2507,42 +2160,6 @@ class DramaRepository(
         "文生图连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
-    suspend fun probeTtsConnectivity(draft: TtsModelConfig? = null): Result<String> = runSuspendCatching {
-        val cfg = draft ?: configStore.getTtsConfig()
-        val rawBase = cfg.baseUrl.trim()
-        val rawKey = cfg.apiKey.trim()
-        if (cfg.providerType == TtsProviderType.LOCAL_SYNTH_TTS ||
-            rawBase.startsWith("local://", ignoreCase = true)
-        ) {
-            return@runSuspendCatching "当前处于本地 Android TTS 兜底模式（免 Key），离线配音可用"
-        }
-        require(rawBase.isNotBlank()) { "TTS Base URL 未配置，请填写远端接口地址" }
-        require(rawKey.isNotBlank()) { "TTS API Key 未配置，请填写有效密钥" }
-        require(
-            rawBase.startsWith("http://", ignoreCase = true) ||
-                rawBase.startsWith("https://", ignoreCase = true)
-        ) { "TTS Base URL 格式无效，必须以 http:// 或 https:// 开头" }
-
-        val normalizedBase = httpSupport.normalizeBaseUrl(rawBase)
-        val probeUrl = when (cfg.providerType) {
-            TtsProviderType.OPENAI_COMPAT_TTS -> {
-                if (normalizedBase.endsWith("/models", ignoreCase = true)) {
-                    normalizedBase
-                } else {
-                    "$normalizedBase/models"
-                }
-            }
-            else -> normalizedBase
-        }
-        val res = httpSupport.probeEndpoint(
-            url = probeUrl,
-            headers = mapOf("Authorization" to "Bearer $rawKey")
-        )
-        if (!res.success) {
-            error("TTS 连通探测失败（${cfg.providerType.displayName}）：${res.message}")
-        }
-        "TTS 连通正常（${cfg.providerType.displayName}）：${res.message}"
-    }
 
     suspend fun probeImageHostConnectivity(draft: ImageHostConfig? = null): Result<String> = runSuspendCatching {
         val cfg = draft ?: configStore.getImageHostConfig()
@@ -2584,7 +2201,7 @@ class DramaRepository(
         inputStream: InputStream,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.GOD_OF_WAR,
-        aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+        aspectRatio: String = ComicAspectRatio.LANDSCAPE_16_9.ratio,
         narratorVoiceId: String = "zh_male_narrator_warm"
     ): Result<DramaProject> =
         importNovelDocxAsProjectImpl(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
@@ -2593,7 +2210,7 @@ class DramaRepository(
         rawText: String,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.GOD_OF_WAR,
-        aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+        aspectRatio: String = ComicAspectRatio.LANDSCAPE_16_9.ratio,
         narratorVoiceId: String = "zh_male_narrator_warm"
     ): Result<DramaProject> =
         importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
@@ -2641,14 +2258,14 @@ class DramaRepository(
             progressPercent = 0,
             remoteTaskId = "",
             remoteVideoUrl = "",
-            localVideoPath = "",
+            keyframeLocalPath = "",
             errorMessage = "",
             keyframeLocalPath = "",
             firstFrameUrl = "",
             lastFrameUrl = "",
             localAudioPath = "",
             audioDurationMs = 0L,
-            lipSyncedVideoPath = "",
+            keyframeLocalPath = "",
             remotePollEndpoint = "",
             updatedAt = now
         )
@@ -2680,7 +2297,7 @@ class DramaRepository(
         require(cleanTitle.isNotEmpty()) { "项目标题不能为空" }
         runInRoomTransaction {
             val existing = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-            val resolvedRatio = if (aspectRatio.isNotBlank()) VideoAspectRatio.fromRatio(aspectRatio).ratio else existing.aspectRatio
+            val resolvedRatio = if (aspectRatio.isNotBlank()) ComicAspectRatio.fromRatio(aspectRatio).ratio else existing.aspectRatio
             val updated = existing.copy(
                 title = cleanTitle,
                 genre = genre,
@@ -2716,9 +2333,9 @@ class DramaRepository(
         val publishedById = dao.getTheaterEpisodesByDrama("user_drama_$projectId").associateBy { it.id }
         val publishedTheaterIds = toDelete.map { "te_user_${it.id}" }
         val candidates = buildSet<String> {
-            toDelete.forEach { ep -> ep.exportedVideoPath.takeIf(String::isNotBlank)?.let(::add) }
+            toDelete.forEach { ep -> ep.exportedComicPath.takeIf(String::isNotBlank)?.let(::add) }
             deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-            initialTakes.filter { it.shotId in deletedIds && it.localVideoPath.startsWith('/') }.forEach { add(it.localVideoPath) }
+            initialTakes.filter { it.shotId in deletedIds && it.keyframeLocalPath.startsWith('/') }.forEach { add(it.keyframeLocalPath) }
             publishedTheaterIds.mapNotNull { publishedById[it]?.videoUri }.filter { it.startsWith("/") }.forEach(::add)
         }
         deleteChaptersAtomically {
@@ -2921,9 +2538,6 @@ class DramaRepository(
     suspend fun probeVideoConnectivity(): Result<String> = runSuspendCatching {
         val activeId = configStore.activeProviderIdFlow.first()
         val cfg = configStore.getProviderConfig(activeId)
-        if (cfg.providerType == VideoProviderType.LOCAL_DEMO) {
-            return@runSuspendCatching "当前处于本地演练视频引擎模式（免 Key），离线渲染可用"
-        }
         val res = testProviderConnection(cfg)
         if (!res.success) {
             error("视频引擎连通探测失败（${cfg.providerType.displayName}）：${res.message}")
@@ -2931,35 +2545,6 @@ class DramaRepository(
         "视频引擎连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
-    suspend fun probeLipSyncConnectivity(draft: LipSyncModelConfig? = null): Result<String> = runSuspendCatching {
-        val cfg = draft ?: configStore.getLipSyncConfig()
-        if (cfg.providerType == LipSyncProviderType.DISABLED) {
-            return@runSuspendCatching "对口型引擎当前已关闭（可在模型配置中按需开启）"
-        }
-        val rawBase = cfg.baseUrl.trim()
-        val rawKey = cfg.apiKey.trim()
-        require(rawBase.isNotBlank()) { "对口型 Base URL 未配置，请填写远端接口地址" }
-        require(
-            rawBase.startsWith("http://", ignoreCase = true) ||
-                rawBase.startsWith("https://", ignoreCase = true)
-        ) { "对口型 Base URL 格式无效，必须以 http:// 或 https:// 开头" }
-        if (cfg.providerType != LipSyncProviderType.MUSETALK_COMPAT) {
-            require(rawKey.isNotBlank()) { "对口型 API Key 未配置，请填写有效密钥" }
-        }
-        val headers = if (rawKey.isNotBlank()) {
-            mapOf("Authorization" to "Bearer $rawKey")
-        } else {
-            emptyMap()
-        }
-        val res = httpSupport.probeEndpoint(
-            url = httpSupport.normalizeBaseUrl(rawBase),
-            headers = headers
-        )
-        if (!res.success) {
-            error("对口型引擎连通探测失败（${cfg.providerType.displayName}）：${res.message}")
-        }
-        "对口型引擎连通正常（${cfg.providerType.displayName}）：${res.message}"
-    }
 
     suspend fun summarizeModelCallLogs(): ModelCallStats {
         val logs = dao.observeTaskLogs().first().map { it.toDomain() }
@@ -3044,7 +2629,6 @@ class DramaRepository(
                         )
                     )
                     configStore.saveLipSyncConfig(
-                        lipCfg.copy(providerType = LipSyncProviderType.DISABLED)
                     )
                     setMaxVideoConcurrency(1)
                     "已切换至「低成本草稿」生产档位（720p / 5s / 关闭对口型 / 并发=1）"
@@ -3153,11 +2737,11 @@ class DramaRepository(
     }
 
     internal fun resolveShotVideoFile(shot: StoryboardShot): File? {
-        val lipFile = shot.lipSyncedVideoPath.takeIf { it.isNotBlank() }
+        val lipFile = shot.keyframeLocalPath.takeIf { it.isNotBlank() }
             ?.let(::File)
             ?.takeIf { it.exists() && it.length() > 0L }
         if (lipFile != null) return lipFile
-        return shot.localVideoPath.takeIf { it.isNotBlank() }
+        return shot.keyframeLocalPath.takeIf { it.isNotBlank() }
             ?.let(::File)
             ?.takeIf { it.exists() && it.length() > 0L }
     }
@@ -3447,8 +3031,6 @@ class DramaRepository(
     // ==================== Wave-2 方案九：视频 API 熔断器与实时健康度路由 ====================
 
     fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> {
-        val providerIds = VideoProviderType.entries
-            .filter { it != VideoProviderType.LOCAL_DEMO }
             .map { it.id }
         return ProviderCircuitBreaker.shared.snapshotAllStatuses(providerIds)
     }

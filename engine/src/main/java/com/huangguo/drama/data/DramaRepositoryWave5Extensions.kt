@@ -7,7 +7,6 @@ import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -181,7 +180,7 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
         template.name.trim().ifEmpty { "未命名短剧" }
     }
     val visualStyle = template.visualStyleTag.trim()
-        .ifEmpty { "电影级真人写实质感，35mm自然光影" }
+        .ifEmpty { "精致国漫厚涂质感，35mm自然光影" }
     val logline = template.description.trim()
         .ifEmpty { "基于风格模板「${template.name.trim().ifEmpty { template.templateId }}」创建" }
     val inferredGenre = inferGenreFromTemplate(template)
@@ -195,9 +194,7 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     )
 
     val moodboardPrompt = template.moodboardPrompt.trim()
-    val matchedPlatform = PublishPlatformPreset.entries.firstOrNull {
-        it.name.equals(template.defaultPlatformName.trim(), ignoreCase = true)
-    }
+    val matchedPlatform: String? = template.defaultPlatformName.ifBlank { null }
 
     var persistedProject = created
     val nextStoryBibleNotes = if (moodboardPrompt.isNotEmpty()) {
@@ -275,8 +272,8 @@ suspend fun DramaRepository.exportCurrentProjectAsTemplate(
         .ifEmpty { styleControls.moodboardLocalPath.trim() }
 
     val defaultPlatformName = when (project.aspectRatio.trim()) {
-        PublishPlatformPreset.DOUYIN_VERTICAL.aspectRatio -> PublishPlatformPreset.DOUYIN_VERTICAL.name
-        else -> PublishPlatformPreset.BILIBILI_1080P.name
+        "9:16" -> "COMIC_STRIP"
+        else -> "COMIC_PAGE"
     }
 
     val templateId = "tpl_${UUID.randomUUID().toString().take(8)}"

@@ -39,7 +39,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -59,7 +58,6 @@ fun Wave8StoryboardBatchBar(
     onBatchDelete: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
     lockedShotIds: Set<String> = emptySet(),
-    availableProviders: List<VideoProviderType> = VideoProviderType.entries,
     isBusy: Boolean = false,
     onExitSelectionMode: () -> Unit = {}
 ) {
@@ -353,7 +351,6 @@ private fun Wave8BatchDurationDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WAVE8_PRESET_DURATIONS_SECONDS.forEach { preset ->
-                val isPicked = validation.durationSeconds == preset
                 Wave8CompactPillButton(
                     label = "${preset}s",
                     selected = isPicked,
@@ -399,7 +396,6 @@ private fun Wave8BatchDurationDialog(
                 enabled = validation.isValid,
                 modifier = Modifier.testTag(WAVE8_BATCH_DURATION_CONFIRM_TAG),
                 onClick = {
-                    validation.durationSeconds?.let(onConfirm)
                 }
             ) {
                 Text(

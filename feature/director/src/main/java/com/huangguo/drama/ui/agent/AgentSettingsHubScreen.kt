@@ -74,8 +74,8 @@ fun AgentSettingsHubScreen(
         }
         buildString {
             append("总导演：${slotLabel(AgentModelSlot.DIRECTOR)}\n")
-            append("视频：${slotLabel(AgentModelSlot.VIDEO)} · 绘图：${slotLabel(AgentModelSlot.IMAGE)}\n")
-            append("配音：${slotLabel(AgentModelSlot.VOICE)}")
+            append("视频：${slotLabel(AgentModelSlot.SCRIPT)} · 绘图：${slotLabel(AgentModelSlot.IMAGE)}\n")
+            append("配音：${slotLabel(AgentModelSlot.VISION)}")
         }
     }
 

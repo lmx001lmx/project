@@ -226,10 +226,8 @@ internal fun prettyFormatJsonOrText(raw: String): String {
 
 internal fun buildAssetEntries(
     artifactPaths: List<String>,
-    previewVideoPath: String?
 ): List<ToolAssetEntry> {
     val ordered = LinkedHashSet<String>()
-    val normalizedPreview = previewVideoPath?.trim().orEmpty()
     if (normalizedPreview.isNotEmpty()) {
         ordered.add(normalizedPreview)
     }

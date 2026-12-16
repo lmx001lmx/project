@@ -46,7 +46,6 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.hasPendingRemoteTask
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -70,7 +69,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     shots: List<StoryboardShot>,
     fullIndex: Int,
     selectedEpisodeId: String,
-    takes: List<ShotTake>,
     busyShotActions: Set<String>,
     lockedShotIds: Set<String>,
     shotReviewNotes: List<ShotReviewNote>,
@@ -117,7 +115,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
     onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onGenerateShot: (String) -> Unit,
     onEditShot: (StoryboardShot) -> Unit,
@@ -137,14 +134,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (shot.localAudioPath.isNotBlank()) {
-            ChipButton(
-                label = if (isPlayingThisShotAudio) "停止" else "试听配音",
-                selected = isPlayingThisShotAudio
-            ) {
-                onTogglePlayShotAudio(shot)
-            }
-        }
         if (wave8MultiSelectMode) {
             ChipButton(
                 label = if (wave8Selection.isSelected(shot.id)) "已选中" else "勾选",
@@ -275,7 +264,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             onToggleExpandedReview(shot.id)
         }
         val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
-        if (shot.localVideoPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
+        if (shot.keyframeLocalPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
             ChipButton(
                 label = if (extractFrameBusy) "抽帧中..." else "精准抽帧",
                 selected = expandedExtractFrameShotId == shot.id,
@@ -436,7 +425,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     val isTakesExpanded = expandedTakesShotId == shot.id
     val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
     var takeRecords by remember(shot.id) { mutableStateOf<List<ShotTakeRecord>>(emptyList()) }
-    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.localVideoPath, takes, shotHasBusyAction) {
+    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.keyframeLocalPath, takes, shotHasBusyAction) {
         if (isTakesExpanded) {
             takeRecords = withContext(Dispatchers.IO) {
                 runCatchingCancellable { onListShotTakes(shot.id) }.getOrElse { emptyList() }
@@ -573,7 +562,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(shotTakes.withIndex().toList(), key = { it.value.id }) { (idx, take) ->
                 val current = take.isSelected && shot.status == ShotStatus.COMPLETED &&
-                    take.localVideoPath.isNotBlank() && take.localVideoPath == shot.localVideoPath
+                    take.keyframeLocalPath.isNotBlank() && take.keyframeLocalPath == shot.keyframeLocalPath
                 ChipButton(
                     label = "版本#${shotTakes.size - idx}" + if (current) "✓" else "",
                     selected = current
@@ -593,7 +582,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(HuangguoColors.SuccessSoftBg)
-                    .clickable { onPreviewShot(shot.id, shot.shotIndex, shot.localVideoPath) }
+                    .clickable { onPreviewShot(shot.id, shot.shotIndex, shot.keyframeLocalPath) }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

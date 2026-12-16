@@ -572,7 +572,7 @@ fun AgentBookshelfDrawerContent(
                                 .background(HuangguoColors.SurfaceCard)
                                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    onPlayVideo(ep.exportedVideoPath)
+                                    onPlayVideo(ep.exportedComicPath)
                                     onCloseDrawer()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),

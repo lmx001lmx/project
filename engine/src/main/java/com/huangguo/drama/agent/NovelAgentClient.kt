@@ -206,9 +206,9 @@ class NovelAgentClient(
 
         val endpoint = resolveEndpointForProvider(profile)
         val promptText = buildString {
-            appendLine("你是专业影视美术与视觉一致性审核导演。请根据预期描述严格检查这张图片：")
+            appendLine("你是专业漫画美术与视觉一致性审核主编。请根据预期描述严格检查这张图片：")
             appendLine("预期描述：$expectedDescription")
-            appendLine("检查维度：1) 人物外貌/服装/场景是否忠实原著与预期描述；2) 是否具备真人写实电影质感、无明显畸变/多余手指/乱码文字/水印；3) 构图与光影是否合理。")
+            appendLine("检查维度：1) 人物外貌/服装/场景是否忠实原著与预期描述；2) 是否符合漫画画风、角色设定与分格构图要求、无明显畸变/多余手指/乱码文字/水印；3) 构图与光影是否合理。")
             appendLine("请仅输出严格 JSON 对象，不要包含额外解释：")
             append("""{"passed": true, "score": 88, "summary": "一句话总结", "issues": ["问题1"]}""")
         }

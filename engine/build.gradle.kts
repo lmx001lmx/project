@@ -23,7 +23,6 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:agent"))
     implementation(project(":core:comic"))
-    implementation(project(":core:media"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.datastore.preferences)

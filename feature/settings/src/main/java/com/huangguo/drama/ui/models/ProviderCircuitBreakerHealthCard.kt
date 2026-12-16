@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.remote.CircuitState
 import com.huangguo.drama.data.remote.ProviderHealthStatus
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
@@ -87,7 +86,6 @@ internal fun ProviderCircuitBreakerHealthCard(
             )
         } else {
             providerHealthStatuses.forEach { status ->
-                val providerLabel = VideoProviderType.entries
                     .firstOrNull { it.id == status.providerId }?.displayName
                     ?: status.providerId
                 val (badgeBg, badgeColor) = when (status.state) {

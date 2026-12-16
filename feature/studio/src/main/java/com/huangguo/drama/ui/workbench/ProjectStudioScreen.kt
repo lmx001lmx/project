@@ -15,7 +15,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
@@ -34,18 +33,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.media.BgmMoodPreset
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.EpisodeQaReport
-import com.huangguo.drama.media.ExportQualityPreset
-import com.huangguo.drama.media.FilmColorGrade
-import com.huangguo.drama.media.ReframeMode
-import com.huangguo.drama.media.SubtitleBurnInConfig
-import com.huangguo.drama.media.TransitionDurationPreset
-import com.huangguo.drama.media.WatermarkConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import kotlinx.coroutines.launch
@@ -56,7 +44,6 @@ fun ProjectStudioScreen(
     characters: List<CharacterAsset>,
     episodes: List<Episode>,
     allShots: List<StoryboardShot>,
-    videoConfigs: List<VideoModelConfig>,
     onBack: () -> Unit,
     onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
     onSaveCharacter: (CharacterAsset) -> Unit,
@@ -71,7 +58,6 @@ fun ProjectStudioScreen(
     onGoToModelHub: () -> Unit,
     onOpenTheater: () -> Unit,
     scenes: List<SceneAsset> = emptyList(),
-    takes: List<ShotTake> = emptyList(),
     onSaveScene: (SceneAsset) -> Unit = {},
     onDeleteScene: (String) -> Unit = {},
     onGenerateKeyframe: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
@@ -80,7 +66,6 @@ fun ProjectStudioScreen(
     onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onAutoProduceEpisode: suspend (episodeId: String, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary> = { _, _ -> Result.failure(UnsupportedOperationException()) },
-    onSelectShotTake: (String, ShotTake) -> Unit = { _, _ -> },
     onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
     onExportJianyingDraft: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onGenerateCharacterPortrait: suspend (String) -> Result<CharacterAsset> = { Result.failure(UnsupportedOperationException("未配置定妆照服务")) },
@@ -93,10 +78,8 @@ fun ProjectStudioScreen(
     onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置内置情绪BGM")) },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
-    onUpdateShotSfxTransition: suspend (shotId: String, sfxCue: String, transitionType: String) -> Unit = { _, _, _ -> },
     onGenerateCoverPoster: suspend (episodeId: String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置封面海报生成")) },
     onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
-    onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onUpdateEpisodeBgmPath: suspend (episodeId: String, bgmPath: String) -> Unit = { _, _ -> },
     onLoadEpisodeBgmPath: suspend (episodeId: String) -> String = { "" },
@@ -107,13 +90,11 @@ fun ProjectStudioScreen(
     onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
-    onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
     onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
-    onUpdateProjectSettings: ((projectId: String, aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onMergeChaptersToLongFilm: (suspend (projectId: String, episodeIds: List<String>) -> Result<Pair<File, File>>)? = null,
@@ -129,7 +110,6 @@ fun ProjectStudioScreen(
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)? = null,
     onExportLongFilmToGallery: (suspend (videoPath: String, displayTitle: String) -> Result<String>)? = null,
     onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
-    onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
     onAssembleEpisodeFull: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     bookRemainingCost: ProductionCostEstimate? = null,
     projectActualCostCny: Double? = null,
@@ -185,9 +165,6 @@ fun ProjectStudioScreen(
     jumpToEpisodeAndShot: Pair<String, String>? = null,
     onConsumedJumpTarget: () -> Unit = {},
     onEnqueueBackgroundBatchAdapt: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
-    onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
-    onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
-    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
@@ -198,13 +175,12 @@ fun ProjectStudioScreen(
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
     onEstimateEpisodeWithOptions: (suspend (String, Boolean) -> ProductionCostEstimate)? = null,
     onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null,
-    autoLipSync: Boolean = false,
     onAutoLipSyncChange: ((Boolean) -> Unit)? = null,
     onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
-    val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
+    val tabs = listOf("剧本拆解", "角色场景", "漫画分格", "漫画导出")
 
     var standaloneEpisodeId by rememberSaveable(project.id, initialEpisodeId) {
         val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
@@ -354,7 +330,6 @@ fun ProjectStudioScreen(
                 session = session
             )
             2 -> ProjectStudioStoryboardTabHost(
-                autoLipSync = autoLipSync,
                 onAutoLipSyncChange = onAutoLipSyncChange,
                 onSaveEditedShot = onSaveEditedShot,
                 project = project,
@@ -365,7 +340,6 @@ fun ProjectStudioScreen(
                 characters = characters,
                 episodes = episodes,
                 allShots = allShots,
-                videoConfigs = videoConfigs,
                 onSaveShot = onSaveShot,
                 onDeleteShot = onDeleteShot,
                 onGenerateShotVideo = onGenerateShotVideo,
@@ -532,13 +506,6 @@ fun ProjectStudioScreen(
                             }
                             .onFailure { session.statusBanner = "多集批量归档失败：${it.message ?: "未知错误"}" }
                     }
-                },
-                onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition ?: { epId, transitionType ->
-                    allShots
-                        .filter { it.episodeId == epId }
-                        .forEach { shot ->
-                            onUpdateShotSfxTransition(shot.id, shot.sfxCue, transitionType)
-                        }
                 },
                 onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect,
                 onFinishingConfigChanged = { burnInConfig, transitionPreset, watermarkConfig, coverAspect ->

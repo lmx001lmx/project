@@ -18,7 +18,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.huangguo.drama.comic.ComicRegionEditMode
 import com.huangguo.drama.comic.ComicRegionMaskCompositor
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -26,7 +25,6 @@ import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -145,9 +143,9 @@ class ImageGenerationService(
                         it.startsWith("https://", ignoreCase = true)
                 }
             )
-            val resolvedSize = resolveEffectiveSize(config, VideoAspectRatio.LANDSCAPE_16_9.ratio)
+            val resolvedSize = resolveEffectiveSize(config, ComicAspectRatio.LANDSCAPE_16_9.ratio)
             val effectiveSize = if (isSquareOrPortraitSize(resolvedSize)) {
-                VideoAspectRatio.LANDSCAPE_16_9.imageSize
+                ComicAspectRatio.LANDSCAPE_16_9.imageSize
             } else {
                 resolvedSize
             }
@@ -259,7 +257,7 @@ class ImageGenerationService(
         customNegativePrompt: String = ""
     ): String {
         val isSquare = project.aspectRatio.trim() == "1:1"
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val ratio = if (isSquare) "1:1" else aspect.ratio
         val framingLabel = when {
             isSquare -> "方画幅${ratio}电影感构图"
@@ -296,7 +294,7 @@ class ImageGenerationService(
         customNegativePrompt: String = ""
     ): String {
         val isSquare = project.aspectRatio.trim() == "1:1"
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val ratio = if (isSquare) "1:1" else aspect.ratio
         val orientationLabel = when {
             isSquare -> "方画幅"
@@ -360,7 +358,7 @@ class ImageGenerationService(
             return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
         }
         return if (isDefaultOrBlank) {
-            comicImageSize(ratioTrimmed) ?: VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
+            comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
         } else {
             rawSize
         }
@@ -400,7 +398,7 @@ class ImageGenerationService(
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
             ?.let { ratio -> comicImageSize(ratio)?.let { !isSquareOrPortraitSize(it) }
-                ?: VideoAspectRatio.fromRatio(ratio).isLandscape }
+                ?: ComicAspectRatio.fromRatio(ratio).isLandscape }
             ?: true
 
         if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
@@ -1594,106 +1592,6 @@ class ImageHostUploader(
     private val httpClient: OkHttpClient
 ) {
 
-    suspend fun uploadAudio(config: AudioHostConfig, audioFile: File): String = withContext(Dispatchers.IO) {
-        if (!coroutineContext.isActive) {
-            throw CancellationException("Audio upload cancelled")
-        }
-        if (!audioFile.exists() || !audioFile.isFile) {
-            throw AdapterException(0, "待上传音频文件不存在: ${audioFile.absolutePath}")
-        }
-
-        val overrideUrl = config.publicUrlOverride.trim()
-        if (overrideUrl.isNotBlank()) {
-            if (!isValidPublicHttpUrl(overrideUrl)) {
-                throw AdapterException(0, "音频托管公网访问地址覆盖项无效: ${overrideUrl.take(240)}")
-            }
-            return@withContext overrideUrl
-        }
-
-        val uploadUrl = config.uploadUrl.trim()
-        if (uploadUrl.isBlank()) {
-            throw AdapterException(0, "音频托管上传地址未配置")
-        }
-        if (!isValidPublicHttpUrl(uploadUrl)) {
-            throw AdapterException(0, "音频托管上传地址无效: ${uploadUrl.take(240)}")
-        }
-
-        val resolvedMime = when (audioFile.extension.lowercase()) {
-            "wav" -> "audio/wav"
-            "mp3" -> "audio/mpeg"
-            "m4a", "aac" -> "audio/mp4"
-            "ogg" -> "audio/ogg"
-            "flac" -> "audio/flac"
-            else -> "application/octet-stream"
-        }
-        val mediaType = resolvedMime.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-        val fieldName = config.formFieldName.trim().ifBlank { "file" }
-        val multipartBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart(
-                fieldName,
-                audioFile.name,
-                audioFile.asRequestBody(mediaType)
-            )
-            .build()
-
-        val request = try {
-            val builder = Request.Builder()
-                .url(uploadUrl)
-                .post(multipartBody)
-            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-                builder.header(
-                    config.authHeaderName.trim(),
-                    "${config.authValuePrefix}${config.apiKey.trim()}"
-                )
-            }
-            builder.build()
-        } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）")
-        }
-
-        try {
-            executeUploadCall(request, config.apiKey) { resp, raw ->
-                if (!resp.isSuccessful) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                if (raw.isBlank()) {
-                    throw AdapterException(resp.code, "音频托管上传返回空响应", raw)
-                }
-                val parsed = JsonPathExtractor.parseOrNull(raw)
-                if (parsed !is JsonObject && parsed !is JsonArray) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管上传返回非 JSON 响应: ${redactSensitiveText(raw).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
-                val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath).trim()
-                if (publicUrl.isBlank()) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管响应未能按路径 '$jsonPath' 提取公网 URL",
-                        raw
-                    )
-                }
-                if (!isValidPublicHttpUrl(publicUrl)) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管响应返回的公网 URL 非法: ${redactSensitiveText(publicUrl).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                publicUrl
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        }
-    }
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         return uploadFile(config, imageFile, imageUploadMime(imageFile))

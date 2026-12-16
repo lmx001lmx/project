@@ -26,7 +26,6 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 35 && !recreatingActivity) {
             val budget = com.huangguo.drama.work.ForegroundTimeBudget.shared
             budget.onForeground(this, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            budget.onForeground(this, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         }
         recreatingActivity = false
     }
@@ -68,12 +67,6 @@ class MainActivity : ComponentActivity() {
                     comicGenerationPipeline = app.comicGenerationPipeline,
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
-                    onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
-                    onPreviewNarratorVoice = { text, voiceId ->
-                        val profile = app.repository.cloudTtsService?.resolveLocalAndroidTtsProfile(voiceId)
-                        val message = app.ttsHelper.previewNarratorVoice(text, voiceId, profile)
-                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                    },
                     pendingExternalUri = pendingExternalUri,
                     onExternalUriConsumed = { consumedUri ->
                         pendingExternalUri = resolvePendingExternalUriAfterConsumed(

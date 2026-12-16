@@ -42,8 +42,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectTemplateManager
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.projectLifecycleStore
-import com.huangguo.drama.domain.model.VideoProviderType
-import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.agent.AgentModelRoutingRoute
 import com.huangguo.drama.ui.agent.ModelCenterScreen
 import com.huangguo.drama.ui.agent.rememberAgentDirectorRoute
@@ -60,8 +58,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HuangguoRootApp(
     repository: DramaRepository,
-    onSpeakDialogue: (String) -> Unit,
-    pendingExternalUri: Uri? = null,
+        pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
@@ -70,15 +67,12 @@ fun HuangguoRootApp(
     comicGenerationPipeline: ComicGenerationPipeline? = null,
     agentModelSlotStore: AgentModelSlotStore? = null,
     agentSkillStore: AgentSkillStore? = null,
-    onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
 
     val projects by repository.projectsFlow.collectAsState(initial = emptyList())
     val projectShotProgress by repository.observeAllProjectShotProgress().collectAsState(initial = emptyMap())
-    val allEpisodes by repository.allTheaterEpisodesFlow.collectAsState(initial = emptyList())
-    val videoConfigs by repository.videoConfigsFlow.collectAsState(initial = emptyList())
     val context = LocalContext.current
     val library = remember(repository) { ProjectLibraryState() }
     var lifecycleRecords by library.records
@@ -94,7 +88,6 @@ fun HuangguoRootApp(
         }
     }
     val modelInputs = collectModelHubInputs(repository)
-    val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
     val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
     val backgroundPolicy by repository.backgroundWorkPolicyFlow
         .collectAsState(initial = BackgroundWorkPolicy.SAFE_DEFAULT)
@@ -115,7 +108,6 @@ fun HuangguoRootApp(
         if (cleanupPending) backgroundNotice = "删除已完成，部分文件待下次启动重试清理"
     }
     val projectProgressMap by repository.observeAllProjectEpisodeProgress().collectAsState(initial = emptyMap())
-    var selectedPublishPlatform by remember { mutableStateOf(PublishPlatformPreset.BILIBILI_1080P) }
     var templateRefreshTick by remember { mutableIntStateOf(0) }
     var availableStyleTemplates by remember {
         mutableStateOf(
@@ -137,7 +129,6 @@ fun HuangguoRootApp(
 
     val importNovel = rememberNovelImporter(
         repository, pendingExternalUri, onExternalUriConsumed, agentCore, agentEnabled,
-        activeProviderId, currentRoute, navController, scope, externalImportBanner
     )
 
     fun navigateTopTab(route: String) {
@@ -215,7 +206,6 @@ fun HuangguoRootApp(
                 }
                 composable(TopTab.WORKBENCH.route) {
                     ProjectLibraryRoute(
-                        repository, scope, projects, videoConfigs, activeProviderId, availableStyleTemplates,
                         projectProgressMap, projectShotProgress, library, notices,
                         onOpenProject = { navController.navigate(buildStudioRoute(it)) },
                         onGoToModelHub = { navController.navigate(enginesRoute) }
@@ -256,32 +246,18 @@ fun HuangguoRootApp(
                         }
                     }
                     if (!admitted) return@composable
-                    var theaterEpisode by rememberSaveable(studioId) { mutableStateOf<String?>(null) }
-                    theaterEpisode?.let { sourceId ->
-                        com.huangguo.drama.ui.workbench.ProjectTheaterDialog(
-                            episodes = allEpisodes.filter { it.dramaId == "user_drama_$studioId" }.sortedBy { it.episodeNumber },
-                            initialId = "te_user_$sourceId",
-                            aspectRatio = projects.firstOrNull { it.id == studioId }?.aspectRatio ?: "16:9",
-                            onDismiss = { theaterEpisode = null }
-                        )
-                    }
+
                     StudioRouteContent(
                         projectId = studioId,
                         repository = repository,
                         context = context,
                         scope = scope,
-                        videoConfigs = videoConfigs,
                         backgroundPolicy = backgroundPolicy,
                         undoRedoManager = repository.undoRedoManager,
                         availableStyleTemplates = availableStyleTemplates,
-                        selectedPublishPlatform = selectedPublishPlatform,
-                        onSelectPublishPlatform = { selectedPublishPlatform = it },
                         onTemplateRefresh = { templateRefreshTick++ },
                         onBack = { navController.popBackStack() },
-                        onSpeakDialogue = onSpeakDialogue,
-                        onPreviewNarratorVoice = onPreviewNarratorVoice,
                         onGoToModelHub = { modelProjectId = studioId; navController.navigate(enginesRoute) },
-                        onOpenTheater = { theaterEpisode = it },
                         onRenderingActiveChanged = onRenderingActiveChanged
                     )
                 }
@@ -305,7 +281,6 @@ fun HuangguoRootApp(
                 }
                 composable(enginesRoute) {
                     ModelHubRoute(
-                        repository, scope, modelInputs, videoConfigs, activeProviderId, taskLogs,
                         preflightProject = projects.firstOrNull {
                             it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
                         },

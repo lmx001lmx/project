@@ -266,7 +266,7 @@ internal fun AgentApprovalCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (isSubmittingApproval) "正在提交…" else "确认定妆，继续全自动出片",
+                            text = if (isSubmittingApproval) "正在提交…" else "确认角色设定，继续生成漫画",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -370,81 +370,6 @@ internal fun AgentApprovalCard(
                     }
                     TextButton(onClick = { onRespondApproval(approval.id, false, "") }, enabled = !isSubmittingApproval) {
                         Text("取消，保留原稿")
-                    }
-                }
-                ApprovalKind.STORYBOARD_REVIEW -> {
-                    val review = approval.storyboard
-                    var expanded by remember(approval.id) { mutableStateOf(false) }
-                    if (review != null) {
-                        TextButton(onClick = { expanded = true }) { Text("逐镜审阅 · 对照章节原文") }
-                        if (expanded) AlertDialog(
-                            onDismissRequest = { expanded = false },
-                            title = { Text("${review.title} · ${review.ratio}") },
-                            text = {
-                                Column {
-                                    Text("原文")
-                                    Text(review.source, Modifier.heightIn(max = 156.dp).verticalScroll(rememberScrollState()))
-                                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                                        itemsIndexed(review.shots) { _, shot ->
-                                            Text("\n#${shot.shotIndex} · ${shot.id} · ${shot.durationSeconds} 秒 · ${shot.scale} / ${shot.cameraMovement}\n" +
-                                                "${shot.visualPrompt}\n角色：${shot.characterIds.joinToString()} · 场景：${shot.sceneId}\n" +
-                                                "对白：${shot.dialogue}\n旁白：${shot.narration}\n情绪：${shot.emotionMood} · 音效：${shot.sfxCue}")
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = { TextButton(onClick = { expanded = false }) { Text("返回审批") } }
-                        )
-                    } else Text("旧审批未绑定分镜版本，请重新核验。")
-                    Button(
-                        onClick = {
-                            if (!isSubmittingApproval) {
-                                onRespondApproval(approval.id, true, "")
-                            }
-                        },
-                        enabled = review != null && !isSubmittingApproval,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HuangguoColors.MangoGold,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isSubmittingApproval) "正在提交…" else "确认分镜，继续渲染成片",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = feedbackText,
-                            onValueChange = { feedbackText = it },
-                            enabled = !isSubmittingApproval,
-                            placeholder = { Text("输入分镜修改意见…", fontSize = 12.5.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                if (!isSubmittingApproval) {
-                                    onRespondApproval(
-                                        approval.id,
-                                        false,
-                                        feedbackText.trim().ifBlank { "请调整本章分镜节奏" }
-                                    )
-                                }
-                            },
-                            enabled = !isSubmittingApproval,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
-                        ) {
-                            Text("修改", color = HuangguoColors.TextPrimary)
-                        }
                     }
                 }
             }

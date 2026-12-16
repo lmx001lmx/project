@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -133,7 +132,7 @@ internal suspend fun executeNovelFileImport(
                                     stream,
                                     defaultTitle,
                                     DramaGenre.NOVEL_GENERAL,
-                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                    ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                     "zh_male_narrator_warm"
                                 )
                             }
@@ -155,7 +154,7 @@ internal suspend fun executeNovelFileImport(
                             rawText,
                             defaultTitle,
                             DramaGenre.NOVEL_GENERAL,
-                            VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                            ComicAspectRatio.LANDSCAPE_16_9.ratio,
                             "zh_male_narrator_warm"
                         )
                     }
@@ -181,7 +180,7 @@ internal suspend fun executeNovelFileImport(
                                 stagedFile,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
                         }
@@ -197,7 +196,7 @@ internal suspend fun executeNovelFileImport(
                                 rawText,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
                         }

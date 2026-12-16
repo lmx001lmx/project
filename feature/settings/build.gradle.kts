@@ -13,7 +13,6 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:domain"))
     implementation(project(":core:database"))
-    implementation(project(":core:media"))
     implementation(project(":core:design"))
     implementation(project(":engine"))
     implementation(libs.androidx.activity.compose)

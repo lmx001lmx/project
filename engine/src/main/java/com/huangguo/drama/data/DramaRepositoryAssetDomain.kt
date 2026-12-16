@@ -1086,7 +1086,7 @@ internal suspend fun DramaRepository.invalidateVoiceMedia(
         if ((narratorChanged && shot.narration.isNotBlank()) || matches(cast) ||
             (renamedCast != null && matches(renamedCast))) shot else null
     }
-    val withMedia = affected.filter { it.localAudioPath.isNotBlank() || it.audioDurationMs != 0L || it.lipSyncedVideoPath.isNotBlank() }
+    val withMedia = affected.filter { it.localAudioPath.isNotBlank() || it.audioDurationMs != 0L || it.keyframeLocalPath.isNotBlank() }
     withMedia.forEach { requireShotEditable(it) }
     for (shot in withMedia) {
         persistVoiceAndResetLipSync(shot, "", 0L)
