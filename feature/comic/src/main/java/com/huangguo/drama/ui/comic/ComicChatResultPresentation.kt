@@ -77,8 +77,26 @@ fun buildComicChatResultPresentation(model: ComicChatCardModel): ComicChatResult
         else -> ""
     }
 
-    if (!panelsComplete) {
-        val missing = if (panelCount > 0) (panelCount - readyRaw).coerceAtLeast(0) else 0
+    if (model.pendingCandidateCount > 0) {
+        val count = model.pendingCandidateCount
+        return ComicChatResultPresentation(
+            stage = ComicChatResultStage.NeedsReview,
+            statusLabel = "待选图",
+            progressLabel = progressLabel,
+            nextStepLabel = if (canOpenReader) {
+                "下一步：打开阅读器选定候选图（$count 格待选择）"
+            } else {
+                "缺少章节标识，暂无法打开阅读器"
+            },
+            qualityNote = qualityNote,
+            primaryActionLabel = "去阅读器选定候选图",
+            primaryEnabled = canOpenReader,
+            showPrimaryAction = true
+        )
+    }
+
+    val missing = (panelCount - readyShown).coerceAtLeast(0)
+    if (!panelsComplete && (pendingReview == 0 || pendingReview < missing)) {
         val statusLabel = when {
             panelCount <= 0 && readyRaw > 0 -> "进度待确认"
             panelCount <= 0 -> "分镜待确认"
@@ -92,6 +110,7 @@ fun buildComicChatResultPresentation(model: ComicChatCardModel): ComicChatResult
         }
         val nextStepLabel = when {
             !canOpenReader -> "缺少章节标识，暂无法打开阅读器"
+            pendingReview > 0 -> "下一步：打开阅读器继续完成分镜（还差 $missing 格，其中 $pendingReview 格只需补检）"
             missing > 0 -> "下一步：打开阅读器检查分镜并继续出图（还差 $missing 格）"
             else -> "下一步：打开阅读器检查分镜并继续出图"
         }
@@ -118,7 +137,7 @@ fun buildComicChatResultPresentation(model: ComicChatCardModel): ComicChatResult
         }
         val actionAndNext = when {
             pendingReview > 0 -> "去阅读器补检 $pendingReview 格" to
-                "下一步：打开阅读器补检并确认成稿（待补检 $pendingReview 格）"
+                "下一步：打开阅读器补检已保留底图（待补检 $pendingReview 格），无需重绘"
             failed > 0 -> "去阅读器修复 $failed 格" to
                 "下一步：打开阅读器修复未通过分镜（$failed 格）"
             visionErrors > 0 -> "去阅读器复核 $visionErrors 格" to

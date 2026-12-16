@@ -214,7 +214,7 @@ fun ComicPanelEditorDialog(
                     )
                     if (onReplacePanelImage != null) PanelActionChip(
                         label = "从相册换图",
-                        enabled = !isBusy,
+                        enabled = !isBusy && !saving,
                         onClick = onReplacePanelImage
                     )
                     PanelActionChip(
@@ -656,7 +656,7 @@ fun ComicPanelEditorDialog(
                                         val override = trimmed.takeIf { it.isNotBlank() && it != panel.visualPrompt }
                                         onRegenerate(override)
                                     },
-                                    enabled = !isBusy,
+                                    enabled = !isBusy && !saving,
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(

@@ -1,6 +1,7 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.comic.ComicArtStyle
+import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
@@ -49,6 +50,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -678,7 +680,7 @@ class NovelAgentComicToolExecutor(
     private fun adaptationParts(args: JsonObject, number: Int, episode: Episode?): List<ComicEpisodeSplitPart> {
         require(number >= 1) { "chapter_number 必须是大于等于 1 的整数" }
         val source = args.optionalStr("custom_text").trim().ifBlank {
-            episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() }
+            episode?.let(ComicBookPlanner::sourceText).orEmpty()
         }
         require(source.isNotBlank()) { "未找到可用于改编的第 $number 章小说正文；请传入 custom_text 或先导入对应章节原著" }
         val title = args.optionalStr("title").trim().ifBlank { episode?.title.orEmpty().trim() }
@@ -975,6 +977,7 @@ class NovelAgentComicToolExecutor(
             put("art_style_label", chapter.artStyle.label)
             put("panel_count", orderedPanels.size)
             put("ready_panel_count", readyCount)
+            putPanelFollowUp(chapter)
             put("failed_panel_count", failedCount)
             put("page_count", orderedPages.size)
             put("can_undo", comicBookStore.canUndo(projectId, chapter.id))
@@ -1374,6 +1377,7 @@ class NovelAgentComicToolExecutor(
                 put("chapter_id", chapter.id)
                 put("chapter_number", chapter.chapterNumber)
                 put("title", chapter.title)
+                putChapterProgress(updated, visionSlot != null, freshCandidatePanelId = target.id)
                 put("panel_index", target.panelIndex + 1)
                 put("panel_id", target.id)
                 put("candidates", JsonArray(fresh.map(::candidatePayload)))
@@ -1423,6 +1427,10 @@ class NovelAgentComicToolExecutor(
                 }) }
             })
             put("ready_panel_count", readyPanels.size)
+            put("chapter_ready_panel_count", readyPanels.size + rendered.panels.count {
+                it.id !in panelIds && it.isProductionReady(rendered.enableQualityGate, visionSlot != null)
+            })
+            putPanelFollowUp(rendered)
             put("pending_review_panel_ids", JsonArray(awaitingReview.map { JsonPrimitive(it.id) }))
             put("failed_panel_count", failedPanels.size)
             put(
@@ -1439,7 +1447,6 @@ class NovelAgentComicToolExecutor(
             )
         }
 
-        val allFailed = readyPanels.isEmpty() && awaitingReview.isEmpty()
         val summaryText = if (unfinished.isEmpty()) {
             "《${rendered.title}》漫画分格绘制完成：已就绪 ${readyPanels.size}/${orderedPanels.size} 格"
         } else {
@@ -1448,7 +1455,9 @@ class NovelAgentComicToolExecutor(
         }
 
         return AgentToolExecutionResult(
-            ok = !allFailed,
+            // A retained image awaiting review is recoverable without another draw, but a real
+            // failure makes this a partial failure even when sibling panels succeeded.
+            ok = failedPanels.isEmpty(),
             summary = summaryText,
             payloadJson = payload.toString(),
             artifactPaths = previewArtifacts
@@ -1550,6 +1559,7 @@ class NovelAgentComicToolExecutor(
             put("panel_id", updatedPanel.id)
             put("panel_index", updatedPanel.panelIndex + 1)
             put("bubble_count", updatedPanel.bubbles.size)
+            putChapterProgress(updatedChapter)
             put("api_cost_cny", 0.0)
             put("page_cache_invalidated", needsPageCacheClear)
             put(
@@ -1617,6 +1627,7 @@ class NovelAgentComicToolExecutor(
             put("title", updatedChapter.title)
             put("panel_id", updatedPanel.id)
             put("panel_index", updatedPanel.panelIndex + 1)
+            putChapterProgress(updatedChapter, visionSlot != null)
             put("revision", updatedPanel.revision)
             put("status", updatedPanel.status.name)
             put("visual_prompt", updatedPanel.visualPrompt)
@@ -1776,6 +1787,7 @@ class NovelAgentComicToolExecutor(
             put("chapter_id", chapter.id)
             put("chapter_number", chapter.chapterNumber)
             put("title", chapter.title)
+            putChapterProgress(chapter, visionSlot != null)
             put("passed", allPassed)
             put("inspected_panels", finalReports.size)
             put("retained_visual_panel_ids", JsonArray(retained.map { JsonPrimitive(it) }))
@@ -1955,6 +1967,27 @@ class NovelAgentComicToolExecutor(
         }
     }
 
+    private fun JsonObjectBuilder.putPanelFollowUp(chapter: ComicChapter, freshCandidatePanelId: String? = null) {
+        put("pending_candidate_panel_ids", buildJsonArray {
+            chapter.panels.filter { it.id == freshCandidatePanelId || (it.candidates.isNotEmpty() && !it.hasReadableImage()) }
+                .forEach { add(JsonPrimitive(it.id)) }
+        })
+        put("chapter_pending_review_panel_ids", buildJsonArray {
+            chapter.panels.filter { !it.needsRedraw && it.needsVisionReview() && it.hasReadableImage() }
+                .forEach { add(JsonPrimitive(it.id)) }
+        })
+    }
+
+    private fun JsonObjectBuilder.putChapterProgress(
+        chapter: ComicChapter,
+        requireVision: Boolean = chapter.enableQualityGate && resolveComicVisionSlot() != null,
+        freshCandidatePanelId: String? = null
+    ) {
+        put("panel_count", chapter.panels.size)
+        put("ready_panel_count", chapter.panels.count { it.isProductionReady(chapter.enableQualityGate, requireVision) })
+        putPanelFollowUp(chapter, freshCandidatePanelId)
+    }
+
     private fun structureResult(chapter: ComicChapter, action: String, summary: String, panelId: String = "") =
         AgentToolExecutionResult(ok = true, summary = summary, payloadJson = buildJsonObject {
             put("project_id", chapter.projectId)
@@ -1963,7 +1996,7 @@ class NovelAgentComicToolExecutor(
             put("title", chapter.title)
             put("action", action)
             put("panel_id", panelId)
-            put("panel_count", chapter.panels.size)
+            putChapterProgress(chapter)
             put("page_count", chapter.pages.size)
             put("author_name", chapter.authorName)
             put("include_cover_page", chapter.includeCoverPage)
@@ -2033,6 +2066,7 @@ class NovelAgentComicToolExecutor(
             put("chapter_id", updated.id)
             put("chapter_number", updated.chapterNumber)
             put("action", "rename_chapter")
+            putChapterProgress(updated)
             put("old_title", chapter.title)
             put("title", updated.title)
         }
@@ -2065,6 +2099,7 @@ class NovelAgentComicToolExecutor(
             put("project_id", updated.projectId)
             put("chapter_id", updated.id)
             put("action", "delete_panel")
+            putChapterProgress(updated)
             put("deleted_panel_id", targetPanel.id)
             put("remaining_panel_count", updated.panels.size)
             put("page_count", updated.pages.size)
@@ -2109,7 +2144,7 @@ class NovelAgentComicToolExecutor(
             put("project_id", updated.projectId)
             put("chapter_id", updated.id)
             put("action", "reorder_panels")
-            put("panel_count", updated.panels.size)
+            putChapterProgress(updated)
             put(
                 "panel_order",
                 buildJsonArray {
@@ -2155,6 +2190,7 @@ class NovelAgentComicToolExecutor(
             put("project_id", updated.projectId)
             put("chapter_id", updated.id)
             put("action", "update_page_layout")
+            putChapterProgress(updated)
             put("page_index", pageIndex1Based)
             put("layout_template", template.name)
             put("layout_template_label", template.label)
@@ -2258,6 +2294,8 @@ class NovelAgentComicToolExecutor(
             put("chapter_number", exported.chapterNumber)
             put("title", exported.title)
             put("format", exported.format.name)
+            put("panel_count", exported.panels.size)
+            put("ready_panel_count", exported.panels.size)
             put("exported_cover_path", exported.exportedCoverPath)
             put(
                 "exported_strip_paths",

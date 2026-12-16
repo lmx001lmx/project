@@ -62,7 +62,8 @@ data class ComicChatCardModel(
     val omnibusChapterIds: List<String> = emptyList(),
     val pageCount: Int = 0,
     val retainedVisualCount: Int = 0,
-    val pendingReviewCount: Int = 0
+    val pendingReviewCount: Int = 0,
+    val pendingCandidateCount: Int = 0
 ) {
     val isOmnibus: Boolean get() = omnibusChapterIds.isNotEmpty()
 
@@ -156,6 +157,7 @@ fun parseComicCardSummaryFromToolPayload(
 
     val panelsArray = lookupChain.firstArray("panels")
     val parsedPanelCount = lookupChain.firstInt(
+        "chapter_panel_count",
         "panel_count",
         "panelCount",
         "total_panels",
@@ -164,6 +166,7 @@ fun parseComicCardSummaryFromToolPayload(
     val panelCount = parsedPanelCount.coerceAtLeast(0)
 
     val parsedReadyCount = lookupChain.firstInt(
+        "chapter_ready_panel_count",
         "ready_panel_count",
         "readyPanelCount",
         "rendered_panel_count",
@@ -333,7 +336,8 @@ fun parseComicCardSummaryFromToolPayload(
         localOnlyCount = lookupChain.firstInt("local_only_count") ?: 0,
         visionErrorCount = lookupChain.firstInt("vision_error_count") ?: 0,
         retainedVisualCount = lookupChain.firstArray("retained_visual_panel_ids")?.size ?: 0,
-        pendingReviewCount = lookupChain.firstArray("pending_review_panel_ids")?.size ?: 0,
+        pendingReviewCount = lookupChain.firstArray("chapter_pending_review_panel_ids", "pending_review_panel_ids")?.size ?: 0,
+        pendingCandidateCount = lookupChain.firstArray("pending_candidate_panel_ids")?.size ?: 0,
         uncheckedCount = lookupChain.firstInt("not_checked_count") ?: 0,
         shareablePaths = shareablePaths,
         omnibusChapterIds = omnibusIds,
@@ -442,9 +446,16 @@ private fun List<JsonObject>.collectStringList(vararg keys: String): List<String
 private fun JsonArray.countReadyPanels(): Int {
     return count { item ->
         val obj = item as? JsonObject ?: return@count false
-        val status = listOf(obj).firstNonBlankString("status").uppercase()
-        val imagePath = listOf(obj).firstNonBlankString("image_path", "imagePath")
-        status == "READY" || imagePath.isSupportedComicImagePath()
+        val fields = listOf(obj)
+        val status = fields.firstNonBlankString("status").uppercase()
+        if (status != "READY") return@count false
+        val imagePath = fields.firstNonBlankString("image_path", "imagePath")
+        val needsRedraw = fields.firstBoolean("needs_redraw", "needsRedraw") == true
+        val qualityStatus = fields.firstNonBlankString("quality_status", "qualityStatus").uppercase()
+        val qualityFailed = qualityStatus == "VISION_FAILED" || qualityStatus == "VISION_ERROR" ||
+            (qualityStatus == "VISION_PASSED" &&
+                (fields.firstInt("quality_score", "qualityScore") ?: 0) < ComicQualityGate.DEFAULT_PASS_THRESHOLD)
+        imagePath.isSupportedComicImagePath() && !needsRedraw && !qualityFailed
     }
 }
 

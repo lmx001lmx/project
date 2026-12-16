@@ -159,7 +159,8 @@ internal class AgentComicRuntime(
         }
 
     fun reloadIncompleteComicBatches() {
-        comicScope.launch {
+        state.incompleteBatchesReloadJob?.cancel()
+        state.incompleteBatchesReloadJob = comicScope.launch {
             val loaded = runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val activePaths = BatchGenerationScheduler.activeComicManifestPaths(context, pid)

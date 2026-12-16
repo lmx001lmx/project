@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.NovelAgentComicToolExecutor
 import com.huangguo.drama.agent.ToolExecutionContext
+import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -714,6 +715,43 @@ class ComicPublishingTest {
         assertTrue(error?.message.orEmpty().contains("导入冲突"))
         assertEquals(before, snapshot())
         assertEquals(listOf(kept), target.listChapters("project"))
+    }
+
+    @Test fun editableBundleKeepsPriorArchiveIfSourcesChangeWhilePacking() {
+        for (source in listOf("chapter", "bible", "settings")) {
+            val store = ComicBookStore(temp.newFolder(source))
+            val original = chapter(store, "first")
+            val bibleStore = ComicBibleStore(store.rootFilesDir)
+            val bible = bibleStore.saveBible(ComicBibleState(projectId = "project", seriesSeed = 7L))
+            val settings = ComicProductionSettings(maxBudgetCny = 5.0)
+            store.saveProductionSettings("project", settings)
+            val output = File(store.rootFilesDir, "agent_comics/project/exports_center/backup.hgcomic.zip")
+            fun backup() = ComicPublishExporter.exportEditableProjectBundle("project", store, output)
+            val previous = backup().readBytes()
+            val manifest = ComicPublishManifest.readManifest(output)
+            store.renameChapter("project", original.id, "第二版", original)
+            val provider = StorageSpaceGuard.availableBytesProvider
+            val failure = try {
+                StorageSpaceGuard.availableBytesProvider = {
+                    StorageSpaceGuard.availableBytesProvider = provider
+                    when (source) {
+                        "chapter" -> store.updatePanelBubbles("project", original.id, "first_p0",
+                            listOf(ComicSpeechBubble("bubble", text = "别走")))
+                        "bible" -> bibleStore.saveEditedBible(bible.copy(seriesSeed = 8L))
+                        else -> store.saveProductionSettings("project", settings.copy(maxBudgetCny = 6.0))
+                    }
+                    Long.MAX_VALUE
+                }
+                runCatching { backup() }.exceptionOrNull()
+            } finally {
+                StorageSpaceGuard.availableBytesProvider = provider
+            }
+            assertEquals(source, "备份期间漫画或设定已修改，请重新导出", failure?.message)
+            assertTrue(source, previous.contentEquals(output.readBytes()))
+            assertEquals(source, manifest, ComicPublishManifest.readManifest(output))
+            assertFalse(source, ComicShareHelper.isSafeExportFile(output))
+            assertTrue(source, ComicShareHelper.isSafeExportFile(backup()))
+        }
     }
 
     @Test fun editableBundleRejectsUnsafeProjectIdsAndEmptyProjects() {

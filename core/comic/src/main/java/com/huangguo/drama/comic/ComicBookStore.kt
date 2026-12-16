@@ -153,6 +153,21 @@ class ComicBookStore(
         }
     }
 
+    internal fun commitEditableBundle(
+        projectId: String,
+        chapters: List<ComicChapter>,
+        bible: ComicBibleState?,
+        productionSettings: ComicProductionSettings?,
+        commit: () -> Unit
+    ) = lock.withLock {
+        check(ComicPublishManifest.sourceSnapshots(archiveChapters(projectId)) == ComicPublishManifest.sourceSnapshots(chapters) &&
+            ComicBibleStore(rootFilesDir).archiveBible(projectId) == bible &&
+            loadProductionSettings(projectId) == productionSettings) {
+            "备份期间漫画或设定已修改，请重新导出"
+        }
+        commit()
+    }
+
     fun updateContinuity(expected: ComicChapter, notes: String): ComicChapter = lock.withLock {
         require(notes.length <= 200) { "承接设定请控制在 200 字以内" }
         val file = chapterJsonFile(expected.projectId, expected.id)
@@ -274,7 +289,7 @@ class ComicBookStore(
                 panel.copy(qualityStatus = candidate.qualityStatus, qualityScore = candidate.qualityScore,
                     failureReason = candidate.failureReason, errorMessage = candidate.errorMessage,
                     repairPrompt = candidate.repairPrompt.ifBlank { panel.repairPrompt },
-                    originalScore = candidate.originalScore, recheckResult = candidate.recheckResult)
+                    originalScore = candidate.originalScore, recheckResult = candidate.recheckResult).syncSelectedCandidateReview()
             } else if (candidate.status == ComicPanelStatus.READY) {
                 val history = panel.historyImagePaths.toMutableList()
                 if (ComicExporter.isDecodableImage(File(panel.imagePath))) history.add(panel.imagePath)
@@ -819,6 +834,17 @@ class ComicBookStore(
         pushUndoAndWriteLocked(targetFile, existing, updated, "修改第 ${panelIndex + 1} 格属性")
     }
 
+    private fun ComicPanel.syncSelectedCandidateReview(): ComicPanel {
+        if (imagePath.isBlank() || candidates.isEmpty()) return this
+        return copy(candidates = candidates.map { candidate ->
+            if (candidate.imagePath != imagePath) candidate else candidate.copy(
+                qualityScore = qualityScore,
+                qualityStatus = qualityStatus,
+                summary = recheckResult?.summary.orEmpty().ifBlank { qualityStatus.label }
+            )
+        })
+    }
+
     /** Apply one inspection to the exact edition that was quoted, or leave every score intact. */
     fun saveQualityReports(expected: ComicChapter, reports: Map<String, ComicPanelQualityReport>): ComicChapter = lock.withLock {
         val file = chapterJsonFile(expected.projectId, expected.id)
@@ -827,7 +853,7 @@ class ComicBookStore(
         val panels = live.panels.map { panel ->
             val report = reports[panel.id] ?: return@map panel
             panel.copy(qualityScore = report.score, qualityStatus = report.status, recheckResult = report,
-                failureReason = if (report.passed) "" else report.summary)
+                failureReason = if (report.passed) "" else report.summary).syncSelectedCandidateReview()
         }
         if (panels == live.panels) return@withLock live
         pushUndoAndWriteLocked(file, live, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), "更新分格质检报告")
@@ -1185,18 +1211,18 @@ class ComicBookStore(
         val existing = readChapterLocked(targetFile) ?: return@withLock null
 
         if (expectedChapter != null && (expectedChapter.createdAtMs != existing.createdAtMs ||
-                expectedChapter.pages.map { it.panelIds } != existing.pages.map { it.panelIds })) return@withLock null
-        val sanitizedPageIndex = if (existing.pages.isNotEmpty()) {
-            lastReadPageIndex.coerceIn(0, existing.pages.lastIndex)
-        } else {
-            lastReadPageIndex.coerceAtLeast(0)
+                expectedChapter.pages.map { it.pageIndex to it.panelIds } != existing.pages.map { it.pageIndex to it.panelIds })) {
+            return@withLock null
         }
+        val pageIndices = existing.pages.mapTo(mutableSetOf()) { it.pageIndex }
+        val sanitizedPageIndex = pageIndices.filter { it <= lastReadPageIndex }.maxOrNull()
+            ?: pageIndices.minOrNull() ?: lastReadPageIndex.coerceAtLeast(0)
         val sanitizedBookmarks = if (bookmarkedPageIndices == null) {
             existing.bookmarkedPageIndices
         } else {
             bookmarkedPageIndices
                 .filter { idx ->
-                    idx >= 0 && (existing.pages.isEmpty() || idx <= existing.pages.lastIndex)
+                    idx >= 0 && (pageIndices.isEmpty() || idx in pageIndices)
                 }
                 .distinct()
                 .sorted()

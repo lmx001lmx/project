@@ -60,7 +60,7 @@ internal suspend fun AgentComicRuntime.createComicRequest(request: ComicCreation
         )
         val inputs = targets.sorted().flatMap { number ->
             val episode = if (custom) null else episodes.singleOrNull { it.projectId == pid && it.episodeNumber == number }
-            val text = request.customText.trim().ifBlank { episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() } }
+            val text = request.customText.trim().ifBlank { episode?.let(ComicBookPlanner::sourceText).orEmpty() }
             require(text.isNotBlank()) { "第 $number 章没有正文或摘要，请填写自定义剧情" }
             val title = request.customTitle.trim().ifBlank { episode?.title.orEmpty().ifBlank { "第 $number 话" } }
             ComicScriptAdapter.splitChapterIntoEpisodes(number, title, text,

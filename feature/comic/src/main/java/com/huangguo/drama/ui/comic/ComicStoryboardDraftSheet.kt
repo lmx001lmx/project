@@ -124,14 +124,9 @@ fun ComicStoryboardDraftSheet(
     onRevisePanelSource: (ComicChapter, String, String) -> Unit = { _, _, _ -> }
 ) {
     val orderedPanels = remember(chapter.panels) { chapter.panels.sortedBy { it.panelIndex } }
-    val selectedIds = remember(chapter.id, orderedPanels.map { Triple(it.id, it.status, it.needsRedraw) }) {
-        mutableStateMapOf<String, Boolean>().apply {
-            orderedPanels.forEach { panel ->
-                val defaultSelect = panel.status != ComicPanelStatus.READY || panel.needsRedraw
-                put(panel.id, defaultSelect)
-            }
-        }
-    }
+    val selectedIds = remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateMapOf<String, Boolean>() }
+    fun isPanelSelected(panel: ComicPanel) = selectedIds[panel.id]
+        ?: (panel.status != ComicPanelStatus.READY || panel.needsRedraw)
     val modifiedCount = orderedPanels.count { it.needsRedraw }
     val readyCount = orderedPanels.count { !it.needsRedraw && it.status == ComicPanelStatus.READY }
     val pendingCount = orderedPanels.count { !it.needsRedraw && it.status != ComicPanelStatus.READY }
@@ -179,7 +174,7 @@ fun ComicStoryboardDraftSheet(
     }
     val scope = rememberCoroutineScope()
 
-    val selectedCount = orderedPanels.count { selectedIds[it.id] == true }
+    val selectedCount = orderedPanels.count { isPanelSelected(it) }
     val estCost = (selectedCount * estimatedCostPerPanelCny).coerceAtLeast(0.0)
     val costText = String.format(Locale.US, "%.2f", estCost)
     val actionsLocked = editingPanel != null || saving
@@ -314,7 +309,7 @@ fun ComicStoryboardDraftSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(orderedPanels, key = { _, p -> p.id }) { idx, panel ->
-                        val isSelected = selectedIds[panel.id] == true
+                        val isSelected = isPanelSelected(panel)
                         val expected = editingPanel?.takeIf { it.id == panel.id }
                         val status = storyboardPanelStatus(panel)
                         var moreOpen by remember(panel.id) { mutableStateOf(false) }
@@ -761,7 +756,7 @@ fun ComicStoryboardDraftSheet(
                     }
                     Button(
                         onClick = {
-                            val chosen = orderedPanels.filter { selectedIds[it.id] == true }.map { it.id }.toSet()
+                            val chosen = orderedPanels.filter { isPanelSelected(it) }.map { it.id }.toSet()
                             if (chosen.isNotEmpty() && editingPanel == null && !saving) {
                                 onRenderSelectedPanels(chosen)
                             }

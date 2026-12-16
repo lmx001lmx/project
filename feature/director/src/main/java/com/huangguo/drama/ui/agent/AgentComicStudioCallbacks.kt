@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.agent
 
+import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
 
@@ -17,7 +18,7 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     estimatedCostPerPanelCny = comicImagePrice,
     chapterTextProvider = { chapterNum ->
         episodes.singleOrNull { it.projectId == pid && it.episodeNumber == chapterNum }
-            ?.let { it.sourceNovelText.ifBlank { it.synopsis } }
+            ?.let(ComicBookPlanner::sourceText)
             .orEmpty()
     },
     onRevisePanelSource = { expected, panelId, source -> revisePanelSource(expected, panelId, source) },

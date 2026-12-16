@@ -99,6 +99,7 @@ internal fun MangaPageReaderView(
     isRightToLeft: Boolean,
     bookmarkedPages: Set<Int>,
     initialPanelIndex: Int?,
+    initialPageIndex: Int,
     previousChapter: ComicChapterSummary? = null,
     nextChapter: ComicChapterSummary? = null,
     onSelectChapter: (String) -> Unit = {},
@@ -118,7 +119,8 @@ internal fun MangaPageReaderView(
         if (pages.isNotEmpty()) {
             pages.sortedBy { it.pageIndex }
         } else if (panels.isNotEmpty()) {
-            val grouped = panels.groupBy { it.pageIndex.coerceAtLeast(0) }
+            val ordered = panels.sortedBy { it.panelIndex }
+            val grouped = ordered.groupBy { it.pageIndex.coerceAtLeast(0) }
             if (grouped.size > 1) {
                 grouped.entries.sortedBy { it.key }.map { (pageIdx, pagePanels) ->
                     ComicPage(
@@ -128,7 +130,7 @@ internal fun MangaPageReaderView(
                     )
                 }
             } else {
-                panels.chunked(4).mapIndexed { idx, chunk ->
+                ordered.chunked(4).mapIndexed { idx, chunk ->
                     ComicPage(
                         pageIndex = idx,
                         panelIds = chunk.map { it.id },
@@ -160,9 +162,9 @@ internal fun MangaPageReaderView(
         return
     }
 
-    val initialPagerPage = remember(chapterId, initialPanelIndex, effectivePages, panels) {
+    val initialPagerPage = remember(chapterId, initialPanelIndex, initialPageIndex, effectivePages, panels) {
         if (initialPanelIndex == null) {
-            0
+            effectivePages.indexOfFirst { it.pageIndex == initialPageIndex }.coerceAtLeast(0)
         } else {
             val targetPanel = panels.firstOrNull { it.panelIndex == initialPanelIndex }
                 ?: panels.getOrNull(initialPanelIndex)

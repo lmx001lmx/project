@@ -50,7 +50,6 @@ import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.ui.comic.ComicChatResultCard
 import com.huangguo.drama.ui.comic.ComicThumbnail
-import com.huangguo.drama.ui.comic.parseComicCardSummaryFromToolPayload
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.text.SimpleDateFormat
@@ -247,21 +246,8 @@ internal fun DirectorMessageCard(
             )
         }
 
-        // Inline Comic Result Preview Card (from latest succeeded comic tool invocation)
         val comicCardModel = remember(message.toolInvocations) {
-            message.toolInvocations
-                .asReversed()
-                .firstNotNullOfOrNull { inv ->
-                    if (inv.status == ToolCallStatus.SUCCEEDED) {
-                        parseComicCardSummaryFromToolPayload(
-                            toolName = inv.toolName,
-                            payloadJson = inv.payloadJson,
-                            artifactPaths = inv.artifactPaths
-                        )
-                    } else {
-                        null
-                    }
-                }
+            latestComicResultCard(message.toolInvocations)
         }
         if (comicCardModel != null && comicCardModel.isAvailable(liveChapters)) {
             ComicChatResultCard(

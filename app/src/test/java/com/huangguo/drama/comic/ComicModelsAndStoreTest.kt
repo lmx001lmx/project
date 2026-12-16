@@ -604,6 +604,22 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun readingProgressAndBookmarksUsePageIdsForSparseOutOfOrderPages() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = store.saveChapter(ComicChapter("ch", "project", 1, "乱序页漫",
+            format = ComicFormat.MANGA_PAGE,
+            panels = listOf(ComicPanel("first", 0, pageIndex = 2, visualPrompt = "开场"),
+                ComicPanel("second", 1, pageIndex = 7, visualPrompt = "结尾")),
+            pages = listOf(ComicPage(7, panelIds = listOf("second")), ComicPage(2, panelIds = listOf("first")))))
+        val updated = checkNotNull(store.updateReadingProgress("project", "ch", 7, listOf(0, 2, 7, 5), chapter))
+        assertEquals(7, updated.lastReadPageIndex)
+        assertEquals(listOf(2, 7), updated.bookmarkedPageIndices)
+        val stale = chapter.copy(pages = chapter.pages.mapIndexed { index, page -> page.copy(pageIndex = index) })
+        assertNull(store.updateReadingProgress("project", "ch", 0, listOf(0), stale))
+        assertEquals(updated, store.loadChapter("project", "ch"))
+    }
+
+    @Test
     fun updateReadingProgressSanitizesAndPreservesOptionalBookmarks() {
         val store = ComicBookStore(tempFolder.root)
         val chapter = sampleChapter(

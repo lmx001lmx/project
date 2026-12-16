@@ -225,10 +225,12 @@ fun ComicCreationDialog(
     val effectiveDraftOnly = draftOnly && onConfirmRequest != null
     val estimatedCreationCostCny = if (effectiveDraftOnly) 0.0 else
         estimatedCreationPanels.coerceAtLeast(0) * estimatedImageCostPerPanelCny.coerceAtLeast(0.0)
+    val legacyMultiSelection = onConfirmRequest == null && sortedSelectedChapters.size > 1
+    val invalidSeed = currentStep == CREATION_STEP_CONFIRM && seedInput.isNotEmpty() && seedInput.toLongOrNull() == null
     val isConfirmEnabled = when (sourceMode) {
-        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText
+        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText && !legacyMultiSelection
         ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty() && onConfirmRequest != null
-    }
+    } && !invalidSeed
     val isSubmitting = submission.busy || submissionLocked
 
     val selectedChapterCount = when {
@@ -246,9 +248,11 @@ fun ComicCreationDialog(
 
     val validationMessage = when {
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请至少选择 1 章"
+        sourceMode == ComicSourceMode.EXISTING_CHAPTERS && legacyMultiSelection -> "当前入口仅支持单章生成，请只选择 1 章"
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && missingText -> "所选章节缺少正文或摘要，请返回「1 选择剧情」重新选择"
         sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口未接入新版生成接口，暂不支持自定义剧情；请改用已有章节"
         sourceMode == ComicSourceMode.CUSTOM_STORY && customText.trim().isEmpty() -> "请在「1 选择剧情」粘贴自定义剧情正文"
+        invalidSeed -> "Seed 超出有效范围，请在高级设置中修改或清空"
         else -> null
     }
 
@@ -299,15 +303,17 @@ fun ComicCreationDialog(
         isSubmitting -> "正在准备漫画…"
         validationMessage != null -> when {
             sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请选择章节"
+            sourceMode == ComicSourceMode.EXISTING_CHAPTERS && legacyMultiSelection -> "请只选择 1 章"
             sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口不支持自定义剧情"
             missingText -> "所选章节缺少正文或摘要"
+            invalidSeed -> "请修正 Seed"
             else -> "请先补全剧情内容"
         }
         effectiveDraftOnly -> if (runInBackground) "后台 · 先生成分镜（不生图）" else "先生成分镜（不生图）"
         else -> if (runInBackground) "后台 · 直接生成漫画" else "直接生成漫画"
     }
     val confirmMetaText = when {
-        validationMessage != null -> "请在「1 选择剧情」完成剧情选择"
+        validationMessage != null -> if (invalidSeed) "Seed 需为 0–${Long.MAX_VALUE}，或留空随机" else "请在「1 选择剧情」完成剧情选择"
         effectiveDraftOnly -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 0 生图费"
         !imageCostConfigured -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 生图价格待核价"
         else -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 预计 ¥$formattedCost"

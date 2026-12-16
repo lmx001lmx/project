@@ -2976,6 +2976,14 @@ object ComicExporter {
     }
 
     fun writeFileAtomically(outputFile: File, writer: (BufferedOutputStream) -> Unit) {
+        writeFileAtomically(outputFile, { commit -> commit() }, writer)
+    }
+
+    internal fun writeFileAtomically(
+        outputFile: File,
+        withCommit: (() -> Unit) -> Unit,
+        writer: (BufferedOutputStream) -> Unit
+    ) {
         val parent = outputFile.parentFile ?: File(".")
         if (!parent.exists()) {
             parent.mkdirs()
@@ -2992,17 +3000,20 @@ object ComicExporter {
             }
             checkRenderActive()
             if (tmpFile.length() == 0L) throw IOException("漫画导出为空")
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    outputFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!tmpFile.renameTo(outputFile)) throw IOException("无法替换漫画文件")
+            withCommit {
+                checkRenderActive()
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        outputFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    if (!tmpFile.renameTo(outputFile)) throw IOException("无法替换漫画文件")
+                }
+                succeeded = true
             }
-            succeeded = true
         } finally {
             if (!succeeded && tmpFile.exists()) {
                 runCatching { tmpFile.delete() }

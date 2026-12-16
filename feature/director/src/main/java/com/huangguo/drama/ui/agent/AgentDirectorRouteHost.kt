@@ -22,13 +22,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import androidx.work.WorkManager
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.NovelAgentCore
-import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.agent.currentAgentExports
 import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBookStore
@@ -42,6 +42,7 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.work.BackgroundJobSpec
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -200,25 +202,18 @@ fun rememberAgentDirectorRoute(
         }.getOrDefault(0.0)
     }
 
-    LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision) {
-        runtime.reloadComicChapters()
-    }
-
-    val latestComicToolSuccessKey = remember(sessionState.messages) {
-        sessionState.messages
-            .asReversed()
-            .firstNotNullOfOrNull { msg ->
-                msg.toolInvocations
-                    .asReversed()
-                    .firstOrNull { inv ->
-                        inv.status == ToolCallStatus.SUCCEEDED &&
-                            inv.toolName in NovelAgentComicTools.TOOL_NAMES
-                    }
-                    ?.let { inv -> "${msg.id}:${inv.id}:${inv.finishedAtMs}" }
-            }
-    }
-    LaunchedEffect(latestComicToolSuccessKey) {
-        if (latestComicToolSuccessKey != null) {
+    val latestComicResult = remember(sessionState.messages) { latestComicToolResultKey(sessionState.messages) }
+    val finishedComicBatches by remember(context, pid) {
+        runCatchingCancellable {
+            WorkManager.getInstance(context).getWorkInfosByTagFlow("${BackgroundJobSpec.TAG_PREFIX_PROJECT}$pid")
+                .map { jobs -> finishedComicBatchIds(pid, jobs) }
+        }.getOrElse { flowOf(emptySet()) }
+    }.collectAsState(initial = emptySet())
+    LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision,
+        latestComicResult, finishedComicBatches) {
+        val pendingReload = runtime.comicReloadJob
+        pendingReload?.join()
+        if (runtime.comicReloadJob === pendingReload && !runtime.isComicBusy) {
             runtime.reloadComicChapters()
         }
     }

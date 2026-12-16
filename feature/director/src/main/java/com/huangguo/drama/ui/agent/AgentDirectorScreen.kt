@@ -68,6 +68,7 @@ import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSessionSummary
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.comic.ComicArtStyle
+import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
@@ -239,8 +240,7 @@ fun AgentDirectorScreen(
     val latestExport = completedEpisodes.maxByOrNull { it.exportedAt }
     val availableComicChapterNumbers = remember(episodes, sessionState.projectId) {
         episodes.filter {
-            it.projectId == sessionState.projectId &&
-                (it.sourceNovelText.isNotBlank() || it.synopsis.isNotBlank())
+            it.projectId == sessionState.projectId && ComicBookPlanner.sourceText(it).isNotEmpty()
         }.map { it.episodeNumber }.distinct().sorted()
     }
     val activeComic = activeComicChapter

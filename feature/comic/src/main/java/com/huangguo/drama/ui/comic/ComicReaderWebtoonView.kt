@@ -68,6 +68,7 @@ internal fun WebtoonStripReaderView(
     missingCount: Int,
     isBusy: Boolean,
     initialPanelIndex: Int?,
+    initialPageIndex: Int,
     previousChapter: ComicChapterSummary? = null,
     nextChapter: ComicChapterSummary? = null,
     onSelectChapter: (String) -> Unit = {},
@@ -111,30 +112,33 @@ internal fun WebtoonStripReaderView(
     }
 
     val bannerOffset = if (missingCount > 0) 1 else 0
-    val firstIndex = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
+    val orderedPanels = remember(panels) { panels.sortedBy { it.panelIndex } }
+    val firstIndex = orderedPanels.indexOfFirst {
+        if (initialPanelIndex != null) it.panelIndex == initialPanelIndex else it.pageIndex == initialPageIndex
+    }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset)
 
     // 支持从聊天缩略图直达指定分格
-    LaunchedEffect(chapterId, initialPanelIndex, panels.isEmpty()) {
-        if (initialPanelIndex != null && panels.isNotEmpty()) {
-            val matchedIdx = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
+    LaunchedEffect(chapterId, initialPanelIndex) {
+        if (initialPanelIndex != null && orderedPanels.isNotEmpty()) {
+            val matchedIdx = orderedPanels.indexOfFirst { it.panelIndex == initialPanelIndex }
                 .takeIf { it >= 0 }
-                ?: initialPanelIndex.coerceIn(0, panels.lastIndex)
+                ?: initialPanelIndex.coerceIn(0, orderedPanels.lastIndex)
             listState.scrollToItem(matchedIdx + bannerOffset)
         }
     }
 
-    val currentVisiblePanelIdx by remember(panels.size, bannerOffset) {
+    val currentVisiblePanelIdx by remember(orderedPanels.size, bannerOffset) {
         derivedStateOf {
-            (listState.firstVisibleItemIndex - bannerOffset).coerceIn(0, panels.lastIndex)
+            (listState.firstVisibleItemIndex - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
         }
     }
-    val readingProgress = remember(currentVisiblePanelIdx, panels.size) {
-        if (panels.isEmpty()) 0f else (currentVisiblePanelIdx + 1).toFloat() / panels.size.toFloat()
+    val readingProgress = remember(currentVisiblePanelIdx, orderedPanels.size) {
+        (currentVisiblePanelIdx + 1).toFloat() / orderedPanels.size.toFloat()
     }
 
-    LaunchedEffect(currentVisiblePanelIdx, panels) {
-        val pageIdx = panels.getOrNull(currentVisiblePanelIdx)?.pageIndex?.coerceAtLeast(0) ?: 0
+    LaunchedEffect(currentVisiblePanelIdx, orderedPanels) {
+        val pageIdx = orderedPanels.getOrNull(currentVisiblePanelIdx)?.pageIndex?.coerceAtLeast(0) ?: 0
         onActivePageChanged(pageIdx)
     }
 
@@ -204,7 +208,7 @@ internal fun WebtoonStripReaderView(
                 }
             }
 
-            items(panels, key = { it.id }) { panel ->
+            items(orderedPanels, key = { it.id }) { panel ->
                 WebtoonPanelCard(
                     panel = panel,
                     isBusy = isBusy,

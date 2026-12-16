@@ -749,7 +749,10 @@ class ComicGenerationPipeline(
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
                 val cachedCand = savedByIndex[i]?.candidate
-                if (cachedCand != null && (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
+                // An exceptional review is unfinished, unlike a conclusive local/vision result.
+                // Resume that review against the saved paid image instead of committing it unchecked.
+                if (cachedCand != null && cachedCand.qualityStatus != ComicQualityStatus.VISION_ERROR &&
+                    (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
                     results += cachedCand
                     continue
                 }

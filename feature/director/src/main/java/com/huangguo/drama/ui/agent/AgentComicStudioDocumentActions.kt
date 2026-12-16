@@ -4,6 +4,7 @@ import android.widget.Toast
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicBibleStore
+import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFidelityIssue
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
@@ -108,7 +109,7 @@ internal fun AgentComicRuntime.fixFidelityIssue(issue: ComicFidelityIssue) {
     val current = activeComicChapter ?: return
     val novelText = current.sourceNovelText.ifBlank {
         episodes.firstOrNull { it.projectId == pid && it.episodeNumber == (current.parentChapterNumber ?: current.chapterNumber) }
-            ?.let { it.sourceNovelText.ifBlank { it.synopsis } }.orEmpty()
+            ?.let(ComicBookPlanner::sourceText).orEmpty()
     }
     launchComicTask("修复对白") {
         val updated = withContext(Dispatchers.IO) {
@@ -126,7 +127,7 @@ internal fun AgentComicRuntime.recheckFidelity() {
     val current = activeComicChapter ?: return
     val novelText = current.sourceNovelText.ifBlank {
         episodes.firstOrNull { it.projectId == pid && it.episodeNumber == (current.parentChapterNumber ?: current.chapterNumber) }
-            ?.let { it.sourceNovelText.ifBlank { it.synopsis } }.orEmpty()
+            ?.let(ComicBookPlanner::sourceText).orEmpty()
     }
     launchComicTask("重算忠实度") {
         val updated = withContext(Dispatchers.IO) {

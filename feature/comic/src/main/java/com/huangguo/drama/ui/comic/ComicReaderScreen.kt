@@ -113,9 +113,8 @@ fun ComicReaderScreen(
     var editingPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) { mutableStateOf<String?>(null) }
     var viewingPanelId by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf<String?>(null) }
     var isImmersive by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
-    var activePageIndex by remember(chapter.projectId, chapter.id, chapter.format) { mutableIntStateOf(chapter.lastReadPageIndex) }
-    val restoredPanelIndex = remember(chapter.projectId, chapter.id, chapter.format, initialPanelIndex) {
-        initialPanelIndex ?: chapter.panels.firstOrNull { it.pageIndex == chapter.lastReadPageIndex }?.panelIndex
+    var activePageIndex by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) {
+        mutableIntStateOf(chapter.lastReadPageIndex)
     }
     fun showPage(index: Int) {
         if (activePageIndex != index) {
@@ -218,7 +217,7 @@ fun ComicReaderScreen(
             val nextChapterSummary = remember(chapters, currentChapterIndex) {
                 if (currentChapterIndex in 0 until chapters.lastIndex) chapters[currentChapterIndex + 1] else null
             }
-            androidx.compose.runtime.key(chapter.projectId, chapter.id, chapter.format) {
+            androidx.compose.runtime.key(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) {
             when (chapter.format) {
                 ComicFormat.WEBTOON_STRIP -> {
                     WebtoonStripReaderView(
@@ -226,7 +225,8 @@ fun ComicReaderScreen(
                         panels = chapter.panels,
                         missingCount = missingCount,
                         isBusy = isBusy,
-                        initialPanelIndex = restoredPanelIndex,
+                        initialPanelIndex = initialPanelIndex,
+                        initialPageIndex = chapter.lastReadPageIndex,
                         previousChapter = prevChapterSummary,
                         nextChapter = nextChapterSummary,
                         onSelectChapter = onSelectChapter,
@@ -249,7 +249,8 @@ fun ComicReaderScreen(
                         isImmersive = isImmersive,
                         isRightToLeft = isRightToLeft,
                         bookmarkedPages = bookmarkedPages,
-                        initialPanelIndex = restoredPanelIndex,
+                        initialPanelIndex = initialPanelIndex,
+                        initialPageIndex = chapter.lastReadPageIndex,
                         previousChapter = prevChapterSummary,
                         nextChapter = nextChapterSummary,
                         onSelectChapter = onSelectChapter,
@@ -650,7 +651,7 @@ fun ComicReaderScreen(
     }
 
     if (showAdvancedLayoutDialog) {
-        val page = chapter.pages.getOrNull(activePageIndex)
+        val page = chapter.pages.firstOrNull { it.pageIndex == activePageIndex }
         if (page != null) {
             var tpl by remember(page) { mutableStateOf(page.layoutTemplate) }
             var doubleSpread by remember(page) { mutableStateOf(page.isDoubleSpread) }

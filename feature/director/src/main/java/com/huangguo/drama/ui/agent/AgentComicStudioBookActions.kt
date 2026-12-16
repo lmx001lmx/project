@@ -77,7 +77,7 @@ internal fun AgentComicRuntime.branchEdition(original: ComicChapter) {
     launchComicTask("创建漫画分支稿") {
         check(original.projectId == pid) { "漫画项目已切换" }
         val branch = withContext(Dispatchers.IO) { store.branchEdition(original) }
-        reloadComicChapters(branch.id)
+        activeComicChapter = branch
         Toast.makeText(context, "已复制分支稿，可单独编辑", Toast.LENGTH_SHORT).show()
     }
 }

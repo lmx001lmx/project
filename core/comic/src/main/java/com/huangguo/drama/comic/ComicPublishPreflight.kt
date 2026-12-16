@@ -244,11 +244,14 @@ object ComicBookPlanner {
     private fun Episode.isMotionDerivative(): Boolean = sourceNovelText.isBlank() &&
         synopsis.trimEnd().substringAfterLast('\n').let { it.startsWith("[sourceComicChapterId=") && it.endsWith(']') }
 
+    fun sourceText(episode: Episode): String =
+        if (episode.isMotionDerivative()) "" else episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
+
     private fun partsForEpisode(
         episode: Episode,
         settings: ComicProductionSettings
     ): List<ComicEpisodeSplitPart> {
-        val rawText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
+        val rawText = sourceText(episode)
         val title = episode.title.trim().ifBlank { "第 ${episode.episodeNumber} 话" }
         val splitParts = ComicScriptAdapter.splitChapterIntoEpisodes(
             chapterNumber = episode.episodeNumber,
@@ -1203,7 +1206,9 @@ object ComicPublishExporter {
         val usable = StorageSpaceGuard.getAvailableBytes(checkNotNull(outputZip.absoluteFile.parentFile))
         require(mediaBytes + jsonBytes <= usable) { "目标磁盘空间不足，无法安全导出工程包" }
 
-        writeZipFromFiles(fileEntries, textEntries, outputZip, maxArchiveBytes)
+        writeZipFromFiles(fileEntries, textEntries, outputZip, maxArchiveBytes) { commit ->
+            comicStore.commitEditableBundle(projectId, chapters, bible, productionSettings, commit)
+        }
         ComicPublishManifest.writeManifest(outputZip, ComicPublishManifest.ACTION_EDITABLE_PROJECT_BUNDLE,
             projectId, chapters, bible, productionSettings)
         return outputZip
@@ -1735,14 +1740,15 @@ object ComicPublishExporter {
         fileEntries: Map<String, File>,
         byteEntries: Map<String, ByteArray>,
         outputZip: File,
-        maxArchiveBytes: Long = Long.MAX_VALUE
+        maxArchiveBytes: Long = Long.MAX_VALUE,
+        withCommit: (() -> Unit) -> Unit = { commit -> commit() }
     ) {
         val allNames = fileEntries.keys + byteEntries.keys
         require(allNames.size == fileEntries.size + byteEntries.size) { "ZIP 存在重复导出条目" }
         allNames.forEach { name ->
             require(ComicPublishManifest.isSafeZipEntryName(name)) { "非法 ZIP 条目路径：$name" }
         }
-        ComicExporter.writeFileAtomically(outputZip) { rawOut ->
+        ComicExporter.writeFileAtomically(outputZip, withCommit) { rawOut ->
             // Count the actual ZIP stream (including its central directory) before atomic rename.
             ZipOutputStream(object : java.io.FilterOutputStream(rawOut) {
                 private var remaining = maxArchiveBytes

@@ -86,6 +86,26 @@ class ComicChatResultCardParserTest {
     }
 
     @Test
+    fun fallbackCountsOnlyReadyDrawingsAndRespectsLegacyChapterTotals() {
+        val detail = checkNotNull(parseComicCardSummaryFromToolPayload("get_comic_chapter", """
+            {"chapter_id":"ch", "panels":[
+                {"status":"READY", "image_path":"ready.png"},
+                {"status":"FAILED", "image_path":"failed.png"},
+                {"status":"READY", "image_path":""},
+                {"status":"READY", "image_path":"draft.png", "needs_redraw":true},
+                {"status":"READY", "image_path":"low.png", "quality_status":"VISION_PASSED", "quality_score":1},
+                {"status":"READY", "image_path":"error.png", "quality_status":"VISION_ERROR"},
+                {"status":"READY", "image_path":"rejected.png", "quality_status":"VISION_FAILED"}
+            ]}
+        """))
+        assertEquals(1, detail.readyPanelCount)
+        val subset = checkNotNull(parseComicCardSummaryFromToolPayload("render_comic_panels",
+            """{"chapter_id":"ch","chapter_panel_count":7,"total_panels":1,"ready_panel_count":1}"""))
+        assertEquals(7, subset.panelCount)
+        assertEquals(ComicChatResultStage.InProgress, buildComicChatResultPresentation(subset).stage)
+    }
+
+    @Test
     fun `parses render_comic_panels payload and merges deduplicated top 4 images`() {
         val json = """
             {
