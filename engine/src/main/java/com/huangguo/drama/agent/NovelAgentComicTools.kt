@@ -41,6 +41,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import com.huangguo.drama.domain.PromptSafetyLintChecker
+import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -1788,6 +1790,9 @@ class NovelAgentComicToolExecutor(
             (finalReports.sumOf { it.score }.toDouble() / finalReports.size).roundToInt()
         }
 
+        val inspectedIds = reportByPanelId.keys
+        val textAdvice = comicTextAdvice(chapter.panels.filter { it.id in inspectedIds })
+        val pacing = ShotPacingAndVarietyAnalyzer.analyzeComic(chapter.panels.map { it.panelIndex to it.cameraAngle })
         val payload = buildJsonObject {
             put("project_id", chapter.projectId)
             put("chapter_id", chapter.id)
@@ -1795,6 +1800,17 @@ class NovelAgentComicToolExecutor(
             put("title", chapter.title)
             putChapterProgress(chapter, visionSlot != null)
             put("passed", allPassed)
+            put("text_advice", JsonArray(textAdvice.take(24)))
+            put("text_advice_count", textAdvice.size)
+            put("chapter_pacing_advice", buildJsonArray {
+                pacing.issues.forEach { issue ->
+                    add(buildJsonObject {
+                        put("message", issue.message)
+                        put("suggestion", issue.suggestion)
+                        put("panel_indexes", JsonArray(issue.affectedShotIndexes.map { JsonPrimitive(it) }))
+                    })
+                }
+            })
             put("inspected_panels", finalReports.size)
             put("retained_visual_panel_ids", JsonArray(retained.map { JsonPrimitive(it) }))
             put("pending_review_panel_ids", JsonArray(pendingReviewIds.map { JsonPrimitive(it) }))
@@ -1832,6 +1848,8 @@ class NovelAgentComicToolExecutor(
         }
 
         val regenSuffix = buildString {
+            if (textAdvice.isNotEmpty()) append("，文字建议 ${textAdvice.size} 项")
+            if (pacing.issues.isNotEmpty()) append("，整话构图建议 ${pacing.issues.size} 项")
             if (retained.isNotEmpty()) append("，沿用 ${retained.size} 格历史视觉结果")
             if (retriedPanelIds.isNotEmpty()) append("，尝试返修 ${retriedPanelIds.size} 格，生成新图 ${regeneratedArtifacts.size + pendingReviewIds.size} 格")
             if (pendingReviewIds.isNotEmpty()) append("，其中 ${pendingReviewIds.size} 格已保留底图，请仅补检，无需重绘")
@@ -1848,6 +1866,30 @@ class NovelAgentComicToolExecutor(
             payloadJson = payload.toString(),
             artifactPaths = regeneratedArtifacts.distinct()
         )
+    }
+
+    private fun comicTextAdvice(panels: List<ComicPanel>): List<JsonObject> = buildList {
+        panels.forEach { panel ->
+            fun inspect(text: String, bubbleId: String? = null) {
+                if (text.isBlank()) return
+                val hits = PromptSafetyLintChecker.lintPrompt(
+                    text, panel.id, panel.panelIndex, maxPromptLength = if (bubbleId == null) 800 else Int.MAX_VALUE
+                ).hits
+                hits.distinctBy { it.category }.forEach { hit ->
+                    add(buildJsonObject {
+                        put("panel_id", panel.id)
+                        put("panel_index", panel.panelIndex)
+                        put("field", if (bubbleId == null) "visual_prompt" else "bubble")
+                        if (bubbleId != null) put("bubble_id", bubbleId)
+                        put("category", hit.category.label)
+                        put("severity", hit.severity.name)
+                        put("suggestion", hit.suggestedReplacement)
+                    })
+                }
+            }
+            inspect(panel.visualPrompt)
+            panel.bubbles.forEach { inspect(it.text, it.id) }
+        }
     }
 
     private fun currentFidelityIssues(chapter: ComicChapter) = if (chapter.sourceNovelText.isBlank()) {

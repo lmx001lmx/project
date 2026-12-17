@@ -41,22 +41,46 @@ object ShotPacingAndVarietyAnalyzer {
 
     private const val MAX_CONSECUTIVE_SCALE = 3
 
-    fun analyze(shots: List<StoryboardShot>): ShotPacingReport {
+    private data class Framing(val shotIndex: Int, val scale: String?)
+
+    fun analyze(shots: List<StoryboardShot>): ShotPacingReport =
+        analyzeFraming(shots.map { Framing(it.shotIndex, it.scale.name) })
+
+    fun analyzeComic(angles: List<Pair<Int, String>>): ShotPacingReport {
+        val frames = angles.sortedBy { it.first }.map { (index, raw) ->
+            val angle = raw.trim().lowercase().replace('-', ' ')
+            val scale = when {
+                angle == "medium shot" -> null
+                "大特写" in angle || "extreme close" in angle || angle == "ecu" -> "ECU"
+                "特写" in angle || "close up" in angle || angle == "cu" -> "CU"
+                "近景" in angle || "medium close" in angle -> "MCU"
+                "中景" in angle || "medium shot" in angle || angle == "ms" -> "MS"
+                "远景" in angle || "long shot" in angle -> "LS"
+                "全景" in angle || "wide shot" in angle || angle == "ws" -> "WS"
+                "过肩" in angle || "over the shoulder" in angle || angle == "ots" -> "OTS"
+                else -> null
+            }
+            Framing(index, scale)
+        }
+        return analyzeFraming(frames)
+    }
+
+    private fun analyzeFraming(shots: List<Framing>): ShotPacingReport {
         if (shots.isEmpty()) {
             return ShotPacingReport(0, 0, 0, 100, emptyList(), "暂无漫画分格")
         }
         val issues = mutableListOf<PacingIssue>()
-        var maxRun = 1
-        var curRun = 1
+        var maxRun = 0
+        var curRun = 0
         val repeatedIndexes = mutableListOf<Int>()
-        for (i in 1 until shots.size) {
-            if (shots[i].scale == shots[i - 1].scale) {
-                curRun++
-                if (curRun > maxRun) maxRun = curRun
-                if (curRun > MAX_CONSECUTIVE_SCALE) repeatedIndexes.add(shots[i].shotIndex)
-            } else {
-                curRun = 1
+        for ((i, shot) in shots.withIndex()) {
+            curRun = when {
+                shot.scale == null -> 0
+                shot.scale == shots.getOrNull(i - 1)?.scale -> curRun + 1
+                else -> 1
             }
+            maxRun = maxOf(maxRun, curRun)
+            if (curRun > MAX_CONSECUTIVE_SCALE) repeatedIndexes.add(shot.shotIndex)
         }
         if (repeatedIndexes.isNotEmpty()) {
             issues.add(
@@ -68,8 +92,8 @@ object ShotPacingAndVarietyAnalyzer {
                 )
             )
         }
-        val distinctScales = shots.map { it.scale }.toSet().size
-        if (shots.size >= 4 && distinctScales <= 1) {
+        val distinctScales = shots.mapNotNull { it.scale }.toSet().size
+        if (shots.size >= 4 && maxRun == shots.size) {
             issues.add(
                 PacingIssue(
                     kind = PacingIssueKind.LOW_SCALE_VARIETY,
@@ -86,7 +110,11 @@ object ShotPacingAndVarietyAnalyzer {
             maxConsecutiveSameScale = maxRun,
             varietyScore = score,
             issues = issues,
-            summary = if (issues.isEmpty()) "漫画分格构图节奏良好（${distinctScales} 种景别）" else "发现 ${issues.size} 项构图节奏建议"
+            summary = when {
+                issues.isNotEmpty() -> "发现 ${issues.size} 项构图节奏建议"
+                distinctScales == 0 -> "暂无明确景别"
+                else -> "漫画分格构图节奏良好（${distinctScales} 种景别）"
+            }
         )
     }
 

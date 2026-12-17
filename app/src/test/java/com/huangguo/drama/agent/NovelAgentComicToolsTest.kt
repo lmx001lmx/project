@@ -620,6 +620,16 @@ class NovelAgentComicToolsTest {
     }
 
     @Test
+    fun pacingIgnoresPlaceholderAnglesAndKeepsPanelIndexes() {
+        val analyzer = com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
+        val defaults = List(5) { it to "medium shot" }
+        assertTrue(analyzer.analyzeComic(defaults).issues.isEmpty())
+        val frames = listOf("全景", "全景", "", "全景", "wide shot", "全景", "俯拍全景")
+        val report = analyzer.analyzeComic(frames.mapIndexed { i, angle -> i to angle })
+        assertEquals(listOf(6), report.issues.single().affectedShotIndexes)
+    }
+
+    @Test
     fun inspectComicQuality_persistsScoresAndAutoRegeneratesFailedPanelsOnce() = runTest {
         val regenAttemptsByPanel = java.util.concurrent.ConcurrentHashMap<String, Int>()
         val store = ComicBookStore(tempFolder.root)
@@ -674,7 +684,11 @@ class NovelAgentComicToolsTest {
         val secondPanel = chapterBeforeInspect.panels.sortedBy { it.panelIndex }[1]
         failPanelId = secondPanel.id
         store.updatePanel("proj_quality", chapterId, failPanelId) { panel ->
-            panel.copy(imagePath = "")
+            panel.copy(
+                imagePath = "",
+                visualPrompt = "雨中挥刀斩首",
+                bubbles = listOf(com.huangguo.drama.comic.ComicSpeechBubble("speech-risk", text = "地面喷血"))
+            )
         }
         regenAttemptsByPanel.clear()
 
@@ -687,6 +701,10 @@ class NovelAgentComicToolsTest {
         assertTrue(inspectOnly.ok)
         val inspectOnlyPayload = json.parseToJsonElement(inspectOnly.payloadJson).jsonObject
         assertEquals(false, inspectOnlyPayload["passed"]?.jsonPrimitive?.booleanOrNull)
+        val advice = inspectOnlyPayload["text_advice"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(advice.any { it["field"]?.jsonPrimitive?.content == "visual_prompt" })
+        assertTrue(advice.any { it["bubble_id"]?.jsonPrimitive?.content == "speech-risk" })
+        assertTrue("chapter_pacing_advice" in inspectOnlyPayload)
         val failedPanels = inspectOnlyPayload["failed_panels"]!!.jsonArray
         assertEquals(1, failedPanels.size)
         assertEquals(failPanelId, failedPanels[0].jsonObject["panel_id"]?.jsonPrimitive?.contentOrNull)
