@@ -3,7 +3,7 @@ package com.huangguo.drama.data.local
 import kotlinx.serialization.Serializable
 
 /**
- * 成本治理配置（月度/项目预算上限与预警阈值）。
+ * 兼容旧版加密配置和备份。生成与费用统计均忽略这些上限和阈值。
  */
 @Serializable
 data class CostGovernanceConfig(

@@ -26,7 +26,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.OrphanedStorageReport
 import com.huangguo.drama.data.StorageUsageReport
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.PreflightReport
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
@@ -80,8 +79,6 @@ fun ModelHubAndProfileScreen(
     activeEpisodes: List<Episode> = emptyList(),
     activeShots: List<StoryboardShot> = emptyList(),
     activeContinuityWarnings: List<String> = emptyList(),
-    costGovernanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
-    onSaveCostGovernanceConfig: suspend (CostGovernanceConfig) -> Unit = {},
     encryptedBackupState: Wave8EncryptedBackupUiState = Wave8EncryptedBackupUiState(),
     onExportEncryptedConfig: (CharArray) -> Unit = {},
     onImportEncryptedConfig: (CharArray) -> Unit = {},
@@ -209,13 +206,9 @@ fun ModelHubAndProfileScreen(
                         )
                     }
 
-                    item(key = "wave8_cost_governance_card") {
-                        Wave8CostGovernanceAndBreakerCard(
-                            costConfig = costGovernanceConfig,
+                    item(key = "wave8_circuit_breaker_card") {
+                        Wave8CircuitBreakerCard(
                             providerStatuses = providerHealthStatuses,
-                            onSaveCostGovernanceConfig = {
-                                save("预算治理配置") { onSaveCostGovernanceConfig(it) }
-                            },
                             onResetCircuitBreaker = { providerId ->
                                 onResetProviderCircuit(providerId)
                                 testNotice = "已重置厂商熔断状态：$providerId"

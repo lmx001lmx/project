@@ -2,7 +2,6 @@ package com.huangguo.drama.domain
 
 import com.huangguo.drama.data.ProjectLedgerTotals
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -61,21 +60,8 @@ data class ProjectBudgetBurndown(
     val actualSpentCny: Double,
     val remainingEstimatedCny: Double,
     val projectedTotalCny: Double,
-    val projectBudgetCapCny: Double,
-    val burnRatio: Float,
-    val projectedOverrunCny: Double,
     val rejectedCount: Int
-) {
-    val hasBudgetCap: Boolean get() = projectBudgetCapCny > 0.0
-    val projectedRatio: Float
-        get() = if (projectBudgetCapCny > 0.0) {
-            (projectedTotalCny / projectBudgetCapCny).toFloat().coerceAtLeast(0f)
-        } else {
-            0f
-        }
-    val isOverBudgetProjected: Boolean get() = projectedOverrunCny > 0.0
-    val isCapExceeded: Boolean get() = hasBudgetCap && actualSpentCny >= projectBudgetCapCny
-}
+)
 
 data class ProjectQualityRiskSummary(
     val highRiskPromptCount: Int,
@@ -120,7 +106,6 @@ object ProjectProducerDashboardAnalyzer {
         scenes: List<SceneAsset>,
         projectCosts: ProjectLedgerTotals = ProjectLedgerTotals(),
         bookCostEstimate: ProductionCostEstimate? = null,
-        governanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
         reviewNotesByEpisode: Map<String, List<ShotReviewNote>> = emptyMap(),
         nowMs: Long = System.currentTimeMillis(),
         comics: ComicProductionStats? = null
@@ -155,8 +140,6 @@ object ProjectProducerDashboardAnalyzer {
             failedPanels = comics?.failed ?: projectShots.count { it.status == ShotStatus.FAILED }
         )
 
-        // 2. Budget burn-down & EAC
-        val sanitizedGovernance = governanceConfig.sanitized()
         val (rawActualSpent, rejectedCount) = projectCosts
         val actualSpentCny = roundCny(rawActualSpent.coerceAtLeast(0.0))
         val remainingEstimatedCny = roundCny(
@@ -164,26 +147,10 @@ object ProjectProducerDashboardAnalyzer {
                 ?.takeIf { it.isFinite() && it >= 0.0 }
                 ?: 0.0
         )
-        val projectedTotalCny = roundCny(actualSpentCny + remainingEstimatedCny)
-        val projectBudgetCapCny = roundCny(sanitizedGovernance.projectBudgetCapCny)
-        val burnRatio = if (projectBudgetCapCny > 0.0) {
-            (actualSpentCny / projectBudgetCapCny).toFloat().coerceAtLeast(0f)
-        } else {
-            0f
-        }
-        val projectedOverrunCny = if (projectBudgetCapCny > 0.0) {
-            roundCny((projectedTotalCny - projectBudgetCapCny).coerceAtLeast(0.0))
-        } else {
-            0.0
-        }
-
         val budget = ProjectBudgetBurndown(
             actualSpentCny = actualSpentCny,
             remainingEstimatedCny = remainingEstimatedCny,
-            projectedTotalCny = projectedTotalCny,
-            projectBudgetCapCny = projectBudgetCapCny,
-            burnRatio = burnRatio,
-            projectedOverrunCny = projectedOverrunCny,
+            projectedTotalCny = roundCny(actualSpentCny + remainingEstimatedCny),
             rejectedCount = rejectedCount
         )
 

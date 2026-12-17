@@ -9,42 +9,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.remote.CircuitState
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.ui.theme.HuangguoColors
-import java.util.Locale
-
-// ==================== Panel 3: Cost Governance & Circuit Breakers ====================
 
 @Composable
-fun Wave8CostGovernanceAndBreakerCard(
-    costConfig: CostGovernanceConfig,
+fun Wave8CircuitBreakerCard(
     providerStatuses: List<ProviderHealthStatus>,
-    onSaveCostGovernanceConfig: (CostGovernanceConfig) -> Unit,
     onResetCircuitBreaker: (String) -> Unit,
     modifier: Modifier = Modifier,
     onResetAllCircuitBreakers: (() -> Unit)? = null,

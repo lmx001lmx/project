@@ -24,12 +24,12 @@
 | `:core:agent` | 4 槽位模型路由、会话、技能 (`SKILL.md`)、上下文压缩与可注入后端接口 | model、domain |
 | `:core:comic` | 漫画改编、书库、画页排版、质检、批次断点、PDF/CBZ 发行与分享 | model、agent |
 | `:core:design` | 暖纸主题、图标与共用 Compose 组件 | model |
-| `:engine` | 应用依赖装配、仓库、HTTP/预算支撑、LLM/生图/视觉服务、Agent 执行、漫画生成管线与后台队列 Worker | 除 design 外的 5 个 core 模块 |
+| `:engine` | 应用依赖装配、仓库、HTTP 与费用记录、LLM/生图/视觉服务、Agent 执行、漫画生成管线与后台队列 Worker | 除 design 外的 5 个 core 模块 |
 | `:feature:comic` | 漫画创作、书库、阅读、分格编辑与发行界面 | engine、model、core:comic、design |
-| `:feature:director` | 导演会话、角色定妆/预算审批、技能管理、模型路由与漫画入口 | feature:comic、engine 和 6 个 core 模块 |
+| `:feature:director` | 导演会话、角色定妆与漫画操作确认、技能管理、模型路由与漫画入口 | feature:comic、engine 和 6 个 core 模块 |
 | `:feature:studio` | 漫画书架、项目工作台、剧本/章节、角色与场景资产、分镜精编 | engine、model、domain、database、design |
 | `:feature:queue` | 后台批量改编与批量漫画生成队列、断点恢复与取消 | engine、model、design |
-| `:feature:settings` | 模型配置、预算治理、预检、诊断与存储管理 | engine、model、domain、database、design |
+| `:feature:settings` | 模型配置、费用统计与供应商熔断、预检、诊断与存储管理 | engine、model、domain、database、design |
 | `:app` | `MainActivity`、`HuangguoRootApp`、4 Tab 导航（`AI漫改 / 漫画书架 / 队列 / 模型`）、打包与单元测试 | 全部库模块 |
 
 ## 3. 验收与后续 CI 验证建议

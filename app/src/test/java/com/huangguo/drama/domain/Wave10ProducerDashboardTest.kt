@@ -5,7 +5,7 @@ import com.huangguo.drama.data.BUDGET_CARRY
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.local.CostGovernanceConfig
+import com.huangguo.drama.data.ProjectLedgerTotals
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -184,7 +184,7 @@ class Wave10ProducerDashboardTest {
     }
 
     @Test
-    fun budgetBurndownComputesEacBurnRatioOverrunAndProjectIsolation() {
+    fun projectCostsIncludeCarryAndRemainingWorkWithoutChangingBlockers() {
         val project = sampleProject("proj_budget")
         val carry = ActualCostLedgerEntry(
             id = "carry", timestamp = 1000L, projectId = project.id, shotId = "",
@@ -204,51 +204,23 @@ class Wave10ProducerDashboardTest {
             remainingEpisodes = 2
         )
 
-        val hardStopReport = ProjectProducerDashboardAnalyzer.analyze(
+        fun dashboard(costs: ProjectLedgerTotals) = ProjectProducerDashboardAnalyzer.analyze(
             project = project,
             episodes = emptyList(),
             shots = emptyList(),
             characters = emptyList(),
             scenes = emptyList(),
-            projectCosts = ledger,
-            bookCostEstimate = remainingEstimate,
-            governanceConfig = CostGovernanceConfig(
-                projectBudgetCapCny = 100.0,
-                warningThresholdPercent = 80,
-                hardStopEnabled = true
-            )
+            projectCosts = costs,
+            bookCostEstimate = remainingEstimate
         )
 
-        assertEquals(65.0, hardStopReport.budget.actualSpentCny, 0.001)
-        assertEquals(55.0, hardStopReport.budget.remainingEstimatedCny, 0.001)
-        assertEquals(120.0, hardStopReport.budget.projectedTotalCny, 0.001)
-        assertEquals(100.0, hardStopReport.budget.projectBudgetCapCny, 0.001)
-        assertEquals(0.65f, hardStopReport.budget.burnRatio, 0.001f)
-        assertEquals(20.0, hardStopReport.budget.projectedOverrunCny, 0.001)
-        assertEquals(3, hardStopReport.budget.rejectedCount)
-        assertTrue(hardStopReport.budget.isOverBudgetProjected)
-        assertFalse(hardStopReport.budget.isCapExceeded)
-
-        val budgetBlocker = hardStopReport.blockers.firstOrNull { it.id == "budget_projected_overrun" }
-        assertTrue(budgetBlocker == null)
-
-        val softWarnReport = ProjectProducerDashboardAnalyzer.analyze(
-            project = project,
-            episodes = emptyList(),
-            shots = emptyList(),
-            characters = emptyList(),
-            scenes = emptyList(),
-            projectCosts = ledger,
-            bookCostEstimate = remainingEstimate,
-            governanceConfig = CostGovernanceConfig(
-                projectBudgetCapCny = 100.0,
-                warningThresholdPercent = 80,
-                hardStopEnabled = false
-            )
-        )
-        val softBlocker = softWarnReport.blockers.firstOrNull { it.id == "budget_projected_overrun" }
-        assertTrue(softBlocker == null)
-        assertEquals(hardStopReport.budget, softWarnReport.budget)
+        val report = dashboard(ledger)
+        assertEquals(65.0, report.budget.actualSpentCny, 0.001)
+        assertEquals(55.0, report.budget.remainingEstimatedCny, 0.001)
+        assertEquals(120.0, report.budget.projectedTotalCny, 0.001)
+        assertEquals(3, report.budget.rejectedCount)
+        assertFalse(report.blockers.any { it.id.startsWith("budget") })
+        assertEquals(dashboard(ProjectLedgerTotals()).blockers, report.blockers)
     }
 
     @Test
@@ -483,8 +455,7 @@ class Wave10ProducerDashboardTest {
             episodes = listOf(healthyEp),
             shots = healthyShots,
             characters = healthyChars,
-            scenes = healthyScenes,
-            governanceConfig = CostGovernanceConfig(projectBudgetCapCny = 200.0)
+            scenes = healthyScenes
         )
         assertTrue(healthyReport.blockers.isEmpty())
         assertEquals(1.0f, healthyReport.funnel.overallProgressRatio, 0.001f)

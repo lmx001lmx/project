@@ -22,7 +22,6 @@ import com.huangguo.drama.data.cleanupOrphanedStorage
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.data.inspectOrphanedStorage
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.domain.model.DramaProject
@@ -80,7 +79,6 @@ internal fun ModelHubRoute(
     var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
     var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
     val wave8ConfigStore = repository.configStore
-    val costGovernanceConfig by repository.costGovernanceConfigFlow.collectAsState(initial = CostGovernanceConfig())
     var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
     var storageDiagnosticsState by remember { mutableStateOf(Wave8StorageAndDiagnosticsUiState()) }
     var pendingImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
@@ -224,10 +222,6 @@ internal fun ModelHubRoute(
         activeEpisodes = preflightEpisodes,
         activeShots = preflightShots,
         activeContinuityWarnings = preflightContinuityWarnings,
-        costGovernanceConfig = costGovernanceConfig,
-        onSaveCostGovernanceConfig = { cfg ->
-            withContext(Dispatchers.IO) { repository.saveCostGovernanceConfig(cfg) }
-        },
         encryptedBackupState = encryptedBackupState,
         onExportEncryptedConfig = { passphrase ->
             scope.launch {

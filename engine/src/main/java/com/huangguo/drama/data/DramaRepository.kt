@@ -11,7 +11,6 @@ import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import com.huangguo.drama.data.local.StoryboardShotEntity
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.data.local.toDomain
@@ -415,7 +414,6 @@ class DramaRepository(
     val llmConfigFlow: Flow<LlmModelConfig> = configStore.llmConfigFlow
     val imageConfigFlow: Flow<ImageModelConfig> = configStore.imageConfigFlow
     val imageHostConfigFlow: Flow<ImageHostConfig> = configStore.imageHostConfigFlow
-    val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = configStore.costGovernanceConfigFlow
     val activeProviderIdFlow: Flow<String> = configStore.activeProviderIdFlow
     val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = configStore.backgroundWorkPolicyFlow
 
@@ -1528,12 +1526,6 @@ class DramaRepository(
     suspend fun saveImageHostConfig(config: ImageHostConfig) {
         configStore.saveImageHostConfig(config)
     }
-
-
-    suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
-        configStore.saveCostGovernanceConfig(config)
-    }
-
 
     suspend fun clearTaskLogs() {
         dao.clearTaskLogs()

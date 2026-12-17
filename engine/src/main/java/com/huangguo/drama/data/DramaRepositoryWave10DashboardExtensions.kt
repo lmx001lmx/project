@@ -12,7 +12,6 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.ProjectProducerDashboardAnalyzer
 import com.huangguo.drama.domain.ProjectProducerDashboardReport
@@ -109,14 +108,6 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
         null
     }
 
-    val governanceConfig = try {
-        costGovernanceConfigFlow.first()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        CostGovernanceConfig()
-    }
-
     val reviewNotesByEpisode = try {
         getShotReviewNotesForProject(cleanProjectId)
             .groupBy { it.episodeId }
@@ -134,7 +125,6 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
         scenes = scenes,
         projectCosts = projectCosts,
         bookCostEstimate = bookCostEstimate,
-        governanceConfig = governanceConfig,
         reviewNotesByEpisode = reviewNotesByEpisode,
         comics = comics
     )

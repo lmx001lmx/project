@@ -10,7 +10,6 @@ import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.data.DiagnosticBundleResult
 import com.huangguo.drama.data.OrphanedStorageCleanupResult
 import com.huangguo.drama.data.OrphanedStorageReport
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.remote.CircuitState
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.ui.theme.HuangguoTheme
@@ -88,24 +87,6 @@ class Wave8ModelHubPanelsTest {
     }
 
     @Test
-    fun parseBudgetInput_handlesCurrencyFormattingAndInvalidInputs() {
-        assertEquals(0.0, parseBudgetInput("")!!, 0.0001)
-        assertEquals(0.0, parseBudgetInput("   ")!!, 0.0001)
-        assertEquals(0.0, parseBudgetInput("0")!!, 0.0001)
-        assertEquals(250.0, parseBudgetInput("250")!!, 0.0001)
-        assertEquals(1234.56, parseBudgetInput("¥1,234.56")!!, 0.0001)
-        assertEquals(99.5, parseBudgetInput("CNY 99.5")!!, 0.0001)
-
-        assertNull(parseBudgetInput("-10"))
-        assertNull(parseBudgetInput("abc"))
-        assertNull(parseBudgetInput("NaN"))
-        assertNull(parseBudgetInput("Infinity"))
-        listOf("1,50", "￥", "CNY", "0.0000000000000000000000001e-500", "1 2").forEach { assertNull(parseBudgetInput(it)) }
-        assertEquals("0.004", formatBudgetInputValue(0.004))
-        assertEquals(0.004, parseBudgetInput(formatBudgetInputValue(0.004))!!, 0.0)
-    }
-
-    @Test
     fun formatCooldownDuration_formatsSecondsAndMinutes() {
         assertEquals("0秒", formatCooldownDuration(0L))
         assertEquals("0秒", formatCooldownDuration(-500L))
@@ -161,7 +142,6 @@ class Wave8ModelHubPanelsTest {
 
     @Test
     fun breakerCardOnlyShowsServiceHealthAndResetsCircuitBreaker() {
-        var savedCost: CostGovernanceConfig? = null
         var resetProviderId: String? = null
 
         val statuses = listOf(
@@ -190,15 +170,8 @@ class Wave8ModelHubPanelsTest {
 
         composeRule.setContent {
             HuangguoTheme {
-                Wave8CostGovernanceAndBreakerCard(
-                    costConfig = CostGovernanceConfig(
-                        monthlyBudgetCapCny = 300.0,
-                        projectBudgetCapCny = 50.0,
-                        warningThresholdPercent = 80,
-                        hardStopEnabled = true
-                    ),
+                Wave8CircuitBreakerCard(
                     providerStatuses = statuses,
-                    onSaveCostGovernanceConfig = { savedCost = it },
                     onResetCircuitBreaker = { resetProviderId = it }
                 )
             }
@@ -211,7 +184,7 @@ class Wave8ModelHubPanelsTest {
         composeRule.onNodeWithText("半开试探").assertIsDisplayed()
         composeRule.onNodeWithText("HTTP 429", substring = true).assertIsDisplayed()
 
-        assertTrue(savedCost == null)
+        composeRule.onNodeWithText("预算", substring = true).assertDoesNotExist()
 
         composeRule.onAllNodesWithText("重置熔断")[0].performClick()
         composeRule.waitForIdle()

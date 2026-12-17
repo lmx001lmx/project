@@ -12,7 +12,8 @@
 
 ### 1. 对话式 Agent 总脑（四槽位模型编排与持久化技能库）
 - **多协议总脑引擎 (`NovelAgentCore` + `NovelAgentClient`)**：原生支持 **OpenAI Chat Completions**、**Anthropic `/v1/messages`**、**Gemini `:generateContent`** 三套 Function Calling 协议，统一调度 **总脑 (`DIRECTOR`) / 编剧 (`SCRIPT`) / 生图 (`IMAGE`) / 视觉质检 (`VISION`)** 四大漫画槽位模型，支持瞬时网络/限流重试与熔断保护。
-- **五档思考模式与预算治理**：支持按模型独立开关 Thinking（`Low / Medium / High / XHigh / Max`）、Anthropic `max_tokens > budget_tokens` 自动保护与会话级临时预算审批（批准单次加额不覆写用户「每次付费前审批」策略）。
+- **五档思考模式** 支持按模型独立开关 Thinking（`Low / Medium / High / XHigh / Max`），并自动保证 Anthropic 的 `max_tokens > budget_tokens`。
+- **费用统计** 显示实际花费、剩余预估和预计总费用，支持导出实际花费账本。生成无需预算审批，覆盖和删除操作仍需确认。
 - **持久化技能库 (`AgentSkillStore`)**：支持 Markdown + YAML frontmatter 格式的 `SKILL.md` 原子持久化与路径穿越防护，采用懒加载与后台 IO 预热实现应用冷启动零主线程磁盘 I/O。
 - **上下文自动压缩与会话持久化 (`AgentContextCompactor` + `AgentSessionStore`)**：自动折叠历史轮次并保留近窗完整 `tool_call / tool_result` 输出及章节/分格/URI 锚点，具备损坏会话文件自动隔离能力。
 
