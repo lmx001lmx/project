@@ -173,24 +173,34 @@ object ComicShareHelper {
             source.name == "share_${it.id}_${chapter.contentVersion}.png" && it.isUsable()
         }
         if (!singlePanel && chapter.exportPaths().none { File(it).canonicalFile == source }) return@runCatching false
+        isValidComicFile(source, chapter.renderedImagePaths().size)
+    }.getOrDefault(false)
+
+    fun isValidComicFile(source: File, pageCount: Int? = null): Boolean = runCatching {
+        if (!source.isFile || !source.canRead() || source.length() == 0L) return@runCatching false
         when (resolveComicMimeType(source.name)) {
             MIME_PNG, MIME_JPEG, MIME_WEBP -> ComicExporter.imageExtension(source) ==
                 source.extension.lowercase().replace("jpeg", "jpg") && ComicExporter.isDecodableImage(source)
-            MIME_PDF, MIME_CBZ -> isValidDocument(source, chapter.renderedImagePaths().size)
+            MIME_PDF, MIME_CBZ -> isValidDocument(source, pageCount)
             else -> false
         }
     }.getOrDefault(false)
 
-    private fun isValidDocument(source: File, pageCount: Int): Boolean = when (resolveComicMimeType(source.name)) {
+    private fun isValidDocument(source: File, pageCount: Int?): Boolean =
+        when (resolveComicMimeType(source.name)) {
             MIME_PDF -> java.io.RandomAccessFile(source, "r").use { input ->
-                val start = input.readLine().orEmpty()
+                val start = ByteArray(5)
                 val end = ByteArray(16)
-                if (input.length() < end.size.toLong()) return false
-            input.seek(input.length() - end.size)
+                if (input.length() < end.size.toLong()) return@use false
+                input.readFully(start)
+                input.seek(input.length() - end.size)
                 input.readFully(end)
-                start.startsWith("%PDF-") && String(end, Charsets.US_ASCII).trimEnd().endsWith("%%EOF")
+                String(start, Charsets.US_ASCII) == "%PDF-" && String(end, Charsets.US_ASCII).trimEnd().endsWith("%%EOF")
             }
             MIME_CBZ -> ZipFile(source).use { zip ->
+                if (pageCount == null) return@use zip.entries().asSequence().any {
+                    !it.isDirectory && it.size > 0L && resolveComicMimeType(it.name) in setOf(MIME_PNG, MIME_JPEG, MIME_WEBP)
+                }
                 val count = pageCount
                 val pageDigits = maxOf(3, count.toString().length)
                 count > 0 && zip.size() == count + 1 && zip.getEntry("ComicInfo.xml") != null && (1..count).all { page ->
@@ -200,7 +210,7 @@ object ComicShareHelper {
                 }
             }
             else -> false
-    }
+        }
 
     private fun requireCurrentExport(context: Context, file: File): File {
         val root = File(context.filesDir, "agent_comics").canonicalFile.toPath()

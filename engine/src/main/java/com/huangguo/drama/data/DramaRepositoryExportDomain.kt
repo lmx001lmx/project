@@ -331,8 +331,12 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
         val episodeBgmFiles = LinkedHashMap<String, File>()
         for (episode in episodes) {
             val pointer = File(episodeBgmDir, "${sanitizeEpisodeBgmId(episode.id)}.path")
-            if (!java.nio.file.Files.notExists(pointer.toPath())) {
-                val path = pointer.readText().trim()
+            if (pointer.isFile && pointer.canRead()) {
+                val path = try {
+                    pointer.readText().trim()
+                } catch (_: java.io.IOException) {
+                    continue
+                }
                 if (path.isEmpty()) continue // an explicit removal of a previous binding
                 val file = File(path)
                 if (!file.isFile || !file.canRead() || file.length() == 0L) continue

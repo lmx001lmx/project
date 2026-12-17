@@ -535,7 +535,6 @@ class AgentModelSlotStore(
 
                 val llmCfg = secureConfigStore.getLlmConfig()
                 val imageCfg = secureConfigStore.getImageConfig()
-                val costCfg = secureConfigStore.getCostGovernanceConfig()
 
                 val directorProfile = AgentModelProfile(
                     id = "profile_director_default",
@@ -615,11 +614,7 @@ class AgentModelSlotStore(
 
                 val bootstrappedState = merged.withCompatibleAssignments()
                 withContext(Dispatchers.IO) {
-                    val updatedPolicy = if (costCfg.projectBudgetCapCny > 0.0 && current.registry.profiles.isEmpty()) {
-                        current.approvalPolicy.copy(budgetCapCny = costCfg.projectBudgetCapCny).sanitized()
-                    } else {
-                        current.approvalPolicy.sanitized()
-                    }
+                    val updatedPolicy = current.approvalPolicy.sanitized()
                     val activeVisionProfile = bootstrappedState.profileFor(AgentModelSlot.VISION) ?: visionProfile
                     val canMigrateVisionFromLlm = llmCfg.apiKey.isNotBlank() &&
                         activeVisionProfile.requiresApiKey &&

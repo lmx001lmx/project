@@ -1,5 +1,12 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicExporter
+import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.ComicPage
+import com.huangguo.drama.comic.ComicPanel
+import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -23,6 +30,59 @@ class AgentQualityInspectorTest {
     val tempFolder = TemporaryFolder()
 
     private val json = Json { encodeDefaults = true }
+
+    @Test
+    fun comicInspection_distinguishesFailedAndRunningPanels() {
+        val store = ComicBookStore(tempFolder.root)
+        val empty = ComicChapter("ch", "proj", 1, "序章")
+        assertFalse(AgentQualityInspector.inspectComicChapter(empty, false, store).passed)
+        val chapter = empty.copy(panels = listOf(
+            ComicPanel("draft", 0, visualPrompt = "雨夜"),
+            ComicPanel("failed", 1, visualPrompt = "路口", status = ComicPanelStatus.FAILED),
+            ComicPanel("running", 2, visualPrompt = "归途", status = ComicPanelStatus.RENDERING)
+        ))
+        val report = AgentQualityInspector.inspectComicChapter(chapter, false, store)
+        assertFalse(report.passed)
+        assertEquals(0, report.score)
+        assertEquals(listOf("draft", "failed", "running"), report.pendingPanelIds)
+        assertEquals(listOf("failed"), report.failedShotIds)
+        assertEquals(2, report.repairSuggestions.size)
+        assertTrue(report.repairSuggestions.none { "running" in it })
+    }
+
+    @Test
+    fun comicInspection_requiresCurrentExportAndCompleteLayout() {
+        val store = ComicBookStore(tempFolder.root)
+        val dir = store.exportsDir("proj", "ch")
+        val image = File(dir, "page.png")
+        val bitmap = java.awt.image.BufferedImage(128, 128, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        assertTrue(javax.imageio.ImageIO.write(bitmap, "png", image))
+        val panel = ComicPanel("p", 0, visualPrompt = "远景", status = ComicPanelStatus.READY, imagePath = image.path)
+        val chapter = ComicChapter("ch", "proj", 1, "序章", panels = listOf(panel), contentVersion = 2L,
+            exportedVersion = 2L, exportedCoverPath = image.path)
+        fun inspect(value: ComicChapter) = AgentQualityInspector.inspectComicChapter(value, false, store)
+        assertTrue(inspect(chapter).passed)
+        assertFalse(inspect(chapter).exportedComicValid)
+        val alias = File(dir, "./page.png").path
+        assertFalse(inspect(chapter.copy(exportedStripPaths = listOf(alias))).exportedComicValid)
+        val strip = chapter.copy(exportedCoverPath = "", exportedStripPaths = listOf(image.path))
+        assertEquals(image.path, inspect(strip).exportedComicPath)
+        assertFalse(inspect(strip.copy(exportedVersion = 1L)).exportedComicValid)
+        assertFalse(inspect(strip.copy(id = "other")).exportedComicValid)
+        assertFalse(inspect(strip.copy(exportedStripPaths = listOf(image.path, alias))).exportedComicValid)
+        val page = ComicPage(0, panelIds = listOf("p"), renderedPagePath = image.path)
+        val manga = strip.copy(format = ComicFormat.MANGA_PAGE, pages = listOf(page), exportedStripPaths = emptyList())
+        assertTrue(inspect(manga).exportedComicValid)
+        val pdf = ComicExporter.exportImagesToPdf(listOf(image), File(dir, "book.pdf"))
+        val book = manga.copy(exportedPdfPath = pdf.path)
+        assertEquals(pdf.path, inspect(book).exportedComicPath)
+        listOf(book.copy(truncated = true), book.copy(pages = listOf(page.copy(panelIds = listOf("other"))))).forEach {
+            val report = inspect(it)
+            assertFalse(report.passed)
+            assertFalse(report.exportedComicValid)
+            assertTrue(report.score < 100)
+        }
+    }
 
     private fun writeValidMediaFile(name: String, sizeBytes: Int = 2048): File {
         val file = tempFolder.newFile(name)
@@ -304,10 +364,7 @@ class AgentQualityInspectorTest {
     @Test
     fun episodeQuality_allShotsReady_returnsReadyToAssemble() {
         val kf1 = writeValidMediaFile("kf1.png")
-        val vid1 = writeValidMediaFile("vid1.mp4", 8192)
-        val aud1 = writeValidMediaFile("aud1.wav", 4096)
         val kf2 = writeValidMediaFile("kf2.png")
-        val vid2 = writeValidMediaFile("vid2.mp4", 8192)
 
         val shots = listOf(
             StoryboardShot(
@@ -341,10 +398,7 @@ class AgentQualityInspectorTest {
         assertTrue(report.readyToAssemble)
         assertEquals(2, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
-        assertEquals(2, report.shotsWithVideo)
-        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.missingKeyframeShotIds.isEmpty())
-        assertTrue(report.missingVideoShotIds.isEmpty())
         assertTrue(report.failedShotIds.isEmpty())
         assertTrue(report.issues.isEmpty())
 
@@ -355,14 +409,11 @@ class AgentQualityInspectorTest {
     }
 
     @Test
-    fun episodeQuality_missingKeyframeVideoAndCorruptFiles_identifiesExactShotIds() {
+    fun episodeQuality_missingKeyframeAndCorruptFiles_identifiesExactShotIds() {
         val tinyFile = tempFolder.newFile("tiny_keyframe.png").apply {
             writeBytes(ByteArray(256) { 1 })
         }
-        val htmlVideoFile = writeHtmlErrorFile("error_video.mp4")
-        val emptyAudioFile = tempFolder.newFile("empty_audio.wav")
         val validKf = writeValidMediaFile("valid_kf.png")
-        val validVid = writeValidMediaFile("valid_vid.mp4", 4096)
 
         val nowMs = 1_700_000_000_000L
         val shots = listOf(
@@ -423,10 +474,7 @@ class AgentQualityInspectorTest {
         assertFalse(report.readyToAssemble)
         assertEquals(4, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
-        assertEquals(2, report.shotsWithVideo)
-        assertEquals(0, report.shotsWithAudio)
         assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingKeyframeShotIds)
-        assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingVideoShotIds)
         assertEquals(listOf("shot_failed"), report.failedShotIds)
 
         assertTrue(report.issues.any { it.code == "SHOT_KEYFRAME_MISSING" && it.targetId == "shot_missing" })
@@ -458,8 +506,6 @@ class AgentQualityInspectorTest {
 
         assertTrue(report.readyToAssemble)
         assertEquals(1, report.shotsWithKeyframe)
-        assertEquals(1, report.shotsWithVideo)
-        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.issues.isEmpty())
     }
 }

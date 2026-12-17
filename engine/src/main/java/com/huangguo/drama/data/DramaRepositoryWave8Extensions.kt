@@ -193,18 +193,18 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
                 missing += epId
                 continue
             }
-            val rawVideoPath = episode.exportedComicPath.trim()
-            if (rawVideoPath.isEmpty()) {
+            val rawComicPath = episode.exportedComicPath.trim()
+            if (rawComicPath.isEmpty()) {
                 missing += epId
                 continue
             }
-            val sourceFile = File(rawVideoPath)
+            val sourceFile = File(rawComicPath)
             if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead() || sourceFile.length() <= 0L) {
                 missing += epId
                 continue
             }
 
-            val ext = sourceFile.extension.lowercase(Locale.ROOT).ifBlank { "mp4" }
+            val ext = sourceFile.extension.lowercase(Locale.ROOT).ifBlank { "pdf" }
             val uniqueFileName = allocateUniqueArchiveFileName(
                 projectTitle = project.title,
                 episodeNumber = episode.episodeNumber,
@@ -397,19 +397,19 @@ fun formatEpisodeCode(episodeNumber: Int): String =
 fun buildArchiveEpisodeFileName(
     projectTitle: String,
     episodeNumber: Int,
-    extension: String = "mp4"
+    extension: String = "pdf"
 ): String {
     val safeProject = sanitizeArchiveFilenameSegment(projectTitle, fallback = "project")
     val safeExt = extension.trim().trimStart('.').lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9]"), "")
-        .ifEmpty { "mp4" }
+        .ifEmpty { "pdf" }
     return "${safeProject}_${formatEpisodeCode(episodeNumber)}.$safeExt"
 }
 
 fun allocateUniqueArchiveFileName(
     projectTitle: String,
     episodeNumber: Int,
-    extension: String = "mp4",
+    extension: String = "pdf",
     usedNames: MutableSet<String>
 ): String {
     val baseFileName = buildArchiveEpisodeFileName(projectTitle, episodeNumber, extension)

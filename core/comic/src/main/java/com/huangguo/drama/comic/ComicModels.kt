@@ -366,6 +366,9 @@ data class ComicChapter(
         add(exportedCbzPath)
     }.filter { it.isNotBlank() }
 
+    fun hasCompleteLayout(): Boolean = !truncated && panels.isNotEmpty() && panels.none { it.id.isBlank() } &&
+        runCatching { checkedPages() }.isSuccess
+
     fun checkedPages(): List<ComicPage> {
         val result = pages.ifEmpty { ComicScriptAdapter.autoAssignPages(panels, format) }.sortedBy { it.pageIndex }
         val ids = panels.map { it.id }

@@ -158,7 +158,7 @@ class DramaRepositoryWave8ExtensionsTest {
             buildArchiveEpisodeFileName("战神归来", episodeNumber = 1, extension = "mp4")
         )
         assertEquals(
-            "project_EP03.mp4",
+            "project_EP03.pdf",
             buildArchiveEpisodeFileName("   ", episodeNumber = 3, extension = "")
         )
     }

@@ -1960,6 +1960,32 @@ class ComicBookStore(
         safeChild(mediaDir, "${safePanelId}_r${revision}.png")
     }
 
+    fun currentPreviewPath(chapter: ComicChapter): String? {
+        if (chapter.exportedVersion != chapter.contentVersion || !chapter.hasCompleteLayout()) return null
+        val images = chapter.renderedImagePaths()
+        val body = if (chapter.exportedCoverPath.isBlank()) images else images.drop(1)
+        val root = runCatching {
+            val dir = safeChild(chapterDir(chapter.projectId, chapter.id), EXPORTS_DIR_NAME)
+            val expected = comicsRootDir.canonicalFile.resolve(chapter.projectId).resolve(chapter.id).resolve(EXPORTS_DIR_NAME)
+            require(dir.canonicalFile == expected)
+            expected.toPath()
+        }.getOrNull() ?: return null
+        val seen = mutableSetOf<File>()
+        if (chapter.exportedCoverPath.isNotBlank()) {
+            seen.add(runCatching { File(chapter.exportedCoverPath).canonicalFile }.getOrNull() ?: return null)
+        }
+        fun valid(path: String, extensions: Set<String>): Boolean = runCatching {
+            if (path.isBlank()) return@runCatching false
+            val file = File(path).canonicalFile
+            file.toPath().startsWith(root) && file.extension.lowercase() in extensions &&
+                seen.add(file) && ComicShareHelper.isValidComicFile(file, images.size)
+        }.getOrDefault(false)
+        if (valid(chapter.exportedPdfPath, setOf("pdf"))) return chapter.exportedPdfPath
+        if (body.isNotEmpty() && valid(chapter.exportedCbzPath, setOf("cbz"))) return chapter.exportedCbzPath
+        val formats = setOf("png", "jpg", "jpeg", "webp")
+        return body.firstOrNull()?.takeIf { body.all { valid(it, formats) } }
+    }
+
     fun exportsDir(projectId: String, chapterId: String): File = lock.withLock {
         val dir = safeChild(chapterDir(projectId, chapterId), EXPORTS_DIR_NAME)
         ensureDirectory(dir)

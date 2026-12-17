@@ -5,7 +5,6 @@ import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.PromptCompiler
-import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
 import com.huangguo.drama.data.remote.ModelSubmission
@@ -368,18 +367,7 @@ fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double {
 
 
 
-/**
- * 为一次可能产生费用的远端调用做原子“校验 + 在途预留”。
- *
- * 在账本锁内登记请求，避免并发操作重复记账。
- *
- * 结束时：
- * - 本地合成、缓存命中或明确拒单：释放预留；传输中断时保留待核对金额；
- * - 产生费用且账本落账成功：释放预留（费用已入账）；
- * - 产生费用但账本写入失败：保留预留作为待结算负债，禁止按零费用继续放行。
- *
- * @param reserveOnFirstPost 仅用于所有远端调用均经过 HttpAdapterSupport 的配音服务，缓存命中无需预留。
- */
+/** 预留用于并发记账和对账。缓存命中或明确拒单时释放，传输中断和写入失败时保留。 */
 suspend fun <T> DramaRepository.withMediaBudgetReservation(
     projectId: String,
     estimatedCostCny: Double,
@@ -389,8 +377,10 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
     reserveOnFirstPost: Boolean = false,
     block: suspend (charge: suspend (ActualCostLedgerEntry) -> Unit) -> T
 ): T {
-    require(estimatedCostCny.isFinite() && estimatedCostCny >= 0.0) { "调用估价无效（$stageLabel）" }
-    val safeCost = estimatedCostCny
+    val safeCost = estimatedCostCny.takeIf { it.isFinite() && it >= 0.0 } ?: run {
+        java.util.logging.Logger.getLogger("BudgetLedger").warning("调用估价不可用，仅记录实际费用（$stageLabel）")
+        0.0
+    }
     suspend fun reserve(): BudgetReservation? = if (safeCost > 0.0) {
         BudgetLedgerCoordinator.reserveBudget(
             ledgerFile = costLedgerFile,
@@ -475,17 +465,15 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
     stageLabel: String
 ) {
     requireProductionAllowed(projectId)
-    if (!estimatedNextCostCny.isFinite() || estimatedNextCostCny < 0.0) {
-        throw BudgetExceededException("无法核实请求费用，已暂停远端调用（$stageLabel）")
-    }
-    if (estimatedNextCostCny > 0.0) {
-        try {
-            BudgetLedgerCoordinator.withLedgerLock { mergePendingPortableLedgers() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            throw BudgetExceededException("导入费用账本尚未恢复，已暂停远端调用（$stageLabel）")
-        }
+    if (estimatedNextCostCny == 0.0) return
+    try {
+        BudgetLedgerCoordinator.withLedgerLock { mergePendingPortableLedgers() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        java.util.logging.Logger.getLogger("BudgetLedger").log(
+            java.util.logging.Level.WARNING, "导入费用暂未合并，稍后重试（$stageLabel）", e
+        )
     }
 }
 

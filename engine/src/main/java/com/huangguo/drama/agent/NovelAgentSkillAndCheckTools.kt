@@ -88,14 +88,13 @@ data class EpisodeQualitySnapshot(
     val totalShots: Int = 0,
     val completedShots: Int = 0,
     val missingKeyframeShotIds: List<String> = emptyList(),
-    val missingVideoShotIds: List<String> = emptyList(),
-    val missingAudioShotIds: List<String> = emptyList(),
     val failedShotIds: List<String> = emptyList(),
     val exportedComicPath: String = "",
-    val exportedVideoValid: Boolean = false,
+    val exportedComicValid: Boolean = false,
     val summary: String = "",
     val issues: List<String> = emptyList(),
-    val repairSuggestions: List<String> = emptyList()
+    val repairSuggestions: List<String> = emptyList(),
+    val pendingPanelIds: List<String>? = null
 )
 
 data class ShotRegenerationOutcome(
@@ -134,7 +133,7 @@ interface ShotMediaRegenerator {
 }
 
 /**
- * 基于 [DramaRepository] 的单镜定点重绘适配器，支持在首帧/视频重绘前覆写画面提示词。
+ * 基于 [DramaRepository] 的单镜定点重绘适配器，支持在分镜重绘前覆写画面提示词。
  */
 class RepositoryShotMediaRegenerator(
     private val repository: DramaRepository,
@@ -240,7 +239,7 @@ class RepositoryShotMediaRegenerator(
 }
 
 /**
- * Agent 技能管理、生产前体检、分集质检与单镜定点重绘扩展工具模块。
+ * Agent 技能管理、生产前体检、章节质检与单镜定点重绘扩展工具模块。
  *
  * 通过轻量后端接口与 `AgentSkillStore`、`AgentQualityInspector` 及 `DramaRepository` 解耦，
  * 可独立编译并在主脑集成阶段通过 3 行回调完成对接。
@@ -489,20 +488,25 @@ class NovelAgentSkillAndCheckTools(
         arguments: JsonObject,
         projectId: String
     ): ExtendedToolResult {
-        val backend = qualityBackend ?: return errorResult("质量检查后端未配置，无法执行分集质检")
+        val backend = qualityBackend ?: return errorResult("质量检查后端未配置，无法执行章节质检")
         val resolvedProjectId = resolveProjectId(arguments, projectId)
         if (resolvedProjectId.isEmpty()) {
             return errorResult("参数校验失败：inspect_episode_quality 缺少 project_id")
         }
 
-        val episodeId = arguments.str("episode_id").trim().ifBlank { null }
+        val chapterId = arguments.str("chapter_id").trim()
+        val legacyId = arguments.str("episode_id").trim()
+        if (chapterId.isNotEmpty() && legacyId.isNotEmpty() && chapterId != legacyId) {
+            return errorResult("参数校验失败：chapter_id 与 episode_id 不一致")
+        }
+        val episodeId = chapterId.ifBlank { legacyId }.ifBlank { null }
         val hasChapterNumber = arguments.containsKey("chapter_number") && arguments["chapter_number"] !is JsonNull
         val chapterNumber = arguments.intOrNull("chapter_number")
         if (hasChapterNumber && (chapterNumber == null || chapterNumber < 1)) {
             return errorResult("参数校验失败：chapter_number 必须是大于等于 1 的整数")
         }
         if (episodeId == null && chapterNumber == null) {
-            return errorResult("参数校验失败：请提供 episode_id 或 chapter_number 指定质检章节")
+            return errorResult("参数校验失败：请提供 chapter_id、episode_id 或 chapter_number 指定质检章节")
         }
 
         val report = backend.inspectEpisodeQuality(
@@ -511,9 +515,21 @@ class NovelAgentSkillAndCheckTools(
             chapterNumber = chapterNumber
         )
 
+        if (chapterNumber != null && report.chapterNumber != null && chapterNumber != report.chapterNumber) {
+            return errorResult("参数校验失败：指定的章节 ID 与 chapter_number 不一致")
+        }
+        val validPreviewPath = report.exportedComicPath.trim()
+            .takeIf { report.exportedComicValid && it.isNotEmpty() }
         val payload = buildJsonObject {
             put("project_id", resolvedProjectId)
             put("episode_id", report.episodeId)
+            report.pendingPanelIds?.let { ids ->
+                put("chapter_id", report.episodeId)
+                put("total_panels", report.totalShots)
+                put("completed_panels", report.completedShots)
+                put("pending_panel_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+                put("failed_panel_ids", buildJsonArray { report.failedShotIds.forEach { add(JsonPrimitive(it)) } })
+            }
             if (report.chapterNumber != null) {
                 put("chapter_number", report.chapterNumber)
             }
@@ -527,19 +543,11 @@ class NovelAgentSkillAndCheckTools(
                 buildJsonArray { report.missingKeyframeShotIds.forEach { add(JsonPrimitive(it)) } }
             )
             put(
-                "missing_video_shot_ids",
-                buildJsonArray { report.missingVideoShotIds.forEach { add(JsonPrimitive(it)) } }
-            )
-            put(
-                "missing_audio_shot_ids",
-                buildJsonArray { report.missingAudioShotIds.forEach { add(JsonPrimitive(it)) } }
-            )
-            put(
                 "failed_shot_ids",
                 buildJsonArray { report.failedShotIds.forEach { add(JsonPrimitive(it)) } }
             )
-            put("exported_comic_path", report.exportedComicPath)
-            put("exported_video_valid", report.exportedVideoValid)
+            validPreviewPath?.let { put("exported_comic_path", it) }
+            put("exported_comic_valid", validPreviewPath != null)
             put("summary", report.summary)
             put(
                 "issues",
@@ -553,10 +561,8 @@ class NovelAgentSkillAndCheckTools(
 
         val summaryText = report.summary.trim().ifBlank {
             val statusLabel = if (report.passed) "通过" else "未通过"
-            "分集质检$statusLabel（评分 ${report.score}，完成 ${report.completedShots}/${report.totalShots} 镜，失败 ${report.failedShotIds.size} 镜）"
+            "章节质检$statusLabel（评分 ${report.score}，完成 ${report.completedShots}/${report.totalShots} 格，失败 ${report.failedShotIds.size} 格）"
         }
-        val validPreviewPath = report.exportedComicPath.trim()
-            .takeIf { report.exportedVideoValid && it.isNotEmpty() }
 
         return ExtendedToolResult(
             succeeded = true,
@@ -840,8 +846,8 @@ class NovelAgentSkillAndCheckTools(
             ),
             AgentToolSpec(
                 name = TOOL_INSPECT_EPISODE_QUALITY,
-                displayTitle = "分集深度质检",
-                description = "对指定章节的分镜、首帧图、视频、配音与成片文件做深度质检，返回缺失/失败的镜头 ID 列表和修复建议。",
+                displayTitle = "漫画章节质检",
+                description = "检查漫画分格、分页及当前版本导出文件，返回未就绪和失败的分格 ID 与修复建议。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
@@ -850,9 +856,13 @@ class NovelAgentSkillAndCheckTools(
                           "type": "string",
                           "description": "项目 ID，留空则使用当前会话绑定的项目"
                         },
+                        "chapter_id": {
+                          "type": "string",
+                          "description": "漫画话次 ID，分话或多版本时请指定"
+                        },
                         "episode_id": {
                           "type": "string",
-                          "description": "章节 ID（与 chapter_number 二选一）"
+                          "description": "漫画话次 ID 或原章节 ID（与 chapter_number 二选一）"
                         },
                         "chapter_number": {
                           "type": "integer",
@@ -889,7 +899,7 @@ class NovelAgentSkillAndCheckTools(
                         },
                         "force_new_submit": {
                           "type": "boolean",
-                          "description": "视频重绘时是否强制重新提交任务，默认 true"
+                          "description": "分镜重绘时是否强制重新提交任务，默认 true"
                         }
                       },
                       "required": ["shot_id", "media_type"]

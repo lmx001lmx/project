@@ -280,13 +280,13 @@ class NovelAgentSkillAndCheckToolsTest {
                     totalShots = 8,
                     completedShots = 6,
                     missingKeyframeShotIds = listOf("shot_3"),
-                    missingVideoShotIds = listOf("shot_3", "shot_7"),
-                    missingAudioShotIds = listOf("shot_7"),
                     failedShotIds = listOf("shot_7"),
-                    exportedVideoValid = false,
-                    summary = "第 1 章尚有 2 个镜头未就绪，成片文件待重新合成",
-                    issues = listOf("shot_3 缺失首帧图与视频", "shot_7 渲染失败"),
-                    repairSuggestions = listOf("先对 shot_3 重绘首帧图，再对 shot_3 与 shot_7 重绘视频")
+                    exportedComicPath = "/tmp/page.pdf",
+                    exportedComicValid = epId == "ch_ok",
+                    pendingPanelIds = listOf("shot_3", "shot_7"),
+                    summary = "第 1 章尚有 2 个镜头未就绪，漫画待重新导出",
+                    issues = listOf("shot_3 缺失画面", "shot_7 渲染失败"),
+                    repairSuggestions = listOf("重绘 shot_3 与 shot_7")
                 )
             }
         )
@@ -313,11 +313,38 @@ class NovelAgentSkillAndCheckToolsTest {
         assertTrue(inspectRes.artifactPaths.isEmpty())
 
         val inspectJson = json.parseToJsonElement(inspectRes.payloadJson).jsonObject
+        assertFalse("exported_video_valid" in inspectJson)
+        assertFalse("exported_comic_path" in inspectJson)
+        assertEquals(false, inspectJson["exported_comic_valid"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(8, inspectJson["total_panels"]?.jsonPrimitive?.intOrNull)
+        assertEquals(6, inspectJson["completed_panels"]?.jsonPrimitive?.intOrNull)
+        assertEquals(listOf("shot_3", "shot_7"), inspectJson["pending_panel_ids"]?.jsonArray?.map { it.jsonPrimitive.content })
+        assertEquals(listOf("shot_7"), inspectJson["failed_panel_ids"]?.jsonArray?.map { it.jsonPrimitive.content })
+        val byId = tools.executeTool(
+            toolName = NovelAgentSkillAndCheckTools.TOOL_INSPECT_EPISODE_QUALITY,
+            arguments = buildJsonObject { put("chapter_id", "ch_ok") },
+            projectId = "proj_snow"
+        )
+        assertTrue(byId.succeeded)
+        assertEquals(Triple("proj_snow", "ch_ok", null), capturedInspectArgs)
+        assertEquals(listOf("/tmp/page.pdf"), byId.artifactPaths)
+        val chapterJson = json.parseToJsonElement(byId.payloadJson).jsonObject
+        assertEquals("ch_ok", chapterJson["chapter_id"]?.jsonPrimitive?.content)
+        assertEquals("/tmp/page.pdf", chapterJson["exported_comic_path"]?.jsonPrimitive?.content)
+        val conflict = tools.executeTool(
+            toolName = NovelAgentSkillAndCheckTools.TOOL_INSPECT_EPISODE_QUALITY,
+            arguments = buildJsonObject {
+                put("chapter_id", "ch_ok")
+                put("episode_id", "different")
+            },
+            projectId = "proj_snow"
+        )
+        assertFalse(conflict.succeeded)
         assertEquals(false, inspectJson["passed"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(72, inspectJson["score"]?.jsonPrimitive?.intOrNull)
         assertEquals(
-            listOf("shot_3", "shot_7"),
-            inspectJson["missing_video_shot_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            listOf("shot_3"),
+            inspectJson["missing_keyframe_shot_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
         )
         assertEquals(
             listOf("shot_7"),

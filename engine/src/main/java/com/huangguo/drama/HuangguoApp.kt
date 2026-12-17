@@ -10,6 +10,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
 import com.huangguo.drama.agent.AgentContextCompactor
+import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentQualityBackend
 import com.huangguo.drama.agent.AgentQualityInspector
@@ -45,6 +46,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import com.huangguo.drama.agent.NovelAgentComicToolExecutor
@@ -265,7 +267,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                 projectId: String,
                 episodeId: String?,
                 chapterNumber: Int?
-            ): EpisodeQualitySnapshot {
+            ): EpisodeQualitySnapshot = withContext(Dispatchers.IO) {
                 val episodes = if (projectId.isNotBlank()) {
                     repository.observeEpisodes(projectId).first()
                 } else {
@@ -275,7 +277,25 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     !episodeId.isNullOrBlank() -> episodes.firstOrNull { it.id == episodeId }
                     chapterNumber != null -> episodes.firstOrNull { it.episodeNumber == chapterNumber }
                     else -> episodes.lastOrNull()
-                } ?: return EpisodeQualitySnapshot(
+                }
+                val chapters = if (projectId.isBlank()) emptyList() else comicBookStore.archiveChapters(projectId)
+                val direct = chapters.firstOrNull { it.id == episodeId }
+                val number = if (episodeId == null) chapterNumber else episode?.episodeNumber
+                val matches = if (direct != null) listOf(direct) else chapters.filter {
+                    it.isPrimaryEdition && (it.parentChapterNumber ?: it.chapterNumber) == number
+                }
+                if (matches.size > 1) return@withContext EpisodeQualitySnapshot(
+                    episodeId = episodeId.orEmpty(), chapterNumber = number, passed = false, score = 0,
+                    summary = "该章包含多话，请指定 chapter_id：${matches.joinToString { it.id }}"
+                )
+                matches.singleOrNull()?.let { chapter ->
+                    agentModelSlotStore.awaitBootstrap()
+                    val vision = agentModelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+                    return@withContext AgentQualityInspector.inspectComicChapter(
+                        chapter, vision != null && (!vision.first.requiresApiKey || vision.second.isNotBlank()), comicBookStore
+                    )
+                }
+                episode ?: return@withContext EpisodeQualitySnapshot(
                     episodeId = episodeId.orEmpty(),
                     chapterNumber = chapterNumber,
                     passed = false,
@@ -289,7 +309,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     verifyLocalFiles = true
                 )
                 val exportedValid = currentAgentExports(projectId, listOf(episode), shots).isNotEmpty()
-                return EpisodeQualitySnapshot(
+                EpisodeQualitySnapshot(
                     episodeId = report.episodeId,
                     chapterNumber = report.episodeNumber,
                     episodeTitle = episode.title,
@@ -298,11 +318,9 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     totalShots = report.totalShots,
                     completedShots = report.shotsWithKeyframe,
                     missingKeyframeShotIds = report.missingKeyframeShotIds,
-                    missingVideoShotIds = report.missingVideoShotIds,
-                    missingAudioShotIds = report.missingAudioShotIds,
                     failedShotIds = report.failedShotIds,
                     exportedComicPath = episode.exportedComicPath,
-                    exportedVideoValid = exportedValid,
+                    exportedComicValid = exportedValid,
                     summary = report.summary,
                     issues = report.issues.map { "[${it.severity}] ${it.message}" },
                     repairSuggestions = report.issues.map { it.suggestedAction }.filter { it.isNotBlank() }.distinct()

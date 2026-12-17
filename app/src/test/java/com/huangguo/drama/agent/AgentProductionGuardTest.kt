@@ -123,7 +123,9 @@ class AgentProductionGuardTest {
                 val issues = repo.inspectAgentBudget("book", session)
                 assertTrue(issues.any { it.code == "PENDING_CHARGES" })
                 assertTrue(issues.none { it.code == "SESSION_CAP" || it.code == "BUDGET_BLOCKED" })
-                repo.assertWithinBudget("book", 5.0, "test")
+                for (estimate in listOf(5.0, Double.NaN, Double.POSITIVE_INFINITY, -1.0)) {
+                    repo.assertWithinBudget("book", estimate, "test")
+                }
             }
             assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).any { it.id == reservation.id })
         } finally {

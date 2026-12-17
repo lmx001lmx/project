@@ -1,6 +1,13 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.ComicShareHelper
+import com.huangguo.drama.comic.hasReadableImage
+import com.huangguo.drama.comic.isProductionReady
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -40,18 +47,14 @@ data class EpisodeQualityReport(
     val readyToAssemble: Boolean,
     val totalShots: Int,
     val shotsWithKeyframe: Int,
-    val shotsWithVideo: Int,
-    val shotsWithAudio: Int,
     val missingKeyframeShotIds: List<String>,
-    val missingVideoShotIds: List<String>,
     val failedShotIds: List<String>,
     val issues: List<InspectionIssue>,
     val summary: String,
-    val missingAudioShotIds: List<String> = emptyList()
 ) {
     val score: Int get() {
         if (totalShots == 0) return 0
-        val blocked = (missingAudioShotIds + missingVideoShotIds + failedShotIds).distinct().size
+        val blocked = (missingKeyframeShotIds + failedShotIds).distinct().size
         return ((totalShots - blocked) * 100 / totalShots).coerceIn(0, if (readyToAssemble) 100 else 99)
     }
 }
@@ -178,7 +181,7 @@ object AgentQualityInspector {
                         severity = SEVERITY_BLOCKER,
                         code = "STORAGE_CRITICAL",
                         targetId = "storage",
-                        message = "本地可用存储空间仅剩 ${availableStorageMb}MB，低于最低安全线 ${STORAGE_BLOCKER_MB}MB，视频渲染与合成极易失败。",
+                        message = "本地可用存储空间仅剩 ${availableStorageMb}MB，低于最低安全线 ${STORAGE_BLOCKER_MB}MB，漫画绘制与导出极易失败。",
                         suggestedAction = "请立即清理本地缓存或释放至少 ${STORAGE_WARNING_MB}MB 存储空间后再启动生产。"
                     )
                 }
@@ -249,7 +252,7 @@ object AgentQualityInspector {
                             code = "SCENE_ANCHOR_INVALID",
                             targetId = scene.id,
                             message = "场景「${scene.name}」的本地锚点图文件无效（${check.reason}）。",
-                            suggestedAction = "请先在工作台 重新生成场景「${scene.name}」的锚点概念图。"
+                            suggestedAction = "请先在工作台重新生成场景「${scene.name}」的锚点概念图。"
                         )
                     }
                 }
@@ -263,7 +266,7 @@ object AgentQualityInspector {
                                 code = "SCENE_ANCHOR_INVALID",
                                 targetId = scene.id,
                                 message = "场景「${scene.name}」的锚点图路径无效（${check.reason}）。",
-                                suggestedAction = "请先在工作台 重新生成场景「${scene.name}」的锚点概念图。"
+                                suggestedAction = "请先在工作台重新生成场景「${scene.name}」的锚点概念图。"
                             )
                         }
                     }
@@ -299,13 +302,59 @@ object AgentQualityInspector {
         )
     }
 
-    private fun repair(shot: StoryboardShot, kind: String): String {
-        val args = buildJsonObject {
-            put("project_id", shot.projectId)
-            put("shot_id", shot.id)
-            put("media_type", kind)
+    fun inspectComicChapter(
+        chapter: ComicChapter,
+        requireVision: Boolean,
+        store: ComicBookStore
+    ): EpisodeQualitySnapshot {
+        val panels = chapter.panels
+        val pending = panels.filterNot { it.isProductionReady(chapter.enableQualityGate, requireVision) }
+        val failed = pending.filter {
+            it.status == ComicPanelStatus.FAILED || it.qualityStatus == ComicQualityStatus.VISION_FAILED
+        }.map { it.id }
+        val missing = pending.filterNot { it.hasReadableImage() }.map { it.id }
+        val layoutValid = chapter.hasCompleteLayout()
+        val ready = panels.size - pending.size
+        val passed = layoutValid && pending.isEmpty()
+        val preview = if (layoutValid) store.currentPreviewPath(chapter) else null
+        val issues = buildList {
+            if (chapter.truncated) add("本话内容被截断，请补齐分话后再导出")
+            else if (panels.isEmpty()) add("本话没有分格")
+            else if (!layoutValid) add("分格 ID 或分页异常，请检查缺格、重复和模板容量")
+            if (pending.isNotEmpty()) add("${pending.size} 格未就绪，其中 ${failed.size} 格失败")
+            if (preview == null) add("当前版本没有有效的漫画导出文件")
         }
-        return "${NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA} $args"
+        val suggestions = buildList {
+            if (!layoutValid) add("请在漫画工作台检查分格与分页。")
+            else if (passed && preview == null) add("请导出当前版本的漫画。")
+            else pending.filterNot { it.status == ComicPanelStatus.RENDERING }.forEach { panel ->
+                val args = buildJsonObject {
+                    put("project_id", chapter.projectId)
+                    put("chapter_id", chapter.id)
+                    put("panel_id", panel.id)
+                }
+                if (panel.id !in missing && !panel.needsRedraw && panel.id !in failed) {
+                    add("请在工作台复核分格 ${panel.id} 的质量评分。")
+                } else add("${NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL} $args")
+            }
+        }
+        return EpisodeQualitySnapshot(
+            episodeId = chapter.id,
+            chapterNumber = chapter.parentChapterNumber ?: chapter.chapterNumber,
+            episodeTitle = chapter.title,
+            passed = passed,
+            score = if (passed) 100 else (ready * 100 / panels.size.coerceAtLeast(1)).coerceAtMost(99),
+            totalShots = panels.size,
+            completedShots = ready,
+            pendingPanelIds = pending.map { it.id },
+            missingKeyframeShotIds = missing,
+            failedShotIds = failed,
+            exportedComicPath = preview.orEmpty(),
+            exportedComicValid = preview != null,
+            summary = "《${chapter.title}》分格就绪 $ready/${panels.size}。" + issues.joinToString("。"),
+            issues = issues,
+            repairSuggestions = suggestions
+        )
     }
 
     fun inspectEpisodeQuality(
@@ -321,8 +370,8 @@ object AgentQualityInspector {
                 severity = SEVERITY_BLOCKER,
                 code = "EPISODE_NO_SHOTS",
                 targetId = episode.id,
-                message = "第 ${episode.episodeNumber} 集《${episode.title}》分镜数量为 0，无法开展生图、生视频或成片合成。",
-                suggestedAction = "请先调用 adapt_chapter_storyboard（chapter_number=${episode.episodeNumber}）为第 ${episode.episodeNumber} 集生成分镜脚本。"
+                message = "第 ${episode.episodeNumber} 集《${episode.title}》分镜数量为 0，无法绘制漫画。",
+                suggestedAction = "请先调用 adapt_comic_chapter（chapter_number=${episode.episodeNumber}）为第 ${episode.episodeNumber} 集生成分镜脚本。"
             )
             return EpisodeQualityReport(
                 episodeId = episode.id,
@@ -330,23 +379,16 @@ object AgentQualityInspector {
                 readyToAssemble = false,
                 totalShots = 0,
                 shotsWithKeyframe = 0,
-                shotsWithVideo = 0,
-                shotsWithAudio = 0,
                 missingKeyframeShotIds = emptyList(),
-                missingVideoShotIds = emptyList(),
                 failedShotIds = emptyList(),
                 issues = issues,
-                summary = "第 ${episode.episodeNumber} 集暂无分镜，无法合成成片，请先生成分镜脚本。"
+                summary = "第 ${episode.episodeNumber} 集暂无分镜，无法导出漫画，请先生成分镜脚本。"
             )
         }
 
         val orderedShots = shots.sortedBy { it.shotIndex }
         var shotsWithKeyframe = 0
-        var shotsWithVideo = 0
-        var shotsWithAudio = 0
         val missingKeyframeShotIds = mutableListOf<String>()
-        val missingVideoShotIds = mutableListOf<String>()
-        val missingAudioShotIds = mutableListOf<String>()
         val failedShotIds = mutableListOf<String>()
 
         for (shot in orderedShots) {
@@ -359,7 +401,7 @@ object AgentQualityInspector {
                     code = "SHOT_GENERATION_FAILED",
                     targetId = shot.id,
                     message = "镜头 #${shot.shotIndex}（${shot.id}）处于生成失败状态$errorSuffix。",
-                    suggestedAction = "请调用 ${repair(shot, "image")} 重新生成分镜 ${shot.id} 的画面。"
+                    suggestedAction = "请在工作台重新生成分镜 ${shot.id} 的画面。"
                 )
             } else if (shot.status in IN_PROGRESS_STATUSES) {
                 val elapsedMs = if (shot.updatedAt > 0L) nowMs - shot.updatedAt else 0L
@@ -370,7 +412,7 @@ object AgentQualityInspector {
                         code = "SHOT_STUCK_TIMEOUT",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）在「${shot.status.label}」状态停留超过 ${stuckMinutes} 分钟，疑似任务超时卡住。",
-                        suggestedAction = "请先取消或重置卡住的分镜 ${shot.id}，并调用 ${repair(shot, "image")} 重新生成画面。"
+                        suggestedAction = "请先取消或重置卡住的分镜 ${shot.id}，并在工作台重新生成画面。"
                     )
                 } else {
                     issues += InspectionIssue(
@@ -378,7 +420,7 @@ object AgentQualityInspector {
                         code = "SHOT_IN_PROGRESS",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）仍在「${shot.status.label}」中，尚未完成。",
-                        suggestedAction = "请等待镜头 ${shot.id} 渲染完成后再执行成片合成。"
+                        suggestedAction = "请等待镜头 ${shot.id} 渲染完成后再导出漫画。"
                     )
                 }
             }
@@ -401,7 +443,7 @@ object AgentQualityInspector {
                                 code = "SHOT_KEYFRAME_INVALID",
                                 targetId = shot.id,
                                 message = "镜头 #${shot.shotIndex}（${shot.id}）本地首帧图无效（${check.reason}）。",
-                                suggestedAction = "请调用 ${repair(shot, "image")} 为镜头 ${shot.id} 重新生成关键首帧图。"
+                                suggestedAction = "请在工作台为镜头 ${shot.id} 重新生成关键首帧图。"
                             )
                         }
                     }
@@ -414,27 +456,18 @@ object AgentQualityInspector {
                         code = "SHOT_KEYFRAME_MISSING",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）缺少关键首帧图。",
-                        suggestedAction = "请先调用 ${repair(shot, "image")} 为镜头 ${shot.id} 生成首帧图。"
+                        suggestedAction = "请先在工作台为镜头 ${shot.id} 生成首帧图。"
                     )
                 }
             }
             if (hasValidKeyframe) {
                 shotsWithKeyframe++
             }
-
-            // 4. Comic keyframe readiness
-            if (hasValidKeyframe) {
-                shotsWithVideo++
-            } else {
-                missingVideoShotIds += shot.id
-            }
         }
 
-                val blockerCount = issues.count { it.severity == SEVERITY_BLOCKER }
+        val blockerCount = issues.count { it.severity == SEVERITY_BLOCKER }
         val warningCount = issues.count { it.severity == SEVERITY_WARNING }
-        val readyToAssemble = blockerCount == 0 &&
-            missingVideoShotIds.isEmpty() &&
-            failedShotIds.isEmpty()
+        val readyToAssemble = blockerCount == 0 && missingKeyframeShotIds.isEmpty()
 
         val summary = if (readyToAssemble) {
             "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧/画格就绪 $shotsWithKeyframe/${orderedShots.size}），已满足漫画绘制与导出条件，$warningCount 项提醒。"
@@ -448,18 +481,14 @@ object AgentQualityInspector {
             readyToAssemble = readyToAssemble,
             totalShots = orderedShots.size,
             shotsWithKeyframe = shotsWithKeyframe,
-            shotsWithVideo = shotsWithVideo,
-            shotsWithAudio = shotsWithAudio,
             missingKeyframeShotIds = missingKeyframeShotIds,
-            missingVideoShotIds = missingVideoShotIds,
-            missingAudioShotIds = missingAudioShotIds,
             failedShotIds = failedShotIds,
             issues = issues,
             summary = summary
         )
     }
 
-    internal fun validMedia(path: String) = validateLocalMediaFile(path).isValid
+    internal fun validMedia(path: String) = resolveLocalFile(path)?.let { ComicShareHelper.isValidComicFile(it) } == true
 
     private fun validateLocalMediaFile(rawPath: String): FileValidationResult {
         val file = resolveLocalFile(rawPath)
