@@ -763,7 +763,7 @@ class AgentModelSlotStore(
             )
         }
 
-        AgentExecutionConfig(script, image, imageProfile?.maxConcurrency?.coerceIn(1, 3), scriptProfile)
+        AgentExecutionConfig(script, image, scriptProfile)
     }
 
     private fun resolveLegacySyncApiKey(

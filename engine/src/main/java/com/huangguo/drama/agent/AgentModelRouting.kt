@@ -12,7 +12,6 @@ import kotlin.coroutines.CoroutineContext
 internal class AgentExecutionConfig(
     val script: LlmModelConfig?,
     val image: ImageModelConfig?,
-    val concurrency: Int?,
     val scriptProfile: AgentModelProfile? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<AgentExecutionConfig>

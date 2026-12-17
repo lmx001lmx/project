@@ -11,7 +11,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.data.ModelCallStats
-import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.LlmModelConfig

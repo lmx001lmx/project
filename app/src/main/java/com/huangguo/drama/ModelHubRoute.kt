@@ -205,12 +205,6 @@ internal fun ModelHubRoute(
             }
         },
         modelCallStats = modelCallStats,
-        onSaveMaxVideoConcurrency = { limit ->
-            repository.setMaxVideoConcurrency(limit)
-        },
-        onApplyProfilePreset = { preset ->
-            repository.applyProductionProfilePreset(preset)
-        },
         onExportSanitizedConfig = {
             repository.exportSanitizedEngineConfigJson(includeSecrets = false)
         },

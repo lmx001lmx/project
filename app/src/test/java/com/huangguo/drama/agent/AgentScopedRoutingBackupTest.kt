@@ -126,6 +126,17 @@ class AgentScopedRoutingBackupTest {
         assertTrue("temperature" in legacy && "reasoning_effort" !in legacy)
     }
 
+    @Test fun `obsolete video settings are ignored and never counted or exported`() = runTest {
+        val legacy = """{"maxVideoConcurrency":3,"videoConfigs":[],"ttsConfig":{},"lipSyncConfig":{},"audioHostConfig":{}}"""
+        assertTrue(config.importConfigJson(legacy).isFailure)
+        val mixed = legacy.dropLast(1) + ""","imageConfig":{"modelName":"comic-image"}}"""
+        assertEquals(1, config.importConfigJson(mixed).getOrThrow())
+        assertEquals("comic-image", config.getImageConfig().modelName)
+        assertEquals(original, config.getLlmConfig())
+        val exported = Json.parseToJsonElement(config.exportSanitizedConfigJson()).jsonObject
+        assertTrue(Json.parseToJsonElement(legacy).jsonObject.keys.none { it in exported })
+    }
+
     @Test fun `scoped model A survives dispatcher switches and never overwrites workbench B`() = runTest {
         val dir = temp.newFolder()
         val slots = AgentModelSlotStore(dir, cipher)
@@ -135,7 +146,6 @@ class AgentScopedRoutingBackupTest {
         config.saveLlmConfig(workbench)
         config.saveImageConfig(image)
         config.setActiveDefaultProvider("comic_default")
-        config.saveMaxVideoConcurrency(3)
         slots.saveApprovalPolicy(AgentApprovalPolicy(budgetCapCny = 42.0))
         val restart = AgentModelSlotStore(dir, cipher, deferInitialRead = true)
         assertTrue(restart.registryState.value.profiles.isEmpty())
@@ -148,7 +158,6 @@ class AgentScopedRoutingBackupTest {
                 assertEquals(original.modelName, config.llmConfigFlow.first().modelName)
                 assertEquals(original.apiKey, config.getLlmConfig().apiKey)
                 assertEquals("comic_default", config.activeProviderIdFlow.first())
-                assertEquals(2, config.getMaxVideoConcurrency())
                 assertNotEquals(image, config.getImageConfig())
             }
             assertEquals(workbench, parallelWorkbenchRead.await())
@@ -156,7 +165,6 @@ class AgentScopedRoutingBackupTest {
         assertEquals(workbench, config.getLlmConfig())
         assertEquals(image, config.getImageConfig())
         assertEquals("comic_default", config.activeProviderIdFlow.first())
-        assertEquals(3, config.getMaxVideoConcurrency())
         restart.syncBackToLegacyConfig(config)
     }
 

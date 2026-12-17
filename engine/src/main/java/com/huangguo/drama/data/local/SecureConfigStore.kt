@@ -107,11 +107,6 @@ private val Context.modelConfigDataStore: DataStore<Preferences> by preferencesD
     corruptionHandler = ReplaceFileCorruptionHandler { preferencesOf(budgetRecoveryRequired to true) }
 )
 
-enum class ProductionProfilePreset(val id: String, val label: String, val description: String) {
-    DRAFT_LOW_COST("draft", "低成本草稿档", "本地演练/轻量快速出片，关闭口型同步省费"),
-    CINEMA_PRODUCTION("cinema", "电影级正式出片档", "优先云端影视引擎与完整配音链路")
-}
-
 enum class ConfigHealthStatus {
     HEALTHY,
     KEYSTORE_INVALIDATED,
@@ -167,7 +162,6 @@ data class ExportedConfigBundle(
     val schemaVersion: Int = 2,
     val includesSecrets: Boolean = false,
     val activeDefaultProviderId: String = "",
-    val maxVideoConcurrency: Int = 2,
     val llmConfig: LlmModelConfig? = null,
     val imageConfig: ImageModelConfig? = null,
     val imageHostConfig: ImageHostConfig? = null,
@@ -200,7 +194,6 @@ class SecureConfigStore(
     }
 
     private val activeProviderIdKey = stringPreferencesKey("active_default_provider_id")
-    private val maxVideoConcurrencyKey = intPreferencesKey("max_video_concurrency")
     private val backgroundNetworkPolicyKey = stringPreferencesKey("background_network_policy")
     private val backgroundRequireChargingKey = booleanPreferencesKey("background_require_charging")
     private val backgroundRequireBatteryNotLowKey = booleanPreferencesKey("background_require_battery_not_low")
@@ -243,14 +236,6 @@ class SecureConfigStore(
     val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = safeDataFlow.map { prefs ->
         decodeOrDefault(prefs[costGovernanceConfigKey], CostGovernanceConfig()).sanitized()
     }
-
-    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map {
-        currentCoroutineContext()[AgentExecutionConfig]?.let { config -> config.concurrency ?: DEFAULT_MAX_VIDEO_CONCURRENCY } ?: videoConcurrency(it)
-    }
-
-    private fun videoConcurrency(prefs: Preferences): Int =
-        (prefs[maxVideoConcurrencyKey] ?: DEFAULT_MAX_VIDEO_CONCURRENCY)
-            .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
 
     val activeProviderIdFlow: Flow<String> = safeDataFlow.map {
         activeProvider(it)
@@ -421,15 +406,6 @@ class SecureConfigStore(
         saveEncryptedConfigInternal(costGovernanceConfigKey, config.sanitized(), allowOverwriteInvalidated = false)
     }
 
-    suspend fun saveMaxVideoConcurrency(limit: Int) {
-        val clamped = limit.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[maxVideoConcurrencyKey] = clamped
-        }
-    }
-
-    suspend fun getMaxVideoConcurrency(): Int = maxVideoConcurrencyFlow.first()
-
     /** Legacy device restrictions are normalized away and never returned to scheduling callers. */
     suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy = backgroundWorkPolicyFlow.first()
 
@@ -480,13 +456,11 @@ class SecureConfigStore(
         val costCfg = readBudget(prefs)
         val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
         val activeId = activeProvider(prefs)
-        val concurrency = videoConcurrency(prefs)
 
         val bundle = ExportedConfigBundle(
             schemaVersion = 2,
             includesSecrets = includeSecrets,
             activeDefaultProviderId = activeId,
-            maxVideoConcurrency = concurrency,
             llmConfig = llmCfg,
             imageConfig = imgCfg,
             imageHostConfig = hostCfg,
@@ -563,13 +537,11 @@ class SecureConfigStore(
                 put(imageHostConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
                 put(costGovernanceConfigKey, cipher.encryptWithAliasResetRetry(budgetJson.encodeToString(budget)))
             }
-            val clampedConcurrency = bundle.maxVideoConcurrency.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
             slots.restoreEncryptedBackup(agent) {
                 appContext.modelConfigDataStore.edit { prefs ->
                     encrypted.forEach { (key, value) -> prefs[key] = value }
                     prefs.remove(budgetRecoveryRequired)
                     prefs[activeProviderIdKey] = bundle.activeDefaultProviderId
-                    prefs[maxVideoConcurrencyKey] = clampedConcurrency
                     // Decode legacy backups, but do not restore obsolete device restrictions.
                     prefs.remove(backgroundNetworkPolicyKey)
                     prefs.remove(backgroundRequireChargingKey)
@@ -577,7 +549,7 @@ class SecureConfigStore(
                     prefs.remove(backgroundMinBatteryPercentKey)
                 }
             }
-            Result.success(EncryptedRestoreReport(encrypted.size + 4, true))
+            Result.success(EncryptedRestoreReport(encrypted.size + 3, true))
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Exception) {
@@ -601,24 +573,12 @@ class SecureConfigStore(
             val obj = element as? JsonObject
                 ?: return Result.failure(IllegalArgumentException("配置 JSON 顶层必须是对象"))
             require("agentConfig" !in obj) { "含 Agent 配置的备份必须通过 .hgcfg 加密恢复" }
-            val knownKeys = setOf(
-                "videoConfigs",
-                "llmConfig",
-                "imageConfig",
-                "ttsConfig",
-                "lipSyncConfig",
-                "imageHostConfig",
-                "audioHostConfig",
-                "costGovernanceConfig",
-                "backgroundWorkPolicy",
-                "maxVideoConcurrency",
-                "activeDefaultProviderId"
-            )
-            if (obj.keys.none { it in knownKeys }) {
-                return Result.failure(IllegalArgumentException("未在 JSON 中识别到有效的引擎配置字段"))
-            }
-
             val bundle = json.decodeFromString<ExportedConfigBundle>(trimmed)
+            require(
+                bundle.llmConfig != null || bundle.imageConfig != null || bundle.imageHostConfig != null ||
+                    bundle.costGovernanceConfig != null || bundle.backgroundWorkPolicy != null ||
+                    bundle.activeDefaultProviderId.isNotBlank()
+            ) { "未在 JSON 中识别到有效的引擎配置字段" }
             if (bundle.costGovernanceConfig != null) decodeBudget(obj.getValue("costGovernanceConfig").toString())
             // An authenticated restore may overwrite the imported settings, but it must never
             // rotate the alias shared with the agent store or erase unrelated unreadable settings.
@@ -701,11 +661,6 @@ class SecureConfigStore(
 
                 if ("activeDefaultProviderId" in obj && bundle.activeDefaultProviderId.isNotBlank()) {
                     prefs[activeProviderIdKey] = bundle.activeDefaultProviderId.trim()
-                    updatedCount++
-                }
-
-                if ("maxVideoConcurrency" in obj) {
-                    prefs[maxVideoConcurrencyKey] = bundle.maxVideoConcurrency.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
                     updatedCount++
                 }
             }
@@ -827,9 +782,6 @@ class SecureConfigStore(
 
 
     companion object {
-        private const val MIN_MAX_VIDEO_CONCURRENCY = 1
-        private const val MAX_MAX_VIDEO_CONCURRENCY = 3
-        private const val DEFAULT_MAX_VIDEO_CONCURRENCY = 2
         private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
             pattern = """(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|Signature|X-Cos-Signature|key|token|api_key|apikey|access_token|secret|password|sig)=)([^&\s"']+)"""
         )

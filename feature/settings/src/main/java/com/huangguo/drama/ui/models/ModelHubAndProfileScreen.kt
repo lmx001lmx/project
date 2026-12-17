@@ -26,7 +26,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.data.local.CostGovernanceConfig
-import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.PreflightReport
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
@@ -65,10 +64,7 @@ fun ModelHubAndProfileScreen(
     onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
-    onProbeVideoConnectivity: (suspend () -> Result<String>)? = null,
     modelCallStats: ModelCallStats? = null,
-    onSaveMaxVideoConcurrency: (suspend (Int) -> Unit)? = null,
-    onApplyProfilePreset: (suspend (ProductionProfilePreset) -> Result<String>)? = null,
     onExportSanitizedConfig: (suspend () -> String)? = null,
     onImportConfigJson: (suspend (String) -> Result<Int>)? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
@@ -161,12 +157,10 @@ fun ModelHubAndProfileScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(key = "production_profile_preset_card") {
-                        ProductionProfilePresetCard(
-                            onApplyProfilePreset = onApplyProfilePreset,
+                    item(key = "config_transfer_card") {
+                        ConfigTransferCard(
                             onExportSanitizedConfig = onExportSanitizedConfig,
                             onImportConfigJson = onImportConfigJson,
-                            onConcurrencyUpdated = { _ -> },
                             onNotice = { testNotice = it }
                         )
                     }

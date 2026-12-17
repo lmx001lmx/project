@@ -92,7 +92,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import android.os.StatFs
 import android.util.Base64
-import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.work.BackgroundWorkPolicy
@@ -1997,29 +1996,6 @@ class DramaRepository(
     suspend fun clearActualCostLedger(): Int = clearActualCostLedgerImpl()
 
     // endregion
-
-    suspend fun applyProductionProfilePreset(preset: ProductionProfilePreset): Result<String> =
-        runSuspendCatching {
-            when (preset) {
-                ProductionProfilePreset.DRAFT_LOW_COST -> {
-                    setMaxVideoConcurrency(1)
-                    "已切换至「低成本草稿」档位（并发=1）"
-                }
-                ProductionProfilePreset.CINEMA_PRODUCTION -> {
-                    setMaxVideoConcurrency(3)
-                    "已切换至「精制漫画」档位（并发=3）"
-                }
-            }
-        }
-
-    suspend fun getMaxVideoConcurrency(): Int {
-        return configStore.getMaxVideoConcurrency().coerceIn(1, 8)
-    }
-
-    suspend fun setMaxVideoConcurrency(limit: Int) {
-        val safeLimit = limit.coerceIn(1, 8)
-        configStore.saveMaxVideoConcurrency(safeLimit)
-    }
 
     suspend fun exportSanitizedEngineConfigJson(includeSecrets: Boolean = false): String =
         configStore.exportSanitizedConfigJson(includeSecrets)
