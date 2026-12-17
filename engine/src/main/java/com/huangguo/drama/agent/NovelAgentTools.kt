@@ -414,7 +414,7 @@ class RepositoryNovelToolExecutor(
         // verification must not leave an empty project for the next import to duplicate.
         val (project, importedEpisodes, start) = repository.requireRoomTransaction {
             val target = if (explicitProjectId.isBlank()) {
-                createCinemaProject(parsedBook.bookTitle, visualStyle, providerId)
+                createComicProject(parsedBook.bookTitle, visualStyle, providerId)
             } else {
                 repository.dao.getProject(explicitProjectId)?.toDomain()
                     ?: error("指定的 project_id=$explicitProjectId 不存在；如需新建项目请省略 project_id")
@@ -1100,20 +1100,15 @@ class RepositoryNovelToolExecutor(
         )
     }
 
-    private suspend fun createCinemaProject(title: String, visualStyle: String, providerId: String) =
+    private suspend fun createComicProject(title: String, visualStyle: String, providerId: String) =
         repository.createProject(
             title = title,
             genre = DramaGenre.NOVEL_GENERAL,
             logline = "《$title》原著忠实长篇漫画改编（3:4 竖版国漫分格）",
             visualStyle = visualStyle,
-            providerId = providerId
-        ).also { created ->
-            repository.updateProjectProductionSettings(
-                projectId = created.id,
-                aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio,
-                storyBibleNotes = created.storyBibleNotes
-            )
-        }
+            providerId = providerId,
+            aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
+        )
 
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String =
         args.str("project_id").trim().ifBlank { context.projectId.trim() }

@@ -9,10 +9,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
- * 剧集风格模板数据模型（方案 K：剧集风格模板一键复刻）。
- *
- * 打包项目级视觉风格标签、情绪板提示词、全局随机种子、自定义导演预设 JSON、
- * 默认发布平台规格以及 ASS 字幕字体与字号配置，支持跨项目、跨设备一键复刻。
+ * 漫画风格模板。defaultPlatformName 保存画幅比例或旧版平台名，字幕字段仅用于兼容旧模板。
  */
 data class ProjectStyleTemplate(
     val templateVersion: Int = 1,
@@ -30,10 +27,10 @@ data class ProjectStyleTemplate(
 )
 
 /**
- * 剧集风格模板一键复刻管理器。
+ * 漫画风格模板管理器。
  *
  * 使用 `org.json.JSONObject` 实现零额外依赖的 JSON 序列化与反序列化，
- * 提供模板导出/导入、原子文件落盘、目录扫描及内置爆款模板库。
+ * 提供模板导出/导入、原子文件落盘、目录扫描及内置模板库。
  */
 object ProjectTemplateManager {
 
@@ -63,8 +60,9 @@ object ProjectTemplateManager {
                 "defaultPlatformName",
                 template.defaultPlatformName.trim().ifEmpty { "COMIC_PAGE" }
             )
-            put("assFontName", template.assFontName.trim().ifEmpty { DEFAULT_FONT_NAME })
-            put("assFontSize", template.assFontSize.coerceAtLeast(16))
+            val font = template.assFontName.trim().ifEmpty { DEFAULT_FONT_NAME }
+            if (font != DEFAULT_FONT_NAME) put("assFontName", font)
+            if (template.assFontSize != DEFAULT_FONT_SIZE) put("assFontSize", template.assFontSize.coerceAtLeast(16))
             put("createdAtMs", template.createdAtMs)
         }
         return obj.toString(2)
@@ -222,35 +220,31 @@ object ProjectTemplateManager {
     }
 
     /**
-     * 返回内置爆款剧集风格模板库（至少 3 套）。
+     * 返回内置漫画风格模板库（至少 3 套）。
      */
     fun builtInTemplates(): List<ProjectStyleTemplate> = listOf(
         ProjectStyleTemplate(
             templateVersion = CURRENT_TEMPLATE_VERSION,
             templateId = "tpl_builtin_cold_moon_wuxia",
             name = "冷月古装电影感",
-            description = "清冷月夜轮廓光、青灰低饱和电影调色与古典长廊氛围，适合古装权谋与武侠短剧。",
-            visualStyleTag = "冷月古装电影感，青灰冷月调，85mm浅景深，衣袂飘逸实拍质感",
+            description = "清冷月夜轮廓光、青灰低饱和电影调色与古典长廊氛围，适合古装权谋与武侠页漫。",
+            visualStyleTag = "冷月古装电影感，青灰冷月调，细腻线稿，衣袂飘逸",
             moodboardPrompt = "Wuxia nocturnal courtyard under cold silver moonlight, desaturated teal-slate cinematic grade, subtle mist over dark roof tiles, 35mm anamorphic film grain",
             globalSeed = 20260815L,
             customPresetsJson = "[]",
             defaultPlatformName = "COMIC_PAGE",
-            assFontName = "Noto Serif CJK SC",
-            assFontSize = 52,
             createdAtMs = 1_700_000_001_000L
         ),
         ProjectStyleTemplate(
             templateVersion = CURRENT_TEMPLATE_VERSION,
             templateId = "tpl_builtin_urban_luxury",
             name = "都市豪门高定质感",
-            description = "暖金香槟主光搭配建筑硬朗投影与高定面料纹理，适合都市逆袭与豪门情感竖屏短剧。",
+            description = "暖金香槟主光搭配建筑硬朗投影与高定面料纹理，适合都市逆袭与豪门情感条漫。",
             visualStyleTag = "都市豪门高定质感，暖金香槟高级灰，极简建筑光影，肤质通透",
             moodboardPrompt = "Modern luxury penthouse at golden hour overlooking city skyline, warm champagne key light, crisp architectural shadows, tailored couture fabric texture, clean editorial grade",
             globalSeed = 20260901L,
             customPresetsJson = "[]",
             defaultPlatformName = "COMIC_STRIP",
-            assFontName = DEFAULT_FONT_NAME,
-            assFontSize = 56,
             createdAtMs = 1_700_000_002_000L
         ),
         ProjectStyleTemplate(
@@ -263,8 +257,6 @@ object ProjectTemplateManager {
             globalSeed = 20261024L,
             customPresetsJson = "[]",
             defaultPlatformName = "COMIC_PAGE",
-            assFontName = DEFAULT_FONT_NAME,
-            assFontSize = 50,
             createdAtMs = 1_700_000_003_000L
         )
     )

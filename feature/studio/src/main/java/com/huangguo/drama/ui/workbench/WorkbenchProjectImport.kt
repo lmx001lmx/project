@@ -103,9 +103,9 @@ internal suspend fun executeNovelFileImport(
     context: Context,
     uri: Uri,
     displayName: String,
-    onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String, String) -> Result<DramaProject>)?,
-    onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)?,
-    onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)?
+    onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String) -> Result<DramaProject>)?,
+    onImportNovelMarkdown: (suspend (String, String, DramaGenre, String) -> Result<DramaProject>)?,
+    onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String) -> Result<DramaProject>)?
 ): String {
     val rawExt = displayName.substringAfterLast('.', "").trim().lowercase()
     val mime = withContext(Dispatchers.IO) {
@@ -145,8 +145,7 @@ internal suspend fun executeNovelFileImport(
                                     stream,
                                     defaultTitle,
                                     DramaGenre.NOVEL_GENERAL,
-                                    ComicAspectRatio.LANDSCAPE_16_9.ratio,
-                                    "zh_male_narrator_warm"
+                                    ComicAspectRatio.PORTRAIT_3_4.ratio
                                 )
                             }
                         }
@@ -167,8 +166,7 @@ internal suspend fun executeNovelFileImport(
                             rawText,
                             defaultTitle,
                             DramaGenre.NOVEL_GENERAL,
-                            ComicAspectRatio.LANDSCAPE_16_9.ratio,
-                            "zh_male_narrator_warm"
+                            ComicAspectRatio.PORTRAIT_3_4.ratio
                         )
                     }
                 }
@@ -193,8 +191,7 @@ internal suspend fun executeNovelFileImport(
                                 stagedFile,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
-                                "zh_male_narrator_warm"
+                                ComicAspectRatio.PORTRAIT_3_4.ratio
                             )
                         }
                     }
@@ -209,8 +206,7 @@ internal suspend fun executeNovelFileImport(
                                 rawText,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
-                                "zh_male_narrator_warm"
+                                ComicAspectRatio.PORTRAIT_3_4.ratio
                             )
                         }
                     }

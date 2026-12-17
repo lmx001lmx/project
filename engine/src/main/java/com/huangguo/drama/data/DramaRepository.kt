@@ -501,7 +501,8 @@ class DramaRepository(
         genre: DramaGenre,
         logline: String,
         visualStyle: String,
-        providerId: String
+        providerId: String,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): DramaProject {
         val palettes = listOf(
             0xFFFFB800L to 0xFFEA580CL,
@@ -516,6 +517,7 @@ class DramaRepository(
             genre = genre,
             logline = logline.ifBlank { "原创漫画故事" },
             visualStyle = visualStyle.ifBlank { "清晰的漫画线稿，细腻的光影，统一的角色造型" },
+            aspectRatio = ComicAspectRatio.fromRatio(aspectRatio).ratio,
             coverColorStart = palette.first,
             coverColorEnd = palette.second
         )
@@ -1644,28 +1646,21 @@ class DramaRepository(
         "图床连通正常（${cfg.mode.displayName}）：${res.message}"
     }
 
-    // =========================================================================
-    // 全量进阶能力大满贯收口：多格式导入、有声剧、字幕回导、图文导演表、高阶编辑、
-    // Take 历史、读音词典/负向词、忠实度、音画校准、发布物料包与引擎运维
-    // =========================================================================
-
     suspend fun importNovelDocxAsProject(
         inputStream: InputStream,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
-        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
-        narratorVoiceId: String = "zh_male_narrator_warm"
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): Result<DramaProject> =
-        importNovelDocxAsProjectImpl(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        importNovelDocxAsProjectImpl(inputStream, defaultTitle, genre, aspectRatio)
 
     suspend fun importNovelMarkdownAsProject(
         rawText: String,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
-        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
-        narratorVoiceId: String = "zh_male_narrator_warm"
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): Result<DramaProject> =
-        importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio)
 
     suspend fun exportStoryboardHtml(episodeId: String): Result<File> = exportStoryboardHtmlImpl(episodeId)
 

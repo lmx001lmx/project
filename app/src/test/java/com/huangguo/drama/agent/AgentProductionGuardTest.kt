@@ -5,6 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.OperationCosts
+import com.huangguo.drama.data.ProjectStyleTemplate
+import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.data.createProjectFromStyleTemplate
+import com.huangguo.drama.data.exportCurrentProjectAsTemplate
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -13,7 +17,9 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.importNovelFileCreatingProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.flow.first
@@ -50,6 +56,39 @@ class AgentProductionGuardTest {
     }
 
     @After fun close() = db.close()
+
+    @Test fun comicCanvasSurvivesCreationAndTemplateRoundTrip() = runTest {
+        val templates = files.newFolder("templates")
+        val genre = DramaGenre.NOVEL_GENERAL
+        assertEquals("3:4", repo.createProject("默认", genre, "", "", "").aspectRatio)
+        assertEquals("3:4", repo.createProject("未知", genre, "", "", "", "invalid").aspectRatio)
+        for (ratio in ComicAspectRatio.entries) {
+            val created = repo.createProject("原作", genre, "", "", "", ratio.name)
+            assertEquals(ratio.ratio, created.aspectRatio)
+            assertEquals(ratio.ratio, db.dramaDao().getProject(created.id)?.aspectRatio)
+            val file = repo.exportCurrentProjectAsTemplate(created.id, ratio.name, templates, files.root)
+            val template = ProjectTemplateManager.loadTemplateFromFile(file)
+            val restored = repo.createProjectFromStyleTemplate("副本", template, files.root)
+            assertEquals(ratio.ratio, restored.aspectRatio)
+            assertEquals(ratio.ratio, db.dramaDao().getProject(restored.id)?.aspectRatio)
+        }
+        val legacy = ProjectStyleTemplate(templateId = "wide", name = "横版", defaultPlatformName = "landscape")
+        assertEquals("16:9", repo.createProjectFromStyleTemplate("", legacy, files.root).aspectRatio)
+    }
+
+    @Test fun novelImportsReturnTheStoredCanvasEvenWhenTitleDoesNotChange() = runTest {
+        val markdown = repo.importNovelMarkdownAsProject(
+            "# 雨夜\n\n## 第一章 归途\n\n雨停了，所有人都回来了。", "雨夜", aspectRatio = "4:3"
+        ).getOrThrow()
+        val file = files.newFile("归途.txt").apply { writeText("第一章 归途\n雨停了，所有人都回来了。") }
+        val text = importNovelFileCreatingProject(repo, file, "归途", DramaGenre.NOVEL_GENERAL, "1:1", "").getOrThrow()
+        assertEquals("归途", text.title)
+        for ((project, ratio) in listOf(markdown to "4:3", text to "1:1")) {
+            assertEquals(ratio, project.aspectRatio)
+            assertEquals(ratio, db.dramaDao().getProject(project.id)?.aspectRatio)
+            assertTrue(db.dramaDao().getProjectEpisodes(project.id).isNotEmpty())
+        }
+    }
 
     @Test fun missingDialoguePreventsDispatchAndSoftDeleteBlocksStatus() = runTest {
         val project = repo.createProject("雨夜", DramaGenre.NOVEL_GENERAL, "梗概", "写实", "comic_default")

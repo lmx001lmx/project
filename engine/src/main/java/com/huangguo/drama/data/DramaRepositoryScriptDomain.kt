@@ -1495,8 +1495,8 @@ internal suspend fun DramaRepository.importNovelDocxAsProjectImpl(
     inputStream: InputStream,
     defaultTitle: String,
     genre: DramaGenre,
-    aspectRatio: String,
-    narratorVoiceId: String = ""): Result<DramaProject> = runSuspendCatching {
+    aspectRatio: String
+): Result<DramaProject> = runSuspendCatching {
     val safeTitle = defaultTitle.trim().ifBlank { "未命名小说" }
     val parsed = withContext(Dispatchers.IO) {
         NovelChapterParser.parseDocx(
@@ -1508,8 +1508,7 @@ internal suspend fun DramaRepository.importNovelDocxAsProjectImpl(
         parsed = parsed,
         fallbackTitle = safeTitle,
         genre = genre,
-        aspectRatio = aspectRatio,
-        narratorVoiceId = narratorVoiceId
+        aspectRatio = aspectRatio
     )
 }
 
@@ -1517,8 +1516,8 @@ internal suspend fun DramaRepository.importNovelMarkdownAsProjectImpl(
     rawText: String,
     defaultTitle: String,
     genre: DramaGenre,
-    aspectRatio: String,
-    narratorVoiceId: String = ""): Result<DramaProject> = runSuspendCatching {
+    aspectRatio: String
+): Result<DramaProject> = runSuspendCatching {
     require(rawText.isNotBlank()) { "Markdown 小说正文不能为空" }
     val safeTitle = defaultTitle.trim().ifBlank { "未命名小说" }
     val parsed = withContext(Dispatchers.IO) {
@@ -1531,8 +1530,7 @@ internal suspend fun DramaRepository.importNovelMarkdownAsProjectImpl(
         parsed = parsed,
         fallbackTitle = safeTitle,
         genre = genre,
-        aspectRatio = aspectRatio,
-        narratorVoiceId = narratorVoiceId
+        aspectRatio = aspectRatio
     )
 }
 
@@ -1540,8 +1538,7 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
     parsed: ParsedNovelBook,
     fallbackTitle: String,
     genre: DramaGenre,
-    aspectRatio: String,
-    narratorVoiceId: String
+    aspectRatio: String
 ): DramaProject {
     require(parsed.chapters.isNotEmpty()) { "小说未解析出有效章节" }
     val resolvedTitle = parsed.bookTitle.trim().ifBlank { fallbackTitle }
@@ -1558,20 +1555,16 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
         title = resolvedTitle,
         genre = genre,
         logline = previewLogline,
-        visualStyle = "精致国漫厚涂质感，35mm自然光影，${resolvedRatio}长篇小说影视化构图",
-        providerId = activeProvider
-    )
-    val configuredProject = created.copy(
-        aspectRatio = resolvedRatio,
-        updatedAt = System.currentTimeMillis()
+        visualStyle = "精致国漫厚涂质感，35mm自然光影，${resolvedRatio}漫画分格构图",
+        providerId = activeProvider,
+        aspectRatio = resolvedRatio
     )
     try {
-        dao.upsertProject(configuredProject.toEntity())
-        importNovelBook(configuredProject.id, parsed).getOrThrow()
-        return configuredProject
+        importNovelBook(created.id, parsed).getOrThrow()
+        return created
     } catch (t: Throwable) {
         withContext(NonCancellable) {
-            runCatching { dao.deleteProjectCascade(configuredProject.id) }
+            runCatching { dao.deleteProjectCascade(created.id) }
         }
         throw t
     }

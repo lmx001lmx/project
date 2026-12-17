@@ -25,7 +25,7 @@ import java.util.UUID
  * 在零修改 `DramaRepository.kt` 的前提下统一编排：
  * - 单集分镜提示词云端过审自检与一键安全改写（自动跳过锁定镜头并在写回前创建回滚快照）
  * - 单集分镜节奏与景别多样性评估与一键去单调优化（自动跳过锁定镜头并在写回前创建回滚快照）
- * - 基于剧集风格模板 [ProjectStyleTemplate] 一键创建新项目（自动套用画风/Moodboard/Seed/自定义预设）
+ * - 基于漫画风格模板 [ProjectStyleTemplate] 一键创建新项目（自动套用画风/Moodboard/Seed/自定义预设）
  * - 将当前项目配置与自定义导演预设一键导出为可复用模板文件
  */
 
@@ -188,43 +188,33 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     providerId: String = "local_demo"
 ): DramaProject {
     val cleanTitle = title.trim().ifEmpty {
-        template.name.trim().ifEmpty { "未命名短剧" }
+        template.name.trim().ifEmpty { "未命名漫画" }
     }
     val visualStyle = template.visualStyleTag.trim()
         .ifEmpty { "精致国漫厚涂质感，35mm自然光影" }
     val logline = template.description.trim()
         .ifEmpty { "基于风格模板「${template.name.trim().ifEmpty { template.templateId }}」创建" }
     val inferredGenre = inferGenreFromTemplate(template)
+    val ratio = when (val key = template.defaultPlatformName.trim().uppercase()) {
+        "COMIC_STRIP" -> ComicAspectRatio.PORTRAIT_9_16
+        "LANDSCAPE" -> ComicAspectRatio.LANDSCAPE_16_9
+        "COMIC_PAGE" -> ComicAspectRatio.PORTRAIT_3_4
+        else -> ComicAspectRatio.fromRatio(key)
+    }
 
     val created = createProject(
         title = cleanTitle,
         genre = inferredGenre,
         logline = logline,
         visualStyle = visualStyle,
-        providerId = providerId
+        providerId = providerId,
+        aspectRatio = ratio.ratio
     )
 
     val moodboardPrompt = template.moodboardPrompt.trim()
-    val matchedPlatform: String? = template.defaultPlatformName.trim().ifBlank { null }
-
     var persistedProject = created
-    val nextStoryBibleNotes = if (moodboardPrompt.isNotEmpty()) {
-        "$MOODBOARD_NOTE_PREFIX $moodboardPrompt"
-    } else {
-        created.storyBibleNotes
-    }
-    val nextAspectRatio = when (matchedPlatform?.uppercase()) {
-        "COMIC_STRIP", "9:16" -> ComicAspectRatio.PORTRAIT_9_16.ratio
-        "LANDSCAPE", "16:9" -> ComicAspectRatio.LANDSCAPE_16_9.ratio
-        "COMIC_PAGE", "3:4" -> ComicAspectRatio.PORTRAIT_3_4.ratio
-        null -> created.aspectRatio
-        else -> ComicAspectRatio.PORTRAIT_3_4.ratio
-    }
-    if (nextStoryBibleNotes != created.storyBibleNotes || nextAspectRatio != created.aspectRatio) {
-        persistedProject = created.copy(
-            storyBibleNotes = nextStoryBibleNotes,
-            aspectRatio = nextAspectRatio
-        )
+    if (moodboardPrompt.isNotEmpty()) {
+        persistedProject = created.copy(storyBibleNotes = "$MOODBOARD_NOTE_PREFIX $moodboardPrompt")
         updateProject(persistedProject)
     }
 
@@ -288,9 +278,10 @@ suspend fun DramaRepository.exportCurrentProjectAsTemplate(
         .ifEmpty { styleControls.moodboardUrl.trim() }
         .ifEmpty { styleControls.moodboardLocalPath.trim() }
 
-    val defaultPlatformName = when (project.aspectRatio.trim()) {
-        "9:16" -> "COMIC_STRIP"
-        else -> "COMIC_PAGE"
+    val defaultPlatformName = when (val ratio = ComicAspectRatio.fromRatio(project.aspectRatio)) {
+        ComicAspectRatio.PORTRAIT_9_16 -> "COMIC_STRIP"
+        ComicAspectRatio.PORTRAIT_3_4 -> "COMIC_PAGE"
+        else -> ratio.ratio
     }
 
     val templateId = "tpl_${UUID.randomUUID().toString().take(8)}"

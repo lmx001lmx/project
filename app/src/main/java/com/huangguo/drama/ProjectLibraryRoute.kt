@@ -89,7 +89,7 @@ internal fun ProjectLibraryRoute(
         isCreatingProject = true
         scope.launch {
             try {
-                val created = repository.createProject(title, genre, logline, style, "")
+                val created = repository.createProject(title, genre, logline, style, "", aspectRatio = ratio)
                 var stage = "生图服务保存"
                 runCatchingCancellable {
                     if (providerId.isNotBlank()) withContext(Dispatchers.IO) {
@@ -97,10 +97,6 @@ internal fun ProjectLibraryRoute(
                             ProjectModelRoutingConfig(projectId = created.id, imageProviderId = providerId)
                         )
                     }
-                    stage = "生产设置保存"
-                    if (ratio.isNotBlank() && ratio != created.aspectRatio) repository.updateProjectProductionSettings(
-                        created.id, ratio, created.storyBibleNotes
-                    )
                     stage = "首次剧本生成"
                     repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
                 }.onFailure { backgroundNotice = "《${created.title}》已创建，${stage}失败：${it.message ?: "请在本项目重试"}" }
@@ -209,13 +205,13 @@ internal fun ProjectLibraryRoute(
         onUpdateProjectTags = { projectId, tags ->
             updateLifecycleRecord("标签保存失败，请重试") { setTags(projectId, tags) }
         },
-        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId ->
-            repository.importNovelDocxAsProject(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio ->
+            repository.importNovelDocxAsProject(inputStream, defaultTitle, genre, aspectRatio)
         },
-        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio, narratorVoiceId ->
-            repository.importNovelMarkdownAsProject(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio ->
+            repository.importNovelMarkdownAsProject(rawText, defaultTitle, genre, aspectRatio)
         },
-        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio, _ ->
+        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio ->
             importNovelFileCreatingProject(
                 repository = repository,
                 file = file,

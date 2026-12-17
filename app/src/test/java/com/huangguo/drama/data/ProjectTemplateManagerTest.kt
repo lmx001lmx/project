@@ -77,6 +77,12 @@ class ProjectTemplateManagerTest {
         assertEquals(builtIns.size, builtIns.map { it.templateId }.toSet().size)
         assertTrue(builtIns.all { it.name.isNotBlank() && it.visualStyleTag.isNotBlank() && it.moodboardPrompt.isNotBlank() })
 
+        builtIns.forEach { template ->
+            val json = ProjectTemplateManager.exportTemplateJson(template)
+            assertTrue(!json.contains("\"assFontName\"") && !json.contains("\"assFontSize\""))
+            assertEquals(template, ProjectTemplateManager.importTemplateJson(json))
+        }
+
         val dir = tempFolder.newFolder("templates")
         val firstFile = File(dir, "${builtIns[0].templateId}.json")
         val secondFile = File(dir, "${builtIns[1].templateId}.json")

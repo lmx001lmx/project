@@ -79,9 +79,9 @@ fun WorkbenchProjectsScreen(
     onRestoreProject: (projectId: String) -> Unit = {},
     onPurgeTrashedProject: (projectId: String) -> Unit = {},
     onUpdateProjectTags: (projectId: String, tags: List<String>) -> Unit = { _, _ -> },
-    onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
-    onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
-    onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
+    onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String) -> Result<DramaProject>)? = null,
+    onImportNovelMarkdown: (suspend (String, String, DramaGenre, String) -> Result<DramaProject>)? = null,
+    onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String) -> Result<DramaProject>)? = null,
     configuredImageProviderId: String = "",
 ) {
     val context = LocalContext.current
@@ -105,7 +105,7 @@ fun WorkbenchProjectsScreen(
     var editingProjectId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
     var editGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
-    var editAspectRatio by remember { mutableStateOf(ComicAspectRatio.LANDSCAPE_16_9.ratio) }
+    var editAspectRatio by remember { mutableStateOf(ComicAspectRatio.PORTRAIT_3_4.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
     var pendingPurgeProject by remember { mutableStateOf<DramaProject?>(null) }
@@ -240,7 +240,7 @@ fun WorkbenchProjectsScreen(
                             draftGenre = DramaGenre.NOVEL_GENERAL
                             draftLogline = ""
                             draftStyle = "清晰的漫画线稿，细腻的光影，统一的角色造型"
-                            draftAspectRatio = ComicAspectRatio.LANDSCAPE_16_9
+                            draftAspectRatio = ComicAspectRatio.PORTRAIT_3_4
                             selectedTemplateId = null
                             showCreateDialog = true
                         }
@@ -302,7 +302,7 @@ fun WorkbenchProjectsScreen(
                         draftGenre = genre
                         draftLogline = logline
                         draftStyle = style
-                        draftAspectRatio = ComicAspectRatio.LANDSCAPE_16_9
+                        draftAspectRatio = ComicAspectRatio.PORTRAIT_3_4
                         selectedTemplateId = null
                         showCreateDialog = true
                     }
