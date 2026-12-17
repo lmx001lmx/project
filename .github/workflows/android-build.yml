@@ -34,7 +34,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests & build Debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain
+        run: ./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
 
       - name: Run Lint & Release build verification
         run: ./gradlew lintDebug assembleRelease --stacktrace --console=plain

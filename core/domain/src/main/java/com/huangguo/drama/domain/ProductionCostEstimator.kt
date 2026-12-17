@@ -20,7 +20,9 @@ data class ProductionCostEstimate(
     val estimatedSeconds: Int,
     val remainingEpisodes: Int = 1,
     val summary: String = ""
-)
+) {
+    val estimatedCostCny: Double get() = totalCostCny
+}
 
 object ProductionCostEstimator {
 
