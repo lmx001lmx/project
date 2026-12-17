@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -81,6 +82,41 @@ class PromptCompilerTest {
         assertTrue(prompt.contains("陆沉舟"))
         assertTrue(prompt.contains("暴雨天穹大厦门口"))
         assertTrue(prompt.contains("霓虹冷青与暖金强对比"))
+    }
+
+    @Test
+    fun comicFramesHonorTheSelectedStyleAndAspect() {
+        val shot = sampleShot.copy(visualPrompt = "")
+        val styles = listOf("漫画", "国漫", "页漫", "条漫", "写实线稿", "水彩插画", "")
+        for (aspect in ComicAspectRatio.entries) {
+            for (style in styles) {
+                val project = sampleProject.copy(visualStyle = style, aspectRatio = aspect.name)
+                val frame = PromptCompiler.compileKeyframePrompt(project, shot, sampleCharacters)
+                val compiled = PromptCompiler.compileShotPrompt(project, shot, sampleCharacters)
+                assertTrue(frame.contains(aspect.displayName))
+                assertTrue(compiled.prompt.contains("画幅${aspect.ratio}"))
+                for (prompt in listOf(frame, compiled.prompt)) {
+                    assertTrue(prompt.contains("漫画单格"))
+                    assertFalse(prompt.contains("实拍"))
+                    assertFalse(prompt.contains("真实肌肤"))
+                    assertFalse(prompt.contains("厚涂"))
+                }
+                assertFalse(compiled.negativePrompt.contains("动漫"))
+                assertTrue(compiled.negativePrompt.contains("水印"))
+            }
+        }
+    }
+
+    @Test
+    fun explicitLiveActionStyleAllowsSquareEnumWithoutWidescreenHints() {
+        val project = sampleProject.copy(
+            genre = DramaGenre.AI_COMIC,
+            visualStyle = "真人影视级写实",
+            aspectRatio = ComicAspectRatio.SQUARE_1_1.name
+        )
+        val frame = PromptCompiler.compileKeyframePrompt(project, sampleShot, sampleCharacters)
+        assertTrue(frame.contains("1:1方画幅"))
+        assertFalse(frame.contains("widescreen"))
     }
 
     @Test

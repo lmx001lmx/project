@@ -23,23 +23,24 @@ object PromptCompiler {
     private const val MAX_STORY_BIBLE_CHARS = 600
     private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 800
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
-    private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
+    private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf(
+        "漫画", "漫剧", "二次元", "动漫", "国漫", "条漫", "页漫", "线稿", "插画", "anime", "comic", "manga", "webtoon"
+    )
+    private val LIVE_ACTION_STYLE_KEYWORDS = listOf("真人", "实拍", "写实", "live-action", "photoreal")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
     private val COSTUME_DIRECTIVE_LINE_REGEX = Regex(
         """(?:^|[-•]\s*)(?:Costume|COSTUME|服装)\b|Costume\s*\(\s*服装\s*\)""",
         RegexOption.IGNORE_CASE
-    )
-    private val CHINESE_CONTINUITY_LABEL_REGEX = Regex(
-        """\s*\((?:服装|伤妆|道具|天气时间|场景状态|年龄阶段)\)"""
     )
     private val CONTINUITY_UNIVERSAL_SUBJECTS = setOf(
         "全局", "全员", "通用", "全部", "当前场景", "all", "global", "scene", "general"
     )
 
     fun isLiveActionProject(project: DramaProject): Boolean {
-        if (project.genre == DramaGenre.AI_COMIC) return false
         val styleLower = project.visualStyle.lowercase()
-        return NON_LIVE_ACTION_STYLE_KEYWORDS.none { styleLower.contains(it) }
+        if (NON_LIVE_ACTION_STYLE_KEYWORDS.any { it in styleLower }) return false
+        if (project.genre == DramaGenre.AI_COMIC && "真人" !in styleLower && "实拍" !in styleLower) return false
+        return LIVE_ACTION_STYLE_KEYWORDS.any { it in styleLower }
     }
 
     fun compileNegativePrompt(
@@ -64,10 +65,10 @@ object PromptCompiler {
         continuityDirectives: String = "",
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): CompiledShotPrompt {
-        val prompt = compileVideoPrompt(
+        val prompt = compileChineseDirectorPrompt(
             project = project,
             shot = shot,
-            characters = characters,
+            characters = resolveActiveCharacters(shot, characters),
             scene = scene,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
@@ -149,30 +150,6 @@ object PromptCompiler {
         return "跨集服化道与状态连续性约束：$cleaned"
     }
 
-    internal fun buildEnglishContinuityConstraintHint(directives: String): String {
-        val cleanedLines = directives
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { it.startsWith("[CONTINUITY LOCK", ignoreCase = true) }
-            .map { line ->
-                line.removePrefix("跨集服化道与状态连续性约束：")
-                    .removePrefix("跨集连续性约束：")
-                    .replace(CHINESE_CONTINUITY_LABEL_REGEX, "")
-                    .replace(" | 全局:", " | Global:")
-                    .replace(" | 当前场景:", " | Scene:")
-                    .replace("；", "; ")
-                    .trim()
-            }
-            .filter { it.isNotEmpty() }
-            .toList()
-        if (cleanedLines.isEmpty()) return ""
-        return cleanedLines
-            .joinToString("; ")
-            .take(MAX_CONTINUITY_DIRECTIVES_CHARS)
-            .trim()
-    }
-
     internal fun shouldSuppressOutfitState(
         char: CharacterAsset,
         continuityDirectives: String
@@ -225,27 +202,6 @@ object PromptCompiler {
         return resolvedCharacterVariants[char.id] ?: resolvedCharacterVariants[char.id.trim()]
     }
 
-    fun compileVideoPrompt(
-        project: DramaProject,
-        shot: StoryboardShot,
-        characters: List<CharacterAsset>,
-        scene: SceneAsset? = null,
-        turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
-    ): String {
-        val activeCharacters = resolveActiveCharacters(shot, characters)
-        return compileChineseDirectorPrompt(
-                    project = project,
-                shot = shot,
-                characters = activeCharacters,
-                scene = scene,
-                turnaroundCharacterIds = turnaroundCharacterIds,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-        )
-    }
-
     fun compileKeyframePrompt(
         project: DramaProject,
         shot: StoryboardShot,
@@ -258,13 +214,14 @@ object PromptCompiler {
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
-        val isSquare = project.aspectRatio.trim() == "1:1"
         val aspect = resolveAspectRatio(project)
-        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
+        val ratio = aspect.ratio
         val isLandscape = !isSquare && aspect.isLandscape
         val parts = mutableListOf<String>()
 
         parts += when {
+            !isLiveAction -> "漫画单格，${aspect.displayName}，${shot.scale.label}构图，主体清晰，画面层次分明"
             isSquare -> "静态电影剧照，${ratio}方画幅电影感首帧构图，${shot.scale.label}电影构图，画面定格清晰"
             isLandscape -> "静态电影剧照，${ratio}宽银幕电影感首帧构图（${ratio}电影宽屏首帧构图，${aspect.displayName}），${shot.scale.label}电影构图，画面定格清晰"
             else -> "静态电影剧照，${ratio}竖屏影视首帧构图，${shot.scale.label}人物构图，画面定格清晰"
@@ -275,9 +232,7 @@ object PromptCompiler {
             append(
                 shot.visualPrompt.trim().ifBlank {
                     when {
-                        !isLiveAction && isSquare -> "方画幅精致国漫厚涂叙事定格画面"
-                        !isLiveAction && isLandscape -> "精致国漫厚涂宽屏叙事定格画面"
-                        !isLiveAction -> "竖屏精致国漫叙事定格画面"
+                        !isLiveAction -> "表现剧情关键瞬间的漫画单格"
                         isSquare -> "方画幅电影级真人写实叙事定格画面"
                         isLandscape -> "电影级真人写实叙事定格画面"
                         else -> "竖屏影视核心冲突定格画面"
@@ -365,7 +320,8 @@ object PromptCompiler {
 
         val cleanedNegative = mergeNegativePrompts("", customNegativePrompt)
         val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
-        parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
+        val quality = if (isLiveAction) "8K电影级细节，真实肌肤质感与景深层次" else "细节清晰，造型与画风统一"
+        parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
         return parts.joinToString("。")
     }
 
@@ -400,149 +356,6 @@ object PromptCompiler {
     private fun sanitizeStoryBibleNotes(raw: String): String =
         raw.replace(STORY_BIBLE_WHITESPACE_REGEX, " ").trim().take(MAX_STORY_BIBLE_CHARS)
 
-    private fun compileRunwayPrompt(
-        project: DramaProject,
-        shot: StoryboardShot,
-        characters: List<CharacterAsset>,
-        scene: SceneAsset?,
-        turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
-    ): String {
-        val segments = mutableListOf<String>()
-        val isSquare = project.aspectRatio.trim() == "1:1"
-        val aspect = resolveAspectRatio(project)
-        val ratio = if (isSquare) "1:1" else aspect.ratio
-        val isLandscape = !isSquare && aspect.isLandscape
-        val isLiveAction = isLiveActionProject(project)
-
-        segments += when {
-            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, 1:1 square cinema framing, aspect ratio 1:1"
-            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, $ratio widescreen cinema framing, aspect ratio $ratio"
-            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, aspect ratio $ratio"
-        }
-
-        val subject = buildString {
-            append("Subject & Action: ")
-            append(
-                shot.visualPrompt.trim().ifBlank {
-                    if (isLandscape || isSquare) "Live-action cinema narrative scene" else "Vertical live-action drama key conflict scene"
-                }
-            )
-            if (shot.emotionMood.isNotBlank()) {
-                append(" (mood: ")
-                append(shot.emotionMood.trim())
-                append(")")
-            }
-            val narrationContext = shot.narration.trim()
-            if (narrationContext.isNotBlank()) {
-                append(" (narrative atmosphere: ")
-                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
-                append(")")
-            }
-        }
-        segments += subject
-
-        if (characters.isNotEmpty()) {
-            val charDesc = characters.joinToString("; ") { char ->
-                val variant = lookupVariant(char, resolvedCharacterVariants)
-                val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
-                buildString {
-                    append(char.name.trim().ifBlank { "Unnamed character" })
-                    if (char.roleTag.isNotBlank()) {
-                        append(" [")
-                        append(char.roleTag.trim())
-                        append("]")
-                    }
-                    if (char.appearancePrompt.isNotBlank()) {
-                        append(", appearance: ")
-                        append(char.appearancePrompt.trim())
-                    }
-                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
-                        append(", appearance delta: ")
-                        append(variant.appearanceDelta.trim())
-                    }
-                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
-                        append(", wardrobe override: ")
-                        append(variant.wardrobeOverride.trim())
-                    } else if (!suppressWardrobe) {
-                        if (char.wardrobePrompt.isNotBlank()) {
-                            append(", wardrobe: ")
-                            append(char.wardrobePrompt.trim())
-                        }
-                        if (char.outfitState.isNotBlank()) {
-                            append(", current outfit state: ")
-                            append(char.outfitState.trim())
-                        }
-                    }
-                }
-            }
-            segments += "Characters: $charDesc"
-        }
-
-        if (characters.size >= 2) {
-            segments += buildMultiCharacterIdentityLockEnglish(
-                characters = characters,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-            )
-        }
-
-        if (isShotReverseShot(shot, characters)) {
-            segments += buildShotReverseShotEnglishHint()
-        }
-
-        val turnaroundHint = buildTurnaroundConsistencyHint(
-            characters = characters,
-            turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives,
-            resolvedCharacterVariants = resolvedCharacterVariants
-        )
-        if (turnaroundHint.isNotEmpty()) {
-            segments += "Turnaround Consistency: $turnaroundHint"
-        }
-
-        val continuityHint = buildEnglishContinuityConstraintHint(continuityDirectives)
-        if (continuityHint.isNotEmpty()) {
-            segments += "Cross-Episode Continuity Lock: $continuityHint"
-        }
-
-        val lightingSegment = if (scene != null) {
-            val sceneParts = buildList {
-                if (scene.name.isNotBlank()) add(scene.name.trim())
-                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
-                if (scene.lightingStyle.isNotBlank()) add("lighting: ${scene.lightingStyle.trim()}")
-            }
-            if (sceneParts.isNotEmpty()) {
-                "Environment & Lighting: ${sceneParts.joinToString(", ")}"
-            } else {
-                "Lighting: high-contrast cinematic dramatic lighting"
-            }
-        } else {
-            "Lighting: high-contrast cinematic dramatic lighting"
-        }
-        segments += lightingSegment
-
-        if (project.visualStyle.isNotBlank()) {
-            segments += "Visual Style: ${project.visualStyle.trim()}"
-        }
-
-        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
-        if (storyBibleAnchor.isNotEmpty()) {
-            segments += "Story Bible (Art & Era Anchor): $storyBibleAnchor"
-        }
-
-        if (isLiveAction) {
-            segments += if (isLandscape) {
-                "Cinematography: $ratio widescreen cinema framing, 35mm live-action film photography, photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin texture, natural skin pores and subtle micro-expressions, realistic cinematic lighting, faithful novel atmosphere"
-            } else {
-                "Cinematography: photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin pores and subtle micro-expressions, authentic cinematic lighting"
-            }
-        }
-
-        return segments.joinToString(". ")
-    }
-
     private fun compileChineseDirectorPrompt(
         project: DramaProject,
         shot: StoryboardShot,
@@ -553,9 +366,9 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val sections = mutableListOf<String>()
-        val isSquare = project.aspectRatio.trim() == "1:1"
         val aspect = resolveAspectRatio(project)
-        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
+        val ratio = aspect.ratio
         val isLandscape = !isSquare && aspect.isLandscape
         val isLiveAction = isLiveActionProject(project)
 
@@ -563,9 +376,9 @@ object PromptCompiler {
             append(
                 shot.visualPrompt.trim().ifBlank {
                     if (!isLiveAction) {
-                        if (isLandscape || isSquare) "精致国漫厚涂叙事画面" else "竖屏国漫核心冲突画面"
+                        "表现剧情关键瞬间的漫画单格"
                     } else {
-                        if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                        if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏真人写实叙事画面"
                     }
                 }
             )
@@ -628,9 +441,9 @@ object PromptCompiler {
                 if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
                 if (scene.lightingStyle.isNotBlank()) add("布光：${scene.lightingStyle.trim()}")
             }
-            sceneParts.joinToString("，").ifBlank { "契合剧情张力的电影级实景与戏剧布光" }
+            sceneParts.joinToString("，").ifBlank { "符合剧情氛围的场景细节与光影" }
         } else {
-            "契合剧情张力的电影级实景与戏剧布光"
+            "符合剧情氛围的场景细节与光影"
         }
         sections += "【场景与布光】$sceneContent"
 
@@ -638,9 +451,7 @@ object PromptCompiler {
 
         val styleContent = project.visualStyle.trim().ifBlank {
             when {
-                !isLiveAction && isSquare -> "精致国漫厚涂方画幅质感"
-                !isLiveAction && isLandscape -> "精致国漫厚涂宽屏质感"
-                !isLiveAction -> "精致国漫厚涂竖屏质感"
+                !isLiveAction -> "漫画单格，造型统一，层次清晰"
                 isSquare -> "电影级真人写实方画幅质感"
                 isLandscape -> "电影级真人写实宽屏长片质感"
                 else -> "电影级写实竖屏影视质感"
@@ -671,9 +482,6 @@ object PromptCompiler {
 
     private fun buildShotReverseShotChineseHint(): String =
         "180°轴线正反打构图：保持视线方向连贯不越轴，前景虚化肩背与后景正脸情绪对比"
-
-    private fun buildShotReverseShotEnglishHint(): String =
-        "180-degree shot-reverse-shot eyeline continuity: maintain consistent eyeline direction without crossing the axis, contrasting blurred foreground shoulder/back with crisp facial emotion"
 
     private fun resolveActiveCharacters(
         shot: StoryboardShot,
@@ -758,53 +566,5 @@ object PromptCompiler {
             }
         }.joinToString("；")
         return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，务必严格区分各自面部特征与着装，禁止串脸或特征融合：$numbered"
-    }
-
-    private fun buildMultiCharacterIdentityLockEnglish(
-        characters: List<CharacterAsset>,
-        continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
-    ): String {
-        val numbered = characters.mapIndexed { index, char ->
-            val variant = lookupVariant(char, resolvedCharacterVariants)
-            val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
-            buildString {
-                append("${index + 1}. ${char.name.trim().ifBlank { "Character ${index + 1}" }}")
-                if (char.roleTag.isNotBlank()) {
-                    append(" [${char.roleTag.trim()}]")
-                }
-                if (char.appearancePrompt.isNotBlank()) {
-                    append(": appearance=${char.appearancePrompt.trim()}")
-                }
-                val outfitParts = buildList {
-                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
-                        add("appearance_delta=${variant.appearanceDelta.trim()}")
-                    }
-                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
-                        add("wardrobe_override=${variant.wardrobeOverride.trim()}")
-                    } else if (!suppressWardrobe) {
-                        if (char.outfitState.isNotBlank()) {
-                            add("outfit_state=${char.outfitState.trim()}")
-                        }
-                        if (char.wardrobePrompt.isNotBlank()) {
-                            add("wardrobe=${char.wardrobePrompt.trim()}")
-                        }
-                    }
-                }
-                if (outfitParts.isNotEmpty()) {
-                    append(", ")
-                    append(outfitParts.joinToString(", "))
-                }
-            }
-        }.joinToString("; ")
-        return "Multi-Character Identity Lock (${characters.size} characters in frame): strictly preserve distinct facial features and wardrobe for each character, no face swapping or feature blending: $numbered"
-    }
-
-    private fun shotScaleToEnglish(scale: ShotScale): String = when (scale) {
-        ShotScale.ECU -> "extreme close-up shot"
-        ShotScale.CU -> "close-up shot"
-        ShotScale.MS -> "medium shot"
-        ShotScale.WS -> "wide shot"
-        ShotScale.OTS -> "over-the-shoulder shot"
     }
 }
