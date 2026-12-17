@@ -388,8 +388,8 @@ object NovelAgentComicTools {
                     },
                     "action": {
                       "type": "string",
-                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source"],
-                      "description": "结构编辑动作"
+                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source", "set_primary_edition"],
+                      "description": "结构编辑动作。set_primary_edition 必须指定准确的 chapter_id，将此版本设为同话主稿，保留其他版本。"
                     },
                     "reading_direction": { "type": "string", "description": "update_reading_direction 时必填，LTR（从左到右）或 RTL（日漫从右到左）" },
                     "insert_at": { "type": "integer", "minimum": 1, "description": "insert_panel 的插入格序号（1-based）；省略则追加到末尾" },
@@ -483,6 +483,8 @@ object NovelAgentComicTools {
                       "minimum": 1,
                       "description": "漫画话次号，从 1 开始（与 chapter_id 二选一）"
                     },
+                    "export_strips": { "type": "boolean", "description": "交付拼接条漫长图。两种图片选项都省略时按原版式交付，否则仅交付指定图片。" },
+                    "export_pages": { "type": "boolean", "description": "交付单页图。条漫自动分页，保留原稿版式，PDF 与 CBZ 始终使用原版式。" },
                     "export_pdf": {
                         "type": "boolean",
                         "description": "是否同时导出 PDF 漫画书，默认 false"
@@ -1868,6 +1870,15 @@ class NovelAgentComicToolExecutor(
         }
 
         return when (action) {
+            "set_primary_edition" -> {
+                require(args.optionalStr("chapter_id").trim() == chapter.id && chapter.id.isNotBlank()) {
+                    "指定主稿需要准确的 chapter_id，请先查阅话次版本列表"
+                }
+                currentCoroutineContext()[ComicCallBudget]?.verify()
+                val updated = comicBookStore.setPrimaryEdition(projectId, chapter.id, expectedChapter = chapter)
+                    ?: return errorResult("目标版本已移除，请刷新话次列表")
+                structureResult(updated, action, "已将《${updated.title}》设为主稿，其他版本已保留")
+            }
             "update_continuity" -> {
                 require("continuity_notes" in args) { "请提供章末承接设定" }
                 val updated = comicBookStore.updateContinuity(chapter, args.optionalStr("continuity_notes"))
@@ -2002,6 +2013,7 @@ class NovelAgentComicToolExecutor(
             put("chapter_number", chapter.chapterNumber)
             put("title", chapter.title)
             put("action", action)
+            put("primary_edition", chapter.isPrimaryEdition)
             put("panel_id", panelId)
             putChapterProgress(chapter)
             put("page_count", chapter.pages.size)
@@ -2273,10 +2285,16 @@ class NovelAgentComicToolExecutor(
 
         val exportPdf = args.bool("export_pdf") ?: false
         val exportCbz = args.bool("export_cbz") ?: false
+        val webtoon = chapter.format == ComicFormat.WEBTOON_STRIP
+        val defaultLayout = "export_strips" !in args && "export_pages" !in args
+        val exportStrips = args.bool("export_strips") ?: (defaultLayout && webtoon)
+        val exportPages = args.bool("export_pages") ?: (defaultLayout && !webtoon)
+        require(exportPdf || exportCbz || exportStrips || exportPages) { "请至少选择一种交付格式" }
 
         context.onStatusUpdate("正在排版合成《${chapter.title}》漫画成品...")
 
-        val exported = comicGenerationPipeline.composeAndExportChapter(
+        val result = comicGenerationPipeline.composeChapterArtifacts(
+            includeAlternateLayout = if (webtoon) exportPages else exportStrips,
             projectId = projectId,
             chapterId = chapter.id,
             exportPdf = exportPdf,
@@ -2286,14 +2304,24 @@ class NovelAgentComicToolExecutor(
             expectedChapter = chapter
         )
 
+        val exported = result.chapter
         check(exported.contentVersion == exported.exportedVersion && (!exportPdf || exported.exportedPdfPath.isNotBlank()) &&
             (!exportCbz || exported.exportedCbzPath.isNotBlank())) { "未生成所请求的当前版本成品" }
-        val stripPaths = exported.exportedStripPaths.map { it.trim() }.filter { it.isNotEmpty() }
-        val pagePaths = exported.pages.sortedBy { it.pageIndex }.mapNotNull { it.renderedPagePath.trim().takeIf(String::isNotEmpty) }
-        val pdfPath = exported.exportedPdfPath.trim()
-        val cbzPath = exported.exportedCbzPath.trim()
-
-        val allArtifactPaths = exported.exportPaths().distinct()
+        val stripPaths = when {
+            !exportStrips -> emptyList()
+            webtoon -> exported.exportedStripPaths
+            else -> result.alternateImages
+        }
+        val pagePaths = when {
+            !exportPages -> emptyList()
+            webtoon -> result.alternateImages
+            else -> exported.pages.sortedBy { it.pageIndex }.map { it.renderedPagePath }
+        }
+        val pdfPath = if (exportPdf) exported.exportedPdfPath else ""
+        val cbzPath = if (exportCbz) exported.exportedCbzPath else ""
+        val coverPath = if (exportStrips || exportPages) exported.exportedCoverPath else ""
+        val allArtifactPaths = (listOf(coverPath) + stripPaths + pagePaths + listOf(pdfPath, cbzPath))
+            .filter(String::isNotBlank).distinct()
 
         val payload = buildJsonObject {
             put("project_id", exported.projectId)
@@ -2303,7 +2331,7 @@ class NovelAgentComicToolExecutor(
             put("format", exported.format.name)
             put("panel_count", exported.panels.size)
             put("ready_panel_count", exported.panels.size)
-            put("exported_cover_path", exported.exportedCoverPath)
+            put("exported_cover_path", coverPath)
             put(
                 "exported_strip_paths",
                 buildJsonArray { stripPaths.forEach { add(JsonPrimitive(it)) } }

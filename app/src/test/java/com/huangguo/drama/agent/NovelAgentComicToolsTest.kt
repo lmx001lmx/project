@@ -383,12 +383,32 @@ class NovelAgentComicToolsTest {
         assertNotEquals("重绘后应生成新版本图片文件", oldFirstImagePath, newImagePath)
         assertTrue(File(newImagePath).isFile && File(newImagePath).length() > 0L)
 
+        val primary = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE,
+            argumentsJson = """{"chapter_id":"$chapterId","action":"set_primary_edition"}""",
+            context = context
+        )
+        assertTrue(primary.summary, primary.ok)
+        assertEquals("true", json.parseToJsonElement(primary.payloadJson).jsonObject["primary_edition"]!!.jsonPrimitive.content)
+        assertFalse(executor.execute(
+            toolName = NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE,
+            argumentsJson = """{"chapter_number":1,"action":"set_primary_edition"}""",
+            context = context
+        ).ok)
+        assertFalse(executor.execute(
+            toolName = NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER,
+            argumentsJson = """{"chapter_id":"$chapterId","export_strips":false,"export_pages":false}""",
+            context = context
+        ).ok)
+
         // Step 6: export_comic_chapter（条漫合成 + PDF + CBZ 导出）
         val exportResult = executor.execute(
             toolName = NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER,
             argumentsJson = """
                 {
                   "chapter_id": "$chapterId",
+                  "export_pages": true,
+                  "export_strips": true,
                   "export_pdf": true,
                   "export_cbz": true
                 }
@@ -401,6 +421,9 @@ class NovelAgentComicToolsTest {
         val pdfPath = exportPayload["exported_pdf_path"]!!.jsonPrimitive.content
         val cbzPath = exportPayload["exported_cbz_path"]!!.jsonPrimitive.content
 
+        val pages = exportPayload["exported_page_paths"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(pages.isNotEmpty() && pages.all { File(it).isFile && it in exportResult.artifactPaths && it !in stripPaths })
+        assertEquals("WEBTOON_STRIP", exportPayload["format"]!!.jsonPrimitive.content)
         assertTrue("应生成至少 1 张条漫长图", stripPaths.isNotEmpty())
         val pdf = File(pdfPath).readText(Charsets.ISO_8859_1)
         assertTrue(pdf.startsWith("%PDF-") && pdf.contains("/Subtype /Image"))

@@ -1201,7 +1201,22 @@ class ComicGenerationPipeline(
         allowOldImages: Boolean = false,
         requireVision: Boolean = false,
         expectedChapter: ComicChapter? = null
-    ): ComicChapter = coroutineScope {
+    ): ComicChapter = composeChapterArtifacts(projectId, chapterId, exportPdf, exportCbz, options,
+        allowOldImages, requireVision, expectedChapter).chapter
+
+    internal data class ChapterArtifacts(val chapter: ComicChapter, val alternateImages: List<String>)
+
+    internal suspend fun composeChapterArtifacts(
+        projectId: String,
+        chapterId: String,
+        exportPdf: Boolean,
+        exportCbz: Boolean,
+        options: ComicRenderOptions? = null,
+        allowOldImages: Boolean,
+        requireVision: Boolean,
+        expectedChapter: ComicChapter?,
+        includeAlternateLayout: Boolean = false
+    ): ChapterArtifacts = coroutineScope {
         checkProject(projectId)
         val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job],
             batch = coroutineContext[ComicBatchGuard], expectedChapter = expectedChapter)
@@ -1213,23 +1228,32 @@ class ComicGenerationPipeline(
             ComicPublishPreflightChecker.requireReady(listOf(chapter), allowOldImages, requireVision, completeSelection = false)
             val dir = comicStore.stagingDir(task).also { staging = it }
             withComicCancellation(chapter.rightToLeft) {
-                val images = when (chapter.format) {
-                    ComicFormat.WEBTOON_STRIP -> pageRenderer.renderWebtoonStrips(chapter, dir,
+                fun render(source: ComicChapter, cover: Boolean): List<File> = when (source.format) {
+                    ComicFormat.WEBTOON_STRIP -> pageRenderer.renderWebtoonStrips(source, dir,
                         stripWidth = (renderOptions.exportWidthPx ?: 1080).coerceIn(480, 2160),
-                        includeCoverPage = renderOptions.includeCoverPage, authorWatermark = renderOptions.authorWatermark,
+                        includeCoverPage = cover, authorWatermark = renderOptions.authorWatermark,
                         maxStripHeightPx = renderOptions.maxStripHeightPx, compressionFormat = renderOptions.compressionFormat,
                         compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft)
                     ComicFormat.MANGA_PAGE -> {
                         val pageW = (renderOptions.exportWidthPx ?: 1440).coerceIn(720, 4096)
                         val pageH = ((pageW * 2048f) / 1440f).toInt().coerceIn(960, 4096)
-                        pageRenderer.renderMangaPages(chapter, dir,
+                        pageRenderer.renderMangaPages(source, dir,
                             pageWidth = pageW, pageHeight = pageH,
                             rightToLeft = chapter.rightToLeft, verticalText = chapter.rightToLeft,
-                            includeCoverPage = renderOptions.includeCoverPage, authorWatermark = renderOptions.authorWatermark,
+                            includeCoverPage = cover, authorWatermark = renderOptions.authorWatermark,
                             compressionFormat = renderOptions.compressionFormat, compressionQuality = renderOptions.compressionQuality)
                     }
                 }
-                check(images.isNotEmpty() && images.all { ComicExporter.isDecodableImage(it) }) { "漫画合成缺页或损坏" }
+                val images = render(chapter, renderOptions.includeCoverPage)
+                val alternate = if (includeAlternateLayout) {
+                    val format = if (chapter.format == ComicFormat.MANGA_PAGE) ComicFormat.WEBTOON_STRIP else ComicFormat.MANGA_PAGE
+                    render(chapter.copy(format = format, pages = emptyList()), false).also {
+                        check(it.isNotEmpty()) { "未能生成另一版式的图片" }
+                    }
+                } else emptyList()
+                val outputs = images + alternate
+                check(images.isNotEmpty() && outputs.distinct().size == outputs.size &&
+                    outputs.all { ComicExporter.isDecodableImage(it) }) { "漫画合成缺页或损坏" }
                 val name = sanitizeFileToken(chapterId)
                 val pdf = if (exportPdf) pdfExporter(images, File(dir, "$name.pdf")) else null
                 val cbz = if (exportCbz) ComicExporter.exportImagesToCbz(chapter, images, File(dir, "$name.cbz")) else null
@@ -1238,8 +1262,10 @@ class ComicGenerationPipeline(
                 val protected = try { budgetRepository?.comicDeletionProtectedPaths() ?: emptySet() }
                     catch (error: Exception) { error.rethrowComicStop(); null }
                 val optionsKey = UUID.nameUUIDFromBytes(renderOptions.toString().toByteArray()).toString()
-                comicStore.commitExport(task, dir, if (cover == null) images else images.drop(1), pdf, cbz, cover,
+                val saved = comicStore.commitExport(task, dir, if (cover == null) images else images.drop(1), pdf, cbz, cover,
                     optionsKey, protected)
+                val destination = File(saved.renderedImagePaths().first()).parentFile
+                ChapterArtifacts(saved, alternate.map { File(destination, it.name).absolutePath })
             }
         } finally {
             comicStore.finishTask(task)
