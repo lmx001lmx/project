@@ -288,8 +288,6 @@ suspend fun DramaRepository.inspectOrphanedStorage(
 ): OrphanedStorageReport {
     val referencedPaths = collectAllReferencedCanonicalPathsWave7()
 
-    val backupDir = File(exportsDir, "backups")
-
     return withContext(Dispatchers.IO) {
         val visited = HashSet<String>()
         val orphanPaths = ArrayList<String>()
@@ -303,7 +301,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         fun scanManagedMediaDir(dir: File, preserveNonTempFiles: Boolean = false) {
             if (!dir.isDirectory) return
             dir.walkStorageFiles().forEach { file ->
-                if (!file.isCleanupCandidate() || isWithinDirectory(file, backupDir)) return@forEach
+                if (isProtectedComicStorageFile(file)) return@forEach
                 val canonical = canonicalOrAbsolute(file.absolutePath)
                 if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
                 if (preserveNonTempFiles && !isWave7TempFile(file)) return@forEach
@@ -331,7 +329,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
 
         // 侧车根目录仅巡检 .tmp / .tmp_* 临时残留，严禁触碰正式 JSON/JSONL 侧车文件
         sidecarRootDir.listFiles()?.forEach { file ->
-            if (!isWave7TempFile(file) || !file.isCleanupCandidate()) return@forEach
+            if (!isWave7TempFile(file) || isProtectedComicStorageFile(file)) return@forEach
             val canonical = canonicalOrAbsolute(file.absolutePath)
             if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
             val size = file.length().coerceAtLeast(0L)
@@ -344,7 +342,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
             fun scanCacheDir(dir: File?) {
                 if (dir == null || !dir.exists() || !dir.isDirectory) return
                 dir.walkStorageFiles().forEach { file ->
-                    if (!file.isCleanupCandidate() || isWithinDirectory(file, backupDir)) return@forEach
+                    if (isProtectedComicStorageFile(file)) return@forEach
                     val canonical = canonicalOrAbsolute(file.absolutePath)
                     if (!visited.add(canonical)) return@forEach
                     if (canonical in referencedPaths) return@forEach
@@ -395,7 +393,6 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
     }
 
     val latestReferences = collectAllReferencedCanonicalPathsWave7()
-    val backupDir = File(exportsDir, "backups")
     withContext(Dispatchers.IO) {
         var deletedCount = 0
         var freedBytes = 0L
@@ -404,9 +401,8 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
         for (rawPath in candidates) {
             currentCoroutineContext().ensureActive()
             val file = File(rawPath)
-            if (!file.isCleanupCandidate()) continue
+            if (isProtectedComicStorageFile(file)) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
-            if (isWithinDirectory(file, backupDir)) continue
             if (!isWave7TempFile(file) &&
                 (isWithinDirectory(file, exportsDir) || isWithinDirectory(file, audioDir))
             ) continue
@@ -442,11 +438,15 @@ internal fun File.walkStorageFiles(): Sequence<File> = walkTopDown()
 private val comicImageExtensions = setOf("png", "jpg", "jpeg", "webp")
 private val comicOutputDirectories = setOf("exports", "omnibus", "exports_center", "bible_media")
 
-internal fun isProtectedComicStorageFile(file: File): Boolean {
+internal fun DramaRepository.isProtectedComicStorageFile(file: File): Boolean {
+    if (!file.isFile || file.name == PORTABLE_OWNER_FILE || isRecentMediaFile(file)) return true
     val parents = generateSequence(file.absoluteFile) { it.parentFile }
     if (parents.any { java.nio.file.Files.isSymbolicLink(it.toPath()) }) return true
+    if (isWithinDirectory(file, File(exportsDir, "backups"))) return true
+    if (parents.drop(1).any {
+            it.name == "script_resume" || (it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport())
+        }) return true
     val root = parents.firstOrNull { it.name == "agent_comics" || it.name == "comic_batches" } ?: return false
-    if (isRecentMediaFile(file)) return true
     val batches = File(root.parentFile, "comic_batches")
     if (com.huangguo.drama.comic.ComicBatchCoordinator.hasRunningBatchIn(batches)) return true
     if (root.name == "comic_batches") {
@@ -705,13 +705,6 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
     return referenced
 }
 
-private fun File.isCleanupCandidate(): Boolean {
-    if (!isFile || name == PORTABLE_OWNER_FILE || isRecentMediaFile(this) || isProtectedComicStorageFile(this)) return false
-    return generateSequence(parentFile) { it.parentFile }.none {
-        it.name == "script_resume" || (it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport())
-    }
-}
-
 internal fun canonicalOrAbsolute(path: String): String {
     val file = File(path.trim())
     return runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -723,7 +716,6 @@ private fun isWithinDirectory(file: File, directory: File): Boolean {
     return childPath == directoryPath || childPath.startsWith(directoryPath + File.separator)
 }
 
-// Downloads may already have a final .mp4 name while the worker is still writing them.
 private fun isRecentMediaFile(file: File): Boolean =
     System.currentTimeMillis() - file.lastModified() < COMPOSER_GAPS_STALE_THRESHOLD_MS
 

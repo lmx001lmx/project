@@ -47,7 +47,7 @@ internal fun LocalStorageManagementCard(
 
     if (confirmCleanup && !storageBusy && onCleanupOrphanedTempFiles != null) {
         StorageCleanupDialog(
-            message = "将清理未被引用的临时缓存。",
+            message = "仅清理至少 30 分钟未修改且未被引用的临时缓存。备份和正在导入的素材会保留。",
             onDismiss = { confirmCleanup = false },
             onConfirm = {
                 if (confirmCleanup) {

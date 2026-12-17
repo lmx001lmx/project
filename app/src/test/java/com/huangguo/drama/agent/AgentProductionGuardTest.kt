@@ -62,6 +62,36 @@ class AgentProductionGuardTest {
 
     @After fun close() = db.close()
 
+    @Test fun tempCleanupProtectsActiveFilesReferencesAndBackupsAcrossBothEntryPoints() = runTest {
+        val project = repo.createProject("测试", DramaGenre.NOVEL_GENERAL, "", "", "")
+        fun oldFile(path: String) = files.root.resolve(path).apply {
+            parentFile!!.mkdirs()
+            writeText("image")
+            assertTrue(setLastModified(1L))
+        }
+        val stale = oldFile("shots/stale.tmp")
+        val orphan = oldFile("exports/.tmp_orphan")
+        val recent = files.root.resolve("shots/recent.tmp").apply { writeText("new") }
+        val resume = oldFile("shots/script_resume/part.tmp")
+        val backup = oldFile("exports/backups/copy.tmp")
+        val importId = "a".repeat(32)
+        oldFile("shots/portable_imports/$importId.json")
+        val pending = oldFile("shots/portable_assets_$importId/pending.tmp")
+        val used = oldFile("shots/used.tmp")
+        val episode = Episode("ep", project.id, 1, "归途", "雨夜")
+        db.dramaDao().upsertEpisode(episode.toEntity())
+        db.dramaDao().upsertShot(StoryboardShot(
+            "original", episode.id, project.id, 1, visualPrompt = "雨夜", dialogue = "", keyframeLocalPath = used.absolutePath
+        ).toEntity())
+
+        assertEquals(5L, repo.cleanupCompletedEpisodeTempCache(project.id).getOrThrow())
+        assertFalse(stale.exists())
+        assertTrue(orphan.isFile)
+        assertEquals(5L, repo.cleanupOrphanedTempFiles().getOrThrow())
+        assertFalse(orphan.exists())
+        listOf(recent, resume, backup, pending, used).forEach { assertTrue(it.path, it.isFile) }
+    }
+
     @Test fun cleanupOnlyDeletesConfirmedImagesThatAreStillUnreferenced() = runTest {
         val chapter = files.root.resolve("agent_comics/p/ch")
         fun oldFile(path: String) = chapter.resolve(path).apply {
