@@ -284,6 +284,7 @@ fun ComicBibleSheet(
                                             Triple("侧面", entry.sidePortraitPath) { p: String -> updateEntry(entry.copy(sidePortraitPath = p)) },
                                             Triple("背面", entry.backPortraitPath) { p: String -> updateEntry(entry.copy(backPortraitPath = p)) }
                                         ).forEach { (angleLabel, path, setter) ->
+                                            @Suppress("ProduceStateDoesNotAssignValue")
                                             val hasFile by produceState(initialValue = false, path) {
                                                 value = if (path.isBlank()) {
                                                     false

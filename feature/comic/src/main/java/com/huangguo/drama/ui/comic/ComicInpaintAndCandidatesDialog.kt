@@ -123,6 +123,7 @@ fun ComicInpaintAndCandidatesDialog(
     var activeStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var canvasWidthPx by remember { mutableFloatStateOf(1f) }
     var canvasHeightPx by remember { mutableFloatStateOf(1f) }
+    @Suppress("ProduceStateDoesNotAssignValue")
     val imageAspectRatio by produceState(
         initialValue = panel.aspect.aspectRatio.coerceIn(0.25f, 4.0f),
         panel.imagePath,
