@@ -142,7 +142,7 @@ suspend fun importNovelFileCreatingProject(
             title = safeTitle,
             genre = genre,
             logline = "从本地小说文件《$safeTitle》导入的长篇影视项目",
-            visualStyle = "精致国漫厚涂质感，35mm自然光影，16:9长篇小说影视化构图",
+            visualStyle = "精致国漫厚涂质感，35mm自然光影，漫画分镜叙事构图",
             providerId = providerId
         )
         try {
@@ -239,7 +239,7 @@ suspend fun importExternalDocument(
         "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
         else -> importNovelFileCreatingProject(
             repository, file, document.title, DramaGenre.NOVEL_GENERAL,
-            ComicAspectRatio.LANDSCAPE_16_9.ratio, activeProviderId
+            ComicAspectRatio.PORTRAIT_3_4.ratio, activeProviderId
         )
     }.getOrThrow()
 }

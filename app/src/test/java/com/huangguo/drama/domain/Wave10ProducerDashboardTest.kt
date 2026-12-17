@@ -92,8 +92,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.CU,
                 visualPrompt = "烛火摇曳下的青年近景",
                 dialogue = "今晚必须查明真相。",
-                status = ShotStatus.COMPLETED,
-                lipSyncedVideoPath = "/tmp/s1_lip.mp4"
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "shot_2",
@@ -103,8 +102,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.MS,
                 visualPrompt = "大堂中景，两人对峙",
                 dialogue = "你确定账本在这里？",
-                status = ShotStatus.COMPLETED,
-                lipSyncedVideoPath = ""
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "shot_3",
@@ -147,17 +145,17 @@ class Wave10ProducerDashboardTest {
         assertEquals(2, f.completedVideoShots)
         assertEquals(4, f.totalShots)
         assertEquals(1, f.failedVideoShots)
-        assertEquals(2, f.voicedShots)
+        assertEquals(0, f.voicedShots)
         assertEquals(3, f.speechShots)
-        assertEquals(1, f.lipSyncedShots)
+        assertEquals(0, f.lipSyncedShots)
         assertEquals(2, f.eligibleLipSyncShots)
         assertEquals(1, f.exportedEpisodes)
 
         assertEquals(2f / 3f, f.scriptAdaptationRatio, 0.001f)
         assertEquals(2f / 3f, f.characterReadyRatio, 0.001f)
         assertEquals(0.5f, f.videoCompletionRatio, 0.001f)
-        assertEquals(2f / 3f, f.voiceCompletionRatio, 0.001f)
-        assertEquals(0.5f, f.lipSyncCompletionRatio, 0.001f)
+        assertEquals(0f, f.voiceCompletionRatio, 0.001f)
+        assertEquals(0f, f.lipSyncCompletionRatio, 0.001f)
         assertEquals(1f / 3f, f.exportCompletionRatio, 0.001f)
     }
 
@@ -195,17 +193,13 @@ class Wave10ProducerDashboardTest {
             recentEntries = emptyList()
         )
         val remainingEstimate = ProductionCostEstimate(
-            episodeCount = 2,
-            shotCount = 10,
-            pendingVideoShots = 6,
-            totalVideoSeconds = 30,
+            totalShots = 10,
+            pendingPanelShots = 6,
             estimatedImageCalls = 4,
-            estimatedTtsChars = 200,
-            estimatedLipSyncShots = 2,
-            estimatedDurationSeconds = 90,
-            estimatedCostCny = 55.0,
-            providerLabel = "Seedance",
-            breakdown = emptyList()
+            imageCostCny = 55.0,
+            totalCostCny = 55.0,
+            estimatedSeconds = 90,
+            remainingEpisodes = 2
         )
 
         val hardStopReport = ProjectProducerDashboardAnalyzer.analyze(
@@ -475,8 +469,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.CU,
                 visualPrompt = "主角微笑特写",
                 dialogue = "一切尘埃落定了。",
-                status = ShotStatus.COMPLETED,
-                lipSyncedVideoPath = "/tmp/h2_lip.mp4"
+                status = ShotStatus.COMPLETED
             )
         )
 

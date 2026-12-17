@@ -316,17 +316,18 @@ fun ComicFidelityDialog(
                                         ?: chapter.panels.getOrNull(issue.suggestedInsertAfterPanelIndex.coerceIn(0, chapter.panels.lastIndex.coerceAtLeast(0)))?.id
                                     if (targetId != null) {
                                         val jumpIdx = issue.matchedPanelIndex ?: issue.suggestedInsertAfterPanelIndex
+                                        val jumpLabel = if (jumpIdx < 0) "定位开头" else "定位第 ${jumpIdx + 1} 格"
                                         TextButton(
                                             onClick = { onJumpToPanel(targetId) },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            Text("定位第 ${jumpIdx + 1} 格", fontSize = 12.sp, color = HuangguoColors.TextSecondary)
+                                            Text(jumpLabel, fontSize = 12.sp, color = HuangguoColors.TextSecondary)
                                         }
                                     }
                                     Spacer(modifier = Modifier.weight(1f))
                                     val actionLabel = when (issue.kind) {
                                         ComicFidelityIssueKind.WRONG_SPEAKER -> "一键改说话人"
-                                        ComicFidelityIssueKind.MISSING_DIALOGUE -> "插入第 ${issue.suggestedInsertAfterPanelIndex + 1} 格"
+                                        ComicFidelityIssueKind.MISSING_DIALOGUE -> if (issue.suggestedInsertAfterPanelIndex < 0) "插在开头" else "插入第 ${issue.suggestedInsertAfterPanelIndex + 1} 格"
                                         ComicFidelityIssueKind.OUT_OF_ORDER -> "按顺位补入气泡"
                                     }
                                     OutlinedButton(

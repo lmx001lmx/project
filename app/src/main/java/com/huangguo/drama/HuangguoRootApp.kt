@@ -128,7 +128,15 @@ fun HuangguoRootApp(
     }
 
     val importNovel = rememberNovelImporter(
-        repository, pendingExternalUri, onExternalUriConsumed, agentCore, agentEnabled,
+        repository = repository,
+        pendingExternalUri = pendingExternalUri,
+        onExternalUriConsumed = onExternalUriConsumed,
+        agentCore = agentCore,
+        agentEnabled = agentEnabled,
+        currentRoute = currentRoute,
+        navController = navController,
+        scope = scope,
+        banner = externalImportBanner,
     )
 
     fun navigateTopTab(route: String) {
@@ -206,7 +214,14 @@ fun HuangguoRootApp(
                 }
                 composable(TopTab.WORKBENCH.route) {
                     ProjectLibraryRoute(
-                        projectProgressMap, projectShotProgress, library, notices,
+                        repository = repository,
+                        scope = scope,
+                        projects = projects,
+                        availableStyleTemplates = availableStyleTemplates,
+                        projectProgressMap = projectProgressMap,
+                        projectShotProgress = projectShotProgress,
+                        library = library,
+                        notices = notices,
                         onOpenProject = { navController.navigate(buildStudioRoute(it)) },
                         onGoToModelHub = { navController.navigate(enginesRoute) }
                     )
@@ -281,6 +296,10 @@ fun HuangguoRootApp(
                 }
                 composable(enginesRoute) {
                     ModelHubRoute(
+                        repository = repository,
+                        scope = scope,
+                        inputs = modelInputs,
+                        taskLogs = taskLogs,
                         preflightProject = projects.firstOrNull {
                             it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
                         },

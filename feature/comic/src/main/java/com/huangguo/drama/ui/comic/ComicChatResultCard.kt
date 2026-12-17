@@ -66,8 +66,7 @@ fun ComicChatResultCard(
     onExportPdf: ((chapterId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenPanel: (ComicThumbnail) -> Unit = { onOpenReader(it.chapterId) },
-    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
-    onConvertToMotionComic: ((chapterId: String) -> Unit)? = null
+    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val cardShape = RoundedCornerShape(16.dp)

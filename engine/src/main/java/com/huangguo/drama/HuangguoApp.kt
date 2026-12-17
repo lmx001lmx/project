@@ -38,6 +38,7 @@ import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -67,6 +68,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     lateinit var database: DramaDatabase
         private set
     lateinit var repository: DramaRepository
+        private set
+    lateinit var singleShotAiRewriter: SingleShotAiRewriter
         private set
     lateinit var agentModelSlotStore: AgentModelSlotStore
         private set
@@ -137,6 +140,9 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             appContext = this,
             roomDatabase = database
         )
+        singleShotAiRewriter = SingleShotAiRewriter(httpSupport).apply {
+            defaultBudgetGate = { est, label -> repository.assertWithinBudget("", est, label) }
+        }
 
         agentModelSlotStore = AgentModelSlotStore(filesDir, deferInitialRead = true)
         agentModelSlotStore.markBootstrapPending()
@@ -221,6 +227,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         }
         val qualityBackend = object : AgentQualityBackend {
             override suspend fun preflightCheck(projectId: String): PreflightCheckSnapshot {
+                agentModelSlotStore.awaitBootstrap()
                 val projects = repository.projectsFlow.first()
                 val project = projects.firstOrNull { it.id == projectId }
                 val chars = if (project != null) repository.observeCharacters(project.id).first() else emptyList()

@@ -79,7 +79,6 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
         buildSet {
             dao.getEpisodeSummaries(id).forEach { add(it.exportedComicPath) }
             dao.getProjectShots(id).forEach { addAll(it.toDomain().localMediaPaths()) }
-            dao.getProjectTakes(id).forEach { add(it.keyframeLocalPath) }
             dao.getCharacters(id).forEach { addAll(it.toDomain().localMediaPaths()) }
             dao.getScenes(id).forEach { addAll(it.toDomain().localMediaPaths()) }
         }
@@ -126,8 +125,6 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
 
     val charsCloned = remapped.characters.map { ch ->
         ch.copy(
-            voiceReferencePath = cloneLocalPath(ch.voiceReferencePath, audioDir, "clone_voice_${sanitizeToken(ch.id, "char")}"),
-            voiceReferenceUrl = cloneLocalPath(ch.voiceReferenceUrl, audioDir, "clone_voice_ref_${sanitizeToken(ch.id, "char")}"),
             referenceImageUrl = cloneLocalPath(ch.referenceImageUrl, keyframesDir, "clone_char_${sanitizeToken(ch.id, "char")}")
         )
     }
@@ -144,17 +141,10 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
     }
     val shotsCloned = remapped.shots.map { sh ->
         sh.copy(
-            keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, shotsDir, "clone_shot_${sanitizeToken(sh.id, "shot")}"),
-            keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, shotsDir, "clone_lipsync_${sanitizeToken(sh.id, "shot")}"),
-            keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, keyframesDir, "clone_kf_${sanitizeToken(sh.id, "shot")}"),
+            keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, keyframesDir, "clone_kf_${sanitizeToken(sh.id, "shot")}")
         )
     }
-    val takesCloned = remapped.takes.map { tk ->
-        tk.copy(
-            keyframeLocalPath = cloneLocalPath(tk.keyframeLocalPath, shotTakesDir(tk.shotId), "clone_take_${sanitizeToken(tk.id, "take")}")
-        )
-    }
-    CloneAssetsBundle(charsCloned, scenesCloned, epsCloned, shotsCloned, takesCloned)
+    CloneAssetsBundle(charsCloned, scenesCloned, epsCloned, shotsCloned)
 }
 
 fun episodeCoverFile(exportsDir: File, projectId: String, episodeId: String, ratio: String): File {
@@ -235,8 +225,7 @@ private suspend fun DramaRepository.backupSnapshot(projectId: String) = requireR
         scenes = dao.getScenes(projectId).map { it.toDomain() },
         episodes = dao.getProjectEpisodes(projectId).map { it.toDomain() },
         shots = dao.getProjectShots(projectId).map { it.toDomain() }
-            .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex }),
-        takes = dao.getProjectTakes(projectId).map { it.toDomain() }
+            .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
     )
 }
 
@@ -253,7 +242,6 @@ internal suspend fun DramaRepository.exportProjectBackupJsonImpl(
             scenes = snapshot.scenes,
             episodes = snapshot.episodes,
             shots = snapshot.shots,
-            takes = snapshot.takes,
             outputDir = targetDir
         )
     }
@@ -277,7 +265,7 @@ private suspend fun DramaRepository.insertIndependentProject(remapped: RemappedP
             dao.importPortableRows(
                 remapped.project.toEntity(), cloned.characters.map { it.toEntity() },
                 cloned.scenes.map { it.toEntity() }, cloned.episodes.map { it.toEntity() },
-                cloned.shots.map { it.toEntity() }, cloned.takes.map { it.toEntity() }
+                cloned.shots.map { it.toEntity() }
             )
             committed = true
         }
@@ -318,7 +306,6 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
     val scenes = snapshot.scenes
     val episodes = snapshot.episodes
     val shots = snapshot.shots
-    val takes = snapshot.takes
 
     val projectEpisodeIds = episodes.map { it.id }.toSet()
     val projectShotIds = shots.map { it.id }.toSet()
@@ -342,19 +329,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             }
         }
 
-        val shotTakeFiles = LinkedHashMap<String, List<File>>()
-        for (shot in shots) {
-            val dir = shotTakesDir(shot.id)
-            if (dir.exists() && dir.isDirectory) {
-                val files = dir.listFiles()
-                    ?.filter { it.isFile && it.length() > 0L && !isOrphanedTempFile(it) }
-                    ?.sortedBy { parseTakeTimestamp(it) }
-                    .orEmpty()
-                if (files.isNotEmpty()) {
-                    shotTakeFiles[shot.id] = files
-                }
-            }
-        }
+        val shotTakeFiles = emptyMap<String, List<File>>()
 
         val costLedgerLines = collectProjectCostLedgerLines(
             projectId = projectId,
@@ -454,34 +429,11 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
                 ?.let { repoJson.encodeToString(it) }
         }.getOrNull()
 
-        val shotSfxMixJson = runCatching {
-            sidecarCandidateDirs.forEach { dir ->
-                    .filterKeys { it in projectShotIds }
-                    .forEach { (shotId, spec) -> mergedSpecs.putIfAbsent(shotId, spec) }
-            }
-            mergedSpecs
-                .takeIf { it.isNotEmpty() }
-                ?.let { repoJson.encodeToString(it) }
-        }.getOrNull()
-
-        val plans = episodes.mapNotNull { ep ->
-            val saved = filmPlanFile(ep.id, ep.exportedAt)
-            if (ep.exportedComicPath.isBlank() || java.nio.file.Files.notExists(saved.toPath())) return@mapNotNull null
-            val plan = repoJson.decodeFromString<FilmPlan>(saved.readText())
-            val film = File(ep.exportedComicPath)
-            require(plan.path == film.absolutePath && plan.bytes == film.length() && plan.modified == film.lastModified()) {
-                "第${ep.episodeNumber}章成片缺失或与时间线不匹配"
-            }
-            // No device-local paths in the portable plan. Imported media and IDs are rebound on restore.
-            ep.id to plan.copy(path = "", modified = 0L, intro = plan.intro?.let { "" to it.second },
-                outro = plan.outro?.let { "" to it.second })
-        }.toMap()
         val comics = ComicBookStore(primarySidecarStoreDir())
         SidecarExportBundle(
             comicChapters = comics.archiveChapters(projectId),
             comicProductionSettings = comics.loadProductionSettings(projectId),
             comicBible = ComicBibleStore(primarySidecarStoreDir()).archiveBible(projectId),
-            filmPlansJson = plans.takeIf { it.isNotEmpty() }?.let { repoJson.encodeToString(it) },
             glossaryJson = glossaryJson,
             lockedShotIds = lockedShotIds,
             episodeBgmFiles = episodeBgmFiles,
@@ -498,8 +450,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             modelRoutingJson = modelRoutingJson,
             lifecycleRecordJson = lifecycleRecordJson,
             characterVariantsJson = characterVariantsJson,
-            projectArcJson = projectArcJson,
-            shotSfxMixJson = shotSfxMixJson
+            projectArcJson = projectArcJson
         )
     }
 
@@ -511,8 +462,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             episodes = episodes,
             shots = shots,
             outputZipFile = outputZipFile,
-            sidecar = sidecarBundle,
-            takes = takes
+            sidecar = sidecarBundle
         )
     }
 }
@@ -552,7 +502,6 @@ private suspend fun DramaRepository.finishPortableImport(journal: File) {
             removeLockedShotIds(record.shotIds.toSet())
             removeLastActiveEpisodeForProject(projectId)
             cleanupEpisodeBgmAssets(record.episodeIds)
-            record.episodeIds.forEach { check(filmPlanDir(it).deleteRecursively()) }
             episodeSnapshotStore.deleteSnapshotsForProject(projectId)
             deleteProjectStyleControls(projectId)
             record.characterIds.forEach {
@@ -560,7 +509,6 @@ private suspend fun DramaRepository.finishPortableImport(journal: File) {
                 check(!file.exists() || file.delete()) { "无法清理中断的角色三视图" }
                 deleteCharacterVoiceSpeed(it)
             }
-            record.shotIds.forEach { check(shotTakesDir(it).deleteRecursively()) }
             val glossary = glossaryFile(projectId)
             check(!glossary.exists() || glossary.delete()) { "无法清理中断的导入术语表" }
             listOf(sidecarRootDir, primarySidecarStoreDir()).distinct().forEach { root ->
@@ -639,7 +587,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
         imported.sidecar.episodeSnapshotsJson?.let { raw ->
             val snapshots = repoJson.decodeFromString<List<EpisodeSnapshot>>(raw)
             require(snapshots.all { snapshot ->
-                snapshot.projectId == imported.project.id && snapshot.episodeId in ownedEpisodes && snapshot.hasValidTakes() &&
+                snapshot.projectId == imported.project.id && snapshot.episodeId in ownedEpisodes &&
                     snapshot.shotCount == snapshot.shots.size &&
                     snapshot.shots.map { it.id }.distinct().size == snapshot.shots.size &&
                     snapshot.shots.all { shot ->
@@ -700,7 +648,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
             requireRoomTransaction {
                 dao.importPortableRows(imported.project.toEntity(), imported.characters.map { it.toEntity() },
                     imported.scenes.map { it.toEntity() }, importedEpisodes.map { it.toEntity() },
-                    imported.shots.map { it.toEntity() }, imported.takes.map { it.toEntity() })
+                    imported.shots.map { it.toEntity() })
                 val comicStore = if (journalState.hasComics) ComicBookStore(primarySidecarStoreDir()) else null
                 comicStore?.requireImportDestination(imported.project.id)
                 atomicWriteText(journal, repoJson.encodeToString(journalState))
@@ -714,23 +662,6 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 if (!imported.sidecar.isEmpty()) {
                     if (imported.sidecar.lockedShotIds.isNotEmpty()) {
                         persistLockedShotIds(getLockedShotIds() + imported.sidecar.lockedShotIds)
-                    }
-                    imported.sidecar.filmPlansJson?.let { raw ->
-                        val plans = repoJson.decodeFromString<Map<String, FilmPlan>>(raw)
-                        for ((id, plan) in plans) {
-                            val episode = importedEpisodes.single { it.id == id }
-                            val film = File(episode.exportedComicPath)
-                            val shots = imported.shots.filter { it.episodeId == id }.sortedBy { it.shotIndex }
-                            require(film.isFile && film.length() == plan.bytes && plan.shots.isNotEmpty() &&
-                                plan.shots.map { it.id to it.updatedAt } == shots.map { it.id to it.updatedAt } &&
-                                plan.shots.all { it.durationMs > 0L && it.ranges.isNotEmpty() &&
-                                    it.ranges.all { (start, end) -> start >= 0L && end > start && end <= it.sourceMs } &&
-                                    it.ranges.sumOf { (start, end) -> end - start } == it.durationMs }) { "成片时间线与导入章节不一致" }
-                            val restored = plan.copy(path = film.absolutePath, modified = film.lastModified(),
-                                intro = plan.intro?.let { requireNotNull(imported.sidecar.introVideoFile).absolutePath to it.second },
-                                outro = plan.outro?.let { requireNotNull(imported.sidecar.outroVideoFile).absolutePath to it.second })
-                            atomicWriteText(filmPlanFile(id, episode.exportedAt), repoJson.encodeToString(restored))
-                        }
                     }
                     restoreImportedSidecar(imported.project.id, imported.sidecar.copy(
                         lockedShotIds = emptySet(), costLedgerLines = emptyList(), promptPresetsJson = null))
@@ -857,32 +788,6 @@ suspend fun DramaRepository.restoreImportedSidecar(
                 idx++
                 atomicCopyFile(sourceBgmFile, targetBgmFile)
                 atomicWriteText(File(episodeBgmDir, "$safeId.path"), targetBgmFile.absolutePath)
-            }
-        }
-    }
-
-    // 4. Copy shot take files into standard shot_takes/<shotId>/ directory
-    if (sidecar.shotTakeFiles.isNotEmpty()) {
-        withContext(Dispatchers.IO) {
-            val baseTs = System.currentTimeMillis()
-            for ((newShotId, takeFiles) in sidecar.shotTakeFiles) {
-                val cleanShotId = newShotId.trim()
-                if (cleanShotId.isEmpty() || takeFiles.isEmpty()) continue
-                val targetDir = shotTakesDir(cleanShotId)
-                if (!targetDir.exists()) targetDir.mkdirs()
-                for ((index, sourceTakeFile) in takeFiles.withIndex()) {
-                    require(sourceTakeFile.isFile && sourceTakeFile.length() > 0L) { "导入的镜头版本缺失" }
-                    val ext = sourceTakeFile.extension
-                        .trim()
-                        .lowercase(Locale.US)
-                        .replace(Regex("[^a-z0-9]"), "")
-                        .ifBlank { "mp4" }
-                    val targetFile = File(
-                        targetDir,
-                        "take_${baseTs + index}_${UUID.randomUUID().toString().take(4)}.$ext"
-                    )
-                    atomicCopyFile(sourceTakeFile, targetFile)
-                }
             }
         }
     }
@@ -1124,22 +1029,6 @@ suspend fun DramaRepository.restoreImportedSidecar(
                 }
             }
         }
-
-    // 18. Restore imported shot SFX mix specs
-    sidecar.shotSfxMixJson
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-        ?.let { rawSfxMix ->
-            if (decoded.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    decoded.forEach { (shotId, spec) ->
-                        if (shotId.isNotBlank()) {
-                            sfxMixStore.setSpec(shotId, spec)
-                        }
-                    }
-                }
-            }
-        }
 }
 
 internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
@@ -1217,10 +1106,10 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
                 appendLine()
             }
             val shots = episodeShotsMap[ep.id].orEmpty()
-            appendLine("| 镜号 | 景别 | 画面描述 | 旁白 | 对白 | 时长 |")
-            appendLine("| --- | --- | --- | --- | --- | --- |")
+            appendLine("| 镜号 | 景别 | 画面描述 | 旁白 | 对白 |")
+            appendLine("| --- | --- | --- | --- | --- |")
             if (shots.isEmpty()) {
-                appendLine("| - | - | （本章节暂无分镜） | - | - | 0s |")
+                appendLine("| - | - | （本章节暂无分镜） | - | - |")
             } else {
                 shots.forEach { shot ->
                     val scaleLabel = shot.scale.label
@@ -1497,9 +1386,6 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                                                         writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
                             writeLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
                             writeLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
-                            if (shot.transitionType.isNotBlank()) {
-                                writeLine("<span class=\"badge\">转场：${escapeHtml(shot.transitionType)}</span>")
-                            }
                             writeLine("</div>")
                             writeLine("<div class=\"field\"><span class=\"label\">画面描述：</span>${escapeHtml(shot.visualPrompt.ifBlank { "-" })}</div>")
                             if (shot.narration.isNotBlank()) {

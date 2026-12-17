@@ -304,7 +304,7 @@ class SingleShotAiRewriter(
             val proposal = ShotRewriteProposal(
                 visualPrompt = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt,
                 cameraMovement = cameraRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "",
-                dialogue = dialogueRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.dialogue,
+                dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE
             )
             return Result.success(proposal)

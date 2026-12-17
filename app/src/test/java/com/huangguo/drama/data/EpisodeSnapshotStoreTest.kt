@@ -50,12 +50,7 @@ class EpisodeSnapshotStoreTest {
         updatedAt = 1733800000123L + shotIndex,
         sceneId = "scene_rooftop_rain",
         keyframeLocalPath = "/storage/emulated/0/drama/keyframes/$id.jpg",
-        lipSyncedVideoPath = "/storage/emulated/0/drama/lipsync/$id.mp4",
         remotePollEndpoint = "https://api.example.com/v1/tasks/task_$id",
-        transitionType = "crossfade",
-        trimStartMs = 350L,
-        trimEndMs = 5100L,
-        audioOffsetMs = 180L,
         narration = "那一夜，整座城市的霓虹都在为他的归来颤抖。"
     )
 
@@ -69,10 +64,6 @@ class EpisodeSnapshotStoreTest {
             status = ShotStatus.FAILED,
             progressPercent = 42,
             errorMessage = "云端超时，请重试",
-            transitionType = "dip_to_black",
-            trimStartMs = 0L,
-            trimEndMs = 3800L,
-            audioOffsetMs = -120L,
             narration = "下一秒，命运的齿轮彻底逆转。"
         )
 

@@ -313,11 +313,10 @@ object ProjectBackupManager {
         val episodeIds = episodes.mapTo(hashSetOf()) { it.id }
         val shotIds = shots.mapTo(hashSetOf()) { it.id }
         require(episodeIds.size == episodes.size && shots.size == shotIds.size &&
-            takes.distinctBy { it.id }.size == takes.size && episodes.all { it.projectId == project.id } &&
+            episodes.all { it.projectId == project.id } &&
             shots.all { it.projectId == project.id && it.episodeId in episodeIds } &&
-            takes.all { it.projectId == project.id && it.shotId in shotIds } &&
             characters.all { it.projectId == project.id } && scenes.all { it.projectId == project.id }) {
-            "工程数据归属不完整或重复，请检查章节、分镜及其版本"
+            "工程数据归属不完整或重复，请检查章节与分镜"
         }
     }
     private val sha256Pattern = Regex("[0-9a-f]{64}")
@@ -345,7 +344,6 @@ object ProjectBackupManager {
         val characterIdMap: Map<String, String>,
         val episodeIdMap: Map<String, String>,
         val shotIdMap: Map<String, String>,
-        val takeIdMap: Map<String, String>,
         val sceneIdMap: Map<String, String> = emptyMap()
     )
 
@@ -373,7 +371,6 @@ object ProjectBackupManager {
             scenes = scenes,
             episodes = episodes,
             shots = shots,
-            takes = takes,
             outputFile = targetFile
         )
     }
@@ -410,8 +407,7 @@ object ProjectBackupManager {
             },
             shots = shots.sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex }).map { shot ->
                 shot.copy(narration = shot.narration)
-            },
-            takes = takes
+            }
         )
 
         payload.requireValidOwnership()
@@ -460,8 +456,7 @@ object ProjectBackupManager {
         episodes = episodes,
         shots = shots,
         outputZipFile = outputZipFile,
-        sidecar = sidecar,
-        takes = takes
+        sidecar = sidecar
     )
 
     fun exportPortableArchiveZip(
@@ -479,8 +474,7 @@ object ProjectBackupManager {
         episodes = episodes,
         shots = shots,
         outputZipFile = outputZipFile,
-        sidecar = sidecar,
-        takes = takes
+        sidecar = sidecar
     )
 
     fun exportPortableArchiveZipInternal(
@@ -575,9 +569,7 @@ object ProjectBackupManager {
         val rewrittenCharacters = characters.map { character ->
             val charTag = sanitizeFileSegment(character.id).ifBlank { "char" }
             character.copy(
-                referenceImageUrl = packLocalAsset(character.referenceImageUrl, "char_img_$charTag"),
-                voiceReferenceUrl = packLocalAsset(character.voiceReferenceUrl, "char_voice_url_$charTag"),
-                voiceReferencePath = packLocalAsset(character.voiceReferencePath, "char_voice_$charTag")
+                referenceImageUrl = packLocalAsset(character.referenceImageUrl, "char_img_$charTag")
             )
         }
 
@@ -600,20 +592,8 @@ object ProjectBackupManager {
                 owner = shotLabels.getValue(shot.id)
                 val shotTag = sanitizeFileSegment(shot.id).ifBlank { "shot" }
                 shot.copy(
-                    keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_video_$shotTag"),
                     keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_keyframe_$shotTag"),
-                    keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_lipsync_$shotTag"),
                     narration = shot.narration
-                )
-            }
-
-        val rewrittenTakes = takes
-            .filter { projectShotIds.isEmpty() || it.shotId in projectShotIds }
-            .map { take ->
-                owner = shotLabels[take.shotId].orEmpty()
-                val takeTag = sanitizeFileSegment(take.id).ifBlank { "take" }
-                take.copy(
-                    keyframeLocalPath = packLocalAsset(take.keyframeLocalPath, "take_video_$takeTag")
                 )
             }
 
@@ -890,8 +870,7 @@ object ProjectBackupManager {
                     sourceNovelText = episode.sourceNovelText
                 )
             },
-            shots = rewrittenShots,
-            takes = rewrittenTakes
+            shots = rewrittenShots
         )
 
         require(missingMedia.isEmpty()) { "无法完整迁移，以下本地素材缺失或为空：${missingMedia.joinToString("；")}" }
@@ -1285,9 +1264,7 @@ object ProjectBackupManager {
         val restoredPayload = parsedPayload.copy(
             characters = parsedPayload.characters.map { character ->
                 character.copy(
-                    referenceImageUrl = restoreAssetPath(character.referenceImageUrl),
-                    voiceReferenceUrl = restoreAssetPath(character.voiceReferenceUrl),
-                    voiceReferencePath = restoreAssetPath(character.voiceReferencePath)
+                    referenceImageUrl = restoreAssetPath(character.referenceImageUrl)
                 )
             },
             scenes = parsedPayload.scenes.map { scene ->
@@ -1301,22 +1278,8 @@ object ProjectBackupManager {
             },
             shots = parsedPayload.shots.map { shot ->
                 shot.copy(
-                    keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
-                    keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
                     keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath)
                 )
-            },
-            takes = parsedPayload.takes.map { take ->
-                val restoredTakePath = restoreAssetPath(take.keyframeLocalPath).let { candidate ->
-                    val norm = candidate.trim().replace('\\', '/')
-                    if (norm.startsWith(ARCHIVE_SIDECAR_PREFIX)) {
-                        resolveExtractedSidecarFile(norm)?.takeIf { it.length() > 0L }?.absolutePath
-                            ?: throw IOException("工程包引用的镜头版本缺失或为空：$norm")
-                    } else {
-                        candidate
-                    }
-                }
-                take.copy(keyframeLocalPath = restoredTakePath)
             }
         )
 
@@ -1547,7 +1510,6 @@ object ProjectBackupManager {
                     characterIdMap = remapResult.characterIdMap,
                     episodeIdMap = remapResult.episodeIdMap,
                     shotIdMap = snapshotShotIds,
-                    takeIdMap = remapResult.takeIdMap.toMutableMap(),
                     sceneIdMap = remapResult.sceneIdMap,
                     restoreAsset = ::restoreAssetPath
                 )
@@ -1694,14 +1656,6 @@ object ProjectBackupManager {
                 lifecycleRecordJson = restoredLifecycleRecordJson,
                 characterVariantsJson = restoredCharacterVariantsJson,
                 projectArcJson = restoredProjectArcJson,
-                filmPlansJson = extractedSidecarTexts[FILM_PLANS_ENTRY]?.let { raw ->
-                    val plans = backupJson.decodeFromString<Map<String, FilmPlan>>(raw)
-                    backupJson.encodeToString(plans.map { (id, plan) ->
-                        remapResult.episodeIdMap.getValue(id) to plan.copy(shots = plan.shots.map {
-                            it.copy(id = remapResult.shotIdMap.getValue(it.id))
-                        })
-                    }.toMap())
-                },
                 shotSfxMixJson = restoredShotSfxMixJson
             )
         }
@@ -1779,15 +1733,6 @@ object ProjectBackupManager {
         )
     }
 
-    // 版本切换和原声恢复会根据前缀区分口型前后的素材。只替换身份，不丢失版本类型。
-    private fun MutableMap<String, String>.remapTakeId(id: String): String = getOrPut(id) {
-        when {
-            id.startsWith("take_pre_lipsync_") -> newId("take_pre_lipsync")
-            id.startsWith("take_lipsync_") -> newId("take_lipsync")
-            else -> newId("take")
-        }
-    }
-
     private fun remapIdentifiersInternal(payload: ProjectBackupPayload): IdentifierRemapResult {
         payload.requireValidOwnership()
         val now = System.currentTimeMillis()
@@ -1845,16 +1790,6 @@ object ProjectBackupManager {
             )
         }
 
-        val takeIdMap = LinkedHashMap<String, String>(payload.takes.size)
-        val remappedTakes = payload.takes.map { take ->
-            val mappedShotId = shotIdMap.getValue(take.shotId)
-            take.copy(
-                id = takeIdMap.remapTakeId(take.id),
-                shotId = mappedShotId,
-                projectId = newProjectId
-            )
-        }
-
         val remappedProject = payload.project.copy(
             id = newProjectId,
             title = payload.project.title.ifBlank { "导入短剧" },
@@ -1869,7 +1804,6 @@ object ProjectBackupManager {
             scenes = remappedScenes,
             episodes = remappedEpisodes,
             shots = remappedShots,
-            takes = remappedTakes,
             archiveVersion = payload.archiveVersion,
             sourceProjectId = oldProjectId,
             sidecar = SidecarRestorePayload(archiveVersion = payload.archiveVersion)
@@ -1881,7 +1815,6 @@ object ProjectBackupManager {
             characterIdMap = characterIdMap,
             episodeIdMap = episodeIdMap,
             shotIdMap = shotIdMap,
-            takeIdMap = takeIdMap,
             sceneIdMap = sceneIdMap
         )
     }
@@ -2208,7 +2141,6 @@ object ProjectBackupManager {
         characterIdMap: Map<String, String>,
         episodeIdMap: Map<String, String>,
         shotIdMap: MutableMap<String, String>,
-        takeIdMap: MutableMap<String, String>,
         sceneIdMap: Map<String, String> = emptyMap(),
         restoreAsset: (String) -> String = { it }
     ): String? {
@@ -2224,9 +2156,9 @@ object ProjectBackupManager {
         val snapshots = if (element is JsonArray) element else listOf(element)
         val remapped = snapshots.map { raw ->
             val snapshot = backupJson.decodeFromJsonElement(EpisodeSnapshot.serializer(), raw)
-            require(snapshot.projectId == oldProjectId && snapshot.hasValidTakes()) { "快照或镜头版本归属不符" }
+            require(snapshot.projectId == oldProjectId) { "快照或镜头版本归属不符" }
             val episodeId = requireNotNull(episodeIdMap[snapshot.episodeId]) { "快照章节不存在" }
-            // 先分配历史镜头 ID；快照里的版本可能已不在当前分镜和 Takes 表中。
+            // 先分配历史镜头 ID；快照里的版本可能已不在当前分镜表中。
             val shots = snapshot.shots.map { record ->
                 require(record.id.isNotBlank() && record.projectId == oldProjectId && record.episodeId == snapshot.episodeId) {
                     "快照镜头不属于当前章节"
@@ -2238,20 +2170,10 @@ object ProjectBackupManager {
                     episodeId = episodeId,
                     characterIds = shot.characterIds.map { characterIdMap[it] ?: it },
                     sceneId = sceneIdMap[shot.sceneId] ?: shot.sceneId,
-                    keyframeLocalPath = restoreAsset(shot.keyframeLocalPath),
-                    keyframeLocalPath = restoreAsset(shot.keyframeLocalPath),
                     keyframeLocalPath = restoreAsset(shot.keyframeLocalPath)
                 ))
             }
-            val takes = snapshot.takes?.map { take ->
-                take.copy(
-                    id = takeIdMap.remapTakeId(take.id),
-                    projectId = newProjectId,
-                    shotId = shotIdMap.getValue(take.shotId),
-                    keyframeLocalPath = restoreAsset(take.keyframeLocalPath)
-                )
-            }
-            snapshot.copy(id = newId("snap"), projectId = newProjectId, episodeId = episodeId, shots = shots, takes = takes)
+            snapshot.copy(id = newId("snap"), projectId = newProjectId, episodeId = episodeId, shots = shots)
         }
         return EpisodeSnapshotStore.encodeSnapshotsJson(remapped)
     }
@@ -2265,7 +2187,7 @@ object ProjectBackupManager {
             val obj = snapshot as? JsonObject ?: return snapshot
             return buildJsonObject {
                 for ((key, value) in obj) {
-                    if ((key == "shots" || key == "takes") && value is JsonArray) {
+                    if (key == "shots" && value is JsonArray) {
                         put(key, JsonArray(value.map { shot ->
                             val shotObj = shot as? JsonObject ?: return@map shot
                             val id = (shotObj["id"] as? JsonPrimitive)?.content.orEmpty()

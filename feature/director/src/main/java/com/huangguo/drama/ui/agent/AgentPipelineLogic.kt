@@ -1,8 +1,8 @@
 package com.huangguo.drama.ui.agent
 
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.Color
 import com.huangguo.drama.agent.AgentToolInvocation
+import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -82,6 +82,7 @@ internal fun buildPipelineStages(
         it.localImagePath.isNotBlank() || it.referenceImageUrl.isNotBlank()
     }
     val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
+    val hasExportedComic = exportedEpisodeCount > 0
 
     val parseStatus = resolveStageStatus(
         matching = invocations.filter {
@@ -111,21 +112,21 @@ internal fun buildPipelineStages(
         matching = invocations.filter {
             it.toolName == RepositoryNovelToolExecutor.TOOL_ADAPT_CHAPTER_STORYBOARD
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic || episodes.any { it.synopsis.isNotBlank() },
         isSessionRunning = isSessionRunning
     )
-    val videoStatus = resolveStageStatus(
+    val panelStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
-    val voiceStatus = resolveStageStatus(
+    val bubbleStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
     val composeStatus = resolveStageStatus(
@@ -133,7 +134,7 @@ internal fun buildPipelineStages(
             it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER ||
                 it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_OMNIBUS
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
 
@@ -169,14 +170,14 @@ internal fun buildPipelineStages(
         PipelineStageItem(
             stepIndex = 5,
             title = "分格绘制",
-            detail = stageFallbackLabel(videoStatus),
-            status = videoStatus
+            detail = stageFallbackLabel(panelStatus),
+            status = panelStatus
         ),
         PipelineStageItem(
             stepIndex = 6,
             title = "气泡对白",
-            detail = stageFallbackLabel(voiceStatus),
-            status = voiceStatus
+            detail = stageFallbackLabel(bubbleStatus),
+            status = bubbleStatus
         ),
         PipelineStageItem(
             stepIndex = 7,

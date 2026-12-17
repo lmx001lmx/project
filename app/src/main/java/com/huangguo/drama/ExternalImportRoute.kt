@@ -64,6 +64,12 @@ internal fun rememberNovelImporter(
                 scope.launch {
                     externalImportBanner = "正在导入外部文件..."
                     runCatchingCancellable {
+                        importExternalDocument(
+                            context = context,
+                            repository = repository,
+                            document = document,
+                            activeProviderId = ""
+                        )
                     }.onSuccess { imported ->
                         externalImportBanner = "已导入外部项目：${imported.title}"
                         navController.navigate(buildStudioRoute(imported.id))

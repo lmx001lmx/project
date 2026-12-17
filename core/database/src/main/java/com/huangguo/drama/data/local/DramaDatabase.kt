@@ -318,7 +318,7 @@ interface DramaDao {
     // Aggregate the shots first: neither the grouping nor the cursor should carry novel text.
     @Query("""
         SELECT e.id, e.episodeNumber, e.title, length(e.sourceNovelText) AS sourceCodePoints,
-               e.exportedAt, CASE WHEN p.stale = 1 THEN '' ELSE e.exportedComicPath END AS exportedComicPath,
+               e.exportedAt, CASE WHEN p.stale = 1 OR (e.exportedAt > 0 AND COALESCE(p.total, 0) = 0) THEN '' ELSE e.exportedComicPath END AS exportedComicPath,
                COALESCE(p.total, 0) AS totalShots, COALESCE(p.completed, 0) AS completedShots
         FROM episodes e LEFT JOIN (
             SELECT s.episodeId, COUNT(*) AS total,

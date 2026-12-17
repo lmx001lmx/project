@@ -244,14 +244,12 @@ private suspend fun DramaRepository.mergeHistory(
     val secondHistory = store.snapshotsForReferences(current.projectId, next.id)
     suspend fun checkpoint(episode: Episode, shots: List<StoryboardShot>) = EpisodeSnapshot(
         UUID.randomUUID().toString(), current.projectId, episode.id, "合章前：${episode.title}",
-        shots.size, 0, shots = shots.map { SnapshotShotRecord.fromShot(it) },
-        takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
+        shots.size, 0, shots = shots.map { SnapshotShotRecord.fromShot(it) }
     )
     val left = checkpoint(current, first)
     val right = checkpoint(next, second)
     fun combined(base: EpisodeSnapshot, a: EpisodeSnapshot, b: EpisodeSnapshot): EpisodeSnapshot {
-        val takes = if (a.takes == null || b.takes == null) null else a.takes + b.takes
-        return base.copy(takes = takes).rebind(current.id, a.shots + b.shots)
+        return base.rebind(current.id, a.shots + b.shots)
     }
     val remaining = secondHistory.associateBy { it.id }.toMutableMap()
     val restored = firstHistory.map {
@@ -261,7 +259,7 @@ private suspend fun DramaRepository.mergeHistory(
     }
     val live = combined(left.copy(label = "合章前：${current.title} + ${next.title}"), left, right)
     val merged = if (live.shots.isEmpty() || restored.any { history ->
-        history.takes == live.takes && history.shots.size == live.shots.size &&
+        history.shots.size == live.shots.size &&
             history.shots.zip(live.shots).all { (a, b) -> a.copy(updatedAt = b.updatedAt) == b }
     }) restored else restored + live
     if (merged.isEmpty()) return
@@ -298,9 +296,6 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
         synopsis = secondHalf.trim().take(120),
         storyMemorySummary = secondHalf.trim().takeLast(240),
         hookEnding = secondHalf.trim().takeLast(60),
-        bgmStyle = episode.bgmStyle,
-        burnSubtitles = episode.burnSubtitles,
-        subtitleStyleId = episode.subtitleStyleId,
         sourceNovelText = secondHalf
     )
 
@@ -430,7 +425,6 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
         )
 
         dao.deleteEpisode(next.id)
-        dao.deleteTheaterEpisode("te_user_${next.id}")
 
         val remainingSummaries = episodeSummaries
             .filter { it.id != next.id }
@@ -1026,12 +1020,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         }
     }
 
-    // Automatically voice-cast newly discovered characters for ALL chapters (never skip later chapters)
-    val voiceCastResult = if (newCharactersToInsert.isNotEmpty()) {
-    } else {
-        null
-    }
-    val finalNewCharacters = voiceCastResult?.updatedCharacters ?: newCharactersToInsert
+    val finalNewCharacters = newCharactersToInsert
     val allCharactersAfterAdapt = (existingChars + finalNewCharacters).distinctBy { it.id }
 
     val now = System.currentTimeMillis()
@@ -1084,7 +1073,6 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             }
             insertScriptAssets(project.id, finalNewCharacters, newScenesToInsert)
             if (!onlyIfEmpty) {
-                dao.deleteTakesByEpisode(episode.id)
                 dao.deleteShotsByEpisode(episode.id)
             }
             dao.insertImportedShots(normalizedShots.map { it.toEntity() })
@@ -1102,10 +1090,6 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         adaptationFallbacks[episode.id] = bundle.note.ifBlank { "本章使用本地拆解" }
     } else {
         adaptationFallbacks.remove(episode.id)
-    }
-
-    voiceCastResult?.decisions?.filterNot { it.skipped }?.forEach { decision ->
-        runSuspendCatching { updateCharacterVoiceSpeed(decision.characterId, decision.assignedSpeed) }
     }
 
     // Auto-run NovelFidelityChecker after chapter adaptation and record result
@@ -1605,7 +1589,7 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
         .orEmpty()
         .ifBlank { "基于《$resolvedTitle》原著章节改编（共${parsed.chapters.size}章）" }
 
-    val activeProvider = runSuspendCatching { configStore.activeProviderIdFlow.first() }
+    val activeProvider = runSuspendCatching { configStore.activeProviderIdFlow.first() }.getOrDefault("local_keyframe")
     val created = createProject(
         title = resolvedTitle,
         genre = genre,
@@ -1623,7 +1607,7 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
         return configuredProject
     } catch (t: Throwable) {
         withContext(NonCancellable) {
-            runCatching { dao.deleteProjectCascadeAll(configuredProject.id, emptyList()) }
+            runCatching { dao.deleteProjectCascade(configuredProject.id) }
         }
         throw t
     }
@@ -1720,7 +1704,6 @@ internal suspend fun DramaRepository.previewCompiledShotPromptImpl(
         scene = scene
     )
     val compiled = PromptCompiler.compileShotPrompt(
-        providerType = providerType,
         project = effectiveProject,
         shot = shot,
         characters = characters,
@@ -1985,9 +1968,8 @@ internal suspend fun DramaRepository.saveEpisodeSnapshotImpl(
 internal suspend fun DramaRepository.saveSnapshotWithTakes(
     projectId: String, episodeId: String, label: String, shots: List<StoryboardShot>
 ): EpisodeSnapshot {
-    val takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
     return episodeSnapshotStore.saveSnapshot(projectId, episodeId, label, shots,
-        preserveHistory = true, takes = takes)
+        preserveHistory = true)
 }
 
 internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
@@ -1999,7 +1981,7 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
     val snapshot = episodeSnapshotStore.getSnapshot(episodeId, snapshotId)
         ?: error("未找到指定的分镜快照")
     require(snapshot.episodeId == episodeId && snapshot.shotCount == snapshot.shots.size &&
-        snapshot.shots.all { it.episodeId == episodeId && it.id.isNotBlank() } && snapshot.hasValidTakes()) {
+        snapshot.shots.all { it.episodeId == episodeId && it.id.isNotBlank() }) {
         "快照不完整或归属异常"
     }
     val restoredShots = snapshot.shots.map { it.toStoryboardShot() }
@@ -2011,12 +1993,8 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
         restoredShots
             .sortedBy { it.shotIndex }
             .mapIndexed { idx, shot ->
-                val validLocalVideo = validateExistingMediaPath(shot.keyframeLocalPath)
-                val validLipSynced = validateExistingMediaPath(shot.keyframeLocalPath)
                 val validKeyframe = validateExistingMediaPath(shot.keyframeLocalPath)
-                        val remoteOnly = shot.keyframeLocalPath.isBlank() && shot.keyframeLocalPath.isBlank() &&
-                    false
-                val missingVideo = validLocalVideo.isBlank() && validLipSynced.isBlank() && !remoteOnly
+                val missingVideo = validKeyframe.isBlank()
                 // A historical queue state is not a live remote job and must never start polling.
                 val staleJob = shot.hasActiveVideoWork()
                 val nextStatus = if (staleJob || (shot.status == ShotStatus.COMPLETED && missingVideo)) {
@@ -2032,8 +2010,6 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 shot.copy(
                     episodeId = episodeId,
                     shotIndex = idx + 1,
-                    keyframeLocalPath = validLocalVideo,
-                    keyframeLocalPath = validLipSynced,
                     keyframeLocalPath = validKeyframe,
                     status = nextStatus,
                     remoteTaskId = if (staleJob) "" else shot.remoteTaskId,
@@ -2059,17 +2035,9 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
         require(conflictingIds.isEmpty()) {
             "快照中的分镜 ID 已被其他章节占用（${conflictingIds.joinToString("、")}），已拒绝恢复以避免跨章节数据串号"
         }
-        val currentTakes = currentShots.flatMap { dao.getShotTakes(it.id) }
-        val previousOwners = currentTakes.associateBy { it.id }
-        require(snapshot.takes.orEmpty().all { take ->
-            val existing = previousOwners[take.id]
-            existing == null || (existing.shotId == take.shotId && existing.projectId == ownerProjectId)
-        }) {
-            "快照中的版本已被其他分镜占用"
-        }
         if (currentShots.isNotEmpty()) {
             episodeSnapshotStore.saveSnapshot(ownerProjectId, episodeId, "回滚前自动备份", currentShots,
-                preserveHistory = true, takes = currentTakes.map { it.toDomain() })
+                preserveHistory = true)
         }
         dao.invalidateEpisodeExport(episodeId)
         currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
@@ -2081,31 +2049,6 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 sceneId = shot.sceneId.takeIf { it in scenes }.orEmpty())
         }
         if (restored.isNotEmpty()) dao.upsertShots(restored.map { it.toEntity() })
-        val takesByShot = snapshot.takes?.groupBy { it.shotId }
-        val currentByShot = currentTakes.groupBy { it.shotId }
-        for (shot in restored) {
-            val activePath = shot.keyframeLocalPath.ifBlank { shot.keyframeLocalPath }
-            fun matchesPlayback(localPath: String, remoteUrl: String): Boolean = when {
-                activePath.isNotBlank() -> localPath.isNotBlank() && canonicalOrAbsolute(localPath) == canonicalOrAbsolute(activePath)
-                else -> shot.status == ShotStatus.COMPLETED && localPath.isBlank() &&
-                    false
-            }
-            dao.clearSelectedTakes(shot.id)
-            if (takesByShot == null) {
-                // Legacy snapshots only have the playback path. Keep the pool and match that path.
-                currentByShot[shot.id].orEmpty().firstOrNull {
-                    matchesPlayback(it.keyframeLocalPath, "")
-                }?.let { dao.markTakeSelected(it.id) }
-                continue
-            }
-            for (take in takesByShot[shot.id].orEmpty()) {
-                val path = validateExistingMediaPath(take.keyframeLocalPath)
-                val record = take.copy(keyframeLocalPath = path,
-                    isSelected = take.isSelected).toEntity()
-                if (record.id in previousOwners) dao.upsertShotTake(record)
-                else dao.insertImportedTake(record) // ABORT on a foreign ID, rolling back the whole restore.
-            }
-        }
         restored
     }
 }

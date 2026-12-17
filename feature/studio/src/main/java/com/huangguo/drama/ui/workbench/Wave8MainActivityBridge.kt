@@ -27,7 +27,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.work.BackgroundWorkPolicy
-import com.huangguo.drama.work.BatchGenerationScheduler
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,28 +97,8 @@ fun buildStudioWave8Actions(
     onExportFcpXmlZip = { episodeId ->
         withContext(Dispatchers.IO) { repo.exportEpisodeFcpXmlZip(episodeId) }
     },
-    onRenderEpisode = { episodeId, burn, options, bgm, progress ->
-        repo.renderEpisode(episodeId, burn, options, bgm, progress)
-    },
-    onQueueEpisodeRender = { episodeId, burn, options ->
-        BatchGenerationScheduler.enqueueAssembleEpisode(context, episodeId, burn, backgroundPolicy, assembly = options)
-    },
-    onEnqueueBackgroundAssemble = { episodeId, burnSubtitles ->
-        BatchGenerationScheduler.enqueueAssembleEpisode(
-            context = context,
-            episodeId = episodeId,
-            burnSubtitles = burnSubtitles,
-            policy = backgroundPolicy
-        )
-    },
-    onEnqueueBackgroundMergeLongFilm = { projectId, episodeIds ->
-        BatchGenerationScheduler.enqueueMergeLongFilm(
-            context = context,
-            projectId = projectId,
-            episodeIds = episodeIds,
-            policy = backgroundPolicy
-        )
-    },
+    onEnqueueBackgroundAssemble = { _, _ -> "" },
+    onEnqueueBackgroundMergeLongFilm = { _, _ -> "" },
     onBatchArchiveEpisodes = { projectId, episodeIds, _ ->
         withContext(Dispatchers.IO) {
             val outDir = File(context.filesDir, "exports/batch_archive_${System.currentTimeMillis()}")
@@ -155,7 +134,7 @@ fun Wave8StudioModalHost(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     llmConfig: LlmModelConfig,
-    globalDefaultVideoProviderId: String,
+    globalDefaultVideoProviderId: String = "",
     globalDefaultImageModel: String,
     showGlobalSearch: Boolean,
     onDismissGlobalSearch: () -> Unit,

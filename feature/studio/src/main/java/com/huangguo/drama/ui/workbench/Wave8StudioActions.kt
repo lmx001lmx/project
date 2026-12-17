@@ -44,9 +44,8 @@ data class StudioWave8Actions(
             onMoveShot !== NOOP_MOVE_SHOT ||
             onBatchLockShots !== NOOP_BATCH_LOCK_SHOTS ||
             onBatchChangeProvider !== NOOP_BATCH_CHANGE_PROVIDER ||
-            onBatchChangeDuration !== NOOP_BATCH_CHANGE_DURATION ||
             onBatchDeleteShots !== NOOP_BATCH_DELETE_SHOTS ||
-                onImportShotAudio !== NOOP_IMPORT_SHOT_AUDIO ||
+            onImportShotAudio !== NOOP_IMPORT_SHOT_AUDIO ||
             onOpenGlobalSearch !== NOOP_OPEN_GLOBAL_SEARCH ||
             onOpenSingleShotRewrite !== NOOP_OPEN_SINGLE_SHOT_REWRITE ||
             onOpenProjectModelRouting !== NOOP_OPEN_PROJECT_MODEL_ROUTING ||
@@ -54,7 +53,7 @@ data class StudioWave8Actions(
             onExportFcpXmlZip !== NOOP_EXPORT_FCPXML_ZIP ||
             onEnqueueBackgroundAssemble !== NOOP_ENQUEUE_BACKGROUND_ASSEMBLE ||
             onEnqueueBackgroundMergeLongFilm !== NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM ||
-            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES || onRenderEpisode != null || onQueueEpisodeRender != null
+            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES
 
     companion object {
         private val NOOP_SPLIT_SHOT: suspend (String) -> Result<Pair<StoryboardShot, StoryboardShot>> = {

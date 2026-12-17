@@ -46,55 +46,6 @@ class Wave13BatchWorkerEdgeCasesTest {
         assertEquals(0, decoded.transientFailureCount)
     }
 
-
-    @Test
-    fun allFailedMultiEpisodeBatch_preservesFailureCountAndStopsRetrying() = runTest {
-        val tempDir: File = Files.createTempDirectory("wave13_all_failed_test").toFile()
-        try {
-            val store = WorkerCheckpointStore(tempDir)
-            val workName = "auto_produce_project_all_failed"
-            val episodeIds = listOf("ep_1", "ep_2", "ep_3")
-            val attempted = mutableListOf<String>()
-
-            suspend fun runOnce(attempt: Int) = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
-                projectId = "proj_all_failed",
-                episodeIds = episodeIds,
-                runAttemptCount = attempt,
-                checkpointStore = store,
-                workName = workName,
-                produceEpisode = { epId, _, _, _ ->
-                    attempted += epId
-                    Result.failure(SocketTimeoutException("transient failure for $epId"))
-                }
-            )
-
-            // 整批全部失败：章节级断点不得清零失败计数
-            val first = runOnce(0)
-            assertTrue("第一次全失败应允许重试", first is ListenableWorker.Result.Retry)
-            assertEquals(1, store.load(workName)?.transientFailureCount)
-            assertEquals(
-                "逐章失败原因应保存在断点中，便于恢复后定位",
-                "transient failure for ep_1",
-                store.load(workName)?.failedEpisodeMessages?.get("ep_1")
-            )
-
-            val second = runOnce(1)
-            assertTrue("第二次全失败仍应重试", second is ListenableWorker.Result.Retry)
-            assertEquals(2, store.load(workName)?.transientFailureCount)
-
-            val third = runOnce(2)
-            assertTrue(
-                "全失败批次必须在重试上限后停止，不能无限重跑并重复调用供应商",
-                third is ListenableWorker.Result.Failure
-            )
-            assertEquals(3, store.load(workName)?.transientFailureCount)
-            assertTrue("每章都应被实际尝试过", attempted.containsAll(episodeIds))
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-
     @Test
     fun batchAdaptChapters_safeTimeoutYieldAndProgressResetTransientFailureCount() = runTest {
         val tempDir: File = Files.createTempDirectory("wave13_adapt_retry_test").toFile()

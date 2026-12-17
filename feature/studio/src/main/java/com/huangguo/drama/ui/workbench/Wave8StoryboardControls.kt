@@ -231,21 +231,7 @@ fun canSplitShot(
  */
 fun hasPreLipSyncBackupForShot(
     shot: StoryboardShot,
-): Boolean {
-    val lipSyncPath = shot.keyframeLocalPath.trim()
-    if (lipSyncPath.isEmpty()) return false
-
-    val hasBackupTake = takes.any { take ->
-        take.isOriginalFor(shot) &&
-            take.keyframeLocalPath.trim().let { path ->
-                path.isNotEmpty() && path != lipSyncPath
-            }
-    }
-    if (hasBackupTake) return true
-
-    val originalLocalPath = shot.keyframeLocalPath.trim()
-    return originalLocalPath.isNotEmpty() && originalLocalPath != lipSyncPath
-}
+): Boolean = false
 
 /**
  * 一次性计算单镜在 Wave-8 操作条中的所有可用性状态。
@@ -262,7 +248,7 @@ fun resolveWave8ShotActionEligibility(
         canMergeNext = canMergeShotWithNext(shots, shot.id, lockedShotIds, isBusy),
         canMoveUp = canMoveShotUp(shots, shot.id, isBusy),
         canMoveDown = canMoveShotDown(shots, shot.id, isBusy),
-        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot, takes),
+        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
         isLocked = isLocked
     )
 }

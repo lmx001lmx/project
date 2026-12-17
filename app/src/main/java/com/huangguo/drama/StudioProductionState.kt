@@ -108,8 +108,6 @@ internal fun studioProductionActions(
         wave3PromptPresets = wave3PromptPresets,
         wave3CharAnalyticsSummary = wave3CharAnalyticsSummary,
         availableStyleTemplates = availableStyleTemplates,
-        preferredCoverAspect = finishingCoverAspect,
-        onSelectPublishPlatform = onSelectPublishPlatform,
         onWave3Refresh = { wave3RefreshTick++ },
         onTemplateRefresh = onTemplateRefresh,
         onUndoStateBump = { episodeState.undoVersion++ },
@@ -120,7 +118,6 @@ internal fun studioProductionActions(
         wave5PacingSummary = episodeState.pacingSummary,
         beginAnalysis = { kind, episode -> episodeState.beginAnalysis(kind, episode, activeEpisodeId) },
         onUpdatePromptLint = episodeState::updatePromptLint,
-        onUpdatePacing = episodeState::updatePacing,
-        finishingSubtitleConfig = finishingSubtitleConfig
+        onUpdatePacing = episodeState::updatePacing
     )
 }

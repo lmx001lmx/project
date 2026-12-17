@@ -27,7 +27,6 @@ class PromptPresetStoreTest {
     private fun sampleShotEntity(
         id: String = "shot_1",
         visualPrompt: String = "85mm定焦浅景深，清冷月光轮廓逆光，青灰冷月调，主角在雨夜长廊转身",
-        cameraMovementName: String = "STATIC",
         scaleName: String = ShotScale.CU.name,
         emotionMood: String = "冷峻克制"
     ): StoryboardShotEntity = StoryboardShotEntity(
@@ -36,7 +35,6 @@ class PromptPresetStoreTest {
         projectId = "proj_1",
         shotIndex = 0,
         scaleName = scaleName,
-        cameraMovementName = cameraMovementName,
         characterIdsJson = "[]",
         visualPrompt = visualPrompt,
         dialogue = "",

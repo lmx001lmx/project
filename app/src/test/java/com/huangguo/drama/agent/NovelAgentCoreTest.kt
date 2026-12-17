@@ -218,7 +218,7 @@ class NovelAgentCoreTest {
                                 put("completed_shots", 8)
                                 put("cost_delta_cny", videoEstimatedCostCny)
                             }.toString(),
-                            previewVideoPath = "/tmp/shots/shot_1.mp4",
+                            artifactPaths = listOf("/tmp/shots/shot_1.mp4"),
                             costDeltaCny = videoEstimatedCostCny
                         )
                     }
@@ -236,8 +236,7 @@ class NovelAgentCoreTest {
                     payloadJson = buildJsonObject {
                         put("output_mp4_path", "/tmp/exports/chapter_01_cinema.mp4")
                     }.toString(),
-                    artifactPaths = listOf("/tmp/exports/chapter_01_cinema.mp4"),
-                    previewVideoPath = "/tmp/exports/chapter_01_cinema.mp4"
+                    artifactPaths = listOf("/tmp/exports/chapter_01_cinema.mp4")
                 )
                 else -> AgentToolExecutionResult(
                     ok = false,
@@ -462,7 +461,6 @@ class NovelAgentCoreTest {
         assertNull(resumed.pendingApproval)
         assertFalse(resumed.isRunning)
         assertEquals(120.0, resumed.spentCny, 0.01)
-        assertEquals("/tmp/shots/shot_1.mp4", resumed.latestPreviewVideoPath)
         assertEquals(2, executor.executedTools.count { it.first == "generate_chapter_videos" })
     }
 
@@ -749,7 +747,6 @@ class NovelAgentCoreTest {
         val finalState = core.sessionState.value
         assertFalse(finalState.isRunning)
         assertNull(finalState.pendingApproval)
-        assertEquals("/tmp/exports/chapter_01_cinema.mp4", finalState.latestPreviewVideoPath)
         assertEquals(35.0, finalState.spentCny, 0.01)
         assertEquals(
             listOf(
@@ -768,7 +765,6 @@ class NovelAgentCoreTest {
 
         val reloaded = sessionStore.loadSession(finalState.sessionId)
         assertNotNull(reloaded)
-        assertEquals(finalState.latestPreviewVideoPath, reloaded?.latestPreviewVideoPath)
         assertEquals(finalState.messages.size, reloaded?.messages?.size)
     }
 
@@ -854,7 +850,6 @@ class NovelAgentCoreTest {
         assertFalse(resumed.isRunning)
         assertEquals(300.0, resumed.approvalPolicy.budgetCapCny, 0.01)
         assertEquals(120.0, resumed.spentCny, 0.01)
-        assertEquals("/tmp/shots/shot_1.mp4", resumed.latestPreviewVideoPath)
     }
 
     @Test

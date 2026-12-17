@@ -49,7 +49,8 @@ internal fun ProjectStudioAssetsTabHost(
     onOpenGlobalAssetLibrary: (() -> Unit)? = null,
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
     onOpenCharacterVariants: ((String) -> Unit)? = null,
-    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     var turnaroundFilePaths by remember(project.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     CharacterAssetsTab(
@@ -60,11 +61,15 @@ internal fun ProjectStudioAssetsTabHost(
         storyBibleNotes = project.storyBibleNotes,
         isExtractingStoryBible = session.isExtractingStoryBible,
         onSaveStoryBible = { notes ->
-            val updater = onUpdateProjectSettings
-            if (updater != null) {
-                session.statusBanner = "全书设定圣经已保存"
-            } else {
-                session.statusBanner = "当前环境暂未接入项目设定保存服务"
+            scope.launch {
+                try {
+                    onUpdateProjectSettings(project.id, project.aspectRatio, notes)
+                    session.statusBanner = "全书设定圣经已保存"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.statusBanner = "全书设定圣经保存失败：${e.message ?: "未知错误"}"
+                }
             }
         },
         onExtractStoryBible = {

@@ -578,8 +578,8 @@ class NovelAgentSkillAndCheckTools(
         }
 
         val mediaType = arguments.str("media_type").trim().lowercase(Locale.ROOT)
-        if (mediaType != MEDIA_TYPE_IMAGE && mediaType != MEDIA_TYPE_KEYFRAME && mediaType != MEDIA_TYPE_KEYFRAME) {
-            return errorResult("参数校验失败：media_type 仅支持 image、video 或 voiceover，当前传入：'$mediaType'")
+        if (mediaType != MEDIA_TYPE_IMAGE) {
+            return errorResult("参数校验失败：media_type 仅支持 image，当前传入：'$mediaType'")
         }
 
         val promptOverride = arguments.str("prompt_override").trim().ifBlank { null }
@@ -617,7 +617,7 @@ class NovelAgentSkillAndCheckTools(
             )
         }
 
-        val mediaLabel = when (mediaType) { MEDIA_TYPE_IMAGE -> "首帧图"; MEDIA_TYPE_KEYFRAME -> "配音"; else -> "视频" }
+        val mediaLabel = "首帧图"
         val summaryText = outcome.summary.trim().ifBlank {
             "分镜 $shotId ${mediaLabel}定点重绘完成"
         }

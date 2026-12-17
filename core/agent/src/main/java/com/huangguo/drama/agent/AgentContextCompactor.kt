@@ -426,7 +426,7 @@ object AgentContextCompactor {
                     appendLine("- 章节/分集：${chapterInfos.take(12).joinToString("；")}")
                 }
                 if (artifactPaths.isNotEmpty()) {
-                    appendLine("- 成片与产物路径：${artifactPaths.take(16).joinToString(" | ")}")
+                    appendLine("- 漫画与产物路径：${artifactPaths.take(16).joinToString(" | ")}")
                 }
             }
 
@@ -493,8 +493,8 @@ object AgentContextCompactor {
                         item.removePrefix("章节/分集：").split("；").map { it.trim() }
                             .filter { it.isNotEmpty() }.forEach { chapterInfos.add(it) }
                     }
-                    item.startsWith("成片与产物路径：") -> {
-                        item.removePrefix("成片与产物路径：").split("|").map { it.trim() }
+                    item.startsWith("漫画与产物路径：") || item.startsWith("成片与产物路径：") -> {
+                        item.removePrefix("漫画与产物路径：").removePrefix("成片与产物路径：").split("|").map { it.trim() }
                             .filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
                     }
                     else -> projectInfos.add(item)

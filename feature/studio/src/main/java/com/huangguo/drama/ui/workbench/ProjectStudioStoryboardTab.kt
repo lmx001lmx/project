@@ -81,6 +81,9 @@ internal fun ProjectStudioStoryboardTabHost(
     val episodeShots = remember(allShots, selectedEpisodeId) {
         allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex }
     }
+    var localLipSync by remember(project.id) { mutableStateOf(false) }
+    val enableAutoLipSync = localLipSync
+    val estimateInputs = Triple(selectedEpisodeId, episodeShots.size, estimateConfigKey)
     var estimate by remember(estimateInputs) { mutableStateOf<ProductionCostEstimate?>(null) }
     var estimating by remember(estimateInputs) { mutableStateOf(false) }
     LaunchedEffect(estimateInputs, estimating) {
@@ -104,7 +107,8 @@ internal fun ProjectStudioStoryboardTabHost(
     StoryboardPipelineTab(
         enableAutoLipSync = enableAutoLipSync,
         onToggleAutoLipSync = {
-            if (onAutoLipSyncChange == null) localLipSync = !localLipSync else onAutoLipSyncChange(!enableAutoLipSync)
+            localLipSync = !localLipSync
+            onAutoLipSyncChange?.invoke(localLipSync)
         },
         onSaveEditedShot = onSaveEditedShot,
         onCreateShot = onCreateShot,
@@ -131,7 +135,6 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
-        takes = takes,
         onGenerateKeyframe = storyboardWiringOnGenerateKeyframe(
             onGenerateKeyframe,
             scope,
@@ -147,7 +150,6 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
-        onSelectTake = onSelectShotTake,
         scenes = scenes,
         onApplyLipSync = storyboardWiringOnApplyLipSync(
             onApplyLipSync,
@@ -170,24 +172,9 @@ internal fun ProjectStudioStoryboardTabHost(
             onEnqueueProductionWithOptions,
             enableAutoLipSync,
         ),
-        onUpdateShotLastFrame = storyboardWiringOnUpdateShotLastFrame(
-            onUpdateShotLastFrame,
-            scope,
-            session,
-        ),
         isReorderingShots = session.isReorderingShots,
         onReorderShot = storyboardWiringOnReorderShot(
             onReorderShot,
-            scope,
-            session,
-        ),
-        onUpdateShotTimeline = storyboardWiringOnUpdateShotTimeline(
-            onUpdateShotTimeline,
-            scope,
-            session,
-        ),
-        onUpdateShotSfxTransition = storyboardWiringOnUpdateShotSfxTransition(
-            onUpdateShotSfxTransition,
             scope,
             session,
         ),

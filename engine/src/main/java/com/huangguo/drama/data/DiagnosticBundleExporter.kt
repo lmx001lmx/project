@@ -173,7 +173,6 @@ object DiagnosticBundleExporter {
             val timestampStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val zipFile = File(outputDir, "huangguo_diag_$timestampStr.zip")
 
-            val codecReport = runCatching { codecReportProvider() }
             val configHealth: ConfigHealthState = runCatching { configStore.getConfigHealthState() }
                 .getOrDefault(ConfigHealthState())
             val sanitizedConfigJson = sanitizeText(

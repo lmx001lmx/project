@@ -14,20 +14,14 @@ import com.huangguo.drama.data.UndoRedoState
 import com.huangguo.drama.data.analyzeEpisodePacing
 import com.huangguo.drama.data.applyProjectStyleTemplate
 import com.huangguo.drama.data.applyPromptPresetToEpisodeShots
-import com.huangguo.drama.data.autoCastProjectVoices
 import com.huangguo.drama.data.autoOptimizeEpisodePacing
 import com.huangguo.drama.data.autoSanitizeEpisodePrompts
-import com.huangguo.drama.data.cleanupObsoleteShotTakes
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportCurrentProjectAsTemplate
 import com.huangguo.drama.data.exportEpisodeAssSubtitles
-import com.huangguo.drama.data.exportEpisodeStoryboardPdfBundle
 import com.huangguo.drama.data.lintEpisodePrompts
-import com.huangguo.drama.data.listShotTakeCandidates
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.presetStore
-import com.huangguo.drama.data.selectPublishSubtitles
-import com.huangguo.drama.data.selectShotFinalTake
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -235,39 +229,12 @@ internal fun buildStudioWave3Actions(
                 Result.failure(e)
             }
         },
-        onLoadShotTakes = { shotId ->
-            repository.listShotTakeCandidates(shotId)
-        },
-        onSelectFinalTake = { shotId, takeId ->
-            try {
-                check(repository.selectShotFinalTake(shotId, takeId)) { "未能切换定稿 Take" }
-                Result.success(Unit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onCleanupObsoleteTakes = { shotId, keepTakeId ->
-            try {
-                Result.success(repository.cleanupObsoleteShotTakes(shotId, keepTakeId))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
+        onLoadShotTakes = null,
+        onSelectFinalTake = null,
+        onCleanupObsoleteTakes = null,
         onGeneratePublishPack = { _, _ -> Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频发行包打包")) },
-        onExportStoryboardPdf = { epId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val out = File(exportDir, "storyboard_${epId}.pdf")
-                Result.success(repository.exportEpisodeStoryboardPdfBundle(projectId, epId, out).pdfFile)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        onExportStoryboardPdf = { _ ->
+            Result.failure(UnsupportedOperationException("纯漫画工作台请使用漫画导出 PDF"))
         },
         characterAnalyticsSummary = wave3CharAnalyticsSummary,
         availableTemplates = availableStyleTemplates,

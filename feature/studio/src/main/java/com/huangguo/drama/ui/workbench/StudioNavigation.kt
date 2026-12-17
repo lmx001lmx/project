@@ -251,8 +251,6 @@ internal fun ProjectStudioPreviewOverlay(
     onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
     onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
 ) {
-    episodeState.preview?.let { preview ->
-    }
 }
 
 @Composable

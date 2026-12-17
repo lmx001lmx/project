@@ -407,26 +407,6 @@ object AgentQualityInspector {
                     }
                 }
 
-                firstFrameRef.isNotEmpty() -> {
-                    if (false || !verifyLocalFiles) {
-                        hasValidKeyframe = true
-                    } else {
-                        val check = validateLocalMediaFile(firstFrameRef)
-                        if (check.isValid) {
-                            hasValidKeyframe = true
-                        } else {
-                            missingKeyframeShotIds += shot.id
-                            issues += InspectionIssue(
-                                severity = SEVERITY_WARNING,
-                                code = "SHOT_KEYFRAME_INVALID",
-                                targetId = shot.id,
-                                message = "镜头 #${shot.shotIndex}（${shot.id}）首帧图文件无效（${check.reason}）。",
-                                suggestedAction = "请调用 ${repair(shot, "image")} 为镜头 ${shot.id} 重新生成关键首帧图。"
-                            )
-                        }
-                    }
-                }
-
                 else -> {
                     missingKeyframeShotIds += shot.id
                     issues += InspectionIssue(
@@ -457,9 +437,9 @@ object AgentQualityInspector {
             failedShotIds.isEmpty()
 
         val summary = if (readyToAssemble) {
-            "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧 $shotsWithKeyframe、视频 $shotsWithVideo、配音 $shotsWithAudio），已满足成片合成条件，$warningCount 项提醒。"
+            "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧/画格就绪 $shotsWithKeyframe/${orderedShots.size}），已满足漫画绘制与导出条件，$warningCount 项提醒。"
         } else {
-            "第 ${episode.episodeNumber} 集暂不可合成：共 ${orderedShots.size} 个分镜，缺首帧 ${missingKeyframeShotIds.size} 个、缺视频 ${missingVideoShotIds.size} 个、缺音 ${missingAudioShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
+            "第 ${episode.episodeNumber} 集暂不可导出：共 ${orderedShots.size} 个分镜，首帧/画格就绪 $shotsWithKeyframe/${orderedShots.size}、缺首帧 ${missingKeyframeShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
         }
 
         return EpisodeQualityReport(

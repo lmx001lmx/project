@@ -91,8 +91,8 @@ class AgentQualityInspectorTest {
         )
 
         assertTrue(report.ready)
-        assertEquals(6, report.totalSlots)
-        assertEquals(6, report.readySlotCount)
+        assertEquals(4, report.totalSlots)
+        assertEquals(4, report.readySlotCount)
         assertTrue(report.issues.isEmpty())
         assertTrue(report.summary.contains("通过"))
 
@@ -128,7 +128,7 @@ class AgentQualityInspectorTest {
 
         assertFalse(report.ready)
         assertEquals(0, report.readySlotCount)
-        assertEquals(6, report.totalSlots)
+        assertEquals(4, report.totalSlots)
         assertTrue(report.issues.any { it.severity == "BLOCKER" && it.code == "SLOT_KEY_MISSING" && it.targetId == "DIRECTOR" })
         assertTrue(report.issues.any { it.severity == "BLOCKER" && it.code == "SLOT_UNBOUND" && it.targetId == "SCRIPT" })
         assertTrue(report.issues.any { it.severity == "WARNING" && it.code == "OPTIONAL_SLOT_UNBOUND" && it.targetId == "IMAGE" })
@@ -288,7 +288,7 @@ class AgentQualityInspectorTest {
         assertEquals(2, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
         assertEquals(2, report.shotsWithVideo)
-        assertEquals(1, report.shotsWithAudio)
+        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.missingKeyframeShotIds.isEmpty())
         assertTrue(report.missingVideoShotIds.isEmpty())
         assertTrue(report.failedShotIds.isEmpty())
@@ -312,7 +312,7 @@ class AgentQualityInspectorTest {
 
         val nowMs = 1_700_000_000_000L
         val shots = listOf(
-            // Missing keyframe & video & audio
+            // Missing keyframe
             StoryboardShot(
                 id = "shot_missing",
                 episodeId = "ep_01",
@@ -322,7 +322,7 @@ class AgentQualityInspectorTest {
                 dialogue = "台词一",
                 status = ShotStatus.DRAFT
             ),
-            // Tiny keyframe (< 1KB), HTML error video, empty audio
+            // Tiny keyframe (< 1KB)
             StoryboardShot(
                 id = "shot_corrupt",
                 episodeId = "ep_01",
@@ -333,7 +333,7 @@ class AgentQualityInspectorTest {
                 status = ShotStatus.COMPLETED,
                 keyframeLocalPath = tinyFile.absolutePath
             ),
-            // Failed shot with invalid duration (0s)
+            // Failed shot
             StoryboardShot(
                 id = "shot_failed",
                 episodeId = "ep_01",
@@ -345,7 +345,7 @@ class AgentQualityInspectorTest {
                 errorMessage = "API 限流 429",
                 keyframeLocalPath = validKf.absolutePath
             ),
-            // Stuck shot (polling > 10 minutes) with excessive duration (> 30s)
+            // Stuck shot (polling > 10 minutes)
             StoryboardShot(
                 id = "shot_stuck",
                 episodeId = "ep_01",
@@ -369,25 +369,16 @@ class AgentQualityInspectorTest {
         assertFalse(report.readyToAssemble)
         assertEquals(4, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
-        assertEquals(1, report.shotsWithVideo)
+        assertEquals(2, report.shotsWithVideo)
         assertEquals(0, report.shotsWithAudio)
         assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingKeyframeShotIds)
-        assertEquals(listOf("shot_missing", "shot_corrupt", "shot_failed"), report.missingVideoShotIds)
+        assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingVideoShotIds)
         assertEquals(listOf("shot_failed"), report.failedShotIds)
 
         assertTrue(report.issues.any { it.code == "SHOT_KEYFRAME_MISSING" && it.targetId == "shot_missing" })
-        assertTrue(report.issues.any { it.code == "SHOT_VIDEO_MISSING" && it.targetId == "shot_missing" })
-        assertTrue(report.issues.any { it.code == "SHOT_AUDIO_MISSING" && it.targetId == "shot_missing" })
-
         assertTrue(report.issues.any { it.code == "SHOT_KEYFRAME_INVALID" && it.targetId == "shot_corrupt" })
-        assertTrue(report.issues.any { it.code == "SHOT_VIDEO_INVALID" && it.targetId == "shot_corrupt" })
-        assertTrue(report.issues.any { it.code == "SHOT_AUDIO_INVALID" && it.targetId == "shot_corrupt" })
-
         assertTrue(report.issues.any { it.code == "SHOT_GENERATION_FAILED" && it.targetId == "shot_failed" })
-        assertTrue(report.issues.any { it.code == "SHOT_DURATION_INVALID" && it.targetId == "shot_failed" })
-
         assertTrue(report.issues.any { it.code == "SHOT_STUCK_TIMEOUT" && it.targetId == "shot_stuck" })
-        assertTrue(report.issues.any { it.code == "SHOT_DURATION_EXCESSIVE" && it.targetId == "shot_stuck" })
     }
 
     @Test
@@ -414,7 +405,7 @@ class AgentQualityInspectorTest {
         assertTrue(report.readyToAssemble)
         assertEquals(1, report.shotsWithKeyframe)
         assertEquals(1, report.shotsWithVideo)
-        assertEquals(1, report.shotsWithAudio)
+        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.issues.isEmpty())
     }
 }

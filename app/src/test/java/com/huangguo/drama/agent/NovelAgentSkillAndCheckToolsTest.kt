@@ -310,7 +310,7 @@ class NovelAgentSkillAndCheckToolsTest {
         )
         assertTrue(inspectRes.succeeded)
         assertEquals(Triple("proj_snow", null, 1), capturedInspectArgs)
-        assertNull(inspectRes.previewVideoPath)
+        assertTrue(inspectRes.artifactPaths.isEmpty())
 
         val inspectJson = json.parseToJsonElement(inspectRes.payloadJson).jsonObject
         assertEquals(false, inspectJson["passed"]?.jsonPrimitive?.booleanOrNull)
@@ -369,7 +369,6 @@ class NovelAgentSkillAndCheckToolsTest {
         assertEquals("雪夜古城门特写，35mm 胶片冷色调", lastPromptOverride)
         assertEquals(true, lastForceNewSubmit)
         assertEquals(listOf("/tmp/keyframes/shot_3.png"), imgRes.artifactPaths)
-        assertNull(imgRes.previewVideoPath)
 
         val videoRes = tools.executeTool(
             toolName = NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA,
@@ -384,11 +383,9 @@ class NovelAgentSkillAndCheckToolsTest {
         assertNull(lastPromptOverride)
         assertEquals(false, lastForceNewSubmit)
         assertEquals(listOf("/tmp/shots/shot_7.mp4"), videoRes.artifactPaths)
-        assertEquals("/tmp/shots/shot_7.mp4", videoRes.previewVideoPath)
 
         val converted = videoRes.toAgentToolExecutionResult()
         assertTrue(converted.ok)
-        assertEquals(videoRes.previewVideoPath, converted.previewVideoPath)
         assertEquals(videoRes.artifactPaths, converted.artifactPaths)
     }
 

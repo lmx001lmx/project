@@ -3,7 +3,6 @@ package com.huangguo.drama.ui.comic
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicChapterSummary
-import androidx.compose.foundation.layout.size
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicFormat
 import kotlin.math.roundToInt

@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,13 +35,8 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
-
-private val NARRATOR_VOICE_PRESETS = listOf(
-    "zh_male_calm" to "沉稳男声",
-    "zh_female_warm" to "温润女声",
-    "zh_male_magnetic" to "磁性解说",
-    "zh_female_dramatic" to "悬疑女声"
-)
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -63,6 +59,7 @@ internal fun NovelImportAndSettingsCard(
     onMaxBudgetCnyChange: (Double) -> Unit,
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit,
@@ -70,6 +67,7 @@ internal fun NovelImportAndSettingsCard(
     onImportStoryboardMarkdown: ((String) -> Unit)?,
     onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -125,30 +123,17 @@ internal fun NovelImportAndSettingsCard(
                     label = ratio.displayName,
                     selected = activeAspectRatio == ratio
                 ) {
-                    onStatusMessage("已切换全书画幅：${ratio.displayName}")
+                    scope.launch {
+                        try {
+                            onUpdateProjectSettings(project.id, ratio.ratio, project.storyBibleNotes)
+                            onStatusMessage("已切换全书画幅：${ratio.displayName}")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onStatusMessage("切换全书画幅失败：${e.message ?: "未知错误"}")
+                        }
+                    }
                 }
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "旁白音色",
-                color = HuangguoColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            ChipButton(
-                label = "试听旁白",
-                selected = false
-            ) {
-                onPreviewNarratorVoice(
-                    buildNarratorPreviewSample(currentEp, project.logline),
-                )
             }
         }
         FlowRow(

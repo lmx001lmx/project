@@ -356,16 +356,12 @@ suspend fun DramaRepository.reorderEpisodes(
             existingEpisodes.map { it.id to it.episodeNumber }) {
             "重排期间章节已变更，请刷新重试"
         }
-        val published = dao.getTheaterEpisodesByDrama("user_drama_$cleanProjectId").associateBy { it.id }
-        val changedPublications = cleanOrderedIds.mapIndexedNotNull { idx, epId ->
+        cleanOrderedIds.forEachIndexed { idx, epId ->
             val targetNumber = idx + 1
             if (oldNumbersInNewOrder[idx] != targetNumber) {
                 check(dao.renumberEpisode(cleanProjectId, epId, targetNumber) == 1)
             }
-            published["te_user_$epId"]?.takeIf { it.episodeNumber != targetNumber }
-                ?.copy(episodeNumber = targetNumber)
         }
-        if (changedPublications.isNotEmpty()) dao.upsertTheaterEpisodes(changedPublications)
         val reorderId = UUID.randomUUID()
         for (store in continuityCandidateDirs().map { ContinuityStateStore.shared(it) }.distinct()) {
             val rollback = store.reorderRanges(cleanProjectId, oldNumbersInNewOrder, reorderId)

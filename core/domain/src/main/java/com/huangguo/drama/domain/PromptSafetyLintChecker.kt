@@ -44,7 +44,7 @@ data class EpisodePromptLintSummary(
 /**
  * 方案 O：提示词云端过审自检与影视化安全改写器。
  *
- * 在分镜提示词提交至云端图生/视频生成模型前执行静态风控扫描，
+ * 在分镜提示词提交至云端漫画图像生成模型前执行静态风控扫描，
  * 将高危血腥暴力、敏感擦边、受限名人/IP 以及超长截断风险转化为
  * 符合影视工业审美的安全光影与剪影表达，降低云端拒审与废片率。
  */
@@ -484,7 +484,7 @@ object PromptSafetyLintChecker {
             category = PromptRiskCategory.SENSITIVE_CONTENT,
             severity = PromptRiskSeverity.HIGH,
             replacement = "暖光帷幔下的唯美相拥剪影",
-            reason = "亲密床戏描写极易被云端视频审核拦截"
+            reason = "亲密床戏描写极易被云端图像审核拦截"
         ),
         SafetyRule(
             term = "强暴",
@@ -833,7 +833,7 @@ object PromptSafetyLintChecker {
                 severity = PromptRiskSeverity.MEDIUM,
                 matchedTerm = "长度 ${prompt.length}/$effectiveMaxLength",
                 suggestedReplacement = "自动精简至 $effectiveMaxLength 字以内",
-                reason = "提示词超过云端模型建议上限（${effectiveMaxLength}字），尾部运镜与光影指令可能被静默截断"
+                reason = "提示词超过云端模型建议上限（${effectiveMaxLength}字），尾部画面构图与光影指令可能被静默截断"
             )
         }
 

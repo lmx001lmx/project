@@ -151,27 +151,30 @@ class ImageGenerationService(
                 resolvedSize
             }
             val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
-            when (effectiveConfig.providerType) {
-                ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                    config = effectiveConfig,
-                    prompt = prompt,
-                    outputFile = outputFile,
-                    referenceImageUrls = refUrls,
-                    seed = seed
-                )
-                ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
-                    config = effectiveConfig,
-                    prompt = prompt,
-                    outputFile = outputFile,
-                    referenceImageUrls = refUrls,
-                    seed = seed
-                )
-                ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
-                    outputFile = outputFile,
-                    character = character,
-                    projectStyle = projectStyle,
-                    storyBibleNotes = storyBibleNotes
-                )
+            withRedactedErrors(effectiveConfig.apiKey) {
+                when (effectiveConfig.providerType) {
+                    ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
+                        config = effectiveConfig,
+                        prompt = prompt,
+                        outputFile = outputFile,
+                        referenceImageUrls = refUrls,
+                        seed = seed
+                    )
+                    ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
+                        config = effectiveConfig,
+                        prompt = prompt,
+                        outputFile = outputFile,
+                        referenceImageUrls = refUrls,
+                        seed = seed,
+                        negativePrompt = customNegativePrompt
+                    )
+                    ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
+                        outputFile = outputFile,
+                        character = character,
+                        projectStyle = projectStyle,
+                        storyBibleNotes = storyBibleNotes
+                    )
+                }
             }
             Result.success(outputFile)
         }
@@ -353,6 +356,8 @@ class ImageGenerationService(
         val isDefaultOrBlank = rawSize.isBlank() ||
             rawSize.equals(DEFAULT_IMAGE_SIZE, ignoreCase = true) ||
             rawSize.equals(LEGACY_PORTRAIT_IMAGE_SIZE, ignoreCase = true) ||
+            rawSize.equals("960x1280", ignoreCase = true) ||
+            rawSize.equals("960*1280", ignoreCase = true) ||
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
         if (ratioTrimmed.isEmpty()) {
@@ -1704,7 +1709,14 @@ class ImageHostUploader(
                     redactSensitiveText(raw)
                 )
             }
-            overrideUrl.ifBlank { uploadUrl.substringBefore("?") }
+            val fallbackPublicUrl = uploadUrl.substringBefore("?")
+            if (overrideUrl.isBlank() && !isValidPublicHttpUrl(fallbackPublicUrl)) {
+                throw AdapterException(
+                    resp.code,
+                    "预签名直传公网地址无效: ${fallbackPublicUrl.take(240)}"
+                )
+            }
+            overrideUrl.ifBlank { fallbackPublicUrl }
         }
     }
 

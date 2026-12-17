@@ -1,10 +1,22 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,6 +27,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
@@ -30,8 +46,10 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -46,13 +64,13 @@ fun ProjectStudioScreen(
     onDeleteCharacter: (String) -> Unit,
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
-    onGenerateShotVideo: suspend (String) -> Result<StoryboardShot>,
+    onGenerateShotVideo: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onBatchGenerateEpisode: suspend (String) -> Pair<Int, Int>,
-    onAssembleEpisode: suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, onProgress: (Int) -> Unit) -> Result<String>,
+    onAssembleEpisode: suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, onProgress: (Int) -> Unit) -> Result<String> = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
     onPublishToTheater: suspend (episodeId: String) -> Result<Unit>,
-    onSpeakDialogue: (String) -> Unit,
+    onSpeakDialogue: (String) -> Unit = {},
     onGoToModelHub: () -> Unit,
-    onOpenTheater: () -> Unit,
+    onOpenTheater: () -> Unit = {},
     scenes: List<SceneAsset> = emptyList(),
     onSaveScene: (SceneAsset) -> Unit = {},
     onDeleteScene: (String) -> Unit = {},
@@ -67,13 +85,11 @@ fun ProjectStudioScreen(
     onGenerateSceneConceptArt: suspend (String) -> Result<SceneAsset> = { Result.failure(UnsupportedOperationException("未配置场景生图服务")) },
     onExportEpisodeSrt: suspend (String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置SRT导出")) },
     onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
-    onAssembleEpisodeWithOptions: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, filmColorGrade: FilmColorGrade) -> Result<String>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
     onGenerateCoverPoster: suspend (episodeId: String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置封面海报生成")) },
     onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
-    onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onUpdateEpisodeBgmPath: suspend (episodeId: String, bgmPath: String) -> Unit = { _, _ -> },
     onLoadEpisodeBgmPath: suspend (episodeId: String) -> String = { "" },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
@@ -81,6 +97,7 @@ fun ProjectStudioScreen(
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
@@ -100,8 +117,7 @@ fun ProjectStudioScreen(
     onUpdateShotAssetBindings: (suspend (shotId: String, characterIds: List<String>, sceneId: String) -> StoryboardShot?)? = null,
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)? = null,
     onExportLongFilmToGallery: (suspend (videoPath: String, displayTitle: String) -> Result<String>)? = null,
-    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
-    onAssembleEpisodeFull: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, onProgress: (Int) -> Unit) -> Result<String>)? = null,
+    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> String)? = null,
     bookRemainingCost: ProductionCostEstimate? = null,
     projectActualCostCny: Double? = null,
     longFormReadinessItems: List<PreflightCheckItem> = emptyList(),
@@ -111,7 +127,7 @@ fun ProjectStudioScreen(
     onMergeEpisodeWithNext: (suspend (episodeId: String) -> Result<Episode>)? = null,
     onMergeCharacters: (suspend (projectId: String, sourceCharacterId: String, targetCharacterId: String) -> Result<CharacterAsset>)? = null,
     onAutoAssignCharacterVoices: (suspend (projectId: String) -> Result<Int>)? = null,
-    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
+    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> String)? = null,
     onExportPortableZip: (suspend (projectId: String) -> Result<File>)? = null,
     initialEpisodeId: String? = null,
     /** 宿主持有的章节选择。独立使用时由界面保存选择。 */
@@ -133,7 +149,6 @@ fun ProjectStudioScreen(
     onDeriveSceneVariant: (suspend (projectId: String, sceneId: String, variantLabel: String) -> Result<SceneAsset>)? = null,
     projectGlossary: ProjectGlossaryConfig? = null,
     onSaveProjectGlossary: (suspend (projectId: String, config: ProjectGlossaryConfig) -> Unit)? = null,
-    onInspectAudioVideoSync: (suspend (episodeId: String) -> List<AudioVideoSyncIssue>)? = null,
     onCalibrateShotDurations: (suspend (episodeId: String) -> Result<Int>)? = null,
     onExportAudiobook: (suspend (episodeId: String) -> Result<Pair<File, File>>)? = null,
     onExportWebVtt: (suspend (episodeId: String) -> Result<File>)? = null,
@@ -142,11 +157,9 @@ fun ProjectStudioScreen(
     onExportMultiChapterJianying: (suspend (projectId: String, episodeIds: List<String>) -> Result<File>)? = null,
     onGenerateCustomLongFilmCover: (suspend (projectId: String, customTitle: String, customSubtitle: String, badgeText: String) -> Result<File>)? = null,
     onBuildPublishMetadataKit: (suspend (projectId: String, episodeIds: List<String>) -> Result<String>)? = null,
-    onAssembleEpisodePro: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     onRenderingActiveChanged: ((Boolean) -> Unit)? = null,
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
-    onAssembleEpisodeWithCache: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, reuseCachedIfUnchanged: Boolean, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     wave2Actions: ProjectStudioWave2Actions = ProjectStudioWave2Actions(),
     wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     modifier: Modifier = Modifier,
@@ -218,7 +231,6 @@ fun ProjectStudioScreen(
 
     val session = remember(project.id) { ProjectStudioSessionState() }
     val episodeState = remember(project.id, selectedEpisodeId) { ProjectStudioEpisodeState() }
-    var assembleFinishingState by rememberAssembleFinishingState(project, selectedEpisodeId, episodes)
     StudioSessionEffects(session, episodeState, project.id, selectedEpisodeId, characters.size, wave2Actions)
 
     Column(
@@ -259,7 +271,6 @@ fun ProjectStudioScreen(
                 onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
                 onUpdateEpisodeNovelSource = onUpdateEpisodeNovelSource,
                 onEnqueueAutoProduceProject = onEnqueueAutoProduceProject,
-                onPreviewNarratorVoice = onPreviewNarratorVoice,
                 bookRemainingCost = bookRemainingCost,
                 projectActualCostCny = projectActualCostCny,
                 longFormReadinessItems = longFormReadinessItems,
@@ -337,18 +348,13 @@ fun ProjectStudioScreen(
                 onBatchGenerateEpisode = onBatchGenerateEpisode,
                 onSpeakDialogue = onSpeakDialogue,
                 scenes = scenes,
-                takes = takes,
                 onGenerateKeyframe = onGenerateKeyframe,
                 onExtractPrevTailFrame = onExtractPrevTailFrame,
                 onGenerateShotAudio = onGenerateShotAudio,
                 onApplyLipSync = onApplyLipSync,
                 onUploadLocalImage = onUploadLocalImage,
-                onSelectShotTake = onSelectShotTake,
                 onEnqueueBackgroundBatch = onEnqueueBackgroundBatch,
                 onReorderShot = onReorderShot,
-                onUpdateShotSfxTransition = onUpdateShotSfxTransition,
-                onUpdateShotTimeline = onUpdateShotTimeline,
-                onUpdateShotLastFrame = onUpdateShotLastFrame,
                 onEnqueueBackgroundProduction = onEnqueueBackgroundProduction,
                 onEstimateEpisodeCost = onEstimateEpisodeCost,
                 onEstimateEpisodeWithOptions = onEstimateEpisodeWithOptions,
@@ -376,138 +382,14 @@ fun ProjectStudioScreen(
                 highlightShotId = pendingHighlightShotId,
                 onConsumedHighlightShot = { pendingHighlightShotId = null }
             )
-            3 -> ProjectStudioAssembleTabHost(
+            3 -> ProjectStudioComicExportTab(
                 project = project,
-                characters = characters,
-                episodes = episodes,
-                allShots = allShots,
-                onAssembleEpisode = onAssembleEpisode,
-                onPublishToTheater = onPublishToTheater,
-                onOpenTheater = onOpenTheater,
-                onExportJianyingDraft = onExportJianyingDraft,
-                onExportEpisodeSrt = onExportEpisodeSrt,
-                onAssembleEpisodeWithBgmVolume = onAssembleEpisodeWithBgmVolume,
-                onAssembleEpisodeWithOptions = onAssembleEpisodeWithOptions,
-                onReorderShot = onReorderShot,
-                onGenerateCoverPoster = onGenerateCoverPoster,
-                onExportJianyingZip = onExportJianyingZip,
-                onUpdateShotTimeline = onUpdateShotTimeline,
-                onUpdateEpisodeSubtitleStyle = onUpdateEpisodeSubtitleStyle,
-                onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
-                onLoadEpisodeBgmPath = onLoadEpisodeBgmPath,
-                onExportProjectBackup = onExportProjectBackup,
-                onMergeChaptersToLongFilm = onMergeChaptersToLongFilm,
-                onCleanupProjectCache = onCleanupProjectCache,
-                onBuildLongFilmChapters = onBuildLongFilmChapters,
-                onExportStoryboardMarkdown = onExportStoryboardMarkdown,
-                onExportLongFilmToGallery = onExportLongFilmToGallery,
-                onAssembleEpisodeFull = onAssembleEpisodeFull,
-                lockedShotIds = lockedShotIds,
-                onExportPortableZip = onExportPortableZip,
-                onInspectAudioVideoSync = onInspectAudioVideoSync,
-                onCalibrateShotDurations = onCalibrateShotDurations,
-                onExportAudiobook = onExportAudiobook,
-                onExportWebVtt = onExportWebVtt,
-                onImportEditedSrt = onImportEditedSrt,
-                onExportStoryboardHtml = onExportStoryboardHtml,
-                onExportMultiChapterJianying = onExportMultiChapterJianying,
-                onGenerateCustomLongFilmCover = onGenerateCustomLongFilmCover,
-                onBuildPublishMetadataKit = onBuildPublishMetadataKit,
-                onAssembleEpisodePro = onAssembleEpisodePro,
-                onRenderingActiveChanged = onRenderingActiveChanged,
-                episodeProgressById = episodeProgressById,
-                onAssembleEpisodeWithCache = onAssembleEpisodeWithCache,
-                wave2Actions = wave2Actions,
-                wave3Actions = wave3Actions,
-                scope = scope,
-                session = session,
-                episodeState = episodeState,
                 selectedEpisodeId = selectedEpisodeId,
-                selectEpisode = selectEpisode,
-                onReframeEpisodeVideo = { targetAspect ->
-                    scope.launch {
-                        val (w, h) = if (targetAspect == "9:16") 720 to 1280 else 1280 to 720
-                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, "CENTER_CROP", 0f)
-                            .onSuccess {
-                                session.lastWave8ExportFile = it
-                                session.lastWave8ExportLabel = "${targetAspect} 重构图成片"
-                                session.statusBanner = "已生成 ${targetAspect} 重构图成片：${it.name}"
-                            }
-                            .onFailure { session.statusBanner = "重构图导出失败：${it.message ?: "未知错误"}" }
-                    }
-                },
-                onReframeEpisodeVideoWithMode = { targetAspect, mode ->
-                    scope.launch {
-                        val (w, h) = if (targetAspect == "9:16") 720 to 1280 else 1280 to 720
-                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, mode, 0f)
-                            .onSuccess {
-                                session.lastWave8ExportFile = it
-                                session.lastWave8ExportLabel = "${targetAspect} 重构图成片"
-                                session.statusBanner = "已生成 ${targetAspect} 重构图成片：${it.name}"
-                            }
-                            .onFailure { session.statusBanner = "重构图导出失败：${it.message ?: "未知错误"}" }
-                    }
-                },
-                onExportFcpXmlPackageZip = {
-                    scope.launch {
-                        wave8Actions.onExportFcpXmlZip(selectedEpisodeId)
-                            .onSuccess {
-                                session.lastWave8ExportFile = it
-                                session.lastWave8ExportLabel = "FCPXML 自包含素材包"
-                                session.statusBanner = "已导出 FCPXML 自包含素材包：${it.name}"
-                            }
-                            .onFailure { session.statusBanner = "导出 FCPXML 自包含包失败：${it.message ?: "未知错误"}" }
-                    }
-                },
-                onRenderEpisode = wave8Actions.onRenderEpisode,
-                onQueueEpisodeRender = { epId, burnSubtitles, options ->
-                    scope.enqueueStudioWork(session) {
-                        val workName = wave8Actions.onQueueEpisodeRender?.invoke(epId, burnSubtitles, options)
-                            ?: wave8Actions.onEnqueueBackgroundAssemble(epId, burnSubtitles)
-                        if (workName.isNotBlank()) "已入队后台单集成片：$workName" else "未配置后台成片队列"
-                    }
-                },
-                onEnqueueBackgroundMergeLongFilm = { selectedIds ->
-                    val ids = selectedIds
-                    if (ids.isEmpty()) {
-                        session.statusBanner = "未勾选任何章节，未入队后台长片合集"
-                    } else scope.enqueueStudioWork(session) {
-                        val workName = wave8Actions.onEnqueueBackgroundMergeLongFilm(project.id, ids)
-                        if (workName.isNotBlank()) {
-                            "已入队后台长片合集（${ids.size} 章）：$workName"
-                        } else {
-                            "未配置后台长片合集队列"
-                        }
-                    }
-                },
-                onBatchAssembleAndArchiveEpisodes = { episodeIds ->
-                    scope.launch {
-                        wave8Actions.onBatchArchiveEpisodes(project.id, episodeIds, "mp4_dir")
-                            .onSuccess {
-                                if (it.isFile && it.length() > 0L && it.extension == "zip") {
-                                    session.lastWave8ExportFile = it
-                                    session.lastWave8ExportLabel = "多集批量归档包"
-                                    session.statusBanner = "所选 ${episodeIds.size} 集归档完成：${it.absolutePath}"
-                                } else session.statusBanner = "归档失败：未生成完整 ZIP"
-                            }
-                            .onFailure { session.statusBanner = "多集批量归档失败：${it.message ?: "未知错误"}" }
-                    }
-                },
-                onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect,
-                onFinishingConfigChanged = { burnInConfig, transitionPreset, watermarkConfig, coverAspect ->
-                    session.lastFinishingSubtitleConfig = burnInConfig
-                    session.lastFinishingTransitionPreset = transitionPreset
-                    session.lastFinishingWatermarkConfig = watermarkConfig
-                    session.lastFinishingCoverAspect = coverAspect
-                    onFinishingConfigChanged?.invoke(
-                        burnInConfig,
-                        transitionPreset,
-                        watermarkConfig,
-                        coverAspect
-                    )
-                },
-                finishingState = assembleFinishingState,
-                onFinishingStateChange = { assembleFinishingState = it }
+                episodes = episodes,
+                onExportStoryboardMarkdown = onExportStoryboardMarkdown,
+                onExportProjectBackup = onExportProjectBackup,
+                onOpenComicStudio = onBack,
+                onStatusMessage = { session.statusBanner = it }
             )
         }
     }
@@ -522,4 +404,236 @@ fun ProjectStudioScreen(
         onAddShotReviewNoteWithTimestamp = wave2Actions.onAddShotReviewNoteWithTimestamp,
         onExtractShotFrameAtMs = wave2Actions.onExtractShotFrameAtMs
     )
+}
+
+@Composable
+private fun ProjectStudioComicExportTab(
+    project: DramaProject,
+    selectedEpisodeId: String,
+    episodes: List<Episode>,
+    onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)?,
+    onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)?,
+    onOpenComicStudio: () -> Unit,
+    onStatusMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var isExportingMarkdown by remember { mutableStateOf(false) }
+    var isExportingBackup by remember { mutableStateOf(false) }
+    var lastMarkdownPath by remember { mutableStateOf<String?>(null) }
+    var lastBackupSummary by remember { mutableStateOf<ProjectBackupSummary?>(null) }
+    val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "AI 漫画工坊导出 (PDF / CBZ)",
+                color = HuangguoColors.MangoGold,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "当前版本专注 AI 漫画创作。如需排版条漫/页漫、生成漫画分格图或导出 PDF / CBZ 漫画包，请返回工作台打开「AI 漫画工坊」。",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            MangoGradientButton(
+                text = "前往 AI 漫画工坊导出 PDF / CBZ",
+                onClick = onOpenComicStudio,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "分镜脚本 Markdown 导出",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = currentEp?.let { "当前章节：第${it.episodeNumber}章 ${it.title}" } ?: "导出全书分镜脚本",
+                color = HuangguoColors.TextMuted,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val exporter = onExportStoryboardMarkdown
+                        if (exporter == null) {
+                            onStatusMessage("当前环境暂未接入分镜 Markdown 导出服务")
+                        } else if (!isExportingMarkdown) {
+                            scope.launch {
+                                isExportingMarkdown = true
+                                try {
+                                    exporter(project.id, currentEp?.id).fold(
+                                        onSuccess = { file ->
+                                            lastMarkdownPath = file.absolutePath
+                                            onStatusMessage("已导出分镜 Markdown：${file.name}")
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage("导出分镜 Markdown 失败：${err.message ?: "未知错误"}")
+                                        }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    onStatusMessage("导出分镜 Markdown 失败：${e.message ?: "未知错误"}")
+                                } finally {
+                                    isExportingMarkdown = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isExportingMarkdown,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (isExportingMarkdown) "导出中..." else "导出当前章 Markdown",
+                        fontSize = 12.sp,
+                        color = HuangguoColors.TextPrimary
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val exporter = onExportStoryboardMarkdown
+                        if (exporter == null) {
+                            onStatusMessage("当前环境暂未接入分镜 Markdown 导出服务")
+                        } else if (!isExportingMarkdown) {
+                            scope.launch {
+                                isExportingMarkdown = true
+                                try {
+                                    exporter(project.id, null).fold(
+                                        onSuccess = { file ->
+                                            lastMarkdownPath = file.absolutePath
+                                            onStatusMessage("已导出全书分镜 Markdown：${file.name}")
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage("导出全书分镜 Markdown 失败：${err.message ?: "未知错误"}")
+                                        }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    onStatusMessage("导出全书分镜 Markdown 失败：${e.message ?: "未知错误"}")
+                                } finally {
+                                    isExportingMarkdown = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isExportingMarkdown,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (isExportingMarkdown) "导出中..." else "导出全书 Markdown",
+                        fontSize = 12.sp,
+                        color = HuangguoColors.TextPrimary
+                    )
+                }
+            }
+            lastMarkdownPath?.let { path ->
+                Text(
+                    text = "最近导出：$path",
+                    color = HuangguoColors.EmeraldDone,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "项目备份导出",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "导出包含剧本、角色设定、场景资产与分镜数据的完整 JSON 备份包。",
+                color = HuangguoColors.TextMuted,
+                fontSize = 12.sp
+            )
+            OutlinedButton(
+                onClick = {
+                    val exporter = onExportProjectBackup
+                    if (exporter == null) {
+                        onStatusMessage("当前环境暂未接入项目备份导出服务")
+                    } else if (!isExportingBackup) {
+                        scope.launch {
+                            isExportingBackup = true
+                            try {
+                                exporter(project.id).fold(
+                                    onSuccess = { summary ->
+                                        lastBackupSummary = summary
+                                        onStatusMessage("项目备份已导出：${summary.backupFile.name}")
+                                    },
+                                    onFailure = { err ->
+                                        onStatusMessage("项目备份导出失败：${err.message ?: "未知错误"}")
+                                    }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                onStatusMessage("项目备份导出失败：${e.message ?: "未知错误"}")
+                            } finally {
+                                isExportingBackup = false
+                            }
+                        }
+                    }
+                },
+                enabled = !isExportingBackup,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isExportingBackup) "备份导出中..." else "导出项目 JSON 备份",
+                    fontSize = 12.sp,
+                    color = HuangguoColors.MangoGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            lastBackupSummary?.let { summary ->
+                Text(
+                    text = "最近备份：${summary.backupFile.absolutePath}",
+                    color = HuangguoColors.EmeraldDone,
+                    fontSize = 11.sp
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
 }

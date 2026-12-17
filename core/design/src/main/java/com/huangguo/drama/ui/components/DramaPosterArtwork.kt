@@ -265,24 +265,6 @@ fun DramaPosterArtwork(
             }
         }
 
-        // Center subtle play emblem
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color(0x66000000))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-
         // Bottom metadata
         Column(
             modifier = Modifier

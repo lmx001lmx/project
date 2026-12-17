@@ -99,6 +99,8 @@ class AgentModelSlotStore(
     private val _secretsCorruptedState = MutableStateFlow(false)
     val secretsCorruptedState: StateFlow<Boolean> = _secretsCorruptedState.asStateFlow()
 
+    private val secretsLock = Any()
+
     @Volatile
     private var cachedSecrets: Map<String, String>? = null
 
@@ -148,12 +150,14 @@ class AgentModelSlotStore(
     suspend fun encryptedBackupSnapshot(): AgentConfigBackup {
         awaitBootstrap()
         return ioMutex.withLock {
-            ensureSecretsNotCorrupted()
-            check(!registryCorrupted) { "Agent 配置损坏，无法导出完整备份" }
-            AgentConfigBackup(
-                registryState.value, approvalPolicyState.value, explicitlyClearedAliases.toSet(),
-                cachedSecrets.orEmpty().toMap()
-            ).also { it.validate() }
+            synchronized(secretsLock) {
+                ensureSecretsNotCorrupted()
+                check(!registryCorrupted) { "Agent 配置损坏，无法导出完整备份" }
+                AgentConfigBackup(
+                    registryState.value, approvalPolicyState.value, explicitlyClearedAliases.toSet(),
+                    cachedSecrets.orEmpty().toMap()
+                ).also { it.validate() }
+            }
         }
     }
 
@@ -164,26 +168,34 @@ class AgentModelSlotStore(
         ioMutex.withLock {
             withContext(Dispatchers.IO + NonCancellable) {
                 val previousRegistry = registryFile.takeIf { it.isFile }?.readText()
-                val previousSecrets = encryptedSecretsFile.takeIf { it.isFile }?.readText()
+                val previousSecrets = synchronized(secretsLock) {
+                    encryptedSecretsFile.takeIf { it.isFile }?.readText()
+                }
                 val restored = PersistedAgentModelStore(2, backup.registry, backup.approvalPolicy, backup.clearedKeyAliases)
                 fun rollback(file: File, text: String?) {
                     if (text == null) check(!file.exists() || file.delete()) else writeFileAtomically(file, text)
                 }
                 try {
-                    writeSecretsFileOnlyLocked(backup.secrets)
+                    synchronized(secretsLock) {
+                        writeSecretsFileOnlyLocked(backup.secrets)
+                    }
                     writePersistedStoreAtomically(restored)
                     commitWorkbench()
                 } catch (error: Throwable) {
-                    runCatching { rollback(encryptedSecretsFile, previousSecrets) }.onFailure { error.addSuppressed(it) }
+                    runCatching {
+                        synchronized(secretsLock) { rollback(encryptedSecretsFile, previousSecrets) }
+                    }.onFailure { error.addSuppressed(it) }
                     runCatching { rollback(registryFile, previousRegistry) }.onFailure { error.addSuppressed(it) }
                     throw error
                 }
-                cachedSecrets = backup.secrets.toMap()
+                synchronized(secretsLock) {
+                    cachedSecrets = backup.secrets.toMap()
+                    secretsCorrupted = false
+                    _secretsCorruptedState.value = false
+                    _configuredKeyAliasesState.value = extractConfiguredAliases(backup.secrets)
+                }
                 syncClearedAliasesInMemory(backup.clearedKeyAliases)
                 registryCorrupted = false
-                secretsCorrupted = false
-                _secretsCorruptedState.value = false
-                _configuredKeyAliasesState.value = extractConfiguredAliases(backup.secrets)
                 _approvalPolicyState.value = restored.approvalPolicy
                 _registryState.value = restored.registry
             }
@@ -285,8 +297,10 @@ class AgentModelSlotStore(
         val cleared = current.clearedKeyAliases.toMutableSet().apply { addAll(retired) }
         val edit = apiKey != null && alias.isNotBlank()
         val previous = if (edit || retired.isNotEmpty()) {
-            ensureSecretsNotCorrupted()
-            (cachedSecrets ?: loadSecretsIntoCacheBlocking()).also { ensureSecretsNotCorrupted() }
+            synchronized(secretsLock) {
+                ensureSecretsNotCorrupted()
+                (cachedSecrets ?: loadSecretsIntoCacheBlocking()).also { ensureSecretsNotCorrupted() }
+            }
         } else null
         val next = previous?.toMutableMap()?.apply {
             keys.removeAll(retired.toSet())
@@ -300,17 +314,19 @@ class AgentModelSlotStore(
                 }
             }
         }
-        if (next != null) writeSecretsFileOnlyLocked(next)
+        if (next != null) synchronized(secretsLock) { writeSecretsFileOnlyLocked(next) }
         try {
             writePersistedStoreAtomically(current.copy(registry = registry, clearedKeyAliases = cleared))
         } catch (err: Throwable) {
-            if (previous != null) runCatching { writeSecretsFileOnlyLocked(previous) }
+            if (previous != null) runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previous) } }
             throw err
         }
-        if (next != null) cachedSecrets = next.toMap()
+        synchronized(secretsLock) {
+            if (next != null) cachedSecrets = next.toMap()
+            _configuredKeyAliasesState.value = extractConfiguredAliases(cachedSecrets.orEmpty())
+        }
         syncClearedAliasesInMemory(cleared)
         _registryState.value = registry
-        _configuredKeyAliasesState.value = extractConfiguredAliases(cachedSecrets.orEmpty())
     }
 
     suspend fun deleteProfile(profileId: String): AgentModelRegistryState {
@@ -328,7 +344,6 @@ class AgentModelSlotStore(
                 val targetAlias = target?.apiKeyAlias?.trim().orEmpty()
                 val aliasStillUsed = targetAlias.isNotEmpty() &&
                     remainingProfiles.any { it.apiKeyAlias.trim() == targetAlias }
-                val shouldCleanSecret = targetAlias.isNotEmpty() && !aliasStillUsed && !secretsCorrupted
                 val updatedCleared = current.clearedKeyAliases.toMutableSet().apply {
                     if (targetAlias.isNotEmpty() && !aliasStillUsed) {
                         add(targetAlias)
@@ -337,13 +352,17 @@ class AgentModelSlotStore(
 
                 var previousSecrets: Map<String, String>? = null
                 var updatedSecretsSnapshot: Map<String, String>? = null
-                if (shouldCleanSecret) {
-                    val loaded = cachedSecrets ?: loadSecretsIntoCacheBlocking()
-                    if (!secretsCorrupted && targetAlias in loaded) {
-                        previousSecrets = loaded.toMap()
-                        val nextSecrets = loaded.toMutableMap().apply { remove(targetAlias) }
-                        writeSecretsFileOnlyLocked(nextSecrets)
-                        updatedSecretsSnapshot = nextSecrets.toMap()
+                if (targetAlias.isNotEmpty() && !aliasStillUsed) {
+                    synchronized(secretsLock) {
+                        if (!secretsCorrupted) {
+                            val loaded = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                            if (!secretsCorrupted && targetAlias in loaded) {
+                                previousSecrets = loaded.toMap()
+                                val nextSecrets = loaded.toMutableMap().apply { remove(targetAlias) }
+                                writeSecretsFileOnlyLocked(nextSecrets)
+                                updatedSecretsSnapshot = nextSecrets.toMap()
+                            }
+                        }
                     }
                 }
 
@@ -356,14 +375,16 @@ class AgentModelSlotStore(
                     )
                 } catch (err: Throwable) {
                     if (previousSecrets != null) {
-                        runCatching { writeSecretsFileOnlyLocked(previousSecrets) }
+                        runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previousSecrets) } }
                     }
                     throw err
                 }
 
                 if (updatedSecretsSnapshot != null) {
-                    cachedSecrets = updatedSecretsSnapshot
-                    _configuredKeyAliasesState.value = extractConfiguredAliases(updatedSecretsSnapshot)
+                    synchronized(secretsLock) {
+                        cachedSecrets = updatedSecretsSnapshot
+                        _configuredKeyAliasesState.value = extractConfiguredAliases(updatedSecretsSnapshot)
+                    }
                 }
                 syncClearedAliasesInMemory(updatedCleared)
                 _registryState.value = updatedRegistry
@@ -409,7 +430,9 @@ class AgentModelSlotStore(
         // Legacy registries may contain one alias bound to several different endpoints.
         val owners = _registryState.value.profiles.filter { it.apiKeyAlias.trim() == cleanAlias }
         if (owners.any { !it.sameConnection(owners.first().providerKind, owners.first().baseUrl) }) return ""
-        val map = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        val map = synchronized(secretsLock) {
+            cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        }
         return map[cleanAlias].orEmpty()
     }
 
@@ -456,13 +479,15 @@ class AgentModelSlotStore(
     suspend fun resetCorruptedSecrets() {
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
-                if (encryptedSecretsFile.exists() && !encryptedSecretsFile.delete()) {
-                    throw IOException("无法删除已损坏的加密密钥文件: ${encryptedSecretsFile.name}")
+                synchronized(secretsLock) {
+                    if (encryptedSecretsFile.exists() && !encryptedSecretsFile.delete()) {
+                        throw IOException("无法删除已损坏的加密密钥文件: ${encryptedSecretsFile.name}")
+                    }
+                    secretsCorrupted = false
+                    _secretsCorruptedState.value = false
+                    cachedSecrets = emptyMap()
+                    _configuredKeyAliasesState.value = emptySet()
                 }
-                secretsCorrupted = false
-                _secretsCorruptedState.value = false
-                cachedSecrets = emptyMap()
-                _configuredKeyAliasesState.value = emptySet()
             }
         }
     }
@@ -488,7 +513,9 @@ class AgentModelSlotStore(
                 _registryState.value = current.registry
                 _approvalPolicyState.value = current.approvalPolicy.sanitized()
                 _configuredKeyAliasesState.value = extractConfiguredAliases(withContext(Dispatchers.IO) {
-                    cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                    synchronized(secretsLock) {
+                        cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                    }
                 })
                 if (!forceOverwrite && current.schemaVersion >= 2) return@withLock current.registry
                 if (!forceOverwrite && current.registry.profiles.isNotEmpty() && current.registry.assignments.isNotEmpty()) {
@@ -600,22 +627,24 @@ class AgentModelSlotStore(
                         normalizeBaseUrl(activeVisionProfile.baseUrl) == normalizeBaseUrl(llmCfg.baseUrl)
 
                     val keysToMigrate = linkedMapOf<String, String>()
-                    if (!secretsCorrupted) {
-                        val existingSecrets = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                    synchronized(secretsLock) {
                         if (!secretsCorrupted) {
-                            fun maybeQueueMigration(alias: String, legacyKey: String) {
-                                if (legacyKey.isBlank()) return
-                                if (!forceOverwrite && alias in current.clearedKeyAliases) return
-                                if (preservingCustomProfiles && existingSecrets[alias].orEmpty().isNotBlank()) return
-                                keysToMigrate[alias] = legacyKey.trim()
-                            }
+                            val existingSecrets = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+                            if (!secretsCorrupted) {
+                                fun maybeQueueMigration(alias: String, legacyKey: String) {
+                                    if (legacyKey.isBlank()) return
+                                    if (!forceOverwrite && alias in current.clearedKeyAliases) return
+                                    if (preservingCustomProfiles && existingSecrets[alias].orEmpty().isNotBlank()) return
+                                    keysToMigrate[alias] = legacyKey.trim()
+                                }
 
-                            maybeQueueMigration(ALIAS_DIRECTOR_KEY, llmCfg.apiKey)
-                            maybeQueueMigration(ALIAS_SCRIPT_KEY, llmCfg.apiKey)
-                            maybeQueueMigration(ALIAS_IMAGE_KEY, imageCfg.apiKey)
-                            if (canMigrateVisionFromLlm) {
-                                val visionAlias = activeVisionProfile.apiKeyAlias.trim().ifBlank { ALIAS_VISION_KEY }
-                                maybeQueueMigration(visionAlias, llmCfg.apiKey)
+                                maybeQueueMigration(ALIAS_DIRECTOR_KEY, llmCfg.apiKey)
+                                maybeQueueMigration(ALIAS_SCRIPT_KEY, llmCfg.apiKey)
+                                maybeQueueMigration(ALIAS_IMAGE_KEY, imageCfg.apiKey)
+                                if (canMigrateVisionFromLlm) {
+                                    val visionAlias = activeVisionProfile.apiKeyAlias.trim().ifBlank { ALIAS_VISION_KEY }
+                                    maybeQueueMigration(visionAlias, llmCfg.apiKey)
+                                }
                             }
                         }
                     }
@@ -626,15 +655,19 @@ class AgentModelSlotStore(
 
                     var previousSecrets: Map<String, String>? = null
                     var updatedSecretsSnapshot: Map<String, String>? = null
-                    if (keysToMigrate.isNotEmpty() && !secretsCorrupted) {
-                        val existingSecrets = (cachedSecrets ?: loadSecretsIntoCacheBlocking()).toMap()
-                        if (!secretsCorrupted) {
-                            previousSecrets = existingSecrets
-                            val mergedSecrets = existingSecrets.toMutableMap().apply {
-                                putAll(keysToMigrate)
+                    if (keysToMigrate.isNotEmpty()) {
+                        synchronized(secretsLock) {
+                            if (!secretsCorrupted) {
+                                val existingSecrets = (cachedSecrets ?: loadSecretsIntoCacheBlocking()).toMap()
+                                if (!secretsCorrupted) {
+                                    previousSecrets = existingSecrets
+                                    val mergedSecrets = existingSecrets.toMutableMap().apply {
+                                        putAll(keysToMigrate)
+                                    }
+                                    writeSecretsFileOnlyLocked(mergedSecrets)
+                                    updatedSecretsSnapshot = mergedSecrets.toMap()
+                                }
                             }
-                            writeSecretsFileOnlyLocked(mergedSecrets)
-                            updatedSecretsSnapshot = mergedSecrets.toMap()
                         }
                     }
 
@@ -649,14 +682,16 @@ class AgentModelSlotStore(
                         )
                     } catch (err: Throwable) {
                         if (previousSecrets != null) {
-                            runCatching { writeSecretsFileOnlyLocked(previousSecrets) }
+                            runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previousSecrets) } }
                         }
                         throw err
                     }
 
                     if (updatedSecretsSnapshot != null) {
-                        cachedSecrets = updatedSecretsSnapshot
-                        _configuredKeyAliasesState.value = extractConfiguredAliases(updatedSecretsSnapshot)
+                        synchronized(secretsLock) {
+                            cachedSecrets = updatedSecretsSnapshot
+                            _configuredKeyAliasesState.value = extractConfiguredAliases(updatedSecretsSnapshot)
+                        }
                     }
                     syncClearedAliasesInMemory(updatedCleared)
                     _registryState.value = bootstrappedState
@@ -791,16 +826,18 @@ class AgentModelSlotStore(
         clearedAliases: Set<String>,
         secureConfigStore: SecureConfigStore
     ) {
-        if (secretsCorrupted) return
+        if (synchronized(secretsLock) { secretsCorrupted }) return
         val visionProfile = registry.profileFor(AgentModelSlot.VISION) ?: return
         if (!visionProfile.requiresApiKey) return
         val visionAlias = visionProfile.apiKeyAlias.trim()
         if (visionAlias != ALIAS_VISION_KEY) return
         if (visionAlias in clearedAliases || visionAlias in explicitlyClearedAliases) return
-        val existingSecrets = withContext(Dispatchers.IO) {
-            cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        val (corrupted, existingSecrets) = withContext(Dispatchers.IO) {
+            synchronized(secretsLock) {
+                secretsCorrupted to (cachedSecrets ?: loadSecretsIntoCacheBlocking())
+            }
         }
-        if (secretsCorrupted || existingSecrets[visionAlias].orEmpty().isNotBlank()) return
+        if (corrupted || existingSecrets[visionAlias].orEmpty().isNotBlank()) return
 
         val llmCfg = secureConfigStore.getLlmConfig()
         if (llmCfg.apiKey.isBlank()) return
@@ -885,17 +922,17 @@ class AgentModelSlotStore(
         writeFileAtomically(registryFile, encoded)
     }
 
-    private fun loadSecretsIntoCacheBlocking(): Map<String, String> {
+    private fun loadSecretsIntoCacheBlocking(): Map<String, String> = synchronized(secretsLock) {
         val loaded = readSecretsMapBlocking()
         cachedSecrets = loaded
-        return loaded
+        loaded
     }
 
-    private fun readSecretsMapBlocking(): Map<String, String> {
+    private fun readSecretsMapBlocking(): Map<String, String> = synchronized(secretsLock) {
         if (!encryptedSecretsFile.exists() || !encryptedSecretsFile.isFile) {
-            return emptyMap()
+            return@synchronized emptyMap()
         }
-        return try {
+        try {
             val cipherText = encryptedSecretsFile.readText(Charsets.UTF_8).trim()
             if (cipherText.isEmpty()) {
                 emptyMap()
@@ -916,23 +953,27 @@ class AgentModelSlotStore(
     }
 
     private fun saveApiKeyLocked(alias: String, apiKey: String) {
-        ensureSecretsNotCorrupted()
-        val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
-        ensureSecretsNotCorrupted()
         val cleanAlias = alias.trim()
         if (cleanAlias.isEmpty()) return
-
-        val previousSecrets = currentMap.toMap()
-        val map = currentMap.toMutableMap()
         val isClearing = apiKey.isBlank()
-        if (isClearing) {
-            map.remove(cleanAlias)
-        } else {
-            map[cleanAlias] = apiKey.trim()
-        }
 
-        val snapshot = map.toMap()
-        writeSecretsFileOnlyLocked(snapshot)
+        val (previousSecrets, snapshot) = synchronized(secretsLock) {
+            ensureSecretsNotCorrupted()
+            val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+            ensureSecretsNotCorrupted()
+
+            val prev = currentMap.toMap()
+            val map = currentMap.toMutableMap()
+            if (isClearing) {
+                map.remove(cleanAlias)
+            } else {
+                map[cleanAlias] = apiKey.trim()
+            }
+
+            val nextSnapshot = map.toMap()
+            writeSecretsFileOnlyLocked(nextSnapshot)
+            prev to nextSnapshot
+        }
 
         val currentStore = readPersistedStoreBlocking()
         val updatedCleared = currentStore.clearedKeyAliases.toMutableSet().apply {
@@ -942,29 +983,35 @@ class AgentModelSlotStore(
             try {
                 writePersistedStoreAtomically(currentStore.copy(clearedKeyAliases = updatedCleared))
             } catch (err: Throwable) {
-                runCatching { writeSecretsFileOnlyLocked(previousSecrets) }
+                runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previousSecrets) } }
                 throw err
             }
         }
 
-        cachedSecrets = snapshot
-        _configuredKeyAliasesState.value = extractConfiguredAliases(snapshot)
+        synchronized(secretsLock) {
+            cachedSecrets = snapshot
+            _configuredKeyAliasesState.value = extractConfiguredAliases(snapshot)
+        }
         syncClearedAliasesInMemory(updatedCleared)
     }
 
     private fun deleteApiKeyLocked(alias: String) {
-        ensureSecretsNotCorrupted()
-        val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
-        ensureSecretsNotCorrupted()
         val cleanAlias = alias.trim()
         if (cleanAlias.isEmpty()) return
 
-        val previousSecrets = currentMap.toMap()
-        val map = currentMap.toMutableMap()
-        val removedFromSecrets = map.remove(cleanAlias) != null
-        val snapshot = map.toMap()
-        if (removedFromSecrets) {
-            writeSecretsFileOnlyLocked(snapshot)
+        val (previousSecrets, snapshot, removedFromSecrets) = synchronized(secretsLock) {
+            ensureSecretsNotCorrupted()
+            val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+            ensureSecretsNotCorrupted()
+
+            val prev = currentMap.toMap()
+            val map = currentMap.toMutableMap()
+            val removed = map.remove(cleanAlias) != null
+            val nextSnapshot = map.toMap()
+            if (removed) {
+                writeSecretsFileOnlyLocked(nextSnapshot)
+            }
+            Triple(prev, nextSnapshot, removed)
         }
 
         val currentStore = readPersistedStoreBlocking()
@@ -976,15 +1023,17 @@ class AgentModelSlotStore(
                 writePersistedStoreAtomically(currentStore.copy(clearedKeyAliases = updatedCleared))
             } catch (err: Throwable) {
                 if (removedFromSecrets) {
-                    runCatching { writeSecretsFileOnlyLocked(previousSecrets) }
+                    runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previousSecrets) } }
                 }
                 throw err
             }
         }
 
         if (removedFromSecrets) {
-            cachedSecrets = snapshot
-            _configuredKeyAliasesState.value = extractConfiguredAliases(snapshot)
+            synchronized(secretsLock) {
+                cachedSecrets = snapshot
+                _configuredKeyAliasesState.value = extractConfiguredAliases(snapshot)
+            }
         }
         syncClearedAliasesInMemory(updatedCleared)
     }
@@ -997,7 +1046,7 @@ class AgentModelSlotStore(
         }
     }
 
-    private fun writeSecretsFileOnlyLocked(map: Map<String, String>) {
+    private fun writeSecretsFileOnlyLocked(map: Map<String, String>) = synchronized(secretsLock) {
         filesDir.mkdirs()
         val snapshot = map.toMap()
         if (snapshot.isEmpty()) {

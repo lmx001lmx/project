@@ -268,8 +268,10 @@ class LlmScriptGenerator(
         defaultProviderId: String,
         llmConfig: LlmModelConfig,
         storyMemorySummary: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): ScriptGenerationOutput {
+        val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
             return buildStructuredOfflineScript(
                 projectId = projectId,
@@ -280,7 +282,8 @@ class LlmScriptGenerator(
                 episodeCount = episodeCount,
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
-                note = "未配置编剧大模型 Key，已使用原著忠实本地分镜引擎生成结构化分镜"
+                note = "未配置编剧大模型 Key，已使用原著忠实本地分镜引擎生成结构化分镜",
+                aspectRatio = aspect.ratio
             )
         }
 
@@ -388,7 +391,7 @@ class LlmScriptGenerator(
             val userPrompt = """
                 作品名：《$title》
                 题材：${genre.label}
-                画幅：16:9 宽屏电影
+                画幅：${aspect.ratio} ${aspect.displayName}
                 $premiseSection
                 已有角色参考：$charSummary
                 ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续电影分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
@@ -432,7 +435,8 @@ class LlmScriptGenerator(
                 episodeCount = episodeCount,
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
-                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜"
+                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜",
+                aspectRatio = aspect.ratio
             )
         }
     }
@@ -1345,8 +1349,11 @@ class LlmScriptGenerator(
             )
         }
 
-        val mergedSynopsis = buildObjectiveChapterSynopsis(fullChapterText)
-            .ifBlank { chunkSynopses.firstOrNull().orEmpty() }
+        val mergedSynopsis = chunkSynopses
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .ifBlank { buildObjectiveChapterSynopsis(fullChapterText) }
         val updatedMemory = if (llmChunkMemories.isNotEmpty()) {
             runningChunkMemory.ifBlank {
                 llmChunkMemories.joinToString("\n").takeLast(MAX_STORY_MEMORY_CHARS)
@@ -3335,8 +3342,10 @@ class LlmScriptGenerator(
         episodeCount: Int,
         shotsPerEpisode: Int,
         defaultProviderId: String,
-        note: String
+        note: String,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): ScriptGenerationOutput {
+        val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         val generatedCharacters = if (characters.isEmpty()) {
             buildDefaultOfflineCharacters(projectId, genre)
         } else {
@@ -3433,7 +3442,7 @@ class LlmScriptGenerator(
                         shotIndex = sIdx + 1,
                         scale = scale,
                         characterIds = charIds,
-                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，16:9电影级写实光影",
+                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，${aspect.ratio}电影级写实光影",
                         dialogue = extractedDialogue,
                         emotionMood = mood,
                                 providerId = defaultProviderId,

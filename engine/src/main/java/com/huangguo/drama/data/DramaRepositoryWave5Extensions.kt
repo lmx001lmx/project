@@ -9,6 +9,7 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -194,7 +195,7 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     )
 
     val moodboardPrompt = template.moodboardPrompt.trim()
-    val matchedPlatform: String? = template.defaultPlatformName.ifBlank { null }
+    val matchedPlatform: String? = template.defaultPlatformName.trim().ifBlank { null }
 
     var persistedProject = created
     val nextStoryBibleNotes = if (moodboardPrompt.isNotEmpty()) {
@@ -202,7 +203,13 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     } else {
         created.storyBibleNotes
     }
-    val nextAspectRatio = matchedPlatform?.aspectRatio ?: created.aspectRatio
+    val nextAspectRatio = when (matchedPlatform?.uppercase()) {
+        "COMIC_STRIP", "9:16" -> ComicAspectRatio.PORTRAIT_9_16.ratio
+        "LANDSCAPE", "16:9" -> ComicAspectRatio.LANDSCAPE_16_9.ratio
+        "COMIC_PAGE", "3:4" -> ComicAspectRatio.PORTRAIT_3_4.ratio
+        null -> created.aspectRatio
+        else -> ComicAspectRatio.PORTRAIT_3_4.ratio
+    }
     if (nextStoryBibleNotes != created.storyBibleNotes || nextAspectRatio != created.aspectRatio) {
         persistedProject = created.copy(
             storyBibleNotes = nextStoryBibleNotes,

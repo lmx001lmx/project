@@ -34,7 +34,7 @@ data class ShotSearchHit(
  * 全局跨章节分镜检索引擎（P1-1）。
  *
  * 支持中英文大小写不敏感子串与多词联合检索，覆盖台词、旁白、画面提示词、
- * 运镜/景别/情绪/音效、角色与场景名/ID、章节标题及导演审片批注，并生成紧凑的命中上下文摘要。
+ * 景别/画面动作、角色与场景名/ID、章节标题及导演审片批注，并生成紧凑的命中上下文摘要。
  */
 object ProjectGlobalSearchEngine {
 
@@ -311,7 +311,7 @@ object ProjectGlobalSearchEngine {
         }
         val displayText = displayParts.joinToString(" · ")
         val matchText = matchParts.joinToString(" ")
-        return if (matchText.isBlank()) null else SearchField("运镜/动作", displayText, matchText)
+        return if (matchText.isBlank()) null else SearchField("分镜景别", displayText, matchText)
     }
 
     private fun buildCharacterOrSceneField(
@@ -388,6 +388,7 @@ object ProjectGlobalSearchEngine {
         val fallbackText = shot.dialogue.takeIf { it.isNotBlank() }
             ?: shot.visualPrompt.takeIf { it.isNotBlank() }
             ?: shot.narration.takeIf { it.isNotBlank() }
+            ?: ""
 
         return when (filter) {
             SearchScopeFilter.HAS_REVIEW_NOTE ->

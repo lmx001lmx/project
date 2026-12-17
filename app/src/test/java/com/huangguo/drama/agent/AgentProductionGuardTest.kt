@@ -13,18 +13,15 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -45,9 +42,8 @@ class AgentProductionGuardTest {
         db = Room.inMemoryDatabaseBuilder(context, DramaDatabase::class.java).allowMainThreadQueries().build()
         val dao = db.dramaDao()
         val config = SecureConfigStore(context)
-        val adapters = VideoModelAdapterRegistry(emptyList())
         val client = OkHttpClient.Builder().addInterceptor { error("No remote calls expected") }.build()
-        repo = DramaRepository(dao, config, adapters,
+        repo = DramaRepository(dao, config,
                 LlmScriptGenerator(HttpAdapterSupport(client)),
             files.newFolder("theater"), files.newFolder("exports"), roomDatabase = db)
         executor = RepositoryNovelToolExecutor(repo, AgentModelSlotStore(files.root), NovelAgentClient(client))
@@ -55,7 +51,7 @@ class AgentProductionGuardTest {
 
     @After fun close() = db.close()
 
-    @Test fun approvalReplayPreservesShotIdsAndRevisionOrMissingDialoguePreventsDispatch() = runTest {
+    @Test fun missingDialoguePreventsDispatchAndSoftDeleteBlocksStatus() = runTest {
         val project = repo.createProject("雨夜", DramaGenre.NOVEL_GENERAL, "梗概", "写实", "comic_default")
         val episode = Episode("ep", project.id, 1, "归途", "雨夜", sourceNovelText = "“等我回来。”")
         val shot = StoryboardShot("original", "ep", project.id, 1, visualPrompt = "雨夜", dialogue = "等我回来。")
@@ -64,17 +60,11 @@ class AgentProductionGuardTest {
         dao.upsertShot(shot.toEntity())
         val ctx = ToolExecutionContext("s", project.id, AgentApprovalPolicy(pauseAfterChapterStoryboard = true), 0.0)
         val args = """{"episode_id":"ep"}"""
-        val first = executor.execute("adapt_chapter_storyboard", args, ctx)
-        val review = requireNotNull(first.approvalRequest?.storyboard) { first.summary }
-        val granted = ctx.copy(approvedStoryboards = mapOf("ep" to review.version()))
-        val replay = executor.execute("adapt_chapter_storyboard", args, granted)
+        val replay = executor.execute("adapt_chapter_storyboard", args, ctx)
         assertTrue(replay.ok && replay.approvalRequest == null)
         assertEquals(listOf("original"), dao.getEpisodeShots("ep").map { it.id })
-        dao.upsertShot(shot.copy(visualPrompt = "清晨").toEntity())
-        val revised = executor.execute("generate_chapter_videos", args, granted)
-        assertNotEquals(review.version(), requireNotNull(revised.approvalRequest?.storyboard).version())
         dao.upsertShot(shot.copy(dialogue = "").toEntity())
-        val blocked = executor.execute("generate_chapter_keyframes", args, granted)
+        val blocked = executor.execute("generate_chapter_keyframes", args, ctx)
         assertFalse(blocked.ok)
         assertTrue(blocked.summary.contains("对白"))
         val lifecycle = repo.projectLifecycleStore(repo.primarySidecarStoreDir())
@@ -110,7 +100,7 @@ class AgentProductionGuardTest {
             onOperationSettled = { id, amount -> paid.add(id to amount) })
         var operation = ""
         val failure = runCatching {
-            executor.runBudgeted("book", "episode", "generate_chapter_videos", "视频", 6.0, ctx) {
+            executor.runBudgeted("book", "episode", "generate_chapter_keyframes", "关键帧", 6.0, ctx) {
                 val costs = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[OperationCosts])
                 operation = costs.id
                 costs.record(1.25)

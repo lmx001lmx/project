@@ -64,7 +64,7 @@ internal fun ModelHubHeader(
             )
         }
         Text(
-            text = "全链路体检 · 视频/生图/图床/TTS/口型/编剧 · AES-256-GCM 加密",
+            text = "全链路体检 · 编剧 LLM / 生图 / 图床 · AES-256-GCM 加密",
             color = HuangguoColors.TextMuted,
             fontSize = 11.5.sp
         )

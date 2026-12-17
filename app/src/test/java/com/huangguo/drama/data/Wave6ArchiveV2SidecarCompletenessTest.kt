@@ -82,8 +82,7 @@ class Wave6ArchiveV2SidecarCompletenessTest {
             archiveVersion = ProjectBackupManager.ARCHIVE_VERSION_V2,
             project = legacyProject,
             episodes = listOf(legacyEp),
-            shots = listOf(legacyShot),
-            takes = emptyList()
+            shots = listOf(legacyShot)
         )
         // 手工构造不含 continuityLedgerEntryPath / styleControlsEntryPath /
         // characterVoiceSpeedsEntryPath / episodeSnapshotsEntryPath 的旧版 manifest JSON

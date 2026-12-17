@@ -14,7 +14,7 @@ fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> {
     val store = WorkerCheckpointStore(context)
     return runCatching {
         store.listAll().map { cp ->
-            cp.toBatchCheckpointUiItem(cp.lastStage)
+            cp.toBatchCheckpointUiItem(cp.workName)
         }
     }.getOrElse { emptyList() }
 }
@@ -22,7 +22,7 @@ fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> {
 /** A paused comic can have accrued additional charges while continuing in the foreground. */
 suspend fun loadCurrentWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> =
     WorkerCheckpointStore(context).listAll().map { cp ->
-        val item = cp.toBatchCheckpointUiItem(cp.lastStage)
+        val item = cp.toBatchCheckpointUiItem(cp.workName)
         if (cp.mode != BatchGenerationWorker.MODE_BATCH_COMIC || !cp.paused) item
         else item.copy(accumulatedCostCny = BatchGenerationScheduler.latestCumulativeSpendCny(context, cp))
     }

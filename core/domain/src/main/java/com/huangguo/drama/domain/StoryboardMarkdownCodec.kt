@@ -111,12 +111,12 @@ object StoryboardMarkdownCodec {
                     appendLine("> 尾钩悬念：${ep.hookEnding.trim()}")
                     appendLine()
                 }
-                appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |")
+                appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |")
                 appendLine("| --- | --- | --- | --- | --- | --- | --- | --- |")
 
                 val shots = shotsByEpisodeId[ep.id].orEmpty().sortedBy { it.shotIndex }
                 if (shots.isEmpty()) {
-                    appendLine("| - | - | - | - | - | （本章节暂无分镜） | - | - | 0s |")
+                    appendLine("| - | - | - | - | - | （本章节暂无分镜） | - | - |")
                 } else {
                     shots.forEach { shot ->
                         val shotNumCell = "#${shot.shotIndex} <!-- shot:${shot.id} -->"
@@ -244,7 +244,7 @@ object StoryboardMarkdownCodec {
             // Detect header row
             val firstCellPlain = ANY_HTML_COMMENT_REGEX.replace(rawCells[0], "").trim()
             if (isHeaderRow(firstCellPlain, rawCells)) {
-                tableColumnMode = if (rawCells.size >= 9) 9 else 6
+                tableColumnMode = if (rawCells.size >= 8) 8 else 6
                 if (!hasStartedBlock) {
                     hasStartedBlock = true
                     currentEpisodeId = pendingEpisodeId
@@ -261,11 +261,11 @@ object StoryboardMarkdownCodec {
             }
 
             val effectiveMode = when {
-                tableColumnMode == 9 || rawCells.size >= 9 -> 9
+                tableColumnMode == 8 || rawCells.size >= 8 -> 8
                 else -> 6
             }
 
-            val parsedRow = if (effectiveMode == 9) {
+            val parsedRow = if (effectiveMode == 8) {
                 parseNineColumnRow(rawCells)
             } else {
                 parseLegacySixColumnRow(rawCells)
@@ -585,7 +585,7 @@ object StoryboardMarkdownCodec {
         val emotionMood = normalizeOptionalCell(unescapeCell(cells[4]))
         val narration = normalizeOptionalCell(unescapeCell(cells[6]))
         val dialogue = normalizeOptionalCell(unescapeCell(cells[7]))
-        val durationSec = DURATION_REGEX.find(unescapeCell(cells[8]))?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val durationSec = DURATION_REGEX.find(unescapeCell(cells.getOrNull(8).orEmpty()))?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         return ParsedMarkdownShotRow(
             shotId = shotId,

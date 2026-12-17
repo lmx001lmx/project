@@ -43,13 +43,7 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
     val characterNameById = characters.associate { it.id to it.name }
     val episodeTitle = episode.title.trim().ifEmpty { "第${episode.episodeNumber}集" }
 
-    // 有成片时严格对齐成片时间线（只导出进成片的镜头、计入片头、复用成片时长）
-    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
-    val timelineShots = timeline.selectShots(shots)
-    require(timelineShots.isNotEmpty()) { "当前剧集暂无可导出的分镜，无法导出字幕" }
-
-    return withContext(Dispatchers.IO) {
-    }
+    throw UnsupportedOperationException("纯漫画工作台模式不支持 ASS 视频字幕导出")
 }
 
 /**

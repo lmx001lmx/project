@@ -144,7 +144,7 @@ fun AgentDirectorScreen(
     activeComicChapter: ComicChapter? = null,
     isComicBusy: Boolean = false,
     comicStatusMessage: String = "",
-    onCreateComicChapter: (chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit = { _, _, _ -> },
+    onCreateComicChapter: ((chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit)? = null,
     onCreateComicRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
     onSelectComicChapter: (String) -> Unit = {},
     onToggleComicFormat: (ComicFormat) -> Unit = {},
@@ -265,7 +265,7 @@ fun AgentDirectorScreen(
         scope.launch {
             if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
                 action(episode.exportedComicPath)
-            } else Toast.makeText(context, "成片已失效，请重新合成", Toast.LENGTH_SHORT).show()
+            } else Toast.makeText(context, "漫画成品已失效，请重新导出", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -449,7 +449,7 @@ fun AgentDirectorScreen(
                                 }
                             }
                             if (completedEpisodes.isNotEmpty()) {
-                                WarmPaperSandChip(label = "合并长片", accentText = true) {
+                                WarmPaperSandChip(label = "导出合订本", accentText = true) {
                                     onMergeLongFilm()
                                 }
                             }
@@ -470,7 +470,7 @@ fun AgentDirectorScreen(
                             )
                         }
 
-                        // 6. 成品快捷播放 / 导出栏（有成片时自动浮现，对齐 NativeChatActivity 导出栏）
+                        // 6. 成品快捷阅读 / 分享导出栏（有漫画成品时自动浮现）
                         if (latestExport != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -486,7 +486,7 @@ fun AgentDirectorScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "播放最新成片",
+                                        text = "打开最新漫画",
                                         color = Color.White,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
@@ -504,7 +504,7 @@ fun AgentDirectorScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "导出/分享成片",
+                                        text = "分享/导出漫画",
                                         color = HuangguoColors.MangoGold,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
@@ -848,8 +848,24 @@ fun AgentDirectorScreen(
             onDismiss = { showComicCreationDialog = false },
             onConfirm = { chapterNumber, format, artStyle ->
                 showComicCreationDialog = false
-                onCreateComicChapter(chapterNumber, format, artStyle)
-                activeSubPage = AgentSubPage.COMIC_READER
+                when {
+                    onCreateComicChapter != null -> {
+                        onCreateComicChapter(chapterNumber, format, artStyle)
+                        activeSubPage = AgentSubPage.COMIC_READER
+                    }
+                    onCreateComicRequest != null -> {
+                        scope.launch {
+                            onCreateComicRequest(
+                                ComicCreationRequest(
+                                    chapterNumbers = listOf(chapterNumber),
+                                    format = format,
+                                    artStyle = artStyle
+                                )
+                            )
+                        }
+                        activeSubPage = AgentSubPage.COMIC_READER
+                    }
+                }
             },
             onConfirmRequest = if (onCreateComicRequest != null) {
                 { request ->
@@ -951,7 +967,7 @@ fun AgentDirectorScreen(
                     onImportNovelFile()
                 }
                 WarmPaperOptionItem(
-                    title = "新建小说影视对话",
+                    title = "新建小说漫改对话",
                     subtitle = "保留已有作品，开启新的长篇改编会话"
                 ) {
                     showPlusMenuDialog = false
@@ -966,7 +982,7 @@ fun AgentDirectorScreen(
                 }
                 WarmPaperOptionItem(
                     title = "模型与密钥",
-                    subtitle = "配置总导演、绘图、视频与配音模型"
+                    subtitle = "配置总导演、编剧、绘图与视觉质检模型"
                 ) {
                     showPlusMenuDialog = false
                     openModelSettings()
@@ -974,7 +990,7 @@ fun AgentDirectorScreen(
                 if (onOpenLegacyStudio != null) {
                     WarmPaperOptionItem(
                         title = "打开专业精细工作台",
-                        subtitle = "进入时间轴、分镜微调与专业工程导出"
+                        subtitle = "进入分格排版、逐镜重绘与漫画成品导出"
                     ) {
                         showPlusMenuDialog = false
                         onOpenLegacyStudio()

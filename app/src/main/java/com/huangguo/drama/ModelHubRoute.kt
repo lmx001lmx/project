@@ -51,11 +51,14 @@ internal data class ModelHubInputs(
 
 @Composable
 internal fun collectModelHubInputs(repository: DramaRepository): ModelHubInputs {
-    val dramas by repository.theaterDramasFlow.collectAsState(initial = emptyList())
-    val followedDramas by repository.followedDramasFlow.collectAsState(initial = emptyList())
     val llmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
     val imageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
     val imageHostConfig by repository.imageHostConfigFlow.collectAsState(initial = ImageHostConfig())
+    return ModelHubInputs(
+        llmConfig = llmConfig,
+        imageConfig = imageConfig,
+        imageHostConfig = imageHostConfig
+    )
 }
 
 @Composable
@@ -168,17 +171,12 @@ internal fun ModelHubRoute(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,
         ledgerRepository = repository,
+        activeDefaultProviderId = "",
         llmConfig = inputs.llmConfig,
         taskLogs = taskLogs,
-        followedDramas = inputs.followedDramas,
-        allDramas = inputs.dramas,
-        onSaveVideoConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveVideoModelConfig(cfg) } },
         onSetDefaultProvider = { id -> withContext(Dispatchers.IO) { repository.setActiveDefaultProvider(id) } },
-        onTestProvider = { cfg -> repository.testProviderConnection(cfg) },
         onSaveLlmConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveLlmConfig(cfg) } },
         onClearLogs = { scope.launch { repository.clearTaskLogs() } },
-        onPlayDrama = null,
-        onResumeDrama = null,
         imageConfig = inputs.imageConfig,
         imageHostConfig = inputs.imageHostConfig,
         onSaveImageConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveImageConfig(cfg) } },

@@ -551,12 +551,12 @@ fun AgentBookshelfDrawerContent(
                     }
                 }
 
-                // 已成片章节快捷入口
+                // 已导出漫画章节快捷入口
                 if (completedEpisodes.isNotEmpty()) {
                     item(key = "section_completed_videos") {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "已成片章节 (${completedEpisodes.size})",
+                            text = "已导出漫画 (${completedEpisodes.size})",
                             color = HuangguoColors.TextMuted,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -588,7 +588,7 @@ fun AgentBookshelfDrawerContent(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "播放",
+                                    contentDescription = "打开",
                                     tint = HuangguoColors.EmeraldDone,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -603,7 +603,7 @@ fun AgentBookshelfDrawerContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "点击立即播放成片",
+                                    text = "点击立即阅读漫画",
                                     color = HuangguoColors.EmeraldDone,
                                     fontSize = 10.5.sp
                                 )
@@ -634,7 +634,7 @@ fun AgentBookshelfDrawerContent(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "合并整部长片 (${completedEpisodes.size} 章)",
+                                text = "导出全本合订本 (${completedEpisodes.size} 章)",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )

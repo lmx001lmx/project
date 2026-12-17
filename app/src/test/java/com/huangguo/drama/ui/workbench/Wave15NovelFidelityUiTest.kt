@@ -32,18 +32,6 @@ class Wave15NovelFidelityUiTest {
     }
 
     @Test
-    fun assembleFinishingUiState_defaultsSuspenseEndCardToFalse() {
-        val defaultState = AssembleFinishingUiState()
-        assertFalse(defaultState.enableSuspenseEndCard)
-
-        val restoredShortList = AssembleFinishingUiState.fromPersistableList(emptyList())
-        assertFalse(restoredShortList.enableSuspenseEndCard)
-
-        val roundTripped = AssembleFinishingUiState.fromPersistableList(defaultState.toPersistableList())
-        assertFalse(roundTripped.enableSuspenseEndCard)
-    }
-
-    @Test
     fun filterEpisodesByFidelity_filtersAllLowFidelityAndPendingAdapt() {
         val ep1 = Episode(id = "ep_1", projectId = "p1", episodeNumber = 1, title = "第一章", synopsis = "s1")
         val ep2 = Episode(id = "ep_2", projectId = "p1", episodeNumber = 2, title = "第二章", synopsis = "s2")
@@ -54,7 +42,6 @@ class Wave15NovelFidelityUiTest {
             "ep_1" to NovelFidelityReport(
                 dialogueCoveragePercent = 92,
                 missingCharacterNames = emptyList(),
-                estimatedTotalDurationSec = 60,
                 shotCount = 8,
                 suggestions = emptyList(),
                 summary = "忠实度优秀"
@@ -62,7 +49,6 @@ class Wave15NovelFidelityUiTest {
             "ep_2" to NovelFidelityReport(
                 dialogueCoveragePercent = 70,
                 missingCharacterNames = listOf("林墨"),
-                estimatedTotalDurationSec = 45,
                 shotCount = 6,
                 suggestions = listOf("补齐遗漏对白"),
                 summary = "存在遗漏"

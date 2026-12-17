@@ -9,4 +9,6 @@
     <cache-path name="drama_cache_exports" path="exports/" />
     <external-files-path name="external_downloads" path="Download/" />
     <cache-path name="comic_share" path="comic_share/" />
+    <files-path name="agent_comics" path="agent_comics/" />
+    <files-path name="exports_center" path="exports_center/" />
 </paths>

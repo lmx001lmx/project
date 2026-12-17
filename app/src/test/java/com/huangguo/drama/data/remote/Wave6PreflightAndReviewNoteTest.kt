@@ -58,17 +58,13 @@ class Wave6PreflightAndReviewNoteTest {
     @Test
     fun `runPreflightCheck blocks cloud production and deducts score on high risk prompt safety error`() = runTest {
         val baseline = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false
         )
         assertTrue(baseline.readyForCloudProduction)
-        assertEquals(6, baseline.items.size)
+        assertEquals(3, baseline.items.size)
 
         val riskyShots = listOf(
             sampleShot(
@@ -78,11 +74,7 @@ class Wave6PreflightAndReviewNoteTest {
             )
         )
         val report = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false,
@@ -110,11 +102,7 @@ class Wave6PreflightAndReviewNoteTest {
         )
 
         val report = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false,
@@ -147,11 +135,7 @@ class Wave6PreflightAndReviewNoteTest {
         )
 
         val report = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false,
@@ -181,24 +165,16 @@ class Wave6PreflightAndReviewNoteTest {
             )
         )
         val cleanReport = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false,
             circuitBreakerHealths = nonOpenHealths
         )
-        assertEquals(6, cleanReport.items.size)
+        assertEquals(3, cleanReport.items.size)
 
         val combinedReport = checker.runPreflightCheck(
-            videoConfig = readyVideoConfig(),
-            backupVideoConfigs = emptyList(),
             imageConfig = readyImageConfig(),
-            ttsConfig = readyTtsConfig(),
-            lipSyncConfig = readyLipSyncConfig(),
             imageHostConfig = readyImageHostConfig(),
             llmConfig = readyLlmConfig(),
             probeRemote = false,

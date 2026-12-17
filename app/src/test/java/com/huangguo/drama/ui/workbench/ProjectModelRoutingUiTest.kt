@@ -80,8 +80,7 @@ class ProjectModelRoutingUiTest {
 
     @Test
     fun availableResolutionsForProviderReturnsProviderSpecificAndFallbackLists() {
-        assertEquals(listOf("768p", "1080p"), availableResolutionsForProvider("comic_default"))
-        assertEquals(listOf("480p", "720p", "1080p"), availableResolutionsForProvider("comic_default"))
+        assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider("comic_default"))
         assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider(""))
         assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider("unknown"))
     }

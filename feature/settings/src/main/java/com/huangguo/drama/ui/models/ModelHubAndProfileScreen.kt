@@ -214,14 +214,6 @@ fun ModelHubAndProfileScreen(
                         )
                     }
 
-                    item(key = "provider_circuit_breaker_health_card") {
-                        ProviderCircuitBreakerHealthCard(
-                            providerHealthStatuses = providerHealthStatuses,
-                            onResetProviderCircuit = onResetProviderCircuit,
-                            onNotice = { testNotice = it }
-                        )
-                    }
-
                     item(key = "wave8_cost_governance_card") {
                         Wave8CostGovernanceAndBreakerCard(
                             costConfig = costGovernanceConfig,

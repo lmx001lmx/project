@@ -16,9 +16,6 @@ internal fun StudioSessionEffects(
     characterCount: Int,
     wave2Actions: ProjectStudioWave2Actions
 ) {
-    BackHandler(enabled = episodeState.preview != null) {
-        episodeState.preview = null
-    }
     DisposableEffect(session) {
         onDispose {
             runCatching { session.activeVoicePlayer?.release() }

@@ -58,8 +58,6 @@ data class ProductionFunnelMetrics(
                 if (totalEpisodes > 0) add(scriptAdaptationRatio)
                 if (totalCharacters > 0) add(characterReadyRatio)
                 if (totalShots > 0) add(videoCompletionRatio)
-                if (speechShots > 0) add(voiceCompletionRatio)
-                if (eligibleLipSyncShots > 0) add(lipSyncCompletionRatio)
                 if (totalEpisodes > 0) add(exportCompletionRatio)
             }
             if (activeStages.isEmpty()) return 0f
@@ -171,13 +169,13 @@ object ProjectProducerDashboardAnalyzer {
 
         val speechShotList = projectShots.filter { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val speechShots = speechShotList.size
-        val voicedShots = speechShotList.count { false }
+        val voicedShots = 0
 
         val eligibleLipSyncList = projectShots.filter {
             it.dialogue.isNotBlank() && it.scale in LIP_SYNC_ELIGIBLE_SCALES
         }
         val eligibleLipSyncShots = eligibleLipSyncList.size
-        val lipSyncedShots = eligibleLipSyncList.count { false }
+        val lipSyncedShots = 0
 
         val exportedEpisodes = projectEpisodes.count { it.exportedComicPath.isNotBlank() }
 

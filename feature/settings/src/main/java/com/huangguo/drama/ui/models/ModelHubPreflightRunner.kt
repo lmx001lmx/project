@@ -52,6 +52,11 @@ internal suspend fun runModelHubPreflight(
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) null else "" to trimmed
     }
+    val routing = if (projectId != null && ledgerRepository != null) {
+        withContext(Dispatchers.IO) {
+            ledgerRepository.projectModelRoutingStore.getRouting(projectId)
+        }
+    } else null
     val report = preflightChecker.runPreflightCheck(
         imageConfig = effectiveImage,
         imageHostConfig = imageHostConfig,

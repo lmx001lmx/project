@@ -78,7 +78,6 @@ internal fun StudioRouteContent(
     val project by repository.observeProject(projectId).collectAsState(initial = null)
     val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
     val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
-    val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
     val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
     val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
     var bibleCoverage by remember(projectId) { mutableStateOf<String?>(null) }
@@ -151,7 +150,17 @@ internal fun StudioRouteContent(
     }
 
     val status = rememberStudioProjectStatus(
-        projectId, repository, project, eps, shots, chars, scenes, wave8ProjectRouting,
+        projectId = projectId,
+        repository = repository,
+        project = project,
+        eps = eps,
+        shots = shots,
+        chars = chars,
+        scenes = scenes,
+        wave8ProjectRouting = wave8ProjectRouting,
+        studioImageConfig = studioImageConfig,
+        studioLlmConfig = studioLlmConfig,
+        ledgerVersion = ledgerVersion,
     )
 
     val activeProj = project
@@ -242,7 +251,6 @@ internal fun StudioRouteContent(
             onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-            onSelectShotTake = { shotId, take -> launchEdit { repository.selectShotTake(shotId, take) } },
             onEnqueueBackgroundBatch = { _ -> "" },
             onExportJianyingDraft = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
@@ -260,7 +268,6 @@ internal fun StudioRouteContent(
             },
             onGenerateCoverPoster = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onExportJianyingZip = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
-            onUpdateEpisodeSubtitleStyle = { _, _ -> null },
             onGenerateNextEpisode = { projId ->
                 repository.generateNextEpisode(projId)
             },
@@ -271,7 +278,7 @@ internal fun StudioRouteContent(
                 repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
             },
             onEnqueueProductionWithOptions = { _, _ -> "" },
-            onEstimateEpisodeWithOptions = { _, _ -> null },
+            onEstimateEpisodeWithOptions = null,
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
             },
@@ -432,8 +439,18 @@ internal fun StudioRouteContent(
             onAssembleEpisodeWithCache = { _, _, _, _, _, _, _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             wave2Actions = remember(repository) { buildStudioWave2Actions(repository) },
             wave3Actions = studioProductionActions(
-                projectId, repository, context, eps, chars, shots, undoRedoManager,
-                finishingCoverAspect, onSelectPublishPlatform, onTemplateRefresh, finishingSubtitleConfig
+                projectId = projectId,
+                repository = repository,
+                context = context,
+                eps = eps,
+                chars = chars,
+                shots = shots,
+                undoRedoManager = undoRedoManager,
+                episodeState = episodeState,
+                activeEpisodeId = activeStudioEpisodeId,
+                availableStyleTemplates = availableStyleTemplates,
+                finishingCoverAspect = finishingCoverAspect,
+                onTemplateRefresh = onTemplateRefresh,
             ),
             wave8Actions = buildStudioWave8Actions(
                 context = context,
@@ -455,19 +472,6 @@ internal fun StudioRouteContent(
                     targetShotCount = targetShotCount,
                     policy = backgroundPolicy
                 )
-            },
-            onUpdateEpisodeDefaultTransition = { epId, transitionType ->
-                repository.updateEpisodeTransitions(projectId, epId, transitionType)
-            },
-            onGenerateCoverPosterWithAspect = { _, preset ->
-                finishingCoverAspect = preset
-                Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频封面海报生成"))
-            },
-            onFinishingConfigChanged = { burnInConfig, transitionPreset, watermarkConfig, coverAspect ->
-                finishingSubtitleConfig = burnInConfig.normalized()
-                finishingTransitionPreset = transitionPreset
-                finishingWatermarkConfig = watermarkConfig
-                finishingCoverAspect = coverAspect
             },
             onAutoBindMissingCharacters = {
                 val targetEpId = resolveActiveEpisodeIdForUndo(activeStudioEpisodeId, eps)
@@ -561,6 +565,7 @@ internal fun StudioRouteContent(
             characters = chars,
             scenes = scenes,
             llmConfig = studioLlmConfig,
+            globalDefaultVideoProviderId = "",
             globalDefaultImageModel = studioImageConfig.modelName,
             showGlobalSearch = showWave8GlobalSearch,
             onDismissGlobalSearch = { showWave8GlobalSearch = false },

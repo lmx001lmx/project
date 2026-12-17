@@ -76,7 +76,7 @@ internal fun ProductionPreflightCard(
                 }
                 Text(
                     text = if (report == null) {
-                        "一键诊断编剧/生图/视频容灾/TTS/图床/对口型/提示词过审与跨集连续性"
+                        "一键诊断编剧 LLM / 生图 / 图床 / 提示词过审与跨集连续性"
                     } else {
                         "综合评分 ${report.overallScore}/100 · ${if (report.readyForCloudProduction) "云端出片就绪" else "本地演练/待修复"}"
                     },

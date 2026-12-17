@@ -170,15 +170,11 @@ data class ExportedBackgroundWorkPolicy(
     }
 }
 
-/**
- * 独立音频托管配置（用于对口型/云端音频链路上传 WAV/MP3 获取公网直链）。
- */
-@Serializable
-
 @Serializable
 data class ExportedConfigBundle(
     val schemaVersion: Int = 2,
     val includesSecrets: Boolean = false,
+    val activeDefaultProviderId: String = "",
     val maxVideoConcurrency: Int = 2,
     val llmConfig: LlmModelConfig? = null,
     val imageConfig: ImageModelConfig? = null,
@@ -690,7 +686,7 @@ class SecureConfigStore(
                 }
 
                 if ("activeDefaultProviderId" in obj && bundle.activeDefaultProviderId.isNotBlank()) {
-                        it.id == bundle.activeDefaultProviderId.trim()
+                    prefs[activeProviderIdKey] = bundle.activeDefaultProviderId.trim()
                     updatedCount++
                 }
 

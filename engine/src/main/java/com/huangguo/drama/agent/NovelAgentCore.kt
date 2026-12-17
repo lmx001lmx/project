@@ -1385,7 +1385,7 @@ class NovelAgentCore(
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
         appendLine("2. ${state.projectAspectRatio} 精致国漫/漫画视觉规范：所有画面提示词、角色设定图、关键帧与漫画分格必须严格遵循 ${state.projectAspectRatio} 画幅与全书美术圣经。")
         appendLine("3. 绝不截断章节：导入或读取小说时必须完整保留全部章节内容。")
-        appendLine("4. 强制忠实度闭环：adapt_chapter_storyboard 已自动核验修复；若有未解决对白，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
+        appendLine("4. 强制忠实度闭环：adapt_comic_chapter（及修订工具 edit_comic_structure）已内置原著忠实度核验与修复；若有未解决对白或结构问题，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
         appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至完成漫画分格绘制、视觉质检并导出漫画 PDF / CBZ：")
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
         appendLine("   - 门控 B：调用付费生图/漫画绘制工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
@@ -1425,7 +1425,7 @@ class NovelAgentCore(
                 buildString {
                     append("我已确认角色定妆照通过。")
                     if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请立即继续自动推进后续流程：改编章节分镜、核验修复原著忠实度、生成首帧、绘制漫画分格、执行视觉质检并导出漫画 PDF / CBZ。")
+                    append("请立即继续自动推进后续流程：改编章节漫画脚本、核验修复原著忠实度、绘制漫画分格、执行视觉质检并导出漫画 PDF / CBZ。")
                 }
             } else {
                 buildString {

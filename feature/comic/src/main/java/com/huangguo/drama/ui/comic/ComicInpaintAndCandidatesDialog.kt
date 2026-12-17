@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,10 +78,14 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.comicCandidateQualityLabel
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val INPAINT_PRESETS = listOf(
     "重绘人脸" to "Fix face anatomy, clean sharp eyes and natural anime expression",
@@ -105,6 +110,8 @@ fun ComicInpaintAndCandidatesDialog(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var submittingMask by remember(panel.id) { mutableStateOf(false) }
     var tab by remember(panel.id, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var brushRadiusDp by remember { mutableFloatStateOf(22f) }
     var instruction by remember { mutableStateOf("") }
@@ -469,51 +476,73 @@ fun ComicInpaintAndCandidatesDialog(
                     if (tab == 0) {
                         Button(
                             onClick = {
-                                val outW = 512
-                                val outH = (outW / panel.aspect.aspectRatio).toInt().coerceIn(256, 1024)
-                                val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                                val maskFile = File.createTempFile("comic_mask_${panel.id}_", ".png", context.cacheDir)
-                                try {
-                                    val c = AndroidCanvas(bmp)
-                                    c.drawColor(android.graphics.Color.BLACK)
-                                    val scaleX = outW / canvasWidthPx.coerceAtLeast(1f)
-                                    val scaleY = outH / canvasHeightPx.coerceAtLeast(1f)
-                                    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                                        color = android.graphics.Color.WHITE
-                                        style = AndroidPaint.Style.STROKE
-                                        strokeCap = AndroidPaint.Cap.ROUND
-                                        strokeJoin = AndroidPaint.Join.ROUND
-                                    }
-                                    strokes.forEach { (pts, width) ->
-                                        paint.strokeWidth = (width * (scaleX + scaleY) * 0.5f).coerceAtLeast(8f)
-                                        if (pts.size == 1) {
-                                            c.drawCircle(pts.first().x * scaleX, pts.first().y * scaleY, paint.strokeWidth * 0.5f, paint)
-                                        } else {
-                                            for (k in 1 until pts.size) {
-                                                c.drawLine(
-                                                    pts[k - 1].x * scaleX, pts[k - 1].y * scaleY,
-                                                    pts[k].x * scaleX, pts[k].y * scaleY, paint
-                                                )
+                                if (submittingMask) return@Button
+                                submittingMask = true
+                                val currentStrokes = strokes.map { (pts, width) -> pts.toList() to width }
+                                val currentInstruction = instruction.trim()
+                                val wPx = canvasWidthPx.coerceAtLeast(1f)
+                                val hPx = canvasHeightPx.coerceAtLeast(1f)
+                                val aspectRatio = panel.aspect.aspectRatio
+                                val panelId = panel.id
+                                val cacheDir = context.cacheDir
+                                scope.launch {
+                                    try {
+                                        val maskResult = withContext(Dispatchers.IO) {
+                                            runCatchingCancellable {
+                                                val outW = 512
+                                                val outH = (outW / aspectRatio).toInt().coerceIn(256, 1024)
+                                                val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                                                val maskFile = File.createTempFile("comic_mask_${panelId}_", ".png", cacheDir)
+                                                try {
+                                                    val c = AndroidCanvas(bmp)
+                                                    c.drawColor(android.graphics.Color.BLACK)
+                                                    val scaleX = outW / wPx
+                                                    val scaleY = outH / hPx
+                                                    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                                        color = android.graphics.Color.WHITE
+                                                        style = AndroidPaint.Style.STROKE
+                                                        strokeCap = AndroidPaint.Cap.ROUND
+                                                        strokeJoin = AndroidPaint.Join.ROUND
+                                                    }
+                                                    currentStrokes.forEach { (pts, width) ->
+                                                        paint.strokeWidth = (width * (scaleX + scaleY) * 0.5f).coerceAtLeast(8f)
+                                                        if (pts.size == 1) {
+                                                            c.drawCircle(pts.first().x * scaleX, pts.first().y * scaleY, paint.strokeWidth * 0.5f, paint)
+                                                        } else {
+                                                            for (k in 1 until pts.size) {
+                                                                c.drawLine(
+                                                                    pts[k - 1].x * scaleX, pts[k - 1].y * scaleY,
+                                                                    pts[k].x * scaleX, pts[k].y * scaleY, paint
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    FileOutputStream(maskFile).use { fos ->
+                                                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                                                        fos.flush()
+                                                    }
+                                                } finally {
+                                                    if (!bmp.isRecycled) bmp.recycle()
+                                                }
+                                                maskFile
                                             }
                                         }
+                                        maskResult.getOrNull()?.let { maskFile ->
+                                            val hint = if (currentStrokes.isEmpty()) "full-frame refinement" else "user painted mask (${currentStrokes.size} strokes)"
+                                            onSubmitRegionInpaint(panelId, maskFile, currentInstruction, hint)
+                                        }
+                                    } finally {
+                                        submittingMask = false
                                     }
-                                    FileOutputStream(maskFile).use { fos ->
-                                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                                        fos.flush()
-                                    }
-                                } finally {
-                                    if (!bmp.isRecycled) bmp.recycle()
                                 }
-                                val hint = if (strokes.isEmpty()) "full-frame refinement" else "user painted mask (${strokes.size} strokes)"
-                                onSubmitRegionInpaint(panel.id, maskFile, instruction.trim(), hint)
                             },
-                            enabled = !isBusy && instruction.isNotBlank(),
+                            enabled = !isBusy && !submittingMask && instruction.isNotBlank(),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(if (isBusy) " 局部重绘中…" else " 执行局部重绘", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isBusy || submittingMask) " 局部重绘中…" else " 执行局部重绘", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

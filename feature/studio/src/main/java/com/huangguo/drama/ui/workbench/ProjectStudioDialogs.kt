@@ -199,11 +199,6 @@ internal fun EditShotDialog(
                         ChipButton(s.label, scale == s) { scale = s }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                }
                 if (characters.isNotEmpty()) {
                     Text("出场角色一致性绑定", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
                     Row(
@@ -228,12 +223,6 @@ internal fun EditShotDialog(
                         scenes.forEach { sc ->
                             ChipButton(sc.name, selectedSceneId == sc.id) { selectedSceneId = sc.id }
                         }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("时长：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    listOf(5, 6, 8, 10).forEach { sec ->
-                        ChipButton("${sec}s", duration == sec) { duration = sec }
                     }
                 }
             }

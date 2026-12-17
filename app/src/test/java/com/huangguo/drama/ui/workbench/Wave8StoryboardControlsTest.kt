@@ -37,8 +37,7 @@ class Wave8StoryboardControlsTest {
         id: String,
         index: Int,
         episodeId: String = "ep_1",
-        projectId: String = "proj_1",
-        lipSyncedVideoPath: String = ""
+        projectId: String = "proj_1"
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,
@@ -46,8 +45,7 @@ class Wave8StoryboardControlsTest {
         shotIndex = index,
         visualPrompt = "测试画面 #$index",
         dialogue = "测试台词 #$index",
-        status = ShotStatus.COMPLETED,
-        lipSyncedVideoPath = lipSyncedVideoPath
+        status = ShotStatus.COMPLETED
     )
 
     // ==================== Wave8StoryboardSelectionState ====================
@@ -207,12 +205,6 @@ class Wave8StoryboardControlsTest {
         val parsed = validateWave8BatchDuration(" 12 ")
         assertTrue(parsed.isValid)
         assertNull(parsed.errorMessage)
-
-        // 钳位工具
-        assertEquals(1, clampWave8DurationSeconds(-5))
-        assertEquals(1, clampWave8DurationSeconds(0))
-        assertEquals(8, clampWave8DurationSeconds(8))
-        assertEquals(30, clampWave8DurationSeconds(45))
     }
 
     // ==================== Compose UI Tests ====================
@@ -240,7 +232,7 @@ class Wave8StoryboardControlsTest {
                     onMoveDown = { events += "down" },
                     onOpenAiRewrite = { events += "rewrite:$it" },
                     onImportCustomAudio = { events += "audio:$it" },
-                    onRollbackLipSync = { events += "rollback:$it" }
+                    onRollbackLipSync = {}
                 )
             }
         }
@@ -251,7 +243,6 @@ class Wave8StoryboardControlsTest {
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_AI_REWRITE_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_IMPORT_AUDIO_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG).performScrollTo().performClick()
 
         assertEquals(
             listOf(
@@ -259,8 +250,7 @@ class Wave8StoryboardControlsTest {
                 "merge:shot_8",
                 "up",
                 "rewrite:shot_8",
-                "audio:shot_8",
-                "rollback:shot_8"
+                "audio:shot_8"
             ),
             events
         )
@@ -272,7 +262,6 @@ class Wave8StoryboardControlsTest {
         canDown = true
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag(WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG).assertDoesNotExist()
         composeRule.onNodeWithTag(WAVE8_ACTION_MERGE_NEXT_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_UP_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsEnabled().performScrollTo().performClick()

@@ -11,9 +11,7 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.ModelSubmission
-import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.DramaGenre
-import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient

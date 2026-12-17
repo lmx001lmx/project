@@ -275,6 +275,9 @@ object PromptCompiler {
             append(
                 shot.visualPrompt.trim().ifBlank {
                     when {
+                        !isLiveAction && isSquare -> "方画幅精致国漫厚涂叙事定格画面"
+                        !isLiveAction && isLandscape -> "精致国漫厚涂宽屏叙事定格画面"
+                        !isLiveAction -> "竖屏精致国漫叙事定格画面"
                         isSquare -> "方画幅电影级真人写实叙事定格画面"
                         isLandscape -> "电影级真人写实叙事定格画面"
                         else -> "竖屏影视核心冲突定格画面"
@@ -559,7 +562,11 @@ object PromptCompiler {
         val subjectContent = buildString {
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                    if (!isLiveAction) {
+                        if (isLandscape || isSquare) "精致国漫厚涂叙事画面" else "竖屏国漫核心冲突画面"
+                    } else {
+                        if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                    }
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -631,6 +638,9 @@ object PromptCompiler {
 
         val styleContent = project.visualStyle.trim().ifBlank {
             when {
+                !isLiveAction && isSquare -> "精致国漫厚涂方画幅质感"
+                !isLiveAction && isLandscape -> "精致国漫厚涂宽屏质感"
+                !isLiveAction -> "精致国漫厚涂竖屏质感"
                 isSquare -> "电影级真人写实方画幅质感"
                 isLandscape -> "电影级真人写实宽屏长片质感"
                 else -> "电影级写实竖屏影视质感"

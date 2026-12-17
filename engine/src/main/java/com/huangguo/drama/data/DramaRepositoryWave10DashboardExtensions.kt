@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.CostGovernanceConfig
+import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.ProjectProducerDashboardAnalyzer
 import com.huangguo.drama.domain.ProjectProducerDashboardReport
 import kotlinx.coroutines.CancellationException
@@ -35,7 +36,12 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
     }
 
     val bookCostEstimate = try {
-        estimateBookRemainingCost(cleanProjectId)
+        ProductionCostEstimator.estimateBookRemainingCost(
+            episodes = episodes,
+            shotsByEpisode = shots.groupBy { it.episodeId },
+            imageConfig = imageConfigFlow.first(),
+            lockedShotIds = getLockedShotIds()
+        )
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

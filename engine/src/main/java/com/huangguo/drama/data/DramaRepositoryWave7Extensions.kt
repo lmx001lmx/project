@@ -100,8 +100,6 @@ suspend fun DramaRepository.splitStoryboardShot(
         remotePollEndpoint = "",
         keyframeLocalPath = "",
         errorMessage = "",
-        trimStartMs = 0L,
-        trimEndMs = 0L,
         updatedAt = now
     )
 
@@ -116,9 +114,6 @@ suspend fun DramaRepository.splitStoryboardShot(
         remotePollEndpoint = "",
         keyframeLocalPath = "",
         errorMessage = "",
-        trimStartMs = 0L,
-        trimEndMs = 0L,
-        audioOffsetMs = 0L,
         updatedAt = now
     )
 
@@ -192,8 +187,6 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
         remoteTaskId = "",
         remotePollEndpoint = "",
         errorMessage = "",
-        trimStartMs = 0L,
-        trimEndMs = 0L,
         updatedAt = now
     )
 
@@ -638,7 +631,7 @@ internal fun StoryboardShot.localMediaPaths() = listOf(keyframeLocalPath).absolu
 internal fun SceneAsset.localMediaPaths() = listOf(localImagePath, referenceImageUrl).absoluteMediaPaths()
 
 internal fun CharacterAsset.localMediaPaths() =
-    listOf(referenceImageUrl, voiceReferencePath, voiceReferenceUrl).absoluteMediaPaths()
+    listOf(referenceImageUrl).absoluteMediaPaths()
 
 private fun List<String>.absoluteMediaPaths() = map { it.trim().removePrefix("file://") }.filter { it.startsWith('/') }
 
@@ -683,13 +676,8 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
             if (shot.id == excludedShotId) return@forEach
             recordShot(shot)
         }
-        observeProjectTakes(project.id).first().forEach { take ->
-            if (take.shotId == excludedShotId) return@forEach
-            recordIfLocal(take.keyframeLocalPath)
-        }
         episodes.forEach { episode ->
             episodeSnapshotStore.snapshotsForReferences(project.id, episode.id).forEach { snapshot ->
-                snapshot.takes.orEmpty().forEach { recordIfLocal(it.keyframeLocalPath) }
                 snapshot.shots.forEach { recordShot(it.toStoryboardShot()) }
             }
         }
@@ -711,10 +699,6 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
         recordIfLocal(findLatestProjectCoverFile(project.id)?.absolutePath)
     }
 
-    allTheaterEpisodesFlow.first().forEach { ep ->
-        recordIfLocal(ep.videoUri)
-    }
-
     // JSON backups retain the source media paths so they can be restored later. Keep those
     // assets live even if their project rows have since been removed from Room.
     val backupDir = File(exportsDir, "backups")
@@ -727,7 +711,6 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
                 ?.let { backup ->
                     backup.episodes.forEach { recordIfLocal(it.exportedComicPath) }
                     backup.shots.forEach(::recordShot)
-                    backup.takes.forEach { recordIfLocal(it.keyframeLocalPath) }
                     backup.characters.forEach { character ->
                         character.localMediaPaths().forEach(::recordIfLocal)
                     }

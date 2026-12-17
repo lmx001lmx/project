@@ -139,12 +139,9 @@ internal fun StoryboardShotCard(
     projectModelOverride: String = ""
 ) {
     val resume = shot.hasPendingRemoteTask()
-    val requestedProvider = if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }.trim()
-    val providerId = config?.providerType?.id ?: requestedProvider
-    val providerBadge = provider?.shortBadge ?: providerId
-    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank {
-        config?.modelName ?: provider?.defaultModel.orEmpty()
-    }
+    val providerId = (if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }).trim()
+    val providerBadge = providerId.ifBlank { "默认" }
+    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank { shot.modelName }.ifBlank { "默认模型" }
     val isBusy = shot.status == ShotStatus.SUBMITTING || "video:${shot.id}" in busyShotActions
     val canMoveUp = fullIndex > 0
     val canMoveDown = fullIndex in 0 until shots.lastIndex
@@ -156,13 +153,11 @@ internal fun StoryboardShotCard(
     LaunchedEffect(
         shot.id,
         shot.keyframeLocalPath,
-        shot.keyframeLocalPath,
         shot.status,
         shotHasBusyAction
     ) {
         mediaExistence = withContext(Dispatchers.IO) {
             computeShotMediaExistence(
-                keyframeLocalPath = shot.keyframeLocalPath,
                 keyframeLocalPath = shot.keyframeLocalPath
             )
         }
@@ -365,35 +360,12 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Audio / Keyframe / Timeline / SFX / Transition / Asset Binding section
-        ShotPipelineAndTimelineSection(
-            shot = shot,
-            characters = characters,
-            scenes = scenes,
-            busyShotActions = busyShotActions,
-            hasKeyframe = mediaExistence.hasKeyframe,
-            hasAudio = mediaExistence.hasAudio,
-            editingLastFrameShotId = editingLastFrameShotId,
-            lastFrameUrlDraft = lastFrameUrlDraft,
-            onEditingLastFrameShotIdChange = onEditingLastFrameShotIdChange,
-            onLastFrameUrlDraftChange = onLastFrameUrlDraftChange,
-            onGenerateKeyframe = onGenerateKeyframe,
-            onExtractPrevTailFrame = onExtractPrevTailFrame,
-            onGenerateShotAudio = onGenerateShotAudio,
-            onApplyLipSync = onApplyLipSync,
-            onUpdateShotLastFrame = onUpdateShotLastFrame,
-            onUpdateShotSfxTransition = onUpdateShotSfxTransition,
-            onUpdateShotTimeline = onUpdateShotTimeline,
-            onUpdateShotAssetBindings = onUpdateShotAssetBindings
-        )
-
         // Advanced Actions + Inline Drawers + Takes + Primary Action Row
         ShotAdvancedActionsAndDrawersSection(
             shot = shot,
             shots = shots,
             fullIndex = fullIndex,
             selectedEpisodeId = selectedEpisodeId,
-            takes = takes,
             busyShotActions = busyShotActions,
             lockedShotIds = lockedShotIds,
             shotReviewNotes = shotReviewNotes,
@@ -440,7 +412,6 @@ internal fun StoryboardShotCard(
             onToggleReviewNoteResolved = onToggleReviewNoteResolved,
             onDeleteReviewNote = onDeleteReviewNote,
             onExtractShotFrameAtMs = onExtractShotFrameAtMs,
-            onSelectTake = onSelectTake,
             onPreviewShot = onPreviewShot,
             onGenerateShot = onGenerateShot,
             onEditShot = onEditShot,

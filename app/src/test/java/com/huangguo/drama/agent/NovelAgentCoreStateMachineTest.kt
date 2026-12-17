@@ -709,16 +709,15 @@ class NovelAgentCoreStateMachineTest {
         }
         val executor = LambdaToolExecutor { tool, _, _ ->
             if (tool == "read_chapter_source") AgentToolExecutionResult(true, "乙", """{"project_id":"b","project_title":"乙"}""",
-                previewVideoPath = "b.mp4") else AgentToolExecutionResult(true, "完成", "{}")
+                artifactPaths = listOf("b.mp4")) else AgentToolExecutionResult(true, "完成", "{}")
         }
         val core = NovelAgentCore(setupSlotStore(dir), AgentSessionStore(dir), llm, executor,
-            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = AgentSessionState("chat", "a", "甲", latestPreviewVideoPath = "a.mp4"))
+            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = AgentSessionState("chat", "a", "甲"))
         core.sendUserMessage("参考乙的第一章，继续制作甲")
         assertEquals(listOf("a", "a"), executor.executedTools.map { it.third.projectId })
         val state = core.sessionState.value
         assertEquals("a", state.projectId)
         assertEquals("甲", state.projectTitle)
-        assertEquals("a.mp4", state.latestPreviewVideoPath)
     }
 
     @Test

@@ -15,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import com.huangguo.drama.ExternalDocument
 import com.huangguo.drama.describeExternalDocument
 import com.huangguo.drama.domain.NovelChapterParser

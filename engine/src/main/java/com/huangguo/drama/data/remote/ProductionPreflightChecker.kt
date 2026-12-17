@@ -128,7 +128,8 @@ class ProductionPreflightChecker(
             llmItem.status != PreflightStatus.ERROR &&
                 imageItem.status != PreflightStatus.ERROR &&
                 imageHostItem.status != PreflightStatus.ERROR &&
-                !hasPromptSafetyError
+                !hasPromptSafetyError &&
+                longFormItems.none { it.status == PreflightStatus.ERROR }
 
         val summary = buildSummary(
             items = items,
@@ -547,7 +548,16 @@ class ProductionPreflightChecker(
         apiKey: String,
         keyHintTarget: String
     ): PreflightCheckItem = withContext(Dispatchers.IO) {
-        val probeUrl = "${baseUrl.trim().trimEnd('/')}/models"
+        val normalizedBase = baseUrl.trim().trimEnd('/').let { trimmed ->
+            when {
+                trimmed.endsWith("/chat/completions", ignoreCase = true) ->
+                    trimmed.dropLast("/chat/completions".length).trimEnd('/')
+                trimmed.endsWith("/images/generations", ignoreCase = true) ->
+                    trimmed.dropLast("/images/generations".length).trimEnd('/')
+                else -> trimmed
+            }
+        }
+        val probeUrl = "$normalizedBase/models"
         val startMs = System.currentTimeMillis()
         if (!coroutineContext.isActive) {
             throw CancellationException("Preflight probe cancelled")

@@ -395,7 +395,6 @@ class AgentSessionStoreHardeningTest {
                     title = "确认定妆照",
                     description = "请确认主角造型"
                 ),
-                latestPreviewVideoPath = "/tmp/preview/ep1.mp4",
                 updatedAtMs = 5_000L
             )
         )
@@ -432,7 +431,6 @@ class AgentSessionStoreHardeningTest {
         assertEquals(2, newest.messageCount)
         assertEquals("已完成第1集分镜", newest.lastMessagePreview)
         assertTrue(newest.hasPendingApproval)
-        assertEquals("/tmp/preview/ep1.mp4", newest.latestPreviewVideoPath)
         assertEquals(5_000L, newest.updatedAtMs)
 
         // Backward-compatible alias returns identical result

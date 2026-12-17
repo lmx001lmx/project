@@ -188,26 +188,10 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
 
         for (epId in requestedIds) {
             currentCoroutineContext().ensureActive()
-            var episode = episodesById[epId]
+            val episode = episodesById[epId]
             if (episode == null) {
                 missing += epId
                 continue
-            }
-            val originalFile = File(episode.exportedComicPath)
-            val originalTime = episode.exportedAt
-            if (!originalFile.isFile || originalFile.length() == 0L ||
-                (originalTime > 0L && dao.getEpisodeShots(epId).any { it.updatedAt > originalTime })) {
-                val rendered = assembleEpisodeVideo(epId, exportToGallery = false,
-                    burnSubtitles = episode.burnSubtitles, requireVoiceover = true)
-                if (rendered.isFailure) {
-                    failed[epId] = "第${episode.episodeNumber}集：${rendered.exceptionOrNull()?.message ?: "自动成片失败"}"
-                    continue
-                }
-                episode = dao.getEpisode(epId)?.toDomain()?.takeIf { it.projectId == project.id }
-                if (episode == null) {
-                    missing += epId
-                    continue
-                }
             }
             val rawVideoPath = episode.exportedComicPath.trim()
             if (rawVideoPath.isEmpty()) {

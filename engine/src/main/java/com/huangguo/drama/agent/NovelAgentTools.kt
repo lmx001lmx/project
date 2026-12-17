@@ -794,18 +794,18 @@ class RepositoryNovelToolExecutor(
             context = context,
             chapterNumber = episode.episodeNumber
         ) {
-            withContext(plan) { generateShotAssets(episode, shots, context, audio = false) }
+            withContext(plan) { generateShotAssets(episode, shots, context) }
         }
     }
 
     private fun hasMedia(path: String): Boolean = path.isNotBlank() && File(path).let { it.isFile && it.canRead() && it.length() > 0L }
 
     private suspend fun generateShotAssets(
-        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext, audio: Boolean
+        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext
     ): AgentToolExecutionResult {
         fun pathOf(shot: StoryboardShot) = shot.keyframeLocalPath
         val approved = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[MediaGenerationPlan]).shots.toSet()
-        val label = if (audio) "配音" else "分镜首帧"
+        val label = "分镜首帧"
         val paths = mutableListOf<String>()
         val failures = linkedMapOf<String, String>()
         for ((index, shot) in shots.withIndex()) {
@@ -836,8 +836,8 @@ class RepositoryNovelToolExecutor(
             payloadJson = buildJsonObject {
                 put("episode_id", episode.id)
                 put("chapter_number", episode.episodeNumber)
-                put(if (audio) "speakable_shots" else "total_shots", shots.size)
-                put(if (audio) "generated_audio_count" else "keyframes_ready", paths.size)
+                put("total_shots", shots.size)
+                put("keyframes_ready", paths.size)
                 put("failed_count", failures.size)
                 put("failed_shot_ids", JsonArray(failures.keys.map { JsonPrimitive(it) }))
                 put("failures", JsonObject(failures.mapValues { JsonPrimitive(it.value) }))
@@ -1137,7 +1137,7 @@ class RepositoryNovelToolExecutor(
         repository.createProject(
             title = title,
             genre = DramaGenre.NOVEL_GENERAL,
-            logline = "《$title》原著忠实长篇影视化改编（16:9 电影级真人写实）",
+            logline = "《$title》原著忠实长篇漫画改编（3:4 竖版国漫分格）",
             visualStyle = visualStyle,
             providerId = providerId
         ).also { created ->
@@ -1199,7 +1199,7 @@ class RepositoryNovelToolExecutor(
         const val TOOL_INSPECT_VISUAL_CONSISTENCY = "inspect_visual_consistency"
 
         internal const val DEFAULT_CINEMA_VISUAL_STYLE =
-            "精致国漫厚涂质感，35mm 自然光影，16:9 长篇小说忠实影视化构图"
+            "精致国漫厚涂质感，细腻光影与线条表现，3:4 竖版漫画分格忠实原著构图"
 
         /**
          * 预算门控判定：

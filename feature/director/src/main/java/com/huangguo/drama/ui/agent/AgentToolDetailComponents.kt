@@ -94,12 +94,12 @@ internal fun ToolDetailAssetRow(
     ) {
         Text(
             text = asset.kindLabel,
-            color = if (asset.isVideo) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
+            color = if (asset.canOpen) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (asset.isVideo) HuangguoColors.AccentSoftBg else HuangguoColors.SuccessSoftBg)
+                .background(if (asset.canOpen) HuangguoColors.AccentSoftBg else HuangguoColors.SuccessSoftBg)
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
         Column(
@@ -123,7 +123,7 @@ internal fun ToolDetailAssetRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (asset.isVideo && onPlayVideo != null) {
+        if (asset.canOpen && onPlayVideo != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -135,12 +135,12 @@ internal fun ToolDetailAssetRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "播放视频",
+                    contentDescription = "打开作品",
                     tint = Color.White,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = "播放",
+                    text = "打开",
                     color = Color.White,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -158,7 +158,7 @@ internal data class ToolStatusBadgeStyle(
 
 internal data class ToolAssetEntry(
     val path: String,
-    val isVideo: Boolean,
+    val canOpen: Boolean,
     val kindLabel: String
 )
 
@@ -243,6 +243,6 @@ internal fun buildAssetEntries(
             isImage -> "图片"
             else -> "资产"
         }
-        ToolAssetEntry(path = path, isVideo = false, kindLabel = kindLabel)
+        ToolAssetEntry(path = path, canOpen = isComic || isImage, kindLabel = kindLabel)
     }
 }

@@ -258,6 +258,7 @@ internal fun MangaPageReaderView(
             val pagePanels = remember(page, panelById) {
                 page.panelIds.mapNotNull { panelById[it] }
             }
+            val fallbackZoom = remember(pagePos) { mutableFloatStateOf(1f) }
             MangaSinglePageContent(
                 page = page,
                 rightToLeft = isRightToLeft,
@@ -268,7 +269,7 @@ internal fun MangaPageReaderView(
                 previousChapter = previousChapter,
                 nextChapter = nextChapter,
                 onSelectChapter = onSelectChapter,
-                zoom = if (pagePos == safePageIdx) activeZoom else remember(pagePos) { mutableFloatStateOf(1f) },
+                zoom = if (pagePos == safePageIdx) activeZoom else fallbackZoom,
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
@@ -631,22 +632,46 @@ private fun MangaSinglePageContent(
                 }
             }
 
+            val rects = ComicLayoutEngine.computePagePanelRects(page.layoutTemplate, 1080f, 1500f, rightToLeft = rightToLeft)
             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.72f)) {
-                val rects = ComicLayoutEngine.computePagePanelRects(page.layoutTemplate, 1080f, 1500f, rightToLeft = rightToLeft)
-                pagePanels.zip(rects).forEach { (panel, rect) ->
-                            MangaGridPreviewCell(
-                                panel = panel,
-                                onImageClick = {
-                                    if (panel.imagePath.isNotBlank()) {
-                                        onPanelPreviewClick(panel)
-                                    } else {
-                                        onPanelEditClick(panel)
-                                    }
-                                },
-                                onEditClick = { onPanelEditClick(panel) },
-                                modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
-                                    .size(maxWidth * (rect.width / 1080f), maxHeight * (rect.height / 1500f))
-                            )
+                pagePanels.take(rects.size).zip(rects).forEach { (panel, rect) ->
+                    MangaGridPreviewCell(
+                        panel = panel,
+                        onImageClick = {
+                            if (panel.imagePath.isNotBlank()) {
+                                onPanelPreviewClick(panel)
+                            } else {
+                                onPanelEditClick(panel)
+                            }
+                        },
+                        onEditClick = { onPanelEditClick(panel) },
+                        modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
+                            .size(maxWidth * (rect.width / 1080f), maxHeight * (rect.height / 1500f))
+                    )
+                }
+            }
+            val overflowPanels = pagePanels.drop(rects.size)
+            if (overflowPanels.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    overflowPanels.forEach { panel ->
+                        MangaGridPreviewCell(
+                            panel = panel,
+                            onImageClick = {
+                                if (panel.imagePath.isNotBlank()) {
+                                    onPanelPreviewClick(panel)
+                                } else {
+                                    onPanelEditClick(panel)
+                                }
+                            },
+                            onEditClick = { onPanelEditClick(panel) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                        )
+                    }
                 }
             }
         }

@@ -93,8 +93,7 @@ class Wave9PortableBackupAndTrashPurgeTest {
             sceneId = scene1.id,
             visualPrompt = "青衫剑客立于云海古亭",
             dialogue = "风起之前，先决胜负。",
-            keyframeLocalPath = keyframeFile.absolutePath,
-            lipSyncedVideoPath = lipSyncFile.absolutePath
+            keyframeLocalPath = keyframeFile.absolutePath
         )
         val shotWithTextSfx = StoryboardShot(
             id = "shot_wave9_02",
@@ -222,7 +221,6 @@ class Wave9PortableBackupAndTrashPurgeTest {
         }
 
         assertRestoredFile(restoredShot1.keyframeLocalPath, keyframeBytes)
-        assertRestoredFile(restoredShot1.lipSyncedVideoPath, lipSyncBytes)
 
         // Non-file sfxCue text remains untouched
         val restoredShot2 = imported.shots.first { it.shotIndex == 2 }

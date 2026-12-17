@@ -21,7 +21,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.filterToOne
 import com.huangguo.drama.TopTab
 import com.huangguo.drama.mainTabs
-import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.PreflightStatus
@@ -43,7 +42,6 @@ import com.huangguo.drama.ui.queue.GenerationQueueScreen
 import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
-import com.huangguo.drama.ui.workbench.VisualTimelineCard
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -194,65 +192,5 @@ class WorkbenchPureModeAndQueueTest {
 
         // Verify route helper functions remain intact for backward compatibility
         assertEquals("studio/p_1", buildStudioRoute("p_1"))
-        assertEquals("player/d_1?episode=2", buildPlayerRoute("d_1", 2))
     }
-
-
-
-
-
-
-    @Test
-    fun visualTimelineRendersPureNarrationAndMixedDialogueInT1TrackAndDetail() {
-        val shots = listOf(
-            StoryboardShot(
-                id = "shot_narr_only",
-                episodeId = "ep_tl_1",
-                projectId = "proj_tl_1",
-                shotIndex = 1,
-                visualPrompt = "雪夜雷达峰远景",
-                dialogue = "",
-                narration = "风雪漫过雷达峰，深空传来微弱脉冲。",
-                status = ShotStatus.COMPLETED
-            ),
-            StoryboardShot(
-                id = "shot_narr_and_dlg",
-                episodeId = "ep_tl_1",
-                projectId = "proj_tl_1",
-                shotIndex = 2,
-                visualPrompt = "控制室特写",
-                dialogue = "不要回答！",
-                narration = "他缓缓按下发送键。",
-                status = ShotStatus.COMPLETED
-            )
-        )
-        var selectedId by mutableStateOf<String?>("shot_narr_only")
-
-        composeRule.setContent {
-            HuangguoTheme {
-                VisualTimelineCard(
-                    shots = shots,
-                    selectedShotId = selectedId,
-                    hasBgm = false,
-                    onSelectShot = { selectedId = it },
-                    onUpdateTrimAndOffset = { _, _, _, _ -> },
-                    onMoveShot = { _, _ -> }
-                )
-            }
-        }
-
-        // Pure narration shot renders with [旁白] prefix on T1 track and detail status badge
-        composeRule.onNodeWithText("[旁白] 风雪漫过雷达峰，深空传来微弱脉冲。").assertIsDisplayed()
-        composeRule.onNodeWithText("纯旁白").assertIsDisplayed()
-        composeRule.onNodeWithText("旁白：风雪漫过雷达峰，深空传来微弱脉冲。").assertIsDisplayed()
-
-        // Switch to shot #2 with both narration and dialogue
-        composeRule.onNodeWithContentDescription("视频轨分镜#2").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("旁白+对白").assertIsDisplayed()
-        composeRule.onNodeWithText("旁白：他缓缓按下发送键。").assertIsDisplayed()
-        composeRule.onNodeWithText("对白：不要回答！").assertIsDisplayed()
-    }
-
-
 }

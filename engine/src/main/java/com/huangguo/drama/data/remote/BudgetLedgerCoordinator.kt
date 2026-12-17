@@ -167,8 +167,20 @@ object BudgetLedgerCoordinator {
                 stream.write(journalJson.encodeToString(reservation).toByteArray(Charsets.UTF_8))
                 stream.fd.sync()
             }
-            Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            }
         } finally {
             temporary.delete()
         }
@@ -210,11 +222,15 @@ object BudgetLedgerCoordinator {
     }
 
     /** Called only after dispatch and automatic settlement have ended. */
-    suspend fun markAwaitingReconciliation(reservation: BudgetReservation) = withLedgerLock {
-        val saved = pendingReservations(File(reservation.ledgerKey)).single { it.id == reservation.id }
-        check(saved.processId == processId)
-        persist(saved.copy(dispatchStarted = true, awaitingReconciliation = true))
-        changes.update { it + 1L }
+    suspend fun markAwaitingReconciliation(reservation: BudgetReservation) {
+        if (reservation.amountCny <= 0.0) return
+        withLedgerLock {
+            val saved = pendingReservations(File(reservation.ledgerKey))
+                .firstOrNull { it.id == reservation.id } ?: return@withLedgerLock
+            check(saved.processId == processId)
+            persist(saved.copy(dispatchStarted = true, awaitingReconciliation = true))
+            changes.update { it + 1L }
+        }
     }
 
     internal fun canReconcileModel(item: BudgetReservation): Boolean = item.dispatchStarted &&
@@ -228,9 +244,11 @@ object BudgetLedgerCoordinator {
 
     internal suspend fun markRejected(reservation: BudgetReservation) {
         // Keep the amount reserved during backoff, but a process restart can safely discard it.
-        if (reservation.amountCny > 0.0) withLedgerLock {
+        if (reservation.amountCny <= 0.0) return
+        withLedgerLock {
             val saved = if (reservation.videoShotId.isBlank()) {
-                pendingReservations(File(reservation.ledgerKey)).single { it.id == reservation.id }
+                pendingReservations(File(reservation.ledgerKey))
+                    .firstOrNull { it.id == reservation.id } ?: return@withLedgerLock
             } else reservation
             persist(saved.copy(dispatchStarted = false))
         }

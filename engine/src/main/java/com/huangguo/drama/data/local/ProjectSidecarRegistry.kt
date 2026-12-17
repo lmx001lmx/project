@@ -306,16 +306,6 @@ object ProjectSidecarRegistry {
             fileSuffix = ".json",
             includeInPortableBackup = true,
             cascadeDeleteWithProject = false
-        ),
-        SidecarStoreDescriptor(
-            id = ID_SHOT_SFX_MIX,
-            scope = SidecarScope.PROJECT_SCOPED,
-            storageLayout = SidecarStorageLayout.SHARED_MULTI_PROJECT_FILE,
-            subdirectory = "",
-            filePrefix = "",
-            fileSuffix = ".json",
-            includeInPortableBackup = true,
-            cascadeDeleteWithProject = false
         )
     )
 
@@ -503,24 +493,6 @@ object ProjectSidecarRegistry {
             }
         }
 
-        val normalizedShotIds = shotIds.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-        if (normalizedShotIds.isNotEmpty()) {
-            withCanonicalPathLock(sfxMixFile) {
-                if (sfxMixFile.exists() && sfxMixFile.isFile) {
-                    val canonicalSfx = runCatching { sfxMixFile.canonicalFile }.getOrNull()
-                    if (canonicalSfx != null && isWithinDirectory(canonicalBase, canonicalSfx)) {
-                        runCatching {
-                        }.onFailure { err ->
-                            errors += "Failed to prune ${sfxMixFile.name}: ${err.message}"
-                        }
-                    }
-                }
-            }
-        }
-
         return SidecarPurgeReport(
             projectId = cleanProjectId,
             deletedCount = deletedCount,
@@ -656,14 +628,13 @@ object ProjectSidecarRegistry {
                         require(!id.isNullOrBlank() && old.isNotBlank() && sourceProjectId.isNotBlank())
                         fun name(value: String) = "snapshot_${EpisodeSnapshotStore.toSafeEpisodeId(value)}.json"
                         require(fileName == name(old) && snapshots.all { snapshot ->
-                            snapshot.projectId == sourceProjectId && snapshot.episodeId == old && snapshot.hasValidTakes() &&
+                            snapshot.projectId == sourceProjectId && snapshot.episodeId == old &&
                                 snapshot.shots.all { it.projectId == sourceProjectId && it.episodeId == old }
                         })
                         if (old != id || cleanProjectId != sourceProjectId) {
                             content = prettySidecarJson.encodeToString(snapshots.map { snapshot ->
                                 snapshot.copy(projectId = cleanProjectId, episodeId = id,
-                                    shots = snapshot.shots.map { it.copy(projectId = cleanProjectId, episodeId = id) },
-                                    takes = snapshot.takes?.map { it.copy(projectId = cleanProjectId) })
+                                    shots = snapshot.shots.map { it.copy(projectId = cleanProjectId, episodeId = id) })
                             }).encodeToByteArray()
                         }
                         File(File(baseDir, descriptor.subdirectory), name(id))

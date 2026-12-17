@@ -137,7 +137,15 @@ internal fun WebtoonStripReaderView(
         (currentVisiblePanelIdx + 1).toFloat() / orderedPanels.size.toFloat()
     }
 
-    LaunchedEffect(currentVisiblePanelIdx, orderedPanels) {
+    var hasScrolled by remember(chapterId) { mutableStateOf(false) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            hasScrolled = true
+        }
+    }
+
+    LaunchedEffect(currentVisiblePanelIdx, orderedPanels, hasScrolled) {
+        if (firstIndex < 0 && !hasScrolled) return@LaunchedEffect
         val pageIdx = orderedPanels.getOrNull(currentVisiblePanelIdx)?.pageIndex?.coerceAtLeast(0) ?: 0
         onActivePageChanged(pageIdx)
     }

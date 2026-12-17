@@ -55,12 +55,6 @@ internal fun LlmAndLogsTab(
             )
         }
 
-        item(key = "tts_provider_card") {
-        }
-
-        item(key = "lipsync_provider_card") {
-        }
-
         if (modelCallStats != null) {
             item(key = "api_call_stats_dashboard") {
                 ApiCallStatsDashboardCard(modelCallStats = modelCallStats)

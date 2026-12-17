@@ -135,31 +135,6 @@ internal fun ProjectLibraryRoute(
         onUpdateProjectMetadata = { projectId, title, genre, aspectRatio ->
             repository.updateProjectMetadata(projectId, title, genre, aspectRatio)
         },
-        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio ->
-            repository.importNovelDocxAsProject(
-                inputStream = inputStream,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-            )
-        },
-        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio ->
-            repository.importNovelMarkdownAsProject(
-                rawText = rawText,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-            )
-        },
-        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio ->
-            importNovelFileCreatingProject(
-                repository = repository,
-                file = file,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-            )
-        },
         projectShotProgress = projectShotProgress,
         availableTemplates = availableStyleTemplates,
         onCreateProjectWithTemplate = { title, templateId ->

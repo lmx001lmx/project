@@ -110,7 +110,6 @@ internal class ProjectStudioSessionState {
     var compiledPromptsByShot by mutableStateOf<Map<String, CompiledPromptPreview>>(emptyMap())
     var isInspectingSync by mutableStateOf(false)
     var isCalibratingDurations by mutableStateOf(false)
-    var syncIssuesByEpisode by mutableStateOf<Map<String, List<AudioVideoSyncIssue>>>(emptyMap())
     var isExportingAudiobook by mutableStateOf(false)
     var isExportingWebVtt by mutableStateOf(false)
     var isImportingEditedSrt by mutableStateOf(false)
@@ -136,13 +135,9 @@ internal class ProjectStudioSessionState {
     var lastWave8ExportFile by mutableStateOf<File?>(null)
     var lastWave8ExportLabel by mutableStateOf("")
     val exportJobTracker = StudioExportJobTracker()
-        var lastFinishingTransitionPreset by mutableStateOf(TransitionDurationPreset.STANDARD)
-    var lastFinishingWatermarkConfig by mutableStateOf(WatermarkConfig())
-    var lastFinishingCoverAspect by mutableStateOf("3:4")
 }
 
 internal class ProjectStudioEpisodeState {
-    var preview by mutableStateOf<StudioPreview?>(null)
     var lastExportedSrtFile by mutableStateOf<File?>(null)
     var lastCoverPosterFile by mutableStateOf<File?>(null)
     var lastJianyingZipFile by mutableStateOf<File?>(null)

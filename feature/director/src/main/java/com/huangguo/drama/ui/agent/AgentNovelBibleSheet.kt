@@ -50,7 +50,6 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +162,7 @@ fun AgentNovelBibleSheet(
                             item(key = "empty_chars") {
                                 BibleEmptyPlaceholder(
                                     title = "暂未提取角色定妆",
-                                    subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与声线。"
+                                    subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与画风设定。"
                                 )
                             }
                         } else {
@@ -193,7 +192,7 @@ fun AgentNovelBibleSheet(
                             item(key = "empty_episodes") {
                                 BibleEmptyPlaceholder(
                                     title = "暂无章节进度",
-                                    subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与成片状态。"
+                                    subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与漫画导出状态。"
                                 )
                             }
                         } else {

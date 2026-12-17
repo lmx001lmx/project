@@ -295,27 +295,6 @@ class DramaRepository(
     )
 
     init {
-        coordinator.shotPromptContextProvider = { projectId, shot, characters, scene ->
-            val project = dao.getProject(projectId)?.toDomain()
-            val styleControls = getProjectStyleControls(projectId)
-            val effectiveProject = project?.let { applyStyleControlsToProject(it, styleControls) }
-            val continuityDirectives = resolveContinuityDirectivesForShot(
-                projectId = projectId,
-                shot = shot,
-                characters = characters,
-                scene = scene
-            )
-            val turnaroundCharacterIds = getTurnaroundCharacterIds(projectId)
-            val glossary = getProjectGlossary(projectId)
-            ShotPromptContext(
-                effectiveProject = effectiveProject,
-                continuityDirectives = continuityDirectives,
-                turnaroundCharacterIds = turnaroundCharacterIds,
-                customNegativePrompt = glossary.customNegativePrompt,
-                moodboardUrl = styleControls.moodboardUrl.trim(),
-                globalSeed = styleControls.globalSeed
-            )
-        }
         scriptGenerator.defaultBudgetGate = { est, label -> assertWithinBudget("", est, label) }
     }
 
@@ -330,8 +309,6 @@ class DramaRepository(
 
     fun observeScenes(projectId: String): Flow<List<SceneAsset>> =
         dao.observeScenes(projectId).map { list -> list.map { it.toDomain() } }
-
-        dao.observeProjectTakes(projectId).map { list -> list.map { it.toDomain() } }
 
     fun observeEpisodes(projectId: String): Flow<List<Episode>> =
         dao.observeEpisodes(projectId).map { list -> list.map { it.toDomain() } }
@@ -363,7 +340,7 @@ class DramaRepository(
     fun episodeShotMutationLock(episodeId: String): Mutex =
         episodeShotMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
 
-    internal fun isVideoGenerating(shotId: String): Boolean = coordinator.isGenerating(shotId)
+    internal fun isVideoGenerating(shotId: String): Boolean = false
 
     suspend fun comicDeletionProtectedPaths(): Set<String> = collectAllReferencedCanonicalPathsWave7(includeComics = false)
 
@@ -477,7 +454,7 @@ class DramaRepository(
         if (recoveredShots.isEmpty()) return 0
         return runInRoomTransaction {
             val stale = recoveredShots.mapNotNull { (original, recovered) ->
-                recovered.takeIf { !coordinator.isGenerating(original.id) && dao.getShot(original.id) == original }
+                recovered.takeIf { dao.getShot(original.id) == original }
             }
             if (stale.isNotEmpty()) dao.upsertShots(stale)
             stale.size
@@ -485,7 +462,7 @@ class DramaRepository(
     }
 
     suspend fun initializeSeedAndMedia() {
-        val episodes = seedMutex.withLock {
+        seedMutex.withLock {
             recoverPortableImports()
             retryDeletionCleanup()
             try {
@@ -516,24 +493,7 @@ class DramaRepository(
             }
             SeedDataFactory.seedIfEmpty(dao, theaterCacheDir.absolutePath)
             recoverOrphanedInFlightShots()
-            dao.getAllTheaterEpisodes().map { it.toDomain() }
         }
-
-        val existingReady = withContext(Dispatchers.IO) {
-            episodes
-                .map { it.videoUri }
-                .filter { uri ->
-                    !uri.startsWith("/") || File(uri).let { it.isFile && it.canRead() && it.length() >= 1024L }
-                }
-                .toSet()
-        }
-        if (existingReady.isNotEmpty()) {
-            _readyVideoUris.update { it + existingReady }
-        }
-
-        val firstEp = episodes.firstOrNull { it.dramaId == "drama_cyber_1" && it.episodeNumber == 1 }
-            ?: episodes.minByOrNull { it.episodeNumber }
-        firstEp?.let { ensureTheaterEpisodeReady(it) }
     }
 
 
@@ -723,12 +683,6 @@ class DramaRepository(
             }
         }
         task.shots.forEach { id ->
-            val dir = shotTakesDir(id)
-            val prefix = dir.canonicalPath + File.separator
-            if (dir.isDirectory && retained.none { it.startsWith(prefix) }) {
-                check(dir.deleteRecursively())
-                removed.add(dir.absolutePath)
-            }
             runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, id) }
         }
         _readyVideoUris.update { it - removed }
@@ -739,7 +693,6 @@ class DramaRepository(
         task.episodes.forEach { id ->
             shotReviewNoteStore.deleteNotesForEpisode(id)
             episodeSnapshotStore.deleteSnapshotsForEpisode(id)
-            check(filmPlanDir(id).deleteRecursively())
             removeLastActiveEpisodeIfMatches(projectId, id)
             episodeShotMutationLocks.remove(id)
             theaterEpisodeLocks.remove(id)
@@ -787,29 +740,15 @@ class DramaRepository(
         if (projectId.isBlank()) return
         val projectEpisodes = dao.getProjectEpisodes(projectId)
         val projectShots = dao.getProjectShots(projectId)
-        val projectTakes = dao.getProjectTakes(projectId)
         val projectScenes = dao.getScenes(projectId)
         val projectCharacters = dao.getCharacters(projectId)
-        val linkedDramaIds = buildList {
-            add("user_drama_$projectId")
-            dao.getTheaterDramasBySourceProject(projectId).forEach { add(it.id) }
-        }.distinct()
-        val publishedEpisodes = linkedDramaIds.flatMap { dramaId ->
-            dao.getTheaterEpisodesByDrama(dramaId)
-        }
 
         val pathsToDelete = buildSet {
             projectShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-            projectTakes.forEach { take ->
-                if (take.keyframeLocalPath.isNotBlank()) add(take.keyframeLocalPath)
-            }
             projectScenes.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectCharacters.forEach { addAll(it.toDomain().localMediaPaths()) }
             projectEpisodes.forEach { ep ->
                 if (ep.exportedComicPath.isNotBlank()) add(ep.exportedComicPath)
-            }
-            publishedEpisodes.forEach { te ->
-                if (te.videoUri.startsWith("/")) add(te.videoUri)
             }
         }
 
@@ -817,12 +756,11 @@ class DramaRepository(
         collectAllReferencedCanonicalPathsWave7(includeComics = false, excludedProjectId = projectId)
         runInRoomTransaction {
             check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
-                dao.getProjectTakes(projectId) == projectTakes && dao.getCharacters(projectId) == projectCharacters &&
+                dao.getCharacters(projectId) == projectCharacters &&
                 dao.getScenes(projectId) == projectScenes) { "删除期间项目内容已变更，请重试" }
-            projectShots.forEach { requireNoVideoWork(it.toDomain()) }
             journalDeletion(DeletionCleanup(projectId, projectEpisodes.map { it.id }, projectShots.map { it.id },
-                pathsToDelete, true, projectCharacters.map { it.id }, publishedEpisodes.map { it.id }))
-            dao.deleteProjectCascadeAll(projectId, linkedDramaIds)
+                pathsToDelete, true, projectCharacters.map { it.id }))
+            dao.deleteProjectCascade(projectId)
         }
         projectEpisodes.forEach { undoRedoManager.clearEpisode(it.id) }
         assetPreviews.remove(projectId)
@@ -839,23 +777,12 @@ class DramaRepository(
         if (episodeId.isBlank()) return
         val episode = dao.getEpisode(episodeId) ?: return
         val episodeShots = dao.getEpisodeShots(episodeId)
-        val episodeShotIds = episodeShots.mapTo(HashSet(episodeShots.size)) { it.id }
-        val episodeTakes = if (episodeShotIds.isEmpty()) {
-            emptyList()
-        } else {
-            dao.getProjectTakes(episode.projectId).filter { it.shotId in episodeShotIds }
-        }
-        val publishedTheaterEpId = "te_user_$episodeId"
-        val publishedTheaterEp = dao.getTheaterEpisode(publishedTheaterEpId)
 
         deleteEpisodeWithPrefetched(
             episodeId = episodeId,
             projectId = episode.projectId,
             exportedComicPath = episode.exportedComicPath,
-            episodeShots = episodeShots,
-            episodeTakes = episodeTakes,
-            publishedTheaterEpId = publishedTheaterEpId,
-            publishedTheaterVideoUri = publishedTheaterEp?.videoUri
+            episodeShots = episodeShots
         )
     }
 
@@ -863,29 +790,20 @@ class DramaRepository(
         episodeId: String,
         projectId: String,
         exportedComicPath: String,
-        episodeShots: List<StoryboardShotEntity>,
-        publishedTheaterEpId: String,
-        publishedTheaterVideoUri: String?
+        episodeShots: List<StoryboardShotEntity>
     ) {
         val pathsToDelete = buildSet {
             if (exportedComicPath.isNotBlank()) add(exportedComicPath)
             episodeShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-            episodeTakes.forEach { take ->
-                if (take.keyframeLocalPath.isNotBlank()) add(take.keyframeLocalPath)
-            }
-            if (!publishedTheaterVideoUri.isNullOrBlank() && publishedTheaterVideoUri.startsWith("/")) {
-                add(publishedTheaterVideoUri)
-            }
         }
 
         deleteChaptersAtomically {
             check(dao.getEpisode(episodeId)?.projectId == projectId &&
                 dao.getEpisode(episodeId)?.exportedComicPath == exportedComicPath &&
-                dao.getProjectTakes(projectId).filter { take -> episodeShots.any { it.id == take.shotId } } == episodeTakes &&
                 dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex } == episodeShots.sortedBy { it.shotIndex }) { "删除期间章节已变更，请重试" }
             episodeShots.forEach { requireShotEditable(it.toDomain()) }
             prepareChapterDeletion(DeletionCleanup(projectId, listOf(episodeId), episodeShots.map { it.id }, pathsToDelete))
-            dao.deleteEpisodeCascade(episodeId, publishedTheaterEpId)
+            dao.deleteEpisodeCascade(episodeId)
             renumberAfterDeletion(projectId)
         }
         undoRedoManager.clearEpisode(episodeId)
@@ -919,7 +837,7 @@ class DramaRepository(
     internal suspend fun cleanupDeletedCharacter(character: CharacterAsset, retained: Set<String>) {
         deleteCharacterVoiceSpeed(character.id)
         withContext(Dispatchers.IO) {
-            val paths = setOf(character.voiceReferencePath, character.referenceImageUrl, turnaroundFileFor(character.id).absolutePath)
+            val paths = setOf(character.referenceImageUrl, turnaroundFileFor(character.id).absolutePath)
             paths.filter { it.startsWith("/") && canonicalOrAbsolute(it) !in retained }.forEach { path ->
                 runCatching { File(path).delete() }
             }
@@ -1075,36 +993,6 @@ class DramaRepository(
         dao.upsertShot(saved.toEntity())
         if (saved.copy(updatedAt = current.updatedAt) != current) dao.invalidateEpisodeExport(current.episodeId)
         saved
-    }
-
-    suspend fun updateShotSfxAndTransition(
-        shotId: String,
-        sfxCue: String,
-        transitionType: String
-    ): StoryboardShot? {
-        return runInRoomTransaction {
-            requireShotEditable(dao.getShot(shotId)?.toDomain() ?: return@runInRoomTransaction null)
-            dao.updateShotSfxAndTransitionAtomic(
-                shotId, sfxCue.trim(), transitionType.trim().ifBlank { "cut" }, System.currentTimeMillis()
-            )
-            dao.getShot(shotId)?.toDomain()?.also { dao.invalidateEpisodeExport(it.episodeId) }
-        }
-    }
-
-    suspend fun updateShotTimeline(
-        shotId: String,
-        trimStartMs: Long,
-        trimEndMs: Long,
-        audioOffsetMs: Long
-    ): StoryboardShot? {
-        val safeStart = trimStartMs.coerceAtLeast(0L)
-        val safeEnd = if (trimEndMs > 0L) trimEndMs.coerceAtLeast(safeStart + 200L) else 0L
-        val safeOffset = audioOffsetMs.coerceIn(-1000L, 1000L)
-        return runInRoomTransaction {
-            requireShotEditable(dao.getShot(shotId)?.toDomain() ?: return@runInRoomTransaction null)
-            dao.updateShotTimelineAtomic(shotId, safeStart, safeEnd, safeOffset, System.currentTimeMillis())
-            dao.getShot(shotId)?.toDomain()?.also { dao.invalidateEpisodeExport(it.episodeId) }
-        }
     }
 
     suspend fun updateEpisodeBgmPath(episodeId: String, bgmPath: String): Episode? {
@@ -1457,18 +1345,6 @@ class DramaRepository(
         return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
     }
 
-        routedTtsConfig(projectId, forEstimate = false)
-
-    // Estimates only need a price band. Missing credentials for an unused stage must not
-    // prevent polling or downloading an already-paid video.
-        routedTtsConfig(projectId, forEstimate = true)
-
-
-        routedLipSyncConfig(projectId, forEstimate = false)
-
-        routedLipSyncConfig(projectId, forEstimate = true)
-
-
     suspend fun generateScriptAndStoryboard(
         projectId: String,
         premise: String,
@@ -1568,12 +1444,9 @@ class DramaRepository(
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
         val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
         val llmConfig = resolveLlmConfigForProject(projectId)
-        val ttsConfig = runSuspendCatching { resolveTtsConfigForProject(projectId) }
-            .getOrElse { estimateTtsConfigForProject(projectId) }
         return ProductionPreflightChecker().checkLongFormReadiness(
             project = project,
-            llmConfig = llmConfig,
-            ttsConfig = ttsConfig
+            llmConfig = llmConfig
         )
     }
 
@@ -1633,86 +1506,6 @@ class DramaRepository(
     suspend fun inspectStorageUsage(): StorageUsageReport = inspectStorageUsageImpl()
 
     suspend fun cleanupOrphanedTempFiles(): Result<Long> = cleanupOrphanedTempFilesImpl()
-
-        runSuspendCatching {
-            val projectRow = dao.getProject(projectId) ?: error("项目不存在")
-            val project = projectRow.toDomain()
-            val episodeRow = dao.getEpisode(episodeId) ?: error("剧集不存在")
-            val episode = episodeRow.toDomain()
-            require(episode.projectId == projectId) { "剧集不属于当前项目" }
-            val shotRows = dao.getEpisodeShots(episodeId)
-            val shots = shotRows.map { it.toDomain() }
-
-            val hasExportedVideo = episode.exportedComicPath.isNotBlank() && (shots.isEmpty() || episode.exportedAt > 0L) &&
-                shots.none { it.updatedAt > episode.exportedAt } &&
-                withContext(Dispatchers.IO) {
-                    VideoQualityInspector.inspectExportedEpisode(
-                        File(episode.exportedComicPath),
-                        expectedMinDurationMs = 1L
-                    ).verdict == QaVerdict.PASSED
-                }
-            val videoPath = if (hasExportedVideo) {
-                episode.exportedComicPath
-            } else {
-                assembleEpisodeVideo(episodeId, exportToGallery = false, burnSubtitles = episode.burnSubtitles,
-                    requireVoiceover = true).getOrThrow()
-            }
-
-            val publishedRow = if (hasExportedVideo) episodeRow else dao.getEpisode(episodeId) ?: error("章节已删除")
-            check(publishedRow.copy(exportedComicPath = episodeRow.exportedComicPath, exportedAt = episodeRow.exportedAt) == episodeRow &&
-                publishedRow.exportedComicPath == videoPath) { "合成期间章节已变化，请重试" }
-                .firstOrNull { it.id == project.defaultProviderId }?.shortBadge ?: "AI工作台"
-            val dramaId = "user_drama_${project.id}"
-            val theaterEpId = "te_user_${episode.id}"
-            val existingDrama = dao.getTheaterDrama(dramaId)?.toDomain()
-            val existingTheaterEps = dao.getTheaterEpisodesByDrama(dramaId)
-            val allProjectEpisodes = dao.getProjectEpisodes(projectId)
-            val publishedDistinctCount = (existingTheaterEps.map { it.id } + theaterEpId).distinct().size
-            val updatedEpCount = maxOf(
-                existingDrama?.updatedEpisodes ?: 0,
-                publishedDistinctCount,
-                episode.episodeNumber
-            )
-            val totalEpCount = maxOf(
-                existingDrama?.totalEpisodes ?: 0,
-                allProjectEpisodes.size,
-                updatedEpCount
-            )
-
-            val existingEp = dao.getTheaterEpisode(theaterEpId)?.toDomain()
-            val videoReport = withContext(Dispatchers.IO) {
-                VideoQualityInspector.inspectExportedEpisode(File(videoPath), expectedMinDurationMs = 1L)
-            }
-            check(videoReport.verified && videoReport.durationMs > 0L) {
-                "成片视频校验失败（${videoReport.summary}），请重新导出后再上架"
-            }
-            val durationMs = videoReport.durationMs
-
-            dao.publishEpisodeToTheaterAtomic(
-                drama = drama.toEntity(),
-                project = projectRow,
-                theaterEpisode = theaterEp.toEntity(),
-                expectedEpisode = publishedRow,
-                expectedShots = shotRows
-            )
-            _readyVideoUris.update { it + videoPath }
-            drama
-        }
-
-    suspend fun toggleFollowDrama(dramaId: String, currentlyFollowed: Boolean) {
-        if (dramaId.isBlank()) return
-        dao.updateDramaFollow(dramaId, !currentlyFollowed)
-    }
-
-
-
-    suspend fun recordWatchHistory(dramaId: String, episodeNumber: Int) {
-        if (dramaId.isBlank()) return
-        dao.upsertWatchHistory(
-        )
-    }
-
-
 
     suspend fun setActiveDefaultProvider(providerId: String) {
         configStore.setActiveDefaultProvider(providerId)
@@ -1872,29 +1665,7 @@ class DramaRepository(
     ): Result<DramaProject> =
         importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
 
-    suspend fun exportEpisodeAudiobook(episodeId: String): Result<Pair<File, File>> =
-        exportEpisodeAudiobookImpl(episodeId)
-
-    suspend fun exportEpisodeWebVtt(episodeId: String): Result<File> = exportEpisodeWebVttImpl(episodeId)
-
-    suspend fun importEditedSrtToEpisode(episodeId: String, srtContent: String): Result<Int> =
-        importEditedSrtToEpisodeImpl(episodeId, srtContent)
-
     suspend fun exportStoryboardHtml(episodeId: String): Result<File> = exportStoryboardHtmlImpl(episodeId)
-
-    suspend fun exportMultiChapterJianyingDraft(
-        projectId: String,
-        episodeIds: List<String>
-    ): Result<File> =
-        exportMultiChapterJianyingDraftImpl(projectId, episodeIds)
-
-    suspend fun generateCustomLongFilmCover(
-        projectId: String,
-        customTitle: String,
-        customSubtitle: String,
-        badgeText: String
-    ): Result<File> =
-        generateCustomLongFilmCoverImpl(projectId, customTitle, customSubtitle, badgeText)
 
     suspend fun duplicateStoryboardShot(shotId: String,
         onCommitted: (StoryboardEditStep) -> Unit = {}): Result<StoryboardShot> = runSuspendCatching {
@@ -1979,24 +1750,18 @@ class DramaRepository(
         val initialShots = dao.getProjectShots(projectId)
         val deletedShots = initialShots.filter { it.episodeId in targetSet }
         val deletedIds = deletedShots.mapTo(hashSetOf()) { it.id }
-        val initialTakes = dao.getProjectTakes(projectId)
-        val publishedById = dao.getTheaterEpisodesByDrama("user_drama_$projectId").associateBy { it.id }
-        val publishedTheaterIds = toDelete.map { "te_user_${it.id}" }
         val candidates = buildSet<String> {
             toDelete.forEach { ep -> ep.exportedComicPath.takeIf(String::isNotBlank)?.let(::add) }
             deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-            initialTakes.filter { it.shotId in deletedIds && it.keyframeLocalPath.startsWith('/') }.forEach { add(it.keyframeLocalPath) }
-            publishedTheaterIds.mapNotNull { publishedById[it]?.videoUri }.filter { it.startsWith("/") }.forEach(::add)
         }
         deleteChaptersAtomically {
-            check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots &&
-                dao.getProjectTakes(projectId) == initialTakes) {
+            check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots) {
                 "批量删除期间项目内容已变更，请重试"
             }
             deletedShots.forEach { requireShotEditable(it.toDomain()) }
             val ids = toDelete.map { it.id }
             prepareChapterDeletion(DeletionCleanup(projectId, ids, deletedIds.toList(), candidates))
-            toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id, "te_user_${ep.id}") }
+            toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id) }
             renumberAfterDeletion(projectId)
         }
         toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
@@ -2021,15 +1786,6 @@ class DramaRepository(
         variantLabel: String
     ): Result<SceneAsset> =
         deriveSceneVariantImpl(projectId, sceneId, variantLabel)
-
-    suspend fun bindLocalShotVideo(
-        shotId: String,
-        localVideoFile: File
-    ): Result<StoryboardShot> =
-        bindLocalShotVideoImpl(shotId, localVideoFile)
-
-    suspend fun applyPreviousShotLastFrameAsStartFrame(shotId: String): Result<StoryboardShot> =
-        applyPreviousShotLastFrameAsStartFrameImpl(shotId)
 
     suspend fun buildCharacterAppearanceIndex(projectId: String): Map<String, Pair<List<Int>, Int>> =
         buildCharacterAppearanceIndexImpl(projectId)
@@ -2070,12 +1826,6 @@ class DramaRepository(
             val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
             NovelFidelityChecker.analyze(episode, shots, characters)
         }
-
-    suspend fun inspectAudioVideoDurationSync(episodeId: String): List<AudioVideoSyncIssue> =
-        inspectAudioVideoDurationSyncImpl(episodeId)
-
-    suspend fun calibrateShotDurationsToAudio(episodeId: String): Result<Int> =
-        calibrateShotDurationsToAudioImpl(episodeId)
 
     suspend fun previewCompiledShotPrompt(
         projectId: String,
@@ -2264,15 +2014,12 @@ class DramaRepository(
         }
 
     suspend fun getMaxVideoConcurrency(): Int {
-        val stored = configStore.getMaxVideoConcurrency().coerceIn(1, 8)
-        coordinator.setMaxConcurrency(stored)
-        return stored
+        return configStore.getMaxVideoConcurrency().coerceIn(1, 8)
     }
 
     suspend fun setMaxVideoConcurrency(limit: Int) {
         val safeLimit = limit.coerceIn(1, 8)
         configStore.saveMaxVideoConcurrency(safeLimit)
-        coordinator.setMaxConcurrency(safeLimit)
     }
 
     suspend fun exportSanitizedEngineConfigJson(includeSecrets: Boolean = false): String =
@@ -2353,15 +2100,10 @@ class DramaRepository(
         return File(normalized).takeIf { it.exists() && it.isFile && it.length() > 0L }
     }
 
-    internal fun resolveShotVideoFile(shot: StoryboardShot): File? {
-        val lipFile = shot.keyframeLocalPath.takeIf { it.isNotBlank() }
+    internal fun resolveShotVideoFile(shot: StoryboardShot): File? =
+        shot.keyframeLocalPath.takeIf { it.isNotBlank() }
             ?.let(::File)
             ?.takeIf { it.exists() && it.length() > 0L }
-        if (lipFile != null) return lipFile
-        return shot.keyframeLocalPath.takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.length() > 0L }
-    }
 
     internal fun isFileInsideDirectory(file: File, directory: File): Boolean {
         val canonicalFile = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
@@ -2647,10 +2389,7 @@ class DramaRepository(
 
     // ==================== Wave-2 方案九：视频 API 熔断器与实时健康度路由 ====================
 
-    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> {
-            .map { it.id }
-        return ProviderCircuitBreaker.shared.snapshotAllStatuses(providerIds)
-    }
+    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> = emptyList()
 
     fun resetVideoProviderCircuit(providerId: String? = null) {
         if (providerId.isNullOrBlank()) {
@@ -2668,13 +2407,6 @@ class DramaRepository(
 
     suspend fun updateCharacterVoiceSpeed(characterId: String, speed: Float): Float =
         updateCharacterVoiceSpeedImpl(characterId, speed)
-
-    suspend fun extractShotFrameAtMs(
-        shotId: String,
-        timestampMs: Long,
-        setAsNextShotFirstFrame: Boolean = true
-    ): Result<File> =
-        extractShotFrameAtMsImpl(shotId, timestampMs, setAsNextShotFirstFrame)
 
     companion object {
         const val LIVE_ACTION_VISUAL_STYLE =

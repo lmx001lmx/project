@@ -37,12 +37,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import com.huangguo.drama.runCatchingCancellable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -350,13 +352,22 @@ internal fun InteractiveBubbleCanvas(
     var showRenderedProof by remember(panel.id) { mutableStateOf(false) }
     var proofBitmap by remember(panel.id) { mutableStateOf<Bitmap?>(null) }
 
+    DisposableEffect(proofBitmap) {
+        val current = proofBitmap
+        onDispose {
+            if (current != null && !current.isRecycled) {
+                current.recycle()
+            }
+        }
+    }
+
     LaunchedEffect(showRenderedProof, panel.id, panel.imagePath, aspect, bubbles.toList(), artStyle, verticalTextDefault) {
         if (!showRenderedProof) {
             proofBitmap = null
             return@LaunchedEffect
         }
         val rendered = withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 ComicPageRenderer().renderPanelWithBubbles(
                     panel = panel.copy(aspect = aspect, bubbles = bubbles.toList()),
                     targetWidth = 720,

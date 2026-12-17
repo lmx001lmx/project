@@ -69,10 +69,6 @@ data class SnapshotShotRecord(
         updatedAt = updatedAt,
         sceneId = sceneId,
         remotePollEndpoint = remotePollEndpoint,
-        transitionType = transitionType,
-        trimStartMs = trimStartMs,
-        trimEndMs = trimEndMs,
-        audioOffsetMs = audioOffsetMs,
         narration = narration
     )
 
@@ -97,10 +93,6 @@ data class SnapshotShotRecord(
             updatedAt = shot.updatedAt,
             sceneId = shot.sceneId,
             remotePollEndpoint = shot.remotePollEndpoint,
-            transitionType = shot.transitionType,
-            trimStartMs = shot.trimStartMs,
-            trimEndMs = shot.trimEndMs,
-            audioOffsetMs = shot.audioOffsetMs,
             narration = shot.narration
         )
     }
@@ -118,20 +110,8 @@ data class EpisodeSnapshot(
     val shotCount: Int,
     val totalDurationSeconds: Int,
     val createdAt: Long = System.currentTimeMillis(),
-    val shots: List<SnapshotShotRecord> = emptyList(),
-    // null denotes snapshots written before Take history was recorded.
-) {
-    internal fun hasValidTakes(): Boolean {
-        val records = takes ?: return true
-        val shotIds = shots.mapTo(hashSetOf()) { it.id }
-        val ids = hashSetOf<String>()
-        val selected = hashSetOf<String>()
-        return records.all { take ->
-            take.projectId == projectId && take.shotId in shotIds && take.id.isNotBlank() &&
-                ids.add(take.id) && (!take.isSelected || selected.add(take.shotId))
-        }
-    }
-}
+    val shots: List<SnapshotShotRecord> = emptyList()
+)
 
 /**
  * 「章节分镜版本快照与一键回滚」端侧原子存储引擎。
@@ -179,10 +159,8 @@ class EpisodeSnapshotStore(
                 shotCount = shots.size,
                 totalDurationSeconds = 0,
                 createdAt = createdAt,
-                shots = shots.map { SnapshotShotRecord.fromShot(it) },
-                takes = takes
+                shots = shots.map { SnapshotShotRecord.fromShot(it) }
             )
-            require(snapshot.hasValidTakes()) { "快照中的分镜版本归属或定稿异常" }
 
             val retained = (existing + snapshot)
                 .sortedByDescending { it.createdAt }
@@ -232,7 +210,7 @@ class EpisodeSnapshotStore(
                 "章节快照已变更，请重试"
             }
             require(updated.all { snapshot ->
-                snapshot.projectId == projectId && snapshot.episodeId == episodeId && snapshot.hasValidTakes() &&
+                snapshot.projectId == projectId && snapshot.episodeId == episodeId &&
                     snapshot.shotCount == snapshot.shots.size && snapshot.shots.all {
                         it.projectId == projectId && it.episodeId == episodeId
                     } && snapshot.shots.distinctBy { it.id }.size == snapshot.shots.size
@@ -251,7 +229,7 @@ class EpisodeSnapshotStore(
         val snapshots = snapshotJson.decodeFromString(snapshotListSerializer, file.readText())
         check(snapshots.all { snapshot ->
             snapshot.projectId == projectId && snapshot.episodeId == episodeId &&
-                snapshot.shotCount == snapshot.shots.size && snapshot.hasValidTakes() &&
+                snapshot.shotCount == snapshot.shots.size &&
                 snapshot.shots.all { it.projectId == projectId && it.episodeId == episodeId }
         }) { "章节快照不完整或归属异常，无法核对素材引用" }
         return snapshots

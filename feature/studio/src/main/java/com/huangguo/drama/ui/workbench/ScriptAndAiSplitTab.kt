@@ -95,7 +95,8 @@ internal fun ScriptAndAiSplitTab(
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
-    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -368,7 +369,6 @@ internal fun ScriptAndAiSplitTab(
                 },
                 onUpdateProjectSettings = onUpdateProjectSettings,
                 onStatusMessage = onStatusMessage,
-                onPreviewNarratorVoice = onPreviewNarratorVoice,
                 onAdaptChapterFaithfully = onAdaptChapterFaithfully,
                 onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
                 onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,

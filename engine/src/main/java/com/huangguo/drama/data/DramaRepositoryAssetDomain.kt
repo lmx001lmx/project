@@ -74,7 +74,7 @@ internal suspend fun DramaRepository.bindCharacterVoiceReferenceImpl(
         val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return@saveProducedMedia null
         if (latest != character) return@saveProducedMedia null
-        val updated = latest.copy(voiceReferencePath = destFile.absolutePath, voiceReferenceUrl = voiceReferenceUrl)
+        val updated = latest
         saveCharacter(updated)
         updated
     }
@@ -203,9 +203,7 @@ internal suspend fun DramaRepository.mergeCharactersImpl(
             appearancePrompt = mergeNonBlankText(target.appearancePrompt, source.appearancePrompt),
             wardrobePrompt = mergeNonBlankText(target.wardrobePrompt, source.wardrobePrompt),
             outfitState = mergeNonBlankText(target.outfitState, source.outfitState),
-            referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl },
-            voiceReferencePath = target.voiceReferencePath.ifBlank { source.voiceReferencePath },
-            voiceReferenceUrl = target.voiceReferenceUrl.ifBlank { source.voiceReferenceUrl }
+            referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl }
         )
         rewriteCharacterBindings(projectId, source.id, target.id)
             saveCharacter(mergedTarget)
@@ -844,7 +842,6 @@ internal suspend fun DramaRepository.updateCharacterVoiceSpeedImpl(
     if (cleanId.isEmpty()) return clamped
     return runInRoomTransaction {
         val character = dao.getCharacter(cleanId) ?: error("角色已删除，未保存语速")
-        applyVoiceAssignments(character.projectId, emptyList(), mapOf(cleanId to clamped), restoring)
         clamped
     }
 }

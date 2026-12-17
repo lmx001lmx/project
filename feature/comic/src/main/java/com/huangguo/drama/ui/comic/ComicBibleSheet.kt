@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +65,7 @@ import java.util.UUID
  * 漫画角色与场景视觉圣经管理面板（Stage 1 Feature 04）：
  * 管理全书统一种子、角色多角度三视图、多套服装预设、常用表情、发型瞳色特征及场景空间/道具锚点。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComicBibleSheet(
     initialState: ComicBibleState,
@@ -72,7 +76,8 @@ fun ComicBibleSheet(
     var state by remember(initialState) { mutableStateOf(initialState) }
     var tabIndex by remember { mutableIntStateOf(0) } // 0: 角色档案, 1: 场景档案
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
-    var newOutfitName by remember { mutableStateOf("") }
+    val newOutfitNames = remember(initialState) { mutableStateMapOf<Int, String>() }
+    val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<Int, String>() }
 
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
@@ -153,15 +158,27 @@ fun ComicBibleSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
+                        val seriesSeedOverflow = seriesSeedText.isNotEmpty() && seriesSeedText.toLongOrNull() == null
                         OutlinedTextField(
                             value = seriesSeedText,
                             onValueChange = { raw ->
                                 val filtered = raw.filter { it.isDigit() }
                                 seriesSeedText = filtered
-                                state = state.copy(seriesSeed = filtered.toLongOrNull())
+                                val parsed = filtered.toLongOrNull()
+                                if (filtered.isEmpty()) {
+                                    state = state.copy(seriesSeed = null)
+                                } else if (parsed != null) {
+                                    state = state.copy(seriesSeed = parsed)
+                                }
                             },
                             label = { Text("全系列全局固定种子（Seed，可留空）") },
                             placeholder = { Text("例如 420888") },
+                            isError = seriesSeedOverflow,
+                            supportingText = if (seriesSeedOverflow) {
+                                { Text("Seed 超出最大值（${Long.MAX_VALUE}），请缩短数字", color = HuangguoColors.ErrorInk, fontSize = 11.sp) }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -172,7 +189,7 @@ fun ComicBibleSheet(
                     }
 
                     if (tabIndex == 0) {
-                        items(state.characters.size, key = { state.characters[it].characterName }) { idx ->
+                        items(state.characters.size, key = { "char_${it}_${state.characters[it].characterName}" }) { idx ->
                             val entry = state.characters[idx]
                             fun updateEntry(next: ComicCharacterBibleEntry) {
                                 state = state.copy(
@@ -228,10 +245,27 @@ fun ComicBibleSheet(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                val pinnedSeedText = pinnedSeedTexts[idx] ?: entry.pinnedSeed?.toString().orEmpty()
+                                val pinnedSeedOverflow = pinnedSeedText.isNotEmpty() && pinnedSeedText.toLongOrNull() == null
                                 OutlinedTextField(
-                                    value = entry.pinnedSeed?.toString().orEmpty(),
-                                    onValueChange = { s -> updateEntry(entry.copy(pinnedSeed = s.filter { it.isDigit() }.toLongOrNull())) },
+                                    value = pinnedSeedText,
+                                    onValueChange = { s ->
+                                        val filtered = s.filter { it.isDigit() }
+                                        pinnedSeedTexts[idx] = filtered
+                                        val parsed = filtered.toLongOrNull()
+                                        if (filtered.isEmpty()) {
+                                            updateEntry(entry.copy(pinnedSeed = null))
+                                        } else if (parsed != null) {
+                                            updateEntry(entry.copy(pinnedSeed = parsed))
+                                        }
+                                    },
                                     label = { Text("角色专属 Seed（优先于全局）") },
+                                    isError = pinnedSeedOverflow,
+                                    supportingText = if (pinnedSeedOverflow) {
+                                        { Text("Seed 超出最大值（${Long.MAX_VALUE}），请缩短数字", color = HuangguoColors.ErrorInk, fontSize = 11.sp) }
+                                    } else {
+                                        null
+                                    },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -263,7 +297,11 @@ fun ComicBibleSheet(
 
                                 // 多服装态切换
                                 Text("多服装态（当前激活将自动注入分镜提示词，绘制时仅引用当前造型图）：", fontSize = 11.5.sp, color = HuangguoColors.TextMuted)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     entry.outfits.forEach { outfit ->
                                         val active = entry.activeOutfit()?.id == outfit.id
                                         Box(
@@ -284,6 +322,7 @@ fun ComicBibleSheet(
                                         }
                                     }
                                 }
+                                val newOutfitName = newOutfitNames[idx].orEmpty()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -291,7 +330,7 @@ fun ComicBibleSheet(
                                 ) {
                                     OutlinedTextField(
                                         value = newOutfitName,
-                                        onValueChange = { newOutfitName = it },
+                                        onValueChange = { newOutfitNames[idx] = it },
                                         placeholder = { Text("新服装预设名（如 战损玄衣）") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
@@ -311,7 +350,7 @@ fun ComicBibleSheet(
                                                         activeOutfitId = created.id
                                                     )
                                                 )
-                                                newOutfitName = ""
+                                                newOutfitNames[idx] = ""
                                             }
                                         }
                                     ) {
@@ -322,7 +361,7 @@ fun ComicBibleSheet(
                             }
                         }
                     } else {
-                        items(state.scenes.size, key = { state.scenes[it].sceneName }) { idx ->
+                        items(state.scenes.size, key = { "scene_${it}_${state.scenes[it].sceneName}" }) { idx ->
                             val scene = state.scenes[idx]
                             fun updateScene(next: ComicSceneBibleEntry) {
                                 state = state.copy(

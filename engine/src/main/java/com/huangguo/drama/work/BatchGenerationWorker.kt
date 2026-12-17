@@ -965,7 +965,18 @@ class BatchGenerationWorker(
                     episodeIds = requested, burnSubtitles = burnSubtitles, enableAutoLipSync = enableLipSync,
                     maxBudgetCny = maxBudgetCny, targetShotCount = targetShotCount)
             }
-            if (checkpoint?.paused != false) return Result.retry()
+            if (checkpoint == null) return Result.retry()
+            if (checkpoint.paused) {
+                return Result.success(
+                    workDataOf(
+                        KEY_PROJECT_ID to rawProjectId,
+                        KEY_EPISODE_ID to rawEpisodeId,
+                        KEY_WORK_NAME to workName,
+                        KEY_STAGE to STAGE_PAUSED,
+                        KEY_PROGRESS_PERCENT to checkpoint.progressPercent
+                    )
+                )
+            }
             requested
         } else emptyList()
         if (mode == MODE_BATCH_COMIC) {
@@ -2246,7 +2257,9 @@ data class BackgroundJobSpec(
             if (!matchesScope(tags, resolvedEpisodeIds)) return null
 
             val rawBudget = value(TAG_PREFIX_BUDGET)
-            val assembly = value(TAG_PREFIX_ASSEMBLY)
+            val assembly = value(TAG_PREFIX_ASSEMBLY)?.let { raw ->
+                runCatching { Json.decodeFromString<String>(raw) }.getOrDefault(raw)
+            }
             val budget = if (rawBudget == null) 0.0 else rawBudget.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && it >= 0 } ?: return null
             val legacyLedger = value(TAG_PREFIX_COMIC_LEDGER).orEmpty()

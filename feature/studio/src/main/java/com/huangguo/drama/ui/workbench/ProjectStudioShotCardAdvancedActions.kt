@@ -156,7 +156,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 shots[fullIndex + 1].id !in lockedShotIds,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
-            hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot, takes),
+            hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
             onSplitShot = { id ->
                 scope.launch {
                     onWave8BusyChange(true)
@@ -206,7 +206,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 scope.launch {
                     onWave8BusyChange(true)
                     try {
-                        Result.failure(UnsupportedOperationException("漫画工作台暂不支持对口型回滚"))
+                        Result.failure<Unit>(UnsupportedOperationException("漫画工作台暂不支持对口型回滚"))
                             .onSuccess { onStatusMessage("已回滚到口型同步前原片") }
                             .onFailure { onStatusMessage("回滚失败：${it.message ?: "未知错误"}") }
                     } finally {
@@ -424,7 +424,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     val isTakesExpanded = expandedTakesShotId == shot.id
     val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
     var takeRecords by remember(shot.id) { mutableStateOf<List<Any>>(emptyList()) }
-    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.keyframeLocalPath, takes, shotHasBusyAction) {
+    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.keyframeLocalPath, shotHasBusyAction) {
         if (isTakesExpanded) {
             takeRecords = withContext(Dispatchers.IO) {
                 runCatchingCancellable { onListShotTakes(shot.id) }.getOrElse { emptyList() }
@@ -551,21 +551,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                         lineHeight = 16.sp
                     )
                 }
-            }
-        }
-    }
-
-    // Multi-version Gacha Takes Pool
-    val shotTakes = takes.filter { it.shotId == shot.id }
-    if (shotTakes.size > 1) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(shotTakes.withIndex().toList(), key = { it.value.id }) { (idx, take) ->
-                val current = take.isSelected && shot.status == ShotStatus.COMPLETED &&
-                    take.keyframeLocalPath.isNotBlank() && take.keyframeLocalPath == shot.keyframeLocalPath
-                ChipButton(
-                    label = "版本#${shotTakes.size - idx}" + if (current) "✓" else "",
-                    selected = current
-                ) { onSelectTake(shot.id, take) }
             }
         }
     }
