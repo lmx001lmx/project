@@ -137,6 +137,33 @@ class Wave8ModelHubPanelsTest {
         composeRule.onNodeWithText("选择并导入 .hgcfg").performClick()
         composeRule.waitForIdle()
         assertArrayEquals("restoreKey88".toCharArray(), importedChars)
+        importedChars = null
+        composeRule.onNodeWithText("选择并导入 .hgcfg").performClick()
+        composeRule.onNodeWithText("请输入解密口令").assertIsDisplayed()
+        assertNull(importedChars)
+    }
+
+    @Test
+    fun encryptedRestoreRequiresExplicitConfirmation() {
+        var confirmed = false
+        var cancelled = false
+        composeRule.setContent {
+            HuangguoTheme {
+                ConfigOverwriteDialog(
+                    encrypted = true,
+                    onConfirm = { confirmed = true },
+                    onDismiss = { cancelled = true }
+                )
+            }
+        }
+        composeRule.onNodeWithText("四槽绑定", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.waitForIdle()
+        assertTrue(cancelled)
+        assertFalse(confirmed)
+        composeRule.onNodeWithText("确认恢复").performClick()
+        composeRule.waitForIdle()
+        assertTrue(confirmed)
     }
 
 

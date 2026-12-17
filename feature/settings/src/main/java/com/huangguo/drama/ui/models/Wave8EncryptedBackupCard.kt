@@ -159,7 +159,11 @@ fun Wave8EncryptedBackupCard(
                         localError = result.errorMessage
                     } else {
                         localError = null
-                        onExportEncryptedConfig(exportPassphrase.toCharArray())
+                        val passphrase = exportPassphrase.toCharArray()
+                        exportPassphrase = ""
+                        confirmPassphrase = ""
+                        revealPassphrase = false
+                        onExportEncryptedConfig(passphrase)
                     }
                 },
                 enabled = !isBusy,
@@ -213,7 +217,10 @@ fun Wave8EncryptedBackupCard(
                         localError = "请输入解密口令"
                     } else {
                         localError = null
-                        onImportEncryptedConfig(importPassphrase.toCharArray())
+                        val passphrase = importPassphrase.toCharArray()
+                        importPassphrase = ""
+                        revealPassphrase = false
+                        onImportEncryptedConfig(passphrase)
                     }
                 },
                 enabled = !isBusy,

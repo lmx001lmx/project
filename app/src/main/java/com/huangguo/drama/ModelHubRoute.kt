@@ -1,5 +1,6 @@
 package com.huangguo.drama
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -30,6 +31,7 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.comic.ComicShareHelper
+import com.huangguo.drama.ui.models.ConfigOverwriteDialog
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
 import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
@@ -82,36 +84,40 @@ internal fun ModelHubRoute(
     var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
     var storageDiagnosticsState by remember { mutableStateOf(Wave8StorageAndDiagnosticsUiState()) }
     var pendingImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    fun clearPendingImport() {
+        pendingImportPassphrase?.fill('\u0000')
+        pendingImportPassphrase = null
+        pendingImportUri = null
+    }
     DisposableEffect(Unit) {
-        onDispose {
-            pendingImportPassphrase?.fill('\u0000')
-            pendingImportPassphrase = null
-        }
+        onDispose { clearPendingImport() }
     }
     val encryptedConfigImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val heldPassphrase = pendingImportPassphrase
-        pendingImportPassphrase = null
-        if (uri == null || heldPassphrase == null) {
-            heldPassphrase?.fill('\u0000')
-            return@rememberLauncherForActivityResult
+        if (uri == null || pendingImportPassphrase == null) {
+            clearPendingImport()
+        } else {
+            pendingImportUri = uri
         }
+    }
+    fun restoreConfig() {
+        val uri = pendingImportUri ?: return
+        val heldPassphrase = pendingImportPassphrase ?: return
+        pendingImportUri = null
+        pendingImportPassphrase = null
+        encryptedBackupState = encryptedBackupState.copy(isImporting = true, isError = false, statusMessage = null)
         scope.launch {
-            encryptedBackupState = encryptedBackupState.copy(isImporting = true, isError = false, statusMessage = null)
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    runCatchingCancellable {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                            val output = ByteArrayOutputStream()
-                            copyBounded(input, output, MAX_ENCRYPTED_CONFIG_BYTES)
-                            output.toByteArray()
-                        } ?: error("无法读取所选的 .hgcfg 备份文件")
-                        wave8ConfigStore.importEncryptedConfigWithReport(bytes, String(heldPassphrase)).getOrThrow()
-                    }
+            val result = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val output = ByteArrayOutputStream()
+                        copyBounded(input, output, MAX_ENCRYPTED_CONFIG_BYTES)
+                        output.toByteArray()
+                    } ?: error("无法读取所选的 .hgcfg 备份文件")
+                    wave8ConfigStore.importEncryptedConfigWithReport(bytes, String(heldPassphrase)).getOrThrow()
                 }
-            } finally {
-                heldPassphrase.fill('\u0000')
             }
             encryptedBackupState = result.fold(
                 onSuccess = { report ->
@@ -125,15 +131,22 @@ internal fun ModelHubRoute(
                         }
                     )
                 },
-                onFailure = { err ->
+                onFailure = {
                     encryptedBackupState.copy(
                         isImporting = false,
                         isError = true,
-                        statusMessage = "导入失败：${err.message ?: "口令错误或文件损坏"}"
+                        statusMessage = "恢复失败，请检查口令、文件完整性、读取权限和设备存储"
                     )
                 }
             )
-        }
+        }.invokeOnCompletion { heldPassphrase.fill('\u0000') }
+    }
+    if (pendingImportUri != null) {
+        ConfigOverwriteDialog(
+            encrypted = true,
+            onConfirm = { restoreConfig() },
+            onDismiss = { clearPendingImport() }
+        )
     }
     var providerHealthStatuses by remember {
         mutableStateOf<List<ProviderHealthStatus>>(
@@ -223,9 +236,13 @@ internal fun ModelHubRoute(
         activeShots = preflightShots,
         activeContinuityWarnings = preflightContinuityWarnings,
         encryptedBackupState = encryptedBackupState,
-        onExportEncryptedConfig = { passphrase ->
+        onExportEncryptedConfig = export@{ passphrase ->
+            if (pendingImportPassphrase != null || encryptedBackupState.isExporting || encryptedBackupState.isImporting) {
+                passphrase.fill('\u0000')
+                return@export
+            }
+            encryptedBackupState = encryptedBackupState.copy(isExporting = true, isError = false, statusMessage = null)
             scope.launch {
-                encryptedBackupState = encryptedBackupState.copy(isExporting = true, isError = false, statusMessage = null)
                 val result = try {
                     withContext(Dispatchers.IO) {
                         runCatchingCancellable {
@@ -259,13 +276,19 @@ internal fun ModelHubRoute(
                         )
                     }
                 )
-            }
+            }.invokeOnCompletion { passphrase.fill('\u0000') }
         },
         onImportEncryptedConfig = { passphrase ->
-            pendingImportPassphrase?.fill('\u0000')
-            pendingImportPassphrase = passphrase.copyOf()
-            passphrase.fill('\u0000')
-            encryptedConfigImportLauncher.launch(arrayOf("*/*"))
+            if (pendingImportPassphrase != null || encryptedBackupState.isExporting || encryptedBackupState.isImporting) {
+                passphrase.fill('\u0000')
+            } else {
+                pendingImportPassphrase = passphrase.copyOf()
+                passphrase.fill('\u0000')
+                runCatchingCancellable { encryptedConfigImportLauncher.launch(arrayOf("*/*")) }.onFailure {
+                    clearPendingImport()
+                    encryptedBackupState = encryptedBackupState.copy(isError = true, statusMessage = "无法打开文件选择器")
+                }
+            }
         },
         storageAndDiagnosticsState = storageDiagnosticsState,
         onScanOrphanedStorage = {

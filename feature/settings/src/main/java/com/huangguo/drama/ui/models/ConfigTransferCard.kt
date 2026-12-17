@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +33,29 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
+fun ConfigOverwriteDialog(
+    encrypted: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (encrypted) "恢复加密备份？" else "导入配置 JSON？") },
+        text = {
+            Text(
+                if (encrypted) {
+                    "备份中的工作台模型、图床、密钥和默认路由会覆盖本机对应配置。若备份含 Agent 配置，还会替换模型库、四槽绑定、独立密钥和角色定妆确认设置。项目数据不受影响。"
+                } else {
+                    "JSON 中的工作台模型、图床和默认路由会覆盖本机对应配置。密钥可能被替换，切换服务地址时不会沿用原密钥。请确认配置来源可信。"
+                }
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(if (encrypted) "确认恢复" else "确认导入") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
 internal fun ConfigTransferCard(
     onExportSanitizedConfig: (suspend () -> String)?,
     onImportConfigJson: (suspend (String) -> Result<Int>)?,
@@ -41,6 +66,36 @@ internal fun ConfigTransferCard(
     var isConfigTransferExpanded by remember { mutableStateOf(false) }
     var configTransferJson by remember { mutableStateOf("") }
     var isConfigTransferBusy by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+
+    if (pendingImport != null) {
+        ConfigOverwriteDialog(
+            encrypted = false,
+            onDismiss = { pendingImport = null },
+            onConfirm = confirm@{
+                val raw = pendingImport ?: return@confirm
+                pendingImport = null
+                val importer = onImportConfigJson ?: return@confirm
+                isConfigTransferBusy = true
+                scope.launch {
+                    try {
+                        importer(raw).onSuccess { count ->
+                            configTransferJson = ""
+                            onNotice("已成功导入 $count 项引擎配置")
+                        }.onFailure {
+                            onNotice("导入配置失败，请检查 JSON 内容和设备存储")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onNotice("导入配置异常，请检查 JSON 内容和设备存储")
+                    } finally {
+                        isConfigTransferBusy = false
+                    }
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -142,22 +197,7 @@ internal fun ConfigTransferCard(
                                 } else if (raw.isBlank()) {
                                     onNotice("请先粘贴要导入的配置 JSON")
                                 } else {
-                                    scope.launch {
-                                        isConfigTransferBusy = true
-                                        try {
-                                            importer(raw).onSuccess { count ->
-                                                onNotice("已成功导入 $count 项引擎配置")
-                                            }.onFailure { err ->
-                                                onNotice("导入配置失败：${err.message ?: "JSON 无效"}")
-                                            }
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            onNotice("导入配置异常：${e.message ?: "未知错误"}")
-                                        } finally {
-                                            isConfigTransferBusy = false
-                                        }
-                                    }
+                                    pendingImport = raw
                                 }
                             }
                             .padding(vertical = 8.dp),
