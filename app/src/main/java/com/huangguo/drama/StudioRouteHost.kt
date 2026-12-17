@@ -169,9 +169,6 @@ internal fun StudioRouteContent(
         val activeStudioEpisodeId = resolveActiveEpisodeIdForUndo(
             episodeState.selectedId.ifBlank { initialEpisodeId.orEmpty() }, eps
         )
-        var finishingCoverAspect by rememberSaveable(projectId) {
-            mutableStateOf(activeProj.aspectRatio.ifBlank { "3:4" })
-        }
         val episodeProgressById by repository
             .observeProjectEpisodeProgress(activeProj.id)
             .collectAsState(initial = emptyMap())
@@ -440,7 +437,6 @@ internal fun StudioRouteContent(
                 episodeState = episodeState,
                 activeEpisodeId = activeStudioEpisodeId,
                 availableStyleTemplates = availableStyleTemplates,
-                finishingCoverAspect = finishingCoverAspect,
                 onTemplateRefresh = onTemplateRefresh,
             ),
             wave8Actions = buildStudioWave8Actions(

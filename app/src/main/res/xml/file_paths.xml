@@ -2,9 +2,6 @@
 <paths>
     <files-path name="drama_exports" path="exports/" />
     <files-path name="drama_diagnostics" path="diagnostics/" />
-    <files-path name="drama_covers" path="covers/" />
-    <files-path name="drama_shots" path="shots/" />
-    <files-path name="drama_keyframes" path="keyframes/" />
     <files-path name="drama_downloads" path="Downloads/" />
     <cache-path name="drama_cache_exports" path="exports/" />
     <external-files-path name="external_downloads" path="Download/" />

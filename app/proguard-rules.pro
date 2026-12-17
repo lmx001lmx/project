@@ -93,6 +93,5 @@
     java.io.File audioDir;
     java.io.File shotsDir;
     java.io.File keyframesDir;
-    java.io.File theaterCacheDir;
     java.io.File sidecarRootDir;
 }

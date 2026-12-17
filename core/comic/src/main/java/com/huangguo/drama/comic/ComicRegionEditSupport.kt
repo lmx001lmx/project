@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -284,13 +283,19 @@ object ComicRegionMaskCompositor {
      * opaque pixels preserve the original image, sized to match the original image exactly.
      * Returns null when the files cannot be decoded or normalized.
      */
-    fun prepareOpenAiMask(originalFile: File, maskFile: File, outputFile: File): File? {
+    fun prepareOpenAiMask(originalFile: File, maskFile: File, outputFile: File): File? =
+        prepareMask(originalFile, maskFile, outputFile, reference = false)
+
+    fun prepareReferenceMask(originalFile: File, maskFile: File, outputFile: File): File? =
+        prepareMask(originalFile, maskFile, outputFile, reference = true)
+
+    private fun prepareMask(originalFile: File, maskFile: File, outputFile: File, reference: Boolean): File? {
         val (dstWidth, dstHeight) = readImageDimensions(originalFile) ?: return null
         val mask = openPixelSource(maskFile) ?: return null
         return mask.use { msk ->
             val maskRow = IntArray(msk.width)
             var lastMaskY = -1
-            if (dstWidth.toLong() * dstHeight <= FULL_BITMAP_PIXELS &&
+            if (!reference && dstWidth.toLong() * dstHeight <= FULL_BITMAP_PIXELS &&
                 tryWriteAndroidOpenAiMask(dstWidth, dstHeight, msk, maskRow, outputFile)) {
                 return@use outputFile
             }
@@ -305,11 +310,12 @@ object ComicRegionMaskCompositor {
                     var cursor = 1
                     for (x in 0 until dstWidth) {
                         val sx = mapCoord(x, dstWidth, msk.width)
-                        val alpha = if (isMaskSelected(maskRow[sx])) 0x00.toByte() else 0xFF.toByte()
-                        rowBytes[cursor++] = 0
-                        rowBytes[cursor++] = 0
-                        rowBytes[cursor++] = 0
-                        rowBytes[cursor++] = alpha
+                        val selected = isMaskSelected(maskRow[sx])
+                        val color = if (reference && selected) 0xFF.toByte() else 0.toByte()
+                        rowBytes[cursor++] = color
+                        rowBytes[cursor++] = color
+                        rowBytes[cursor++] = color
+                        rowBytes[cursor++] = if (!reference && selected) 0.toByte() else 0xFF.toByte()
                     }
                 }
                 outputFile
@@ -482,14 +488,14 @@ object ComicRegionMaskCompositor {
         try {
             FileOutputStream(temp).buffered().use { out ->
                 out.write(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
-                fun writeChunk(type: String, data: ByteArray) {
-                    writeIntBigEndian(out, data.size)
+                fun writeChunk(type: String, data: ByteArray, length: Int = data.size) {
+                    writeIntBigEndian(out, length)
                     val typeBytes = type.toByteArray(Charsets.US_ASCII)
                     out.write(typeBytes)
-                    out.write(data)
+                    out.write(data, 0, length)
                     val crc = CRC32().apply {
                         update(typeBytes)
-                        update(data)
+                        update(data, 0, length)
                     }.value
                     writeIntBigEndian(out, crc.toInt())
                 }
@@ -504,7 +510,6 @@ object ComicRegionMaskCompositor {
                 writeChunk("IHDR", ihdr)
 
                 val rowBytes = ByteArray(width * 4 + 1)
-                val compressed = ByteArrayOutputStream()
                 val deflater = Deflater(Deflater.BEST_SPEED)
                 val buffer = ByteArray(16 * 1024)
                 try {
@@ -513,18 +518,17 @@ object ComicRegionMaskCompositor {
                         deflater.setInput(rowBytes)
                         while (!deflater.needsInput()) {
                             val count = deflater.deflate(buffer)
-                            if (count > 0) compressed.write(buffer, 0, count)
+                            if (count > 0) writeChunk("IDAT", buffer, count)
                         }
                     }
                     deflater.finish()
                     while (!deflater.finished()) {
                         val count = deflater.deflate(buffer)
-                        if (count > 0) compressed.write(buffer, 0, count)
+                        if (count > 0) writeChunk("IDAT", buffer, count)
                     }
                 } finally {
                     deflater.end()
                 }
-                writeChunk("IDAT", compressed.toByteArray())
                 writeChunk("IEND", ByteArray(0))
                 out.flush()
             }

@@ -548,9 +548,12 @@ class ImageGenerationService(
             maskReferenceUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
             addAll(referenceImageUrls)
         }.distinct()
+        val referencePrompt = if (!maskReferenceUrl.isNullOrBlank() && maskReferenceUrl.trim() != originalRef) {
+            "$combinedPrompt Use the first image as the original. Edit only the white area of the second image's mask and preserve the black area."
+        } else combinedPrompt
         val referenceResult = generateKeyframe(
             config = effectiveConfig,
-            prompt = combinedPrompt,
+            prompt = referencePrompt,
             shotLabel = "局部重绘",
             outputName = outputName,
             referenceImageUrls = refs,

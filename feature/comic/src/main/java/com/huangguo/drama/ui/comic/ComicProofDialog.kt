@@ -37,7 +37,7 @@ internal fun ComicProofDialog(chapter: ComicChapter, onDismiss: () -> Unit) {
         try {
             files = withContext(Dispatchers.IO) {
                 val renderer = ComicPageRenderer()
-                withComicCancellation(chapter.rightToLeft) {
+                withComicCancellation {
                     if (strips) renderer.renderWebtoonStrips(chapter, directory,
                         includeCoverPage = chapter.includeCoverPage, authorWatermark = chapter.authorName)
                     else renderer.renderMangaPages(chapter, directory,

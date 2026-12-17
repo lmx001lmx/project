@@ -235,6 +235,18 @@ class ComicLayoutMathAndCbzTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun pdfKeepsFullHeightStripAndUsesDirectionOfEachExport() {
+        val strip = writeBlankComicPng(tempFolder.newFile("strip.png"), 1080, 8192)
+        val pdf = tempFolder.newFile("strip.pdf")
+        ComicExporter.exportImagesToPdf(listOf(strip), pdf, rightToLeft = true)
+        val text = pdf.readText(Charsets.ISO_8859_1)
+        assertTrue(text.contains("/Width 1080 /Height 8192"))
+        assertTrue(text.contains("/Direction /R2L"))
+        ComicExporter.exportImagesToPdf(listOf(writeComicTestPng(tempFolder.newFile("ltr.png"))), pdf)
+        assertFalse(pdf.readText(Charsets.ISO_8859_1).contains("/Direction /R2L"))
+    }
+
+    @Test
     fun pdfPageObjectsReferenceTheOriginalPixelsAndFailurePreservesBothDocuments() {
         val pages = listOf(37, 179).map { writeComicTestPng(tempFolder.newFile("$it.png"), it) }
         val pdf = ComicExporter.exportImagesToPdf(pages, tempFolder.newFile("comic.pdf"))

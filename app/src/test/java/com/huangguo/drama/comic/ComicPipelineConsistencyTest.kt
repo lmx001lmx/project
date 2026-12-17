@@ -58,23 +58,29 @@ internal fun readComicTestImage(file: File): ComicTestImage {
     return ComicTestImage(w, h, pixels)
 }
 
-internal fun writeComicTestPng(file: File, marker: Int = 1): File {
+internal fun writeComicTestPng(file: File, marker: Int = 1): File = writeTestImage(file, 64, 48, marker)
+
+internal fun writeBlankComicPng(file: File, width: Int, height: Int): File = writeTestImage(file, width, height, null)
+
+private fun writeTestImage(file: File, width: Int, height: Int, marker: Int?): File {
     file.parentFile?.mkdirs()
     val bufImgCls = Class.forName("java.awt.image.BufferedImage")
-    val typeIntRgb = bufImgCls.getField("TYPE_INT_RGB").getInt(null)
+    val imageType = bufImgCls.getField(if (marker == null) "TYPE_BYTE_BINARY" else "TYPE_INT_RGB").getInt(null)
     val image = bufImgCls.getConstructor(
         Int::class.javaPrimitiveType,
         Int::class.javaPrimitiveType,
         Int::class.javaPrimitiveType
-    ).newInstance(64, 48, typeIntRgb)
-    val setRgb = bufImgCls.getMethod(
-        "setRGB",
-        Int::class.javaPrimitiveType,
-        Int::class.javaPrimitiveType,
-        Int::class.javaPrimitiveType
-    )
-    for (y in 0 until 48) for (x in 0 until 64) {
-        setRgb.invoke(image, x, y, (marker shl 16) or (x shl 8) or y)
+    ).newInstance(width, height, imageType)
+    if (marker != null) {
+        val setRgb = bufImgCls.getMethod(
+            "setRGB",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
+        for (y in 0 until height) for (x in 0 until width) {
+            setRgb.invoke(image, x, y, (marker shl 16) or (x shl 8) or y)
+        }
     }
     val imageIoCls = Class.forName("javax.imageio.ImageIO")
     val renderedImgCls = Class.forName("java.awt.image.RenderedImage")
@@ -826,9 +832,9 @@ class ComicPipelineConsistencyTest {
         val pipeline = ComicGenerationPipeline(
             comicStore = store,
             panelImageGenerator = { _, _, _, out -> Result.success(writeValidPng(out)) },
-            pdfExporter = { files, outputPdf ->
+            pdfExporter = { files, outputPdf, rightToLeft ->
                 pdfReceivedFiles += files
-                ComicExporter.exportImagesToPdf(files, outputPdf)
+                ComicExporter.exportImagesToPdf(files, outputPdf, rightToLeft)
             }
         )
 
@@ -877,8 +883,8 @@ class ComicPipelineConsistencyTest {
         }
         assertTrue(pdfFile.readText(Charsets.ISO_8859_1).contains("/Direction /R2L"))
         val interrupted = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("unexpected") },
-            pdfExporter = { files, output ->
-                ComicExporter.exportImagesToPdf(files, output).also { store.renameChapter(projectId, "ch_01", "edited") }
+            pdfExporter = { files, output, rightToLeft ->
+                ComicExporter.exportImagesToPdf(files, output, rightToLeft).also { store.renameChapter(projectId, "ch_01", "edited") }
             })
         assertTrue(runCatching { interrupted.composeOmnibusExport(projectId, omnibus.chapterIds, "new") }.isFailure)
         val manifest = File(pdfFile.parentFile, "${pdfFile.nameWithoutExtension}.json")

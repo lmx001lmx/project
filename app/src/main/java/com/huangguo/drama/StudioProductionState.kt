@@ -38,7 +38,6 @@ internal fun studioProductionActions(
     episodeState: StudioEpisodeState,
     activeEpisodeId: String,
     availableStyleTemplates: List<Pair<String, String>>,
-    finishingCoverAspect: String = "3:4",
     onTemplateRefresh: () -> Unit,
 ): ProjectStudioWave3Actions {
     var wave3RefreshTick by remember(projectId) { mutableIntStateOf(0) }

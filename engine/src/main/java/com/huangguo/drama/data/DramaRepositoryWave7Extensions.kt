@@ -314,7 +314,6 @@ suspend fun DramaRepository.inspectOrphanedStorage(
     val shotsDir = readPrivateFileFieldWave7("shotsDir")
     val keyframesDir = readPrivateFileFieldWave7("keyframesDir")
     val audioDir = readPrivateFileFieldWave7("audioDir")
-    val theaterCacheDir = readPrivateFileFieldWave7("theaterCacheDir")
     val sidecarRootDir = readPrivateFileFieldWave7("sidecarRootDir") ?: exportsDir?.parentFile
     val appContext = readPrivateContextFieldWave7()
 
@@ -386,8 +385,6 @@ suspend fun DramaRepository.inspectOrphanedStorage(
                     orphanPaths += file.absolutePath
                 }
             }
-
-            scanCacheDir(theaterCacheDir)
 
             val appCacheDir = appContext?.cacheDir
             if (appCacheDir != null && appCacheDir.exists() && appCacheDir.isDirectory) {

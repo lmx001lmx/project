@@ -554,7 +554,7 @@ class ComicPublishingTest {
             "project", listOf(page.id, strip.id), "合订本", exportPdf = false, publishConfig = config)
         val mixed = ComicPublishPreflightChecker.checkChapters(listOf(page, strip))
         assertTrue(mixed.any { it.code == "MIXED_READING_DIRECTION" })
-        val config = ComicBookPublishConfig(exportWidthPx = 720, maxStripHeightPx = 2048, exportFormat = ComicExportFormat.JPEG)
+        val config = ComicBookPublishConfig(exportWidthPx = 480, maxStripHeightPx = 2048, exportFormat = ComicExportFormat.JPEG)
         assertTrue(runCatching { publish(config) }.exceptionOrNull()?.message.orEmpty().contains("阅读方向"))
         assertNull(store.loadChapter("project", page.id)?.exportedVersion)
         store.saveChapter(strip.copy(readingDirection = ComicReadingDirection.LTR))
@@ -599,11 +599,11 @@ class ComicPublishingTest {
         val pipeline = ComicGenerationPipeline(
             comicStore = store,
             panelImageGenerator = { _, _, _, _ -> error("Unexpected image request") },
-            pdfExporter = { files, outputPdf ->
+            pdfExporter = { files, outputPdf, rightToLeft ->
                 receivedCount = files.size
                 // The front matter is intentionally removed with the staging directory after publication.
                 files.first().copyTo(frontCover)
-                ComicExporter.exportImagesToPdf(files, outputPdf)
+                ComicExporter.exportImagesToPdf(files, outputPdf, rightToLeft)
             }
         )
         val result = pipeline.composeOmnibusExport(

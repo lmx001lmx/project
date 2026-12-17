@@ -110,12 +110,6 @@ class NovelAgentComicToolsTest {
         } finally {
             bitmap.recycle()
         }
-        // 确保测试产物严格超过 ComicQualityGate.MIN_VALID_IMAGE_BYTES (1024B)
-        if (file.length() < ComicQualityGate.MIN_VALID_IMAGE_BYTES) {
-            FileOutputStream(file, true).use { out ->
-                out.write(ByteArray(ComicQualityGate.MIN_VALID_IMAGE_BYTES.toInt()))
-            }
-        }
         return file
     }
 

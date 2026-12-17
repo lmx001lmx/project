@@ -89,6 +89,7 @@ private class ComicImageRoute(val config: ImageModelConfig) : AbstractCoroutineC
 private class ComicRegionEditElement(
     val originalImageFile: File?,
     val maskFile: File?,
+    val referenceMaskFile: File?,
     val instruction: String,
     val regionSummary: String
 ) : AbstractCoroutineContextElement(Key) {
@@ -117,7 +118,12 @@ data class ComicRenderOptions(
     val compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
     val compressionQuality: Int = 100,
     val exportWidthPx: Int? = null
-)
+) {
+    internal fun cacheKey(): String {
+        val key = "v2|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
+        return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
+    }
+}
 
 /**
  * 端到端「小说生成漫画」编排管线：
@@ -134,7 +140,7 @@ class ComicGenerationPipeline(
     private val pageRenderer: ComicPageRenderer = ComicPageRenderer(),
     private val referenceImageUploader: (suspend (File) -> String?)? = null,
     private val seededPanelImageGenerator: PanelImageGenerator? = null,
-    private val pdfExporter: (List<File>, File) -> File = ComicExporter::exportImagesToPdf,
+    private val pdfExporter: (List<File>, File, Boolean) -> File = ComicExporter::exportImagesToPdf,
     private val budgetCheck: ComicBudgetCheck? = null,
     private val actualCostRecorder: ComicCostRecorder? = null,
     private val projectActiveCheck: (suspend (String) -> Unit)? = null,
@@ -147,7 +153,7 @@ class ComicGenerationPipeline(
         seededGenerator: PanelImageGenerator,
         pageRenderer: ComicPageRenderer = ComicPageRenderer(),
         referenceImageUploader: (suspend (File) -> String?)? = null,
-        pdfExporter: (List<File>, File) -> File = ComicExporter::exportImagesToPdf,
+        pdfExporter: (List<File>, File, Boolean) -> File = ComicExporter::exportImagesToPdf,
         budgetCheck: ComicBudgetCheck? = null,
         actualCostRecorder: ComicCostRecorder? = null,
         projectActiveCheck: (suspend (String) -> Unit)? = null,
@@ -870,16 +876,22 @@ class ComicGenerationPipeline(
             val selectedRatio = localMaskFile?.let {
                 requireNotNull(ComicRegionMaskCompositor.maskSelectionRatio(it)) { "蒙版缺失或损坏，请重新涂抹" }
             } ?: 0f
-            val maskImagePath = localMaskFile?.absolutePath
+            val nativeMaskPotential = config?.providerType == ImageProviderType.OPENAI_COMPAT &&
+                config.apiKey.isNotBlank() && selectedRatio > 0f
+            val referenceMask = localMaskFile?.takeIf { selectedRatio > 0f }?.let { mask ->
+                ComicRegionMaskCompositor.prepareReferenceMask(
+                    originalImageFile, mask, File(dir, "reference_mask_${UUID.randomUUID()}.png")
+                )
+            }
+            val maskImagePath = referenceMask?.absolutePath
+            var referenceUploadFailed = selectedRatio > 0f && referenceMask == null
+            check(!referenceUploadFailed || nativeMaskPotential) { "无法对齐参考蒙版，请重新涂抹" }
             val combinedRefs = buildList {
-                originalImagePath.takeIf { it.isNotEmpty() }?.let(::add)
+                add(originalImagePath)
                 maskImagePath?.let(::add)
                 addAll(contextRefs)
             }.distinct()
-            val nativeMaskPotential = config?.providerType == ImageProviderType.OPENAI_COMPAT &&
-                config.apiKey.isNotBlank() && selectedRatio > 0f
-            var referenceUploadFailed = false
-            val uploadedRefs = if (nativeMaskPotential) {
+            val uploadedRefs = if (referenceUploadFailed) emptyList() else if (nativeMaskPotential) {
                 try {
                     uploads.resolveAll(combinedRefs) { comicStore.verifyPanel(task, original) }
                 } catch (err: Exception) {
@@ -938,6 +950,7 @@ class ComicGenerationPipeline(
             val regionEdit = ComicRegionEditElement(
                 originalImageFile = originalImageFile,
                 maskFile = localMaskFile,
+                referenceMaskFile = referenceMask,
                 instruction = cleanInstruction,
                 regionSummary = maskCoverageDescription
             ).apply {
@@ -1227,7 +1240,7 @@ class ComicGenerationPipeline(
                 includeCoverPage = chapter.includeCoverPage, authorWatermark = chapter.authorName)
             ComicPublishPreflightChecker.requireReady(listOf(chapter), allowOldImages, requireVision, completeSelection = false)
             val dir = comicStore.stagingDir(task).also { staging = it }
-            withComicCancellation(chapter.rightToLeft) {
+            withComicCancellation {
                 fun render(source: ComicChapter, cover: Boolean): List<File> = when (source.format) {
                     ComicFormat.WEBTOON_STRIP -> pageRenderer.renderWebtoonStrips(source, dir,
                         stripWidth = (renderOptions.exportWidthPx ?: 1080).coerceIn(480, 2160),
@@ -1255,13 +1268,13 @@ class ComicGenerationPipeline(
                 check(images.isNotEmpty() && outputs.distinct().size == outputs.size &&
                     outputs.all { ComicExporter.isDecodableImage(it) }) { "漫画合成缺页或损坏" }
                 val name = sanitizeFileToken(chapterId)
-                val pdf = if (exportPdf) pdfExporter(images, File(dir, "$name.pdf")) else null
+                val pdf = if (exportPdf) pdfExporter(images, File(dir, "$name.pdf"), chapter.rightToLeft) else null
                 val cbz = if (exportCbz) ComicExporter.exportImagesToCbz(chapter, images, File(dir, "$name.cbz")) else null
                 checkProject(projectId)
                 val cover = if (renderOptions.includeCoverPage) images.first() else null
                 val protected = try { budgetRepository?.comicDeletionProtectedPaths() ?: emptySet() }
                     catch (error: Exception) { error.rethrowComicStop(); null }
-                val optionsKey = UUID.nameUUIDFromBytes(renderOptions.toString().toByteArray()).toString()
+                val optionsKey = renderOptions.cacheKey()
                 val saved = comicStore.commitExport(task, dir, if (cover == null) images else images.drop(1), pdf, cbz, cover,
                     optionsKey, protected)
                 val destination = File(saved.renderedImagePaths().first()).parentFile
@@ -1325,13 +1338,15 @@ class ComicGenerationPipeline(
         ComicPublishPreflightChecker.requireReady(selected, allowOldImages, requireVision, customCoverPath = coverPath)
         require(selected.all { it.readingDirection == selected.first().readingDirection }) { "合集各话阅读方向必须一致" }
         val baseConfigOptions = publishConfig?.let { cfg ->
+            val minWidth = if (selected.any { it.format != ComicFormat.WEBTOON_STRIP }) 720 else 480
+            val maxWidth = if (selected.any { it.format == ComicFormat.WEBTOON_STRIP }) 2160 else 4096
             ComicRenderOptions(
                 includeCoverPage = false,
                 authorWatermark = authorWatermark.ifBlank { cfg.authorName },
                 maxStripHeightPx = cfg.maxStripHeightPx.coerceIn(2048, 8192),
                 compressionFormat = ComicPublishExporter.compressFormatFor(cfg.exportFormat),
                 compressionQuality = cfg.compressionQuality.coerceIn(50, 100),
-                exportWidthPx = cfg.exportWidthPx
+                exportWidthPx = cfg.exportWidthPx.coerceIn(minWidth, maxWidth)
             )
         }
         for (loaded in selected) {
@@ -1341,9 +1356,7 @@ class ComicGenerationPipeline(
                 includeCoverPage = loaded.includeCoverPage,
                 authorWatermark = baseConfigOptions.authorWatermark.ifBlank { loaded.authorName }
             )
-            val expectedOptionsKey = chapterOptions?.let {
-                UUID.nameUUIDFromBytes(it.toString().toByteArray()).toString()
-            }
+            val expectedOptionsKey = chapterOptions?.cacheKey()
             var chapterFiles = collectExistingChapterRenderFiles(loaded)
                 .takeIf { expectedOptionsKey == null || loaded.exportOptionsKey == expectedOptionsKey }
                 .orEmpty()
@@ -1378,8 +1391,7 @@ class ComicGenerationPipeline(
             val frontMatter = if (includeCoverAndToc) {
                 val isStrip = sources.all { it.format == ComicFormat.WEBTOON_STRIP }
                 val frontDir = File(staging, "front_matter").apply { mkdirs() }
-                val requestedWidth = publishConfig?.exportWidthPx
-                val resolvedW = (requestedWidth ?: if (isStrip) 1080 else 1440).coerceIn(720, 4096)
+                val resolvedW = baseConfigOptions?.exportWidthPx ?: if (isStrip) 1080 else 1440
                 val resolvedH = ((resolvedW * 2048f) / 1440f).toInt().coerceIn(960, 4096)
                 val resolvedFmt = publishConfig?.let { ComicPublishExporter.compressFormatFor(it.exportFormat) }
                     ?: Bitmap.CompressFormat.PNG
@@ -1410,7 +1422,7 @@ class ComicGenerationPipeline(
             if (exportPdf) {
                 currentCoroutineContext().ensureActive()
                 val pdf = File(staging, "$safeBaseName.pdf")
-                withComicCancellation(firstChapter.rightToLeft) { pdfExporter(exportImages, pdf) }
+                pdfExporter(exportImages, pdf, firstChapter.rightToLeft)
                 files += pdf
             }
             if (exportCbz) {
@@ -2110,7 +2122,7 @@ class ComicGenerationPipeline(
                             }
                         }.orEmpty()
                     val maskRefUrl = regionEdit.maskReferenceUrl?.takeIf(::isRemoteHttpUrl)
-                        ?: if (uploadsBlocked) null else maskFile?.let { file ->
+                        ?: if (uploadsBlocked) null else regionEdit.referenceMaskFile?.let { file ->
                             try {
                                 uploadSession.resolveAll(listOf(file.absolutePath)).firstOrNull { isRemoteHttpUrl(it) }
                             } catch (error: Exception) {

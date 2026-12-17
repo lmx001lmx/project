@@ -7,6 +7,7 @@ import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicPage
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.writeBlankComicPng
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -54,9 +55,7 @@ class AgentQualityInspectorTest {
     fun comicInspection_requiresCurrentExportAndCompleteLayout() {
         val store = ComicBookStore(tempFolder.root)
         val dir = store.exportsDir("proj", "ch")
-        val image = File(dir, "page.png")
-        val bitmap = java.awt.image.BufferedImage(128, 128, java.awt.image.BufferedImage.TYPE_INT_RGB)
-        assertTrue(javax.imageio.ImageIO.write(bitmap, "png", image))
+        val image = writeBlankComicPng(File(dir, "page.png"), 128, 128)
         val panel = ComicPanel("p", 0, visualPrompt = "远景", status = ComicPanelStatus.READY, imagePath = image.path)
         val chapter = ComicChapter("ch", "proj", 1, "序章", panels = listOf(panel), contentVersion = 2L,
             exportedVersion = 2L, exportedCoverPath = image.path)

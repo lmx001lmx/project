@@ -233,7 +233,6 @@ class DramaRepository(
     val dao: DramaDao,
     val configStore: SecureConfigStore,
     val scriptGenerator: LlmScriptGenerator,
-    private val theaterCacheDir: File,
     val exportsDir: File,
     internal val imageService: ImageGenerationService? = null,
     internal val imageHostUploader: ImageHostUploader? = null,

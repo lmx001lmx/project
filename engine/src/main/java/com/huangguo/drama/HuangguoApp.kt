@@ -138,7 +138,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             dao = database.dramaDao(),
             configStore = configStore,
             scriptGenerator = scriptGenerator,
-            theaterCacheDir = File(cacheDir, "theater"),
             exportsDir = exportsDir,
             imageService = imageService,
             imageHostUploader = imageHostUploader,

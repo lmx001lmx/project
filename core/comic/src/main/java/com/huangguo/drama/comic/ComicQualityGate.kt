@@ -355,8 +355,6 @@ class ComicQualityGate(
 
     companion object {
         const val DEFAULT_PASS_THRESHOLD: Int = 72
-        @Deprecated("Use actual image decoding for validation")
-        const val MIN_VALID_IMAGE_BYTES: Long = 1024L
         const val LOCAL_FALLBACK_SCORE: Int = 80
 
         private val TEXT_OR_WATERMARK_KEYWORDS = listOf(

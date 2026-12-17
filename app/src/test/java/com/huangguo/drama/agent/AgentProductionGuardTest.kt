@@ -45,7 +45,7 @@ class AgentProductionGuardTest {
         val client = OkHttpClient.Builder().addInterceptor { error("No remote calls expected") }.build()
         repo = DramaRepository(dao, config,
                 LlmScriptGenerator(HttpAdapterSupport(client)),
-            files.newFolder("theater"), files.newFolder("exports"), roomDatabase = db)
+            files.newFolder("exports"), roomDatabase = db)
         executor = RepositoryNovelToolExecutor(repo, AgentModelSlotStore(files.root), NovelAgentClient(client))
     }
 

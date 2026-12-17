@@ -833,6 +833,28 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertEquals(0, (preparedPixels.pixel(3, 3) ushr 24) and 0xFF)
         assertEquals(0xFF, (preparedPixels.pixel(4, 0) ushr 24) and 0xFF)
         assertEquals(0xFF, (preparedPixels.pixel(7, 7) ushr 24) and 0xFF)
+
+        val reference = File(tempFolder.root, "comp_reference.png")
+        assertNull(ComicRegionMaskCompositor.prepareReferenceMask(original, corrupt, reference))
+        assertNotNull(ComicRegionMaskCompositor.prepareReferenceMask(original, mask, reference))
+        val referencePixels = readRegressionPng(reference)
+        assertEquals(8, referencePixels.width)
+        assertEquals(8, referencePixels.height)
+        assertEquals(REGRESSION_WHITE, referencePixels.pixel(3, 3))
+        assertEquals(REGRESSION_BLACK, referencePixels.pixel(4, 0))
+        assertEquals(REGRESSION_BLACK, referencePixels.pixel(0, 4))
+    }
+
+    @Test
+    fun referenceMaskPreservesPixelsAcrossPngChunks() {
+        val random = java.util.Random(42L)
+        val source = writeRegressionPng(tempFolder.newFile("noise.png"), 512, 512) { _, _ ->
+            if (random.nextBoolean()) REGRESSION_WHITE else REGRESSION_BLACK
+        }
+        val output = tempFolder.newFile("normalized.png")
+        assertNotNull(ComicRegionMaskCompositor.prepareReferenceMask(source, source, output))
+        assertTrue(output.length() > 16 * 1024)
+        assertTrue(readRegressionPng(source).pixels.contentEquals(readRegressionPng(output).pixels))
     }
 
     @Test
@@ -845,8 +867,8 @@ class ComicSelectionRegionCandidateRegressionTest {
             File(tempFolder.root, "region_original.png"), 16, 16
         ) { _, _ -> REGRESSION_RED }
         val mask = writeRegressionPng(
-            File(tempFolder.root, "region_mask.png"), 16, 16
-        ) { x, y -> if (x < 8 && y < 8) REGRESSION_WHITE else REGRESSION_BLACK }
+            File(tempFolder.root, "region_mask.png"), 4, 4
+        ) { x, y -> if (x < 2 && y < 2) REGRESSION_WHITE else REGRESSION_BLACK }
         val generated = writeRegressionPng(
             File(tempFolder.root, "region_generated.png"), 16, 16
         ) { _, _ -> REGRESSION_GREEN }
@@ -904,6 +926,7 @@ class ComicSelectionRegionCandidateRegressionTest {
         val seenRefs = mutableListOf<List<String>>()
         val seenSeeds = mutableListOf<Long?>()
         val seenPrompts = mutableListOf<String>()
+        val uploaded = mutableListOf<File>()
         val okPipeline = ComicGenerationPipeline(
             comicStore = store,
             seededGenerator = PanelImageGenerator { panel, _, refs, out, seed ->
@@ -912,7 +935,17 @@ class ComicSelectionRegionCandidateRegressionTest {
                 seenPrompts += panel.visualPrompt
                 Result.success(generated.copyTo(out, overwrite = true))
             },
-            referenceImageUploader = { file -> "https://cdn.example.invalid/${file.name}" }
+            referenceImageUploader = { file ->
+                uploaded += file
+                if (uploaded.size == 2) {
+                    val pixels = readRegressionPng(file)
+                    assertEquals(16, pixels.width)
+                    assertEquals(16, pixels.height)
+                    assertEquals(REGRESSION_WHITE, pixels.pixel(7, 7))
+                    assertEquals(REGRESSION_BLACK, pixels.pixel(8, 7))
+                }
+                "https://cdn.example.invalid/${file.name}"
+            }
         )
         var okReport: ComicRegionEditReport? = null
         val edited = okPipeline.generatePanelRegionEdit(
@@ -931,6 +964,10 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertEquals(ComicPanelStatus.READY, editedPanel.status)
         assertTrue(editedPanel.historyImagePaths.contains(original.absolutePath))
         assertEquals(888L, seenSeeds.single())
+        assertEquals(original, uploaded.first())
+        assertNotEquals(mask, uploaded[1])
+        assertFalse(uploaded[1].exists())
+        assertEquals(uploaded.take(2).map { "https://cdn.example.invalid/${it.name}" }, seenRefs.single().take(2))
         assertTrue(seenRefs.single().contains("https://cdn.example.invalid/${shenActive.name}"))
         assertFalse(seenRefs.single().contains("https://cdn.example.invalid/${shenInactive.name}"))
         assertTrue(seenPrompts.single().contains("修正左上角手部"))
@@ -1138,6 +1175,8 @@ class ComicRegionEditServiceRegressionTest {
         assertTrue(generationBody.contains("\"seed\":555"))
         assertTrue(generationBody.contains("https://img.example.invalid/original.png"))
         assertTrue(generationBody.contains("https://img.example.invalid/mask.png"))
+        assertTrue(generationBody.contains("Edit only the white area"))
+        assertTrue(generationBody.contains("preserve the black area"))
         assertTrue(generationBody.contains("https://img.example.invalid/character.png"))
 
         assertEquals("REFERENCE_REDRAW", result.editMode)

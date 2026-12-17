@@ -46,15 +46,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val MAX_BITMAP_PIXELS = 8_388_608
 private const val MAX_BITMAP_SIDE = 8192
-private data class ComicRenderContext(val job: Job?, val rightToLeft: Boolean)
-private val renderContext = ThreadLocal<ComicRenderContext>()
-suspend fun <T> withComicCancellation(rightToLeft: Boolean = false, work: suspend () -> T): T {
-    val context = ComicRenderContext(currentCoroutineContext()[Job], rightToLeft)
-    return withContext(renderContext.asContextElement(context)) { work() }
-}
-private fun checkRenderActive() = renderContext.get()?.job?.ensureActive() ?: Unit
+private const val MAX_BITMAP_PIXELS = 1080 * MAX_BITMAP_SIDE
+private val renderJob = ThreadLocal<Job?>()
+suspend fun <T> withComicCancellation(work: suspend () -> T): T =
+    withContext(renderJob.asContextElement(currentCoroutineContext()[Job])) { work() }
+
+private fun checkRenderActive() = renderJob.get()?.ensureActive() ?: Unit
 
 /**
  * 纯 Kotlin 漫画分格与气泡几何排版引擎（零 Android Framework 依赖，可直接运行于 JVM 单元测试）。
@@ -1009,7 +1007,6 @@ class ComicPageRenderer {
         verticalText: Boolean = rightToLeft,
         includeCoverPage: Boolean = false,
         authorWatermark: String = "",
-        maxStripHeightPx: Int = 8192,
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100
     ): List<File> {
@@ -2310,7 +2307,8 @@ class ComicPageRenderer {
         }
         if (!outputDir.exists()) outputDir.mkdirs()
 
-        val safeW = pageWidth.coerceIn(720, 4096)
+        val stripOnly = chapters.all { it.format == ComicFormat.WEBTOON_STRIP }
+        val safeW = pageWidth.coerceIn(if (stripOnly) 480 else 720, 4096)
         val safeH = pageHeight.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safeW))
         val monochrome = chapters.all { it.artStyle.isMonochrome }
         val ext = fileExtensionFor(compressionFormat)
@@ -2769,13 +2767,13 @@ object ComicExporter {
     }
 
     /** PDF 1.4, one lossless RGB XObject per page. Stream rows to avoid holding the whole book in RAM. */
-    fun exportImagesToPdf(imageFiles: List<File>, outputPdf: File): File {
+    fun exportImagesToPdf(imageFiles: List<File>, outputPdf: File, rightToLeft: Boolean = false): File {
         require(imageFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
-        writeFallbackComicPdfAtomically(imageFiles, outputPdf)
+        writeFallbackComicPdfAtomically(imageFiles, outputPdf, rightToLeft)
         return outputPdf
     }
 
-    private fun writeFallbackComicPdfAtomically(images: List<File>, output: File) = writeFileAtomically(output) { out ->
+    private fun writeFallbackComicPdfAtomically(images: List<File>, output: File, rightToLeft: Boolean) = writeFileAtomically(output) { out ->
         var position = 0L
         val offsets = mutableListOf<Long>()
         val sink = object : OutputStream() {
@@ -2792,7 +2790,7 @@ object ComicExporter {
             ascii("$body\nendobj\n")
         }
         ascii("%PDF-1.4\n")
-        val direction = if (renderContext.get()?.rightToLeft == true) " /ViewerPreferences << /Direction /R2L >>" else ""
+        val direction = if (rightToLeft) " /ViewerPreferences << /Direction /R2L >>" else ""
         obj("<< /Type /Catalog /Pages 2 0 R$direction >>")
         val kids = images.indices.joinToString(" ") { "${3 + 4 * it} 0 R" }
         obj("<< /Type /Pages /Kids [ $kids ] /Count ${images.size} >>")
