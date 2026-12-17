@@ -25,11 +25,11 @@ class Wave10ProducerDashboardTest {
         id = id,
         title = "长夜破晓",
         genre = DramaGenre.ANCIENT_MYSTERY,
-        logline = "悬疑探案短剧测试项目"
+        logline = "悬疑探案漫画测试项目"
     )
 
     @Test
-    fun sixStageFunnelMathComputesAllStagesAndFailedShotsCorrectly() {
+    fun fourStageFunnelCountsCompletedAndFailedPanels() {
         val project = sampleProject()
         val episodes = listOf(
             Episode(
@@ -145,21 +145,41 @@ class Wave10ProducerDashboardTest {
         assertEquals(3, f.totalEpisodes)
         assertEquals(2, f.readyCharacters)
         assertEquals(3, f.totalCharacters)
-        assertEquals(2, f.completedVideoShots)
-        assertEquals(4, f.totalShots)
-        assertEquals(1, f.failedVideoShots)
-        assertEquals(0, f.voicedShots)
-        assertEquals(0, f.speechShots)
-        assertEquals(0, f.lipSyncedShots)
-        assertEquals(0, f.eligibleLipSyncShots)
+        assertEquals(2, f.completedPanels)
+        assertEquals(4, f.totalPanels)
+        assertEquals(1, f.failedPanels)
         assertEquals(1, f.exportedEpisodes)
 
         assertEquals(2f / 3f, f.scriptAdaptationRatio, 0.001f)
         assertEquals(2f / 3f, f.characterReadyRatio, 0.001f)
-        assertEquals(0.5f, f.videoCompletionRatio, 0.001f)
-        assertEquals(0f, f.voiceCompletionRatio, 0.001f)
-        assertEquals(0f, f.lipSyncCompletionRatio, 0.001f)
+        assertEquals(0.5f, f.panelCompletionRatio, 0.001f)
         assertEquals(1f / 3f, f.exportCompletionRatio, 0.001f)
+        assertEquals(13f / 24f, f.overallProgressRatio, 0.001f)
+    }
+
+    @Test
+    fun comicProgressUsesCurrentChaptersAndRoutesPendingWorkToComicStudio() {
+        val report = ProjectProducerDashboardAnalyzer.analyze(
+            project = sampleProject(),
+            episodes = emptyList(),
+            shots = emptyList(),
+            characters = emptyList(),
+            scenes = emptyList(),
+            comics = ComicProductionStats(
+                chapters = 2, storyboarded = 2, panels = 8, ready = 6, failed = 1,
+                candidates = 2, exported = 1, remaining = 1, imageCalls = 2, costCny = 0.4
+            )
+        )
+        val funnel = report.funnel
+        assertEquals(8, funnel.totalPanels)
+        assertEquals(6, funnel.completedPanels)
+        assertEquals(1, funnel.failedPanels)
+        assertEquals(1, funnel.exportedEpisodes)
+        assertEquals(0.75f, funnel.panelCompletionRatio, 0.001f)
+        assertEquals(0.75f, funnel.overallProgressRatio, 0.001f)
+        val item = report.blockers.single()
+        assertEquals("comic_production", item.id)
+        assertEquals(ProjectProducerDashboardAnalyzer.TAB_ASSEMBLE, item.targetTab)
     }
 
     @Test
@@ -251,6 +271,7 @@ class Wave10ProducerDashboardTest {
         )
         val softBlocker = softWarnReport.blockers.firstOrNull { it.id == "budget_projected_overrun" }
         assertTrue(softBlocker == null)
+        assertEquals(hardStopReport.budget, softWarnReport.budget)
     }
 
     @Test

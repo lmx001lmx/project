@@ -9,7 +9,6 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import java.util.Locale
 import kotlin.math.round
 import kotlin.math.roundToInt
 
@@ -35,20 +34,14 @@ data class ProductionFunnelMetrics(
     val totalEpisodes: Int,
     val readyCharacters: Int,
     val totalCharacters: Int,
-    val completedVideoShots: Int,
-    val totalShots: Int,
-    val voicedShots: Int,
-    val speechShots: Int,
-    val lipSyncedShots: Int,
-    val eligibleLipSyncShots: Int,
+    val completedPanels: Int,
+    val totalPanels: Int,
     val exportedEpisodes: Int,
-    val failedVideoShots: Int
+    val failedPanels: Int
 ) {
     val scriptAdaptationRatio: Float get() = safeRatio(scriptAdaptedEpisodes, totalEpisodes)
     val characterReadyRatio: Float get() = safeRatio(readyCharacters, totalCharacters)
-    val videoCompletionRatio: Float get() = safeRatio(completedVideoShots, totalShots)
-    val voiceCompletionRatio: Float get() = safeRatio(voicedShots, speechShots)
-    val lipSyncCompletionRatio: Float get() = safeRatio(lipSyncedShots, eligibleLipSyncShots)
+    val panelCompletionRatio: Float get() = safeRatio(completedPanels, totalPanels)
     val exportCompletionRatio: Float get() = safeRatio(exportedEpisodes, totalEpisodes)
 
     val overallProgressRatio: Float
@@ -56,7 +49,7 @@ data class ProductionFunnelMetrics(
             val activeStages = buildList {
                 if (totalEpisodes > 0) add(scriptAdaptationRatio)
                 if (totalCharacters > 0) add(characterReadyRatio)
-                if (totalShots > 0) add(videoCompletionRatio)
+                if (totalPanels > 0) add(panelCompletionRatio)
                 if (totalEpisodes > 0) add(exportCompletionRatio)
             }
             if (activeStages.isEmpty()) return 0f
@@ -71,9 +64,7 @@ data class ProjectBudgetBurndown(
     val projectBudgetCapCny: Double,
     val burnRatio: Float,
     val projectedOverrunCny: Double,
-    val rejectedCount: Int,
-    val warningThresholdPercent: Int = CostGovernanceConfig.DEFAULT_WARNING_THRESHOLD_PERCENT,
-    val hardStopEnabled: Boolean = false
+    val rejectedCount: Int
 ) {
     val hasBudgetCap: Boolean get() = projectBudgetCapCny > 0.0
     val projectedRatio: Float
@@ -149,35 +140,19 @@ object ProjectProducerDashboardAnalyzer {
 
         val shotsByEpisode = projectShots.groupBy { it.episodeId }
 
-        val totalEpisodes = projectEpisodes.size
-        val scriptAdaptedEpisodes = projectEpisodes.count { ep -> shotsByEpisode[ep.id].orEmpty().isNotEmpty() }
-        val totalCharacters = projectCharacters.size
-        val readyCharacters = projectCharacters.count { it.referenceImageUrl.isNotBlank() }
-
-        val totalShots = projectShots.size
-        val completedVideoShots = projectShots.count {
-            it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank()
-        }
-        val failedVideoShots = projectShots.count { it.status == ShotStatus.FAILED }
-
-        val exportedEpisodes = projectEpisodes.count { it.exportedComicPath.isNotBlank() }
-
-        val funnel = if (comics != null) ProductionFunnelMetrics(
-            comics.storyboarded, comics.chapters, readyCharacters, totalCharacters,
-            comics.ready, comics.panels, 0, 0, 0, 0, comics.exported, comics.failed
-        ) else ProductionFunnelMetrics(
-            scriptAdaptedEpisodes = scriptAdaptedEpisodes,
-            totalEpisodes = totalEpisodes,
-            readyCharacters = readyCharacters,
-            totalCharacters = totalCharacters,
-            completedVideoShots = completedVideoShots,
-            totalShots = totalShots,
-            voicedShots = 0,
-            speechShots = 0,
-            lipSyncedShots = 0,
-            eligibleLipSyncShots = 0,
-            exportedEpisodes = exportedEpisodes,
-            failedVideoShots = failedVideoShots
+        val funnel = ProductionFunnelMetrics(
+            scriptAdaptedEpisodes = comics?.storyboarded ?: projectEpisodes.count { ep ->
+                shotsByEpisode[ep.id].orEmpty().isNotEmpty()
+            },
+            totalEpisodes = comics?.chapters ?: projectEpisodes.size,
+            readyCharacters = projectCharacters.count { it.referenceImageUrl.isNotBlank() },
+            totalCharacters = projectCharacters.size,
+            completedPanels = comics?.ready ?: projectShots.count {
+                it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank()
+            },
+            totalPanels = comics?.panels ?: projectShots.size,
+            exportedEpisodes = comics?.exported ?: projectEpisodes.count { it.exportedComicPath.isNotBlank() },
+            failedPanels = comics?.failed ?: projectShots.count { it.status == ShotStatus.FAILED }
         )
 
         // 2. Budget burn-down & EAC
@@ -209,9 +184,7 @@ object ProjectProducerDashboardAnalyzer {
             projectBudgetCapCny = projectBudgetCapCny,
             burnRatio = burnRatio,
             projectedOverrunCny = projectedOverrunCny,
-            rejectedCount = rejectedCount,
-            warningThresholdPercent = sanitizedGovernance.warningThresholdPercent,
-            hardStopEnabled = sanitizedGovernance.hardStopEnabled
+            rejectedCount = rejectedCount
         )
 
         // 3. Quality & risk batch scan (Prompt Safety Lint + Pacing + Open Review Notes)
@@ -301,7 +274,6 @@ object ProjectProducerDashboardAnalyzer {
             characters = projectCharacters,
             scenes = projectScenes,
             funnel = funnel,
-            budget = budget,
             qualityRisk = qualityRisk,
             firstHighRiskEpisodeId = firstHighRiskEpisodeId,
             firstHighRiskShotId = firstHighRiskShotId,
@@ -328,7 +300,6 @@ object ProjectProducerDashboardAnalyzer {
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
         funnel: ProductionFunnelMetrics,
-        budget: ProjectBudgetBurndown,
         qualityRisk: ProjectQualityRiskSummary,
         firstHighRiskEpisodeId: String?,
         firstHighRiskShotId: String?,
@@ -339,18 +310,17 @@ object ProjectProducerDashboardAnalyzer {
         val items = mutableListOf<ProducerBlockerItem>()
         val episodeById = episodes.associateBy { it.id }
 
-        // Failed video shots -> Tab 2 (Storyboard)
         val firstFailedShot = shots.firstOrNull { it.status == ShotStatus.FAILED }
-        if (funnel.failedVideoShots > 0 && firstFailedShot != null) {
-            val epLabel = episodeById[firstFailedShot.episodeId]?.let { "第${it.episodeNumber}集" } ?: "当前章节"
+        if (funnel.failedPanels > 0 && firstFailedShot != null) {
+            val epLabel = episodeById[firstFailedShot.episodeId]?.let { "第${it.episodeNumber}话" } ?: "当前章节"
             items += ProducerBlockerItem(
-                id = "failed_video_shots",
+                id = "failed_panels",
                 severity = ProducerBlockerSeverity.BLOCKER,
                 targetTab = TAB_STORYBOARD,
                 episodeId = firstFailedShot.episodeId,
                 shotId = firstFailedShot.id,
-                title = "${funnel.failedVideoShots} 个漫画分格生成失败",
-                detail = "首个失败镜头：$epLabel 镜 #${firstFailedShot.shotIndex}${firstFailedShot.errorMessage.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}",
+                title = "${funnel.failedPanels} 个漫画分格生成失败",
+                detail = "首个失败分格位于 $epLabel 第 ${firstFailedShot.shotIndex} 格${firstFailedShot.errorMessage.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}",
                 actionLabel = "重试分镜"
             )
         }
@@ -375,7 +345,7 @@ object ProjectProducerDashboardAnalyzer {
         if (missingRefCharacters.isNotEmpty()) {
             val previewNames = missingRefCharacters.take(3).joinToString("、") { it.name.ifBlank { "未命名角色" } }
             val suffix = if (missingRefCharacters.size > 3) " 等 ${missingRefCharacters.size} 位角色" else ""
-            val severity = if (funnel.totalShots > 0 && funnel.readyCharacters == 0) {
+            val severity = if (funnel.totalPanels > 0 && funnel.readyCharacters == 0) {
                 ProducerBlockerSeverity.BLOCKER
             } else {
                 ProducerBlockerSeverity.WARNING
@@ -412,7 +382,7 @@ object ProjectProducerDashboardAnalyzer {
         val unadaptedEpisodes = episodes.filter { ep -> shotsByEpisode[ep.id].orEmpty().isEmpty() }
         if (unadaptedEpisodes.isNotEmpty()) {
             val firstUnadapted = unadaptedEpisodes.first()
-            val severity = if (funnel.totalShots == 0) {
+            val severity = if (funnel.totalPanels == 0) {
                 ProducerBlockerSeverity.BLOCKER
             } else {
                 ProducerBlockerSeverity.WARNING
@@ -523,9 +493,6 @@ object ProjectProducerDashboardAnalyzer {
 
     private fun roundCny(value: Double): Double =
         if (!value.isFinite()) 0.0 else round(value * 100.0) / 100.0
-
-    private fun formatCny(value: Double): String =
-        String.format(Locale.US, "%.2f", value)
 }
 
 private fun safeRatio(numerator: Int, denominator: Int): Float =

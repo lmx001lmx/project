@@ -360,7 +360,7 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
-            if (funnel.failedVideoShots > 0) {
+            if (funnel.failedPanels > 0) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -368,7 +368,7 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "失败分格 ${funnel.failedVideoShots}",
+                        text = "失败分格 ${funnel.failedPanels}",
                         color = HuangguoColors.ErrorInk,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -391,9 +391,9 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
         )
         FunnelStageProgressRow(
             label = "3. 分格绘制",
-            done = funnel.completedVideoShots,
-            total = funnel.totalShots,
-            ratio = funnel.videoCompletionRatio
+            done = funnel.completedPanels,
+            total = funnel.totalPanels,
+            ratio = funnel.panelCompletionRatio
         )
         FunnelStageProgressRow(
             label = "4. 漫画交付",
