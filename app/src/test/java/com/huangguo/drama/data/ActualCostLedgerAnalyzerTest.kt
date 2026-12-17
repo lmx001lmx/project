@@ -50,6 +50,27 @@ class ActualCostLedgerAnalyzerTest {
     }
 
     @Test
+    fun clearedCostsAndImportedHistoryStayInProjectTotalsOnly() {
+        val carry = entry("old", "", 1000L, 1.8).copy(projectId = "book", action = BUDGET_CARRY)
+        val copy = carry.copy(id = "copy", projectId = "restored", historicalCopy = true)
+        val cleared = listOf(carry, copy)
+        assertEquals(1.8, ActualCostLedgerAnalyzer.projectTotals(cleared, "book").amountCny, 0.0001)
+        assertEquals(1.8, ActualCostLedgerAnalyzer.projectTotals(cleared, "restored").amountCny, 0.0001)
+        assertTrue(cleared.none { it.isVisibleCostDetail })
+
+        val rows = cleared + listOf(
+            entry("new", "shot", 2000L, 0.5),
+            entry("unrelated", "shot", 3000L, 8.0).copy(projectId = "other"),
+            entry("rejected", "shot", 4000L, 0.0, "REJECTED"),
+            entry("rejected_copy", "shot", 5000L, 0.0, "REJECTED").copy(historicalCopy = true)
+        )
+        val totals = ActualCostLedgerAnalyzer.projectTotals(rows, "book") { it == "shot" }
+        assertEquals(2.3, totals.amountCny, 0.0001)
+        assertEquals(1, totals.rejectedCount)
+        assertEquals(listOf("new", "unrelated", "rejected"), rows.filter { it.isVisibleCostDetail }.map { it.id })
+    }
+
+    @Test
     fun `summarize aggregates totals and project episode provider dimensions`() {
         val entries = listOf(
             entry("e1", "shot_1", 1_000L, 1.8),

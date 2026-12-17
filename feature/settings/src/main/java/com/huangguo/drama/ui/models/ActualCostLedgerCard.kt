@@ -142,13 +142,13 @@ internal fun ActualCostLedgerCard(
                 )
                 LedgerKpiCell(
                     value = "${data.succeededCount}",
-                    label = "已受理",
+                    label = "成功",
                     accent = HuangguoColors.EmeraldDone,
                     modifier = Modifier.weight(1f)
                 )
                 LedgerKpiCell(
                     value = "${data.rejectedCount}",
-                    label = "被拒绝",
+                    label = "未成功",
                     accent = HuangguoColors.CrimsonHot,
                     modifier = Modifier.weight(1f)
                 )

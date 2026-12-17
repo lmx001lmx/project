@@ -1,7 +1,8 @@
 package com.huangguo.drama.domain
 
-import com.huangguo.drama.data.ActualCostLedgerSummary
-import com.huangguo.drama.data.LedgerGroupSummary
+import com.huangguo.drama.data.ActualCostLedgerAnalyzer
+import com.huangguo.drama.data.BUDGET_CARRY
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.CostGovernanceConfig
@@ -185,38 +186,14 @@ class Wave10ProducerDashboardTest {
     @Test
     fun budgetBurndownComputesEacBurnRatioOverrunAndProjectIsolation() {
         val project = sampleProject("proj_budget")
-        val ledger = ActualCostLedgerSummary(
-            entryCount = 20,
-            succeededCount = 15,
-            rejectedCount = 12,
-            totalAmountCny = 1064.0,
-            totalDurationSeconds = 120,
-            firstTimestamp = 1000L,
-            lastTimestamp = 2000L,
-            byProject = listOf(
-                LedgerGroupSummary(
-                    key = "proj_budget",
-                    label = "长夜破晓",
-                    entryCount = 10,
-                    succeededCount = 7,
-                    rejectedCount = 3,
-                    durationSeconds = 0,
-                    amountCny = 65.0
-                ),
-                LedgerGroupSummary(
-                    key = "proj_other",
-                    label = "其他项目",
-                    entryCount = 10,
-                    succeededCount = 8,
-                    rejectedCount = 9,
-                    durationSeconds = 0,
-                    amountCny = 999.0
-                )
-            ),
-            byEpisode = emptyList(),
-            byProvider = emptyList(),
-            recentEntries = emptyList()
+        val carry = ActualCostLedgerEntry(
+            id = "carry", timestamp = 1000L, projectId = project.id, shotId = "",
+            providerId = "", providerName = "", modelName = "", action = BUDGET_CARRY, amountCny = 60.0
         )
+        val payment = carry.copy(id = "new", action = "COMIC_REDRAW", amountCny = 5.0)
+        val entries = listOf(carry, payment, payment.copy(id = "other", projectId = "proj_other", amountCny = 999.0)) +
+            listOf("REJECTED", "NOT_CHARGED", "FAILED").map { payment.copy(id = it, amountCny = 0.0, outcome = it) }
+        val ledger = ActualCostLedgerAnalyzer.projectTotals(entries, project.id)
         val remainingEstimate = ProductionCostEstimate(
             totalShots = 10,
             pendingPanelShots = 6,
@@ -233,7 +210,7 @@ class Wave10ProducerDashboardTest {
             shots = emptyList(),
             characters = emptyList(),
             scenes = emptyList(),
-            actualCostSummary = ledger,
+            projectCosts = ledger,
             bookCostEstimate = remainingEstimate,
             governanceConfig = CostGovernanceConfig(
                 projectBudgetCapCny = 100.0,
@@ -261,7 +238,7 @@ class Wave10ProducerDashboardTest {
             shots = emptyList(),
             characters = emptyList(),
             scenes = emptyList(),
-            actualCostSummary = ledger,
+            projectCosts = ledger,
             bookCostEstimate = remainingEstimate,
             governanceConfig = CostGovernanceConfig(
                 projectBudgetCapCny = 100.0,

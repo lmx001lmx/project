@@ -23,8 +23,7 @@ data class LedgerGroupSummary(
 /**
  * 实际花费账本汇总。
  *
- * 金额口径与 [com.huangguo.drama.data.remote.BudgetLedgerCoordinator] 写入时一致：
- * 仅「已被云端受理并成功」的提交计入金额，被拒绝的提交金额为 0 但保留记录用于排障。
+ * 金额按有效正值累计。未成功的记录包括拒绝提交和手动确认未扣费的请求。
  */
 data class ActualCostLedgerSummary(
     val entryCount: Int,
@@ -67,6 +66,13 @@ data class LedgerShotContext(
     val projectId: String = "",
     val projectLabel: String = ""
 )
+
+const val BUDGET_CARRY = "budget_carry"
+
+val ActualCostLedgerEntry.isVisibleCostDetail: Boolean
+    get() = action != BUDGET_CARRY && !historicalCopy
+
+data class ProjectLedgerTotals(val amountCny: Double = 0.0, val rejectedCount: Int = 0)
 
 /**
  * 实际花费账本的纯函数分析器：解析 JSONL、聚合、导出 CSV。
@@ -131,6 +137,26 @@ object ActualCostLedgerAnalyzer {
             signal.contains("BGM") || signal.contains("MUSIC") -> "bgm"
             else -> DEFAULT_STAGE
         }
+    }
+
+    fun projectTotals(
+        entries: List<ActualCostLedgerEntry>,
+        projectId: String,
+        ownsLegacyShot: (String) -> Boolean = { false }
+    ): ProjectLedgerTotals {
+        val id = projectId.trim()
+        if (id.isEmpty()) return ProjectLedgerTotals()
+        var amount = 0.0
+        var rejected = 0
+        for (entry in entries) {
+            val owner = entry.projectId.trim()
+            if (owner.isEmpty()) {
+                if (entry.shotId.isBlank() || !ownsLegacyShot(entry.shotId)) continue
+            } else if (owner != id) continue
+            if (entry.amountCny.isFinite() && entry.amountCny > 0.0) amount += entry.amountCny
+            if (entry.isVisibleCostDetail && !entry.outcome.equals("SUCCEEDED", ignoreCase = true)) rejected++
+        }
+        return ProjectLedgerTotals(amount, rejected)
     }
 
     fun summarize(

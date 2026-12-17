@@ -477,7 +477,7 @@ private fun BudgetBurndownCard(budget: ProjectBudgetBurndown) {
 
         if (budget.rejectedCount > 0) {
             Text(
-                text = "云端拒审/被拒提交记录：${budget.rejectedCount} 次（不计入成功扣费，建议核查提示词风控）",
+                text = "费用明细中有 ${budget.rejectedCount} 次未成功的请求，可查看记录了解原因。",
                 color = HuangguoColors.WarningInk,
                 fontSize = 11.sp
             )

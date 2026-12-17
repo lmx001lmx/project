@@ -53,7 +53,7 @@ fun DramaRepository.exportActualCostLedgerCsv(
     outputCsvFile: File
 ): File {
     val entries = if (Files.notExists(ledgerFile.toPath())) emptyList() else ledgerFile.useLines { lines ->
-        ActualCostLedgerAnalyzer.parseLines(lines.asIterable()).filterNot { it.historicalCopy }
+        ActualCostLedgerAnalyzer.parseLines(lines.asIterable()).filter { it.isVisibleCostDetail }
     }
     val parent = checkNotNull(outputCsvFile.absoluteFile.parentFile)
     Files.createDirectories(parent.toPath())

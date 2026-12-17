@@ -214,8 +214,6 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
     }
 }
 
-private const val BUDGET_CARRY = "budget_carry"
-
 private data class LedgerCacheKey(
     val canonicalPath: String,
     val lastModified: Long,
@@ -331,10 +329,10 @@ private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries:
 }
 
 internal suspend fun DramaRepository.summarizeActualCostLedgerImpl(recentLimit: Int): ActualCostLedgerSummary {
-    val entries = readActualCostLedgerEntries()
+    val entries = readBudgetEntries(strict = false).filter { it.isVisibleCostDetail }
     if (entries.isEmpty()) return ActualCostLedgerSummary.EMPTY
     val context = buildLedgerContext(false, entries)
-    return ActualCostLedgerAnalyzer.summarize(entries.filterNot { it.historicalCopy }, context.shots, recentLimit, context.chapters)
+    return ActualCostLedgerAnalyzer.summarize(entries, context.shots, recentLimit, context.chapters)
 }
 
 internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: String, strict: Boolean = false): Double {
@@ -349,10 +347,9 @@ internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: Stri
             entry.amountCny > 0.0
     }
     val context = if (needsShotContext) buildLedgerShotContext(strict) else emptyMap()
-    return entries.sumOf { entry ->
-        val belongs = entry.projectId.trim().ifBlank { context[entry.shotId]?.projectId.orEmpty() } == cleanId
-        if (belongs && entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
-    }
+    return ActualCostLedgerAnalyzer.projectTotals(entries, cleanId) { shotId ->
+        context[shotId]?.projectId == cleanId
+    }.amountCny
 }
 
 
@@ -478,10 +475,10 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
 }
 
 internal suspend fun DramaRepository.exportActualCostLedgerCsvImpl(): Result<File> = runSuspendCatching {
-    val entries = readActualCostLedgerEntries()
+    val entries = readBudgetEntries(strict = false).filter { it.isVisibleCostDetail }
     require(entries.isNotEmpty()) { "账本暂无记录，无需导出" }
     val context = buildLedgerContext(false, entries)
-    val csv = ActualCostLedgerAnalyzer.toCsv(entries.filterNot { it.historicalCopy }, context.shots, context.chapters)
+    val csv = ActualCostLedgerAnalyzer.toCsv(entries, context.shots, context.chapters)
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
         val outFile = File(exportsDir, "actual_cost_ledger_${System.currentTimeMillis()}.csv")

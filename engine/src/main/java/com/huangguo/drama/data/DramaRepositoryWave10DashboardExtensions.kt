@@ -88,12 +88,9 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
     val characters = observeCharacters(cleanProjectId).first()
     val scenes = observeScenes(cleanProjectId).first()
 
-    val actualCostSummary = try {
-        summarizeActualCostLedger()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        null
+    val projectCosts = withContext(Dispatchers.IO) {
+        val shotIds = shots.mapTo(hashSetOf()) { it.id }
+        ActualCostLedgerAnalyzer.projectTotals(readBudgetEntries(strict = false), cleanProjectId) { it in shotIds }
     }
 
     val config = resolveImageConfigForProject(cleanProjectId)
@@ -135,7 +132,7 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
         shots = shots,
         characters = characters,
         scenes = scenes,
-        actualCostSummary = actualCostSummary,
+        projectCosts = projectCosts,
         bookCostEstimate = bookCostEstimate,
         governanceConfig = governanceConfig,
         reviewNotesByEpisode = reviewNotesByEpisode,

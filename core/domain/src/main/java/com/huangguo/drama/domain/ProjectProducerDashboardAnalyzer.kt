@@ -1,6 +1,6 @@
 package com.huangguo.drama.domain
 
-import com.huangguo.drama.data.ActualCostLedgerSummary
+import com.huangguo.drama.data.ProjectLedgerTotals
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -118,7 +118,7 @@ object ProjectProducerDashboardAnalyzer {
         shots: List<StoryboardShot>,
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
-        actualCostSummary: ActualCostLedgerSummary? = null,
+        projectCosts: ProjectLedgerTotals = ProjectLedgerTotals(),
         bookCostEstimate: ProductionCostEstimate? = null,
         governanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
         reviewNotesByEpisode: Map<String, List<ShotReviewNote>> = emptyMap(),
@@ -157,7 +157,7 @@ object ProjectProducerDashboardAnalyzer {
 
         // 2. Budget burn-down & EAC
         val sanitizedGovernance = governanceConfig.sanitized()
-        val (rawActualSpent, rejectedCount) = resolveProjectActualSpend(project.id, actualCostSummary)
+        val (rawActualSpent, rejectedCount) = projectCosts
         val actualSpentCny = roundCny(rawActualSpent.coerceAtLeast(0.0))
         val remainingEstimatedCny = roundCny(
             bookCostEstimate?.estimatedCostCny
@@ -468,22 +468,6 @@ object ProjectProducerDashboardAnalyzer {
         }
 
         return items.sortedWith(compareBy<ProducerBlockerItem> { it.severity.sortOrder })
-    }
-
-    private fun resolveProjectActualSpend(
-        projectId: String,
-        summary: ActualCostLedgerSummary?
-    ): Pair<Double, Int> {
-        if (summary == null) return 0.0 to 0
-        if (summary.byProject.isNotEmpty()) {
-            val matched = summary.byProject.firstOrNull { it.key == projectId }
-            return if (matched != null) {
-                matched.amountCny to matched.rejectedCount
-            } else {
-                0.0 to 0
-            }
-        }
-        return summary.totalAmountCny to summary.rejectedCount
     }
 
     private fun epOrder(episodeId: String, episodes: List<Episode>): Int {
