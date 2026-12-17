@@ -19,6 +19,27 @@ class CharacterRelationAnalyzerTest {
             wardrobePrompt = "服装描述"
         )
 
+    @Test
+    fun comicCastCountsEachNameOncePerPanelAndKeepsUnknownNamesSeparateFromAssetIds() {
+        val report = CharacterRelationAnalyzer.analyzeComic(
+            listOf(character("id-1", "林渊"), character("id-2", "顾言")),
+            listOf(
+                ComicPanelCast("a", listOf(" 林渊 ", "林渊", "id-1", "旁白", "")),
+                ComicPanelCast("a", listOf("林渊", "id-1")),
+                ComicPanelCast("b", listOf("林渊")),
+                ComicPanelCast("b", emptyList())
+            )
+        )
+        val lead = report.rankedCharacters.first()
+        assertEquals("id-1", lead.characterId)
+        assertEquals(3, lead.shotCount)
+        assertEquals(2, lead.episodeCount)
+        assertEquals("id-1", lead.topPartners.single().partnerName)
+        assertEquals(2, lead.topPartners.single().sharedShotCount)
+        assertEquals(listOf("顾言"), report.unusedCharacterNames)
+        assertTrue(report.summaryText.contains("4 格"))
+    }
+
     private fun episode(id: String, number: Int): Episode =
         Episode(
             id = id,

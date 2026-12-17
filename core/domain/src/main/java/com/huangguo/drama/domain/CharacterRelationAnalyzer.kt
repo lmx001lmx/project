@@ -26,7 +26,10 @@ data class CharacterCastAnalytics(
     val summaryText: String
 )
 
+data class ComicPanelCast(val chapterId: String, val names: List<String>)
+
 object CharacterRelationAnalyzer {
+    private data class Appearance(val episodeId: String, val characterIds: List<String>)
 
     private const val MAX_TOP_PARTNERS = 3
     private const val MAX_SUMMARY_LEAD_CHARACTERS = 2
@@ -35,10 +38,39 @@ object CharacterRelationAnalyzer {
         characters: List<CharacterAsset>,
         episodes: List<Episode>,
         shots: List<StoryboardShot>
+    ): CharacterCastAnalytics = aggregate(
+        characters, shots.map { Appearance(it.episodeId, it.characterIds) },
+        episodes.map { it.id }.toSet(), emptyMap(), "镜"
+    )
+
+    fun analyzeComic(characters: List<CharacterAsset>, panels: List<ComicPanelCast>): CharacterCastAnalytics {
+        val byName = characters.distinctBy { it.id }.groupBy { it.name.trim() }
+        val usedIds = characters.mapTo(mutableSetOf()) { it.id }
+        val extraIds = mutableMapOf<String, String>()
+        val appearances = panels.map { panel ->
+            val ids = panel.names.mapNotNull { raw ->
+                val name = raw.trim()
+                if (name.isBlank() || name == "旁白") return@mapNotNull null
+                byName[name]?.singleOrNull()?.id ?: extraIds.getOrPut(name) {
+                    var id = "comic:${extraIds.size}"
+                    while (!usedIds.add(id)) id += "_"
+                    id
+                }
+            }
+            Appearance(panel.chapterId, ids)
+        }
+        return aggregate(characters, appearances, emptySet(), extraIds.entries.associate { it.value to it.key }, "格")
+    }
+
+    private fun aggregate(
+        characters: List<CharacterAsset>,
+        shots: List<Appearance>,
+        knownEpisodeIds: Set<String>,
+        extraNames: Map<String, String>,
+        unit: String
     ): CharacterCastAnalytics {
         val uniqueCharacters = characters.distinctBy { it.id }
         val nameById = uniqueCharacters.associate { it.id to it.name.ifBlank { it.id } }
-        val knownEpisodeIds = episodes.map { it.id }.toSet()
 
         val shotCounts = mutableMapOf<String, Int>()
         val episodeSets = mutableMapOf<String, MutableSet<String>>()
@@ -78,24 +110,18 @@ object CharacterRelationAnalyzer {
             }
         }
 
-        val allTrackedIds = buildList {
-            addAll(uniqueCharacters.map { it.id })
-            for (appearedId in shotCounts.keys) {
-                if (appearedId !in nameById) {
-                    add(appearedId)
-                }
-            }
-        }
+        val allTrackedIds = nameById.keys + shotCounts.keys
+        fun displayName(id: String) = nameById[id] ?: extraNames[id] ?: id
 
         val rankedCharacters = allTrackedIds
             .map { charId ->
-                val charName = nameById[charId] ?: charId
+                val charName = displayName(charId)
                 val partnerCounts = coOccurrences[charId].orEmpty()
                 val topPartners = partnerCounts.entries
                     .map { (partnerId, sharedCount) ->
                         CharacterCoOccurrence(
                             partnerId = partnerId,
-                            partnerName = nameById[partnerId] ?: partnerId,
+                            partnerName = displayName(partnerId),
                             sharedShotCount = sharedCount
                         )
                     }
@@ -129,7 +155,8 @@ object CharacterRelationAnalyzer {
             totalShots = shots.size,
             rankedCharacters = rankedCharacters,
             unusedCount = unusedCharacterIds.size,
-            hasCast = uniqueCharacters.isNotEmpty()
+            hasCast = uniqueCharacters.isNotEmpty(),
+            unit = unit
         )
 
         return CharacterCastAnalytics(
@@ -145,16 +172,17 @@ object CharacterRelationAnalyzer {
         totalShots: Int,
         rankedCharacters: List<CharacterFrequencyStat>,
         unusedCount: Int,
-        hasCast: Boolean
+        hasCast: Boolean,
+        unit: String
     ): String {
         val parts = mutableListOf<String>()
-        parts += "共分析 $totalShots 镜"
+        parts += "共分析 $totalShots $unit"
 
         val leads = rankedCharacters
             .filter { it.shotCount > 0 }
             .take(MAX_SUMMARY_LEAD_CHARACTERS)
         if (leads.isNotEmpty()) {
-            val leadText = leads.joinToString("、") { "${it.characterName}(${it.shotCount}镜)" }
+            val leadText = leads.joinToString("、") { "${it.characterName}(${it.shotCount}$unit)" }
             parts += "主力角色：$leadText"
         }
 

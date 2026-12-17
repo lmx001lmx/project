@@ -1,10 +1,9 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.data.local.toDomain
-import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.domain.CharacterCastAnalytics
 import com.huangguo.drama.domain.CharacterRelationAnalyzer
-import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.ComicPanelCast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -14,25 +13,6 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/**
- * Wave-4 仓库扩展协调层（方案 H-1）。
- *
- * 通过同包 Kotlin 扩展函数组合 [DramaRepository] 已公开的响应式查询与持久化接口，
- * 在零修改 `DramaRepository.kt` 的前提下统一编排：
- * - 单集导演分镜故事板 PDF 导出（自动聚合项目、剧集、分镜与审片批注）
- * - 角色声线智能分角（自动分配音色与语速并写回数据库及语速侧车）
- * - 项目角色出场频次与共现关系图谱分析
- * - 分镜多版本 Take 候选列表解析、定稿切换与安全清理
- * - 实际花费 JSONL 账本导出为 CSV
- * - 剧集风格模板一键复刻应用（同步视觉风格、全局种子与自定义导演预设库）
- */
-
-/**
- * 导出单集可打印导演分镜故事板 PDF，自动聚合项目、剧集、排序后的分镜列表与审片批注。
- */
-/**
- * 分析项目角色关系 `voiceId` 与语速写回数据库及角色语速配置。
- */
 suspend fun DramaRepository.analyzeProjectCharacterRelations(
     projectId: String
 ): CharacterCastAnalytics {
@@ -42,6 +22,20 @@ suspend fun DramaRepository.analyzeProjectCharacterRelations(
     observeProject(cleanProjectId).first()
         ?: error("未找到指定项目: $cleanProjectId")
     val characters = observeCharacters(cleanProjectId).first()
+    val comicReport = withContext(Dispatchers.IO) {
+        val chapters = comicBookStore.archiveChapters(cleanProjectId).filter { it.isPrimaryEdition }
+        if (chapters.isEmpty()) return@withContext null
+        val panels = chapters.flatMap { chapter ->
+            chapter.panels.map { panel ->
+                val speakers = panel.bubbles.filterNot {
+                    it.type == ComicBubbleType.NARRATION || it.type == ComicBubbleType.SFX
+                }.map { it.speaker }
+                ComicPanelCast(chapter.id, panel.characterNames + speakers)
+            }
+        }
+        CharacterRelationAnalyzer.analyzeComic(characters, panels)
+    }
+    if (comicReport != null) return comicReport
     val episodes = observeEpisodes(cleanProjectId).first()
         .sortedBy { it.episodeNumber }
     val shots = observeProjectShots(cleanProjectId).first()
@@ -54,9 +48,6 @@ suspend fun DramaRepository.analyzeProjectCharacterRelations(
     )
 }
 
-/**
- * 列出指定分镜的统一多版本候选 Take 列表（合并 Room Take 记录、磁盘历史归档与当前定稿）。
- */
 fun DramaRepository.exportActualCostLedgerCsv(
     ledgerFile: File,
     outputCsvFile: File
