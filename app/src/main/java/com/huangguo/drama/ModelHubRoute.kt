@@ -276,7 +276,10 @@ internal fun ModelHubRoute(
         storageAndDiagnosticsState = storageDiagnosticsState,
         onScanOrphanedStorage = {
             scope.launch {
-                storageDiagnosticsState = storageDiagnosticsState.copy(isScanningStorage = true, isError = false)
+                if (storageDiagnosticsState.isScanningStorage || storageDiagnosticsState.isCleaningStorage) return@launch
+                storageDiagnosticsState = storageDiagnosticsState.copy(
+                    isScanningStorage = true, storageReport = null, isError = false, statusMessage = null
+                )
                 val report = withContext(Dispatchers.IO) {
                     runCatchingCancellable { repository.inspectOrphanedStorage(includeCacheDir = true) }
                 }
@@ -298,11 +301,16 @@ internal fun ModelHubRoute(
                 )
             }
         },
-        onCleanupOrphanedStorage = {
+        onCleanupOrphanedStorage = { confirmed ->
             scope.launch {
-                storageDiagnosticsState = storageDiagnosticsState.copy(isCleaningStorage = true, isError = false)
+                if (storageDiagnosticsState.isScanningStorage || storageDiagnosticsState.isCleaningStorage ||
+                    storageDiagnosticsState.storageReport !== confirmed
+                ) return@launch
+                storageDiagnosticsState = storageDiagnosticsState.copy(
+                    isCleaningStorage = true, storageReport = null, isError = false, statusMessage = null
+                )
                 val cleaned = withContext(Dispatchers.IO) {
-                    repository.cleanupOrphanedStorage(includeCacheDir = true)
+                    repository.cleanupOrphanedStorage(confirmed, includeCacheDir = true)
                 }
                 storageDiagnosticsState = cleaned.fold(
                     onSuccess = { res ->
@@ -313,7 +321,12 @@ internal fun ModelHubRoute(
                             isCleaningStorage = false,
                             storageReport = refreshed,
                             lastCleanupResult = res,
-                            statusMessage = "已清理 ${res.deletedFileCount} 个孤儿文件"
+                            isError = refreshed == null || res.failedPaths.isNotEmpty(),
+                            statusMessage = buildString {
+                                append("已清理 ${res.deletedFileCount} 个文件")
+                                if (res.failedPaths.isNotEmpty()) append("，${res.failedPaths.size} 个删除失败")
+                                if (refreshed == null) append("，刷新失败，请重新扫描")
+                            }
                         )
                     },
                     onFailure = { err ->

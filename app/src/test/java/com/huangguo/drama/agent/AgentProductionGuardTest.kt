@@ -3,7 +3,11 @@ package com.huangguo.drama.agent
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.cleanupOrphanedStorage
+import com.huangguo.drama.data.inspectOrphanedStorage
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.ProjectStyleTemplate
 import com.huangguo.drama.data.ProjectTemplateManager
@@ -57,6 +61,48 @@ class AgentProductionGuardTest {
     }
 
     @After fun close() = db.close()
+
+    @Test fun cleanupOnlyDeletesConfirmedImagesThatAreStillUnreferenced() = runTest {
+        val chapter = files.root.resolve("agent_comics/p/ch")
+        fun oldFile(path: String) = chapter.resolve(path).apply {
+            parentFile!!.mkdirs()
+            writeText("image")
+            assertTrue(setLastModified(1L))
+        }
+        val current = oldFile("media/current.png")
+        val history = oldFile("media/history.png")
+        val reused = oldFile("media/reused.png")
+        val unused = oldFile("media/unused.png")
+        val exported = oldFile("exports/page.png")
+        val recent = chapter.resolve("media/recent.png").apply { writeText("new") }
+        val panel = ComicPanel("panel", 0, visualPrompt = "画面", imagePath = current.absolutePath,
+            historyImagePaths = listOf(history.absolutePath))
+        val saved = repo.comicBookStore.saveChapter(ComicChapter("ch", "p", 1, "测试", panels = listOf(panel)))
+        val preview = repo.inspectOrphanedStorage()
+        assertEquals(setOf(unused.absolutePath, reused.absolutePath), preview.orphanedFilePaths.toSet())
+
+        val added = oldFile("media/added.png")
+        repo.comicBookStore.saveChapter(saved.copy(panels = listOf(panel.copy(renderedPath = reused.absolutePath))))
+        val result = repo.cleanupOrphanedStorage(preview).getOrThrow()
+        assertEquals(1, result.deletedFileCount)
+        assertEquals(5L, result.freedBytes)
+        assertFalse(unused.exists())
+        listOf(current, history, reused, exported, recent, added).forEach { assertTrue(it.isFile) }
+    }
+
+    @Test fun unreadableChapterStopsCleanupBeforeAnyDeletion() = runTest {
+        val chapter = files.root.resolve("agent_comics/p/ch")
+        val image = chapter.resolve("media/unused.png").apply {
+            parentFile!!.mkdirs()
+            writeText("image")
+            assertTrue(setLastModified(1L))
+        }
+        val preview = repo.inspectOrphanedStorage()
+        assertTrue(image.absolutePath in preview.orphanedFilePaths)
+        chapter.resolve("chapter.json").writeText("{")
+        assertTrue(repo.cleanupOrphanedStorage(preview).isFailure)
+        assertTrue(image.isFile)
+    }
 
     @Test fun comicCanvasSurvivesCreationAndTemplateRoundTrip() = runTest {
         val templates = files.newFolder("templates")

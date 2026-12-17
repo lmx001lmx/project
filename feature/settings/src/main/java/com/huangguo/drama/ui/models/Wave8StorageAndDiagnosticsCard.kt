@@ -7,12 +7,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,20 +27,45 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.OrphanedStorageReport
 import com.huangguo.drama.ui.theme.HuangguoColors
 
-// ==================== Panel 4: Storage Cleanup & Diagnostics Export ====================
+@Composable
+internal fun StorageCleanupDialog(message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("清理文件？") },
+        text = { Text("$message\n删除后无法恢复。") },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("确认清理") } }
+    )
+}
 
 @Composable
 fun Wave8StorageAndDiagnosticsCard(
     state: Wave8StorageAndDiagnosticsUiState,
     onScanOrphanedStorage: () -> Unit,
-    onCleanupOrphanedStorage: () -> Unit,
+    onCleanupOrphanedStorage: (OrphanedStorageReport) -> Unit,
     onExportDiagnosticBundle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val report = state.storageReport
     val storageBusy = state.isScanningStorage || state.isCleaningStorage
-    val canCleanup = !storageBusy && (state.storageReport?.reclaimableBytes ?: 0L) > 0L
+    val canCleanup = !storageBusy && (report?.orphanedFileCount ?: 0) > 0
+    var confirmCleanup by remember(report, storageBusy) { mutableStateOf(false) }
+    if (confirmCleanup && canCleanup && report != null) {
+        StorageCleanupDialog(
+            message = "本次扫描共 ${report.orphanedFileCount} 个文件，预计可释放 ${formatByteSize(report.reclaimableBytes)}。" +
+                "清理时会跳过已重新使用的文件。",
+            onDismiss = { confirmCleanup = false },
+            onConfirm = {
+                if (confirmCleanup) {
+                    confirmCleanup = false
+                    onCleanupOrphanedStorage(report)
+                }
+            }
+        )
+    }
 
     Wave8StudioCard(modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -51,8 +82,6 @@ fun Wave8StorageAndDiagnosticsCard(
             )
         }
 
-        // Storage metrics box
-        val report = state.storageReport
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -101,7 +130,7 @@ fun Wave8StorageAndDiagnosticsCard(
 
             state.lastCleanupResult?.let { cleanup ->
                 val failedSuffix = if (cleanup.failedPaths.isNotEmpty()) {
-                    "（${cleanup.failedPaths.size} 个跳过）"
+                    "（${cleanup.failedPaths.size} 个删除失败）"
                 } else {
                     ""
                 }
@@ -132,7 +161,7 @@ fun Wave8StorageAndDiagnosticsCard(
                 )
             }
             Button(
-                onClick = onCleanupOrphanedStorage,
+                onClick = { confirmCleanup = true },
                 enabled = canCleanup,
                 shape = Wave8ControlShape,
                 colors = ButtonDefaults.buttonColors(

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
+import com.huangguo.drama.data.OrphanedStorageReport
 import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.remote.ConnectionTestResult
@@ -86,7 +87,7 @@ fun ModelHubAndProfileScreen(
     onImportEncryptedConfig: (CharArray) -> Unit = {},
     storageAndDiagnosticsState: Wave8StorageAndDiagnosticsUiState = Wave8StorageAndDiagnosticsUiState(),
     onScanOrphanedStorage: () -> Unit = {},
-    onCleanupOrphanedStorage: () -> Unit = {},
+    onCleanupOrphanedStorage: (OrphanedStorageReport) -> Unit = {},
     onExportDiagnosticBundle: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {

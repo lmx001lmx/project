@@ -42,6 +42,35 @@ internal fun LocalStorageManagementCard(
     var isScanningStorage by remember { mutableStateOf(false) }
     var isCleaningStorage by remember { mutableStateOf(false) }
     var storageReport by remember { mutableStateOf<StorageUsageReport?>(null) }
+    var confirmCleanup by remember { mutableStateOf(false) }
+    val storageBusy = isScanningStorage || isCleaningStorage
+
+    if (confirmCleanup && !storageBusy && onCleanupOrphanedTempFiles != null) {
+        StorageCleanupDialog(
+            message = "将清理未被引用的临时缓存。",
+            onDismiss = { confirmCleanup = false },
+            onConfirm = {
+                if (confirmCleanup) {
+                    confirmCleanup = false
+                    isCleaningStorage = true
+                    scope.launch {
+                        try {
+                            val freedBytes = onCleanupOrphanedTempFiles().getOrThrow()
+                            onNotice("已清理孤立临时缓存：释放 ${formatStorageMb(freedBytes)}")
+                            storageReport = null
+                            onInspectStorageUsage?.let { storageReport = it() }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onNotice("清理或刷新存储占用失败：${e.message ?: "未知错误"}")
+                        } finally {
+                            isCleaningStorage = false
+                        }
+                    }
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -79,10 +108,10 @@ internal fun LocalStorageManagementCard(
         storageReport?.let { report ->
             val safeTotal = report.totalBytes.coerceAtLeast(1L)
             val breakdown = listOf(
-                Triple("成片导出", report.exportedVideosBytes, HuangguoColors.MangoGold),
-                Triple("分镜片段", report.shotClipsBytes, HuangguoColors.SkyProcessing),
+                Triple("导出文件", report.exportedVideosBytes, HuangguoColors.MangoGold),
+                Triple("分镜素材", report.shotClipsBytes, HuangguoColors.SkyProcessing),
                 Triple("视觉素材", report.visualAssetsBytes, HuangguoColors.EmeraldDone),
-                Triple("配音音频", report.audioBytes, HuangguoColors.MangoAmber),
+                Triple("音频素材", report.audioBytes, HuangguoColors.MangoAmber),
                 Triple("临时缓存", report.tempFilesBytes, HuangguoColors.FlameOrange)
             )
             Column(
@@ -141,7 +170,7 @@ internal fun LocalStorageManagementCard(
                         if (isScanningStorage) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
                         RoundedCornerShape(10.dp)
                     )
-                    .clickable(enabled = !isScanningStorage) {
+                    .clickable(enabled = !storageBusy) {
                         val inspector = onInspectStorageUsage
                         if (inspector == null) {
                             onNotice("当前环境暂未接入本地存储扫描服务")
@@ -183,32 +212,11 @@ internal fun LocalStorageManagementCard(
                         if (isCleaningStorage) HuangguoColors.BorderSubtle else HuangguoColors.MangoGold.copy(alpha = 0.4f),
                         RoundedCornerShape(10.dp)
                     )
-                    .clickable(enabled = !isCleaningStorage) {
-                        val cleaner = onCleanupOrphanedTempFiles
-                        if (cleaner == null) {
+                    .clickable(enabled = !storageBusy) {
+                        if (onCleanupOrphanedTempFiles == null) {
                             onNotice("当前环境暂未接入缓存清理服务")
                         } else {
-                            scope.launch {
-                                isCleaningStorage = true
-                                try {
-                                    cleaner().onSuccess { freedBytes ->
-                                        onNotice("已清理孤立临时缓存：释放 ${formatStorageMb(freedBytes)}")
-                                        onInspectStorageUsage?.let { inspector ->
-                                            runCatching { inspector() }.onSuccess { updated ->
-                                                storageReport = updated
-                                            }
-                                        }
-                                    }.onFailure { err ->
-                                        onNotice("清理孤立临时缓存失败：${err.message ?: "未知错误"}")
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    onNotice("清理孤立临时缓存异常：${e.message ?: "未知错误"}")
-                                } finally {
-                                    isCleaningStorage = false
-                                }
-                            }
+                            confirmCleanup = true
                         }
                     }
                     .padding(vertical = 9.dp),

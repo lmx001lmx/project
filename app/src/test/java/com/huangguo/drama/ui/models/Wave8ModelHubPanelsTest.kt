@@ -219,6 +219,34 @@ class Wave8ModelHubPanelsTest {
     }
 
     @Test
+    fun storageCleanupRequiresFreshConfirmationWhenZeroByteFilesChange() {
+        val report = androidx.compose.runtime.mutableStateOf(
+            OrphanedStorageReport.EMPTY.copy(orphanedFilePaths = listOf("/tmp/a.tmp"), orphanedFileCount = 1)
+        )
+        var cleaned: OrphanedStorageReport? = null
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8StorageAndDiagnosticsCard(
+                    state = Wave8StorageAndDiagnosticsUiState(storageReport = report.value),
+                    onScanOrphanedStorage = {},
+                    onCleanupOrphanedStorage = { cleaned = it },
+                    onExportDiagnosticBundle = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("一键清理").performClick()
+        composeRule.onNodeWithText("预计可释放 0 B", substring = true).assertIsDisplayed()
+        composeRule.runOnIdle {
+            report.value = report.value.copy(orphanedFilePaths = listOf("/tmp/b.tmp"))
+        }
+        composeRule.onNodeWithText("确认清理").assertDoesNotExist()
+        assertNull(cleaned)
+        composeRule.onNodeWithText("一键清理").performClick()
+        composeRule.onNodeWithText("确认清理").performClick()
+        composeRule.runOnIdle { assertEquals(report.value, cleaned) }
+    }
+
+    @Test
     fun storageAndDiagnosticsCard_rendersMetricsAndTriggersActions() {
         var scanCount = 0
         var cleanupCount = 0
@@ -253,7 +281,10 @@ class Wave8ModelHubPanelsTest {
                 Wave8StorageAndDiagnosticsCard(
                     state = state,
                     onScanOrphanedStorage = { scanCount++ },
-                    onCleanupOrphanedStorage = { cleanupCount++ },
+                    onCleanupOrphanedStorage = { confirmed ->
+                        assertEquals(state.storageReport, confirmed)
+                        cleanupCount++
+                    },
                     onExportDiagnosticBundle = { exportCount++ }
                 )
             }
@@ -267,6 +298,13 @@ class Wave8ModelHubPanelsTest {
 
         composeRule.onNodeWithText("扫描孤立文件").performClick()
         composeRule.onNodeWithText("一键清理").performClick()
+        composeRule.onNodeWithText("本次扫描共 2 个文件，预计可释放 1.50 MB。", substring = true).assertIsDisplayed()
+        assertEquals(0, cleanupCount)
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, cleanupCount)
+        composeRule.onNodeWithText("一键清理").performClick()
+        composeRule.onNodeWithText("确认清理").performClick()
         composeRule.onNodeWithText("导出诊断包 (.zip)").performClick()
         composeRule.waitForIdle()
 

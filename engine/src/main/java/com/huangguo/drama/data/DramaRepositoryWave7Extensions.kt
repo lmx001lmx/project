@@ -1,7 +1,5 @@
 package com.huangguo.drama.data
 
-
-import android.content.Context
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.ShotStatus
@@ -290,12 +288,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
 ): OrphanedStorageReport {
     val referencedPaths = collectAllReferencedCanonicalPathsWave7()
 
-    val exportsDir = readPrivateFileFieldWave7("exportsDir")
-    val shotsDir = readPrivateFileFieldWave7("shotsDir")
-    val keyframesDir = readPrivateFileFieldWave7("keyframesDir")
-    val audioDir = readPrivateFileFieldWave7("audioDir")
-    val sidecarRootDir = readPrivateFileFieldWave7("sidecarRootDir") ?: exportsDir?.parentFile
-    val appContext = readPrivateContextFieldWave7()
+    val backupDir = File(exportsDir, "backups")
 
     return withContext(Dispatchers.IO) {
         val visited = HashSet<String>()
@@ -307,15 +300,12 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         var cacheCount = 0
         var cacheBytes = 0L
 
-        fun scanManagedMediaDir(dir: File?, preserveNonTempFiles: Boolean = false) {
-            if (dir == null || !dir.exists() || !dir.isDirectory) return
+        fun scanManagedMediaDir(dir: File, preserveNonTempFiles: Boolean = false) {
+            if (!dir.isDirectory) return
             dir.walkStorageFiles().forEach { file ->
-                if (file.name == PORTABLE_OWNER_FILE || isRecentMediaFile(file)) return@forEach
-                if (isProtectedComicStorageFile(file)) return@forEach
+                if (!file.isCleanupCandidate() || isWithinDirectory(file, backupDir)) return@forEach
                 val canonical = canonicalOrAbsolute(file.absolutePath)
                 if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
-                val backupDir = exportsDir?.let { File(it, "backups") }
-                if (backupDir != null && isWithinDirectory(file, backupDir)) return@forEach
                 if (preserveNonTempFiles && !isWave7TempFile(file)) return@forEach
                 val size = file.length().coerceAtLeast(0L)
                 if (isWave7TempFile(file)) {
@@ -335,13 +325,13 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         scanManagedMediaDir(audioDir, preserveNonTempFiles = true)
         scanManagedMediaDir(exportsDir, preserveNonTempFiles = true)
         comicStorageDirectories().forEach { scanManagedMediaDir(it) }
-        sidecarRootDir?.portableAssetDirectories()?.forEach { dir ->
+        sidecarRootDir.portableAssetDirectories().forEach { dir ->
             if (!dir.hasPendingPortableImport()) scanManagedMediaDir(dir)
         }
 
         // 侧车根目录仅巡检 .tmp / .tmp_* 临时残留，严禁触碰正式 JSON/JSONL 侧车文件
-        sidecarRootDir?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
-            if (!file.isFile || !isWave7TempFile(file) || isRecentMediaFile(file)) return@forEach
+        sidecarRootDir.listFiles()?.forEach { file ->
+            if (!isWave7TempFile(file) || !file.isCleanupCandidate()) return@forEach
             val canonical = canonicalOrAbsolute(file.absolutePath)
             if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
             val size = file.length().coerceAtLeast(0L)
@@ -354,8 +344,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
             fun scanCacheDir(dir: File?) {
                 if (dir == null || !dir.exists() || !dir.isDirectory) return
                 dir.walkStorageFiles().forEach { file ->
-                    if (generateSequence(file.parentFile) { it.parentFile }.any { it.name == "script_resume" }) return@forEach
-                    if (isRecentMediaFile(file)) return@forEach
+                    if (!file.isCleanupCandidate() || isWithinDirectory(file, backupDir)) return@forEach
                     val canonical = canonicalOrAbsolute(file.absolutePath)
                     if (!visited.add(canonical)) return@forEach
                     if (canonical in referencedPaths) return@forEach
@@ -369,10 +358,10 @@ suspend fun DramaRepository.inspectOrphanedStorage(
             val appCacheDir = appContext?.cacheDir
             if (appCacheDir != null && appCacheDir.exists() && appCacheDir.isDirectory) {
                 val cacheCanonical = canonicalOrAbsolute(appCacheDir.absolutePath)
-                val sidecarCanonical = sidecarRootDir?.let { canonicalOrAbsolute(it.absolutePath) }.orEmpty()
+                val sidecarCanonical = canonicalOrAbsolute(sidecarRootDir.absolutePath)
                 // 若测试环境将仓库目录放在 cacheDir 下，避免误扫仓库目录本身
-                val safeToScanAppCache = sidecarCanonical.isEmpty() ||
-                    (sidecarCanonical != cacheCanonical && !sidecarCanonical.startsWith("$cacheCanonical${File.separator}"))
+                val safeToScanAppCache = sidecarCanonical != cacheCanonical &&
+                    !sidecarCanonical.startsWith("$cacheCanonical${File.separator}")
                 if (safeToScanAppCache) {
                     scanCacheDir(appCacheDir)
                 }
@@ -393,45 +382,33 @@ suspend fun DramaRepository.inspectOrphanedStorage(
     }
 }
 
-/**
- * 清理所有未被引用的孤立媒体文件、残留临时文件及可选缓存目录文件。
- */
+/** 只清理用户已确认、复查后依然未被引用的文件。 */
 suspend fun DramaRepository.cleanupOrphanedStorage(
+    confirmed: OrphanedStorageReport,
     includeCacheDir: Boolean = true
 ): Result<OrphanedStorageCleanupResult> = runWave7Catching {
-    val report = inspectOrphanedStorage(includeCacheDir = includeCacheDir)
-    if (report.orphanedFilePaths.isEmpty()) {
-        return@runWave7Catching OrphanedStorageCleanupResult(
-            deletedFileCount = 0,
-            freedBytes = 0L,
-            failedPaths = emptyList()
-        )
+    val confirmedPaths = confirmed.orphanedFilePaths.toHashSet()
+    val candidates = inspectOrphanedStorage(includeCacheDir = includeCacheDir)
+        .orphanedFilePaths.filter { it in confirmedPaths }
+    if (candidates.isEmpty()) {
+        return@runWave7Catching OrphanedStorageCleanupResult(0, 0L)
     }
 
-    // The report is only a preview. Re-read durable references immediately before the
-    // deletion pass so a newly saved take, backup, or snapshot cannot be removed by a stale scan.
     val latestReferences = collectAllReferencedCanonicalPathsWave7()
-    val exportsDir = readPrivateFileFieldWave7("exportsDir")
-    val audioDir = readPrivateFileFieldWave7("audioDir")
-    val backupDir = exportsDir?.let { File(it, "backups") }
+    val backupDir = File(exportsDir, "backups")
     withContext(Dispatchers.IO) {
         var deletedCount = 0
         var freedBytes = 0L
         val failed = ArrayList<String>()
 
-        for (rawPath in report.orphanedFilePaths) {
+        for (rawPath in candidates) {
             currentCoroutineContext().ensureActive()
             val file = File(rawPath)
-            if (file.name == PORTABLE_OWNER_FILE || generateSequence(file.parentFile) { it.parentFile }
-                    .any { it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport() }) continue
-            if (generateSequence(file.parentFile) { it.parentFile }.any { it.name == "script_resume" }) continue
-            if (isProtectedComicStorageFile(file)) continue
-            if (!file.exists() || isRecentMediaFile(file)) continue
+            if (!file.isCleanupCandidate()) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
-            if (backupDir != null && isWithinDirectory(file, backupDir)) continue
+            if (isWithinDirectory(file, backupDir)) continue
             if (!isWave7TempFile(file) &&
-                ((exportsDir != null && isWithinDirectory(file, exportsDir)) ||
-                    (audioDir != null && isWithinDirectory(file, audioDir)))
+                (isWithinDirectory(file, exportsDir) || isWithinDirectory(file, audioDir))
             ) continue
             val size = file.length().coerceAtLeast(0L)
             val deleted = runCatching {
@@ -728,19 +705,12 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
     return referenced
 }
 
-private fun DramaRepository.readPrivateFileFieldWave7(fieldName: String): File? =
-    runCatching {
-        val field = DramaRepository::class.java.getDeclaredField(fieldName)
-        field.isAccessible = true
-        field.get(this) as? File
-    }.getOrNull()
-
-private fun DramaRepository.readPrivateContextFieldWave7(): Context? =
-    runCatching {
-        val field = DramaRepository::class.java.getDeclaredField("appContext")
-        field.isAccessible = true
-        field.get(this) as? Context
-    }.getOrNull()
+private fun File.isCleanupCandidate(): Boolean {
+    if (!isFile || name == PORTABLE_OWNER_FILE || isRecentMediaFile(this) || isProtectedComicStorageFile(this)) return false
+    return generateSequence(parentFile) { it.parentFile }.none {
+        it.name == "script_resume" || (it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport())
+    }
+}
 
 internal fun canonicalOrAbsolute(path: String): String {
     val file = File(path.trim())
