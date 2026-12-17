@@ -615,22 +615,23 @@ class NovelAgentCoreStateMachineTest {
         assertTrue(compactorInvocations.get() >= 1)
         assertTrue(observedContextHints.contains("雪夜孤城"))
         val sentToLlm = llm.recordedMessages.last()
-        // system + summary_msg + last 2 messages = 4 条
-        assertEquals(4, sentToLlm.size)
+        // system + summary_msg + recent full window = 8 条
+        assertEquals(8, sentToLlm.size)
         assertTrue(sentToLlm[1].content.orEmpty().contains("压缩摘要"))
 
         // 2. 前端调用 compactContextNow() 一键压缩并持久化
         val compacted = core.compactContextNow()
         assertTrue(compacted)
-        assertEquals(3, core.sessionState.value.messages.size)
+        assertEquals(7, core.sessionState.value.messages.size)
         assertEquals("summary_msg", core.sessionState.value.messages.first().id)
 
         val persisted = sessionStore.loadSession("sess_compact_test")
         assertNotNull(persisted)
-        assertEquals(3, persisted?.messages?.size)
+        assertEquals(7, persisted?.messages?.size)
 
-        // 3. 再次压缩（已 <=3 条无变化）返回 false
-        assertFalse(core.compactContextNow())
+        // 3. 再次压缩保持最近窗口稳定（不会继续丢失消息）
+        core.compactContextNow()
+        assertEquals(7, core.sessionState.value.messages.size)
     }
 
     @Test
@@ -709,16 +710,15 @@ class NovelAgentCoreStateMachineTest {
         }
         val executor = LambdaToolExecutor { tool, _, _ ->
             if (tool == "read_chapter_source") AgentToolExecutionResult(true, "乙", """{"project_id":"b","project_title":"乙"}""",
-                previewVideoPath = "b.mp4") else AgentToolExecutionResult(true, "完成", "{}")
+                artifactPaths = listOf("b.mp4")) else AgentToolExecutionResult(true, "完成", "{}")
         }
         val core = NovelAgentCore(setupSlotStore(dir), AgentSessionStore(dir), llm, executor,
-            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = AgentSessionState("chat", "a", "甲", latestPreviewVideoPath = "a.mp4"))
+            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = AgentSessionState("chat", "a", "甲"))
         core.sendUserMessage("参考乙的第一章，继续制作甲")
         assertEquals(listOf("a", "a"), executor.executedTools.map { it.third.projectId })
         val state = core.sessionState.value
         assertEquals("a", state.projectId)
         assertEquals("甲", state.projectTitle)
-        assertEquals("a.mp4", state.latestPreviewVideoPath)
     }
 
     @Test

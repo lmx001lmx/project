@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,16 +33,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
-
-private val NARRATOR_VOICE_PRESETS = listOf(
-    "zh_male_calm" to "沉稳男声",
-    "zh_female_warm" to "温润女声",
-    "zh_male_magnetic" to "磁性解说",
-    "zh_female_dramatic" to "悬疑女声"
-)
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,7 +45,7 @@ internal fun NovelImportAndSettingsCard(
     episodes: List<Episode>,
     unadaptedEpisodeIds: List<String>,
     currentEp: Episode?,
-    activeAspectRatio: VideoAspectRatio,
+    activeAspectRatio: ComicAspectRatio,
     isGenerating: Boolean,
     isImportingNovel: Boolean,
     isImportingNovelFile: Boolean,
@@ -62,15 +59,15 @@ internal fun NovelImportAndSettingsCard(
     onMaxBudgetCnyChange: (Double) -> Unit,
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
-    onUpdateProjectSettings: (aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit,
-    onPreviewNarratorVoice: (sampleText: String, voiceId: String) -> Unit,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit,
     onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
     onImportStoryboardMarkdown: ((String) -> Unit)?,
     onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -121,46 +118,22 @@ internal fun NovelImportAndSettingsCard(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            VideoAspectRatio.entries.forEach { ratio ->
+            ComicAspectRatio.entries.forEach { ratio ->
                 ChipButton(
                     label = ratio.displayName,
                     selected = activeAspectRatio == ratio
                 ) {
-                    onUpdateProjectSettings(ratio.ratio, project.narratorVoiceId, project.storyBibleNotes)
-                    onStatusMessage("已切换全书画幅：${ratio.displayName}")
+                    scope.launch {
+                        try {
+                            onUpdateProjectSettings(project.id, ratio.ratio, project.storyBibleNotes)
+                            onStatusMessage("已切换全书画幅：${ratio.displayName}")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onStatusMessage("切换全书画幅失败：${e.message ?: "未知错误"}")
+                        }
+                    }
                 }
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "旁白音色",
-                color = HuangguoColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            NARRATOR_VOICE_PRESETS.forEach { (voiceId, label) ->
-                ChipButton(
-                    label = label,
-                    selected = project.narratorVoiceId == voiceId
-                ) {
-                    onUpdateProjectSettings(project.aspectRatio, voiceId, project.storyBibleNotes)
-                    onStatusMessage("已切换旁白讲述人音色：$label")
-                }
-            }
-            ChipButton(
-                label = "试听旁白",
-                selected = false
-            ) {
-                onPreviewNarratorVoice(
-                    buildNarratorPreviewSample(currentEp, project.logline),
-                    project.narratorVoiceId
-                )
             }
         }
         FlowRow(

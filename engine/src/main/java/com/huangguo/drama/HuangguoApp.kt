@@ -34,26 +34,11 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
-import com.huangguo.drama.data.remote.CloudTtsService
-import com.huangguo.drama.data.remote.CustomRestVideoAdapter
-import com.huangguo.drama.data.remote.DashScopeWanxAdapter
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
-import com.huangguo.drama.data.remote.KlingVideoAdapter
-import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.data.remote.LocalDemoVideoAdapter
-import com.huangguo.drama.data.remote.MiniMaxHailuoAdapter
-import com.huangguo.drama.data.remote.RunwayVideoAdapter
-import com.huangguo.drama.data.remote.VideoGenerationCoordinator
-import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
-import com.huangguo.drama.data.remote.VolcengineSeedanceAdapter
-import com.huangguo.drama.media.DramaTtsHelper
-import com.huangguo.drama.media.EpisodeMediaComposer
-import com.huangguo.drama.media.EpisodeVideoAssembler
-import com.huangguo.drama.media.JianyingDraftExporter
-import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -84,7 +69,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private set
     lateinit var repository: DramaRepository
         private set
-    lateinit var ttsHelper: DramaTtsHelper
+    lateinit var singleShotAiRewriter: SingleShotAiRewriter
         private set
     lateinit var agentModelSlotStore: AgentModelSlotStore
         private set
@@ -136,67 +121,28 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val configStore = SecureConfigStore(this)
         val okHttpClient = networkClient
         val httpSupport = HttpAdapterSupport(okHttpClient)
-
-        val shotsDir = File(filesDir, "shots")
-        val theaterCacheDir = File(filesDir, "theater_cache")
         val exportsDir = File(filesDir, "exports")
         val keyframesDir = File(filesDir, "keyframes")
-        val audioDir = File(filesDir, "audio")
-        val lipSyncDir = File(filesDir, "lipsync")
-
-        val synthesizer = LocalDramaVideoSynthesizer()
-        val assembler = EpisodeVideoAssembler(this)
-        val mediaComposer = EpisodeMediaComposer(this)
-        val jianyingExporter = JianyingDraftExporter()
 
         val imageService = ImageGenerationService(httpSupport, keyframesDir)
         val imageHostUploader = ImageHostUploader(okHttpClient)
-        val cloudTtsService = CloudTtsService(okHttpClient, audioDir, context = this)
-        val lipSyncService = LipSyncService(httpSupport, lipSyncDir)
-
-        val adapters = listOf(
-            VolcengineSeedanceAdapter(httpSupport),
-            KlingVideoAdapter(httpSupport),
-            MiniMaxHailuoAdapter(httpSupport),
-            DashScopeWanxAdapter(httpSupport),
-            RunwayVideoAdapter(httpSupport),
-            CustomRestVideoAdapter(httpSupport),
-            LocalDemoVideoAdapter(synthesizer, shotsDir)
-        )
-        val registry = VideoModelAdapterRegistry(adapters)
-        val coordinator = VideoGenerationCoordinator(
-            dao = database.dramaDao(),
-            configStore = configStore,
-            adapterRegistry = registry,
-            httpClient = okHttpClient,
-            shotsDir = shotsDir
-        )
         val scriptGenerator = LlmScriptGenerator(httpSupport)
 
         repository = DramaRepository(
             dao = database.dramaDao(),
             configStore = configStore,
-            adapterRegistry = registry,
-            coordinator = coordinator,
             scriptGenerator = scriptGenerator,
-            synthesizer = synthesizer,
-            episodeAssembler = assembler,
-            theaterCacheDir = theaterCacheDir,
+            theaterCacheDir = File(cacheDir, "theater"),
             exportsDir = exportsDir,
             imageService = imageService,
             imageHostUploader = imageHostUploader,
-            cloudTtsService = cloudTtsService,
-            lipSyncService = lipSyncService,
-            mediaComposer = mediaComposer,
-            jianyingExporter = jianyingExporter,
             keyframesDir = keyframesDir,
             appContext = this,
             roomDatabase = database
         )
-        if (::ttsHelper.isInitialized) {
-            runCatching { ttsHelper.release() }
+        singleShotAiRewriter = SingleShotAiRewriter(httpSupport).apply {
+            defaultBudgetGate = { est, label -> repository.assertWithinBudget("", est, label) }
         }
-        ttsHelper = DramaTtsHelper(this)
 
         agentModelSlotStore = AgentModelSlotStore(filesDir, deferInitialRead = true)
         agentModelSlotStore.markBootstrapPending()
@@ -281,6 +227,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         }
         val qualityBackend = object : AgentQualityBackend {
             override suspend fun preflightCheck(projectId: String): PreflightCheckSnapshot {
+                agentModelSlotStore.awaitBootstrap()
                 val projects = repository.projectsFlow.first()
                 val project = projects.firstOrNull { it.id == projectId }
                 val chars = if (project != null) repository.observeCharacters(project.id).first() else emptyList()
@@ -346,12 +293,12 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     passed = report.readyToAssemble,
                     score = report.score,
                     totalShots = report.totalShots,
-                    completedShots = report.shotsWithVideo,
+                    completedShots = report.shotsWithKeyframe,
                     missingKeyframeShotIds = report.missingKeyframeShotIds,
                     missingVideoShotIds = report.missingVideoShotIds,
                     missingAudioShotIds = report.missingAudioShotIds,
                     failedShotIds = report.failedShotIds,
-                    exportedVideoPath = episode.exportedVideoPath,
+                    exportedComicPath = episode.exportedComicPath,
                     exportedVideoValid = exportedValid,
                     summary = report.summary,
                     issues = report.issues.map { "[${it.severity}] ${it.message}" },
@@ -393,8 +340,16 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val initialAgentSessionId = novelAgentCore.sessionState.value.sessionId
         appScope.launch { novelAgentCore.observeApprovalPolicy() }
         appScope.launch {
+            runCatchingCancellable { agentSkillStore.ensureInitialized() }
+                .onFailure { Log.e(TAG, "Failed to warm up agent skill store", it) }
+        }
+        appScope.launch {
             try {
                 runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        Log.e(TAG, "Failed to bootstrap agent model slots", it)
+                    }
             } finally {
                 agentModelSlotStore.completeBootstrap()
             }
@@ -440,9 +395,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
 
     override fun onTerminate() {
         runCatching { appScope.cancel() }
-        if (::ttsHelper.isInitialized) {
-            runCatching { ttsHelper.release() }
-        }
         if (::database.isInitialized) {
             runCatching { database.close() }
         }
@@ -484,13 +436,15 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private const val REDACTED_PLACEHOLDER = "***REDACTED***"
 
         private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}""")
+        private val BASIC_TOKEN_REGEX = Regex("""(?i)\b(Basic\s+)[A-Za-z0-9._~+/=-]{4,}""")
         private val AUTH_KEY_HEADER_REGEX = Regex("""(?i)\b(Authorization\s*:\s*Key\s+)\S+""")
         private val SK_KEY_REGEX = Regex("""\bsk-[A-Za-z0-9_-]{6,}""")
+        private val QUERY_KEY_REGEX = Regex("""(?i)([?&]key=)([^\s&;'"\r\n#]+)""")
         private val JSON_SECRET_REGEX = Regex(
-            """(?i)("(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
+            """(?i)("(?:x-api-key|x-goog-api-key|x-amz-signature|x-amz-credential|ossaccesskeyid|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
         )
         private val KV_SECRET_REGEX = Regex(
-            """(?i)\b(x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature)(\s*[:=]\s*)([^\s,&;'"\r\n#]+)"""
+            """(?i)\b(x-api-key|x-goog-api-key|x-amz-signature|x-amz-credential|ossaccesskeyid|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature)(\s*[:=]\s*)([^\s,&;'"\r\n#]+)"""
         )
         private val CRASH_LOG_NAME_REGEX = Regex("""^crash_(\d+)\.log$""")
 
@@ -502,8 +456,10 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             if (raw.isEmpty()) return raw
             return raw
                 .let { BEARER_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
+                .let { BASIC_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
                 .let { AUTH_KEY_HEADER_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
                 .let { SK_KEY_REGEX.replace(it, "sk-$REDACTED_PLACEHOLDER") }
+                .let { QUERY_KEY_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
                 .let { JSON_SECRET_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER$3") }
                 .let { KV_SECRET_REGEX.replace(it, "$1$2$REDACTED_PLACEHOLDER") }
         }

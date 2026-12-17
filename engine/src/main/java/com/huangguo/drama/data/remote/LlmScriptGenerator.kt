@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.domain.DialogueCheck
 import com.huangguo.drama.domain.DialogueStatus
@@ -7,7 +8,6 @@ import com.huangguo.drama.domain.NovelCharacterNameExtractor
 
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -20,7 +20,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -269,8 +268,10 @@ class LlmScriptGenerator(
         defaultProviderId: String,
         llmConfig: LlmModelConfig,
         storyMemorySummary: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): ScriptGenerationOutput {
+        val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
             return buildStructuredOfflineScript(
                 projectId = projectId,
@@ -281,7 +282,8 @@ class LlmScriptGenerator(
                 episodeCount = episodeCount,
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
-                note = "未配置编剧大模型 Key，已使用原著忠实本地分镜引擎生成结构化分镜"
+                note = "未配置编剧大模型 Key，已使用原著忠实本地分镜引擎生成结构化分镜",
+                aspectRatio = aspect.ratio
             )
         }
 
@@ -389,7 +391,7 @@ class LlmScriptGenerator(
             val userPrompt = """
                 作品名：《$title》
                 题材：${genre.label}
-                画幅：16:9 宽屏电影
+                画幅：${aspect.ratio} ${aspect.displayName}
                 $premiseSection
                 已有角色参考：$charSummary
                 ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续电影分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
@@ -433,7 +435,8 @@ class LlmScriptGenerator(
                 episodeCount = episodeCount,
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
-                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜"
+                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜",
+                aspectRatio = aspect.ratio
             )
         }
     }
@@ -500,7 +503,7 @@ class LlmScriptGenerator(
             } else {
                 "$base/chat/completions"
             }
-            val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
                 "暂无预设角色，请依据作品与原文自然提取真实人物"
@@ -789,7 +792,7 @@ class LlmScriptGenerator(
             } else {
                 "$base/chat/completions"
             }
-            val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
                 "暂无预设角色，请严格从原文提取真实出场人物，严禁杜撰不存在的角色"
@@ -1346,8 +1349,11 @@ class LlmScriptGenerator(
             )
         }
 
-        val mergedSynopsis = buildObjectiveChapterSynopsis(fullChapterText)
-            .ifBlank { chunkSynopses.firstOrNull().orEmpty() }
+        val mergedSynopsis = chunkSynopses
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .ifBlank { buildObjectiveChapterSynopsis(fullChapterText) }
         val updatedMemory = if (llmChunkMemories.isNotEmpty()) {
             runningChunkMemory.ifBlank {
                 llmChunkMemories.joinToString("\n").takeLast(MAX_STORY_MEMORY_CHARS)
@@ -1440,7 +1446,7 @@ class LlmScriptGenerator(
             val truncated = extracted.wasTruncatedRepaired || extractFinishReason(json).equals("length", ignoreCase = true)
             if (truncated) logger.warning("$action: LLM JSON output was truncated")
             val response = if (splitNovel) {
-                val split = parseSplitNovelBundle(extracted.json)
+                val split = parseSplitNovelBundle(extracted.json, alreadyExtracted = true)
                 if (split.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
                 ChapterResponse(GeneratedStoryboardBundle(), truncated, split)
             } else {
@@ -1478,7 +1484,7 @@ class LlmScriptGenerator(
             "$base/chat/completions"
         }
 
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val characterContext = if (existingCharacters.isEmpty()) {
             "暂无已有角色，请严格依据原著正文提取本章出场的真实人物，严禁杜撰不存在的角色"
         } else {
@@ -1902,7 +1908,7 @@ class LlmScriptGenerator(
             targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
         }
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${safeChapterNumber}章" }
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
         val shotSegments = splitChapterIntoFaithfulSegments(trimmedChapter, safeTargetCount)
         val epId = "ep_${UUID.randomUUID().toString().take(8)}"
@@ -1931,13 +1937,6 @@ class LlmScriptGenerator(
                 idx == shotSegments.lastIndex -> ShotScale.WS
                 idx % 2 == 1 -> ShotScale.MS
                 else -> ShotScale.CU
-            }
-            val camera = when {
-                idx == 0 && !hasDialogue -> CameraMovement.PULL_OUT
-                hasDialogue -> if (idx % 2 == 0) CameraMovement.FIXED else CameraMovement.PUSH_IN
-                idx == shotSegments.lastIndex -> CameraMovement.PULL_OUT
-                idx % 2 == 0 -> CameraMovement.FOLLOW
-                else -> CameraMovement.FIXED
             }
             val mood = when {
                 idx == 0 -> "开篇氛围"
@@ -1970,12 +1969,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = matchedCharacters.map { it.id }.distinct(),
                 visualPrompt = visualPrompt,
                 dialogue = extractedDialogue,
                 emotionMood = mood,
-                durationSeconds = estimatedDuration,
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = matchedScene?.id.orEmpty(),
@@ -2135,8 +2132,8 @@ class LlmScriptGenerator(
         }
     }
 
-    private fun parseSplitNovelBundle(raw: String): SplitNovelBundle {
-        val cleaned = extractJsonPayload(raw).trim()
+    private fun parseSplitNovelBundle(raw: String, alreadyExtracted: Boolean = false): SplitNovelBundle {
+        val cleaned = (if (alreadyExtracted) raw else extractJsonPayload(raw)).trim()
         if (cleaned.startsWith("[")) {
             val list = lenientJson.decodeFromString<List<SplitNovelEpisodeItem>>(cleaned)
             return SplitNovelBundle(episodes = list)
@@ -2301,7 +2298,7 @@ class LlmScriptGenerator(
         activeCharacters: List<CharacterAsset>,
         activeScenes: List<SceneAsset>
     ): List<StoryboardShot> {
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val targetCount = computeDynamicShotCount(segment.length).coerceIn(4, 24)
         val shotSegments = splitChapterIntoFaithfulSegments(segment, targetCount)
             .ifEmpty { listOf(segment.trim()) }
@@ -2324,13 +2321,6 @@ class LlmScriptGenerator(
                 idx % 2 == 1 -> ShotScale.MS
                 else -> ShotScale.CU
             }
-            val camera = when {
-                idx == 0 && !hasDialogue -> CameraMovement.PULL_OUT
-                hasDialogue -> if (idx % 2 == 0) CameraMovement.FIXED else CameraMovement.PUSH_IN
-                idx == shotSegments.lastIndex -> CameraMovement.PULL_OUT
-                idx % 2 == 0 -> CameraMovement.FOLLOW
-                else -> CameraMovement.FIXED
-            }
             val mood = when {
                 idx == 0 -> "开篇氛围"
                 idx == shotSegments.lastIndex -> "章末余韵"
@@ -2350,12 +2340,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = matchedCharacters.map { it.id }.distinct(),
                 visualPrompt = "$visualBasis$charHint，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
                 dialogue = extractedDialogue,
                 emotionMood = mood,
-                durationSeconds = ((piece.length / 18) + 4).coerceIn(4, 10),
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = boundScene.id,
@@ -2376,7 +2364,7 @@ class LlmScriptGenerator(
         targetShotCount: Int = 0,
         note: String
     ): GeneratedScriptResult {
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val trimmedSource = sourceNovelText.trim()
         if (trimmedSource.isNotEmpty()) {
             val resolvedCount = if (targetShotCount > 0) {
@@ -2445,24 +2433,20 @@ class LlmScriptGenerator(
 
         val shotCount = if (targetShotCount > 0) targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER) else 4
         val baseBeats = listOf(
-            Triple(
+            Pair(
                 ShotScale.WS,
-                CameraMovement.PULL_OUT,
                 "承接上章「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（衔接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}停步观察四周环境"
             ),
-            Triple(
+            Pair(
                 ShotScale.OTS,
-                CameraMovement.FIXED,
                 "过肩镜头（OTS）：${leadName}${leadOutfitHint}与${foilName}沿180°轴线相对而立，神情凝重交换信息"
             ),
-            Triple(
+            Pair(
                 ShotScale.CU,
-                CameraMovement.PUSH_IN,
                 "特写镜头（CU）：${foilName}微微抬眼注视${leadName}，细节动作显露内心波澜"
             ),
-            Triple(
+            Pair(
                 ShotScale.MS,
-                CameraMovement.FOLLOW,
                 "中景跟拍（MS）：${leadName}${leadOutfitHint}收敛神色转身迈步，自然过渡到下一段落"
             )
         )
@@ -2475,7 +2459,7 @@ class LlmScriptGenerator(
         val baseMoods = listOf("承接铺陈", "凝重对峙", "细微情绪", "章末余韵")
 
         val shots = (0 until shotCount).map { idx ->
-            val (scale, camera, promptCore) = baseBeats[idx % baseBeats.size]
+            val (scale, promptCore) = baseBeats[idx % baseBeats.size]
             val boundScene = activeScenes[idx % activeScenes.size]
             val charIds = if (scale == ShotScale.OTS) {
                 listOfNotNull(lead?.id, foil?.id).distinct()
@@ -2492,12 +2476,10 @@ class LlmScriptGenerator(
                 projectId = project.id,
                 shotIndex = idx + 1,
                 scale = scale,
-                cameraMovement = camera,
                 characterIds = charIds,
                 visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
                 dialogue = "",
                 emotionMood = baseMoods[idx % baseMoods.size],
-                durationSeconds = 6,
                 providerId = project.defaultProviderId,
                 status = ShotStatus.DRAFT,
                 sceneId = boundScene.id,
@@ -2942,9 +2924,7 @@ class LlmScriptGenerator(
                         roleTag = roleTag,
                         appearancePrompt = appearance,
                         wardrobePrompt = wardrobe,
-                        voiceStyle = voiceStyle,
-                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size],
-                        voiceId = voiceId
+                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size]
                     )
                 )
             }
@@ -3031,14 +3011,11 @@ class LlmScriptGenerator(
                         shotIndex = sIdx + 1,
                         scale = runCatching { ShotScale.valueOf(sItem.scale.trim().uppercase()) }
                             .getOrDefault(ShotScale.MS),
-                        cameraMovement = runCatching { CameraMovement.valueOf(sItem.camera.trim().uppercase()) }
-                            .getOrDefault(CameraMovement.PUSH_IN),
                         characterIds = matchedCharIds,
                         visualPrompt = sItem.visualPrompt,
                         dialogue = sItem.dialogue,
                         emotionMood = sItem.emotionMood,
-                        durationSeconds = sItem.durationSeconds.coerceIn(4, 10),
-                        providerId = defaultProviderId,
+                            providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         sceneId = matchedSceneId,
                         narration = sItem.narration.trim()
@@ -3173,9 +3150,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "28岁沉稳都市男性，眉目深邃，轮廓立体",
                     wardrobePrompt = "黑色修身西装配深色领带",
-                    voiceStyle = "低沉磁性男声",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_boss"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3184,9 +3159,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "24岁清冷倔强女性，明眸沉静，气质脱俗",
                     wardrobePrompt = "香槟丝绸礼服外披素色披肩",
-                    voiceStyle = "清冷御姐女声",
-                    accentColor = 0xFFEC4899,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFFEC4899
                 )
             )
             DramaGenre.ANCIENT_MYSTERY -> listOf(
@@ -3197,9 +3170,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "26岁玄衣大理寺少卿，眉宇凌厉，眼神深沉",
                     wardrobePrompt = "暗纹墨黑飞鱼服配青铜令牌",
-                    voiceStyle = "沉稳冷冽青年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3208,9 +3179,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "22岁机敏古装奇女子，束发英气，神色沉静",
                     wardrobePrompt = "朱红刺绣劲装配玉佩短刃",
-                    voiceStyle = "清亮果决女声",
-                    accentColor = 0xFFEA580C,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFFEA580C
                 )
             )
             DramaGenre.CYBER_SCI_FI -> listOf(
@@ -3221,9 +3190,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "25岁赛博觉醒黑客，冷峻锐利，眼眸微泛蓝光",
                     wardrobePrompt = "机能黑金战术风衣与发光神经接口",
-                    voiceStyle = "冷静克制青年音",
-                    accentColor = 0xFF06B6D4,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFF06B6D4
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3232,9 +3199,7 @@ class LlmScriptGenerator(
                     roleTag = "对手",
                     appearancePrompt = "26岁财阀安全局冷艳长官，银灰短发，气场凌厉",
                     wardrobePrompt = "纯白高领战术制服与全息单片镜",
-                    voiceStyle = "冷傲御姐女声",
-                    accentColor = 0xFF8B5CF6,
-                    voiceId = "zh_female_cold"
+                    accentColor = 0xFF8B5CF6
                 )
             )
             DramaGenre.AI_COMIC -> listOf(
@@ -3245,9 +3210,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "19岁国漫高燃少年，碎发飞扬，金瞳炽烈",
                     wardrobePrompt = "黑红流光战甲风衣与星纹护腕",
-                    voiceStyle = "热血少年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3256,9 +3219,7 @@ class LlmScriptGenerator(
                     roleTag = "女主",
                     appearancePrompt = "19岁银发高冷圣女，长发飘逸，星光环绕",
                     wardrobePrompt = "星蓝渐变轻纱礼裙配银色法杖",
-                    voiceStyle = "清灵少女音",
-                    accentColor = 0xFF38BDF8,
-                    voiceId = "zh_female_sweet"
+                    accentColor = 0xFF38BDF8
                 )
             )
             else -> listOf(
@@ -3269,9 +3230,7 @@ class LlmScriptGenerator(
                     roleTag = "男主",
                     appearancePrompt = "27岁沉稳青年，目光深邃，气质克制",
                     wardrobePrompt = "深色修身风衣与简约配饰",
-                    voiceStyle = "磁性低沉青年音",
-                    accentColor = 0xFFFFB800,
-                    voiceId = "zh_male_calm"
+                    accentColor = 0xFFFFB800
                 ),
                 CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -3280,9 +3239,7 @@ class LlmScriptGenerator(
                     roleTag = "配角",
                     appearancePrompt = "29岁都市世家子弟，神色倨傲，衣着考究",
                     wardrobePrompt = "深酒红西装与腕表",
-                    voiceStyle = "冷峻男声",
-                    accentColor = 0xFFEF4444,
-                    voiceId = "zh_male_boss"
+                    accentColor = 0xFFEF4444
                 )
             )
         }
@@ -3385,8 +3342,10 @@ class LlmScriptGenerator(
         episodeCount: Int,
         shotsPerEpisode: Int,
         defaultProviderId: String,
-        note: String
+        note: String,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
     ): ScriptGenerationOutput {
+        val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         val generatedCharacters = if (characters.isEmpty()) {
             buildDefaultOfflineCharacters(projectId, genre)
         } else {
@@ -3442,13 +3401,6 @@ class LlmScriptGenerator(
                     sIdx % 2 == 1 -> ShotScale.MS
                     else -> ShotScale.CU
                 }
-                val cam = when {
-                    sIdx == 0 -> CameraMovement.PULL_OUT
-                    hasDialogue -> CameraMovement.FIXED
-                    sIdx == totalShotsInEp - 1 -> CameraMovement.PULL_OUT
-                    sIdx % 2 == 0 -> CameraMovement.FOLLOW
-                    else -> CameraMovement.PUSH_IN
-                }
                 val mentionedChars = activeCharacters.filter { ch ->
                     ch.name.isNotBlank() && piece.contains(ch.name.trim())
                 }
@@ -3489,13 +3441,11 @@ class LlmScriptGenerator(
                         projectId = projectId,
                         shotIndex = sIdx + 1,
                         scale = scale,
-                        cameraMovement = cam,
                         characterIds = charIds,
-                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，16:9电影级写实光影",
+                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，${aspect.ratio}电影级写实光影",
                         dialogue = extractedDialogue,
                         emotionMood = mood,
-                        durationSeconds = 6,
-                        providerId = defaultProviderId,
+                                providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         sceneId = boundScene.id,
                         narration = preservedNarration
@@ -3532,9 +3482,8 @@ class LlmScriptGenerator(
         val checks = NovelFidelityChecker.checkDialogues(
             episode.sourceNovelText.ifBlank { episode.synopsis }, orderedShots, characters
         )
-        val occurrences = checks.groupingBy { it.text }.eachCount()
         val candidates = checks.filter {
-            it.text in requested && occurrences[it.text] == 1 &&
+            it.text in requested &&
                 (it.status == DialogueStatus.MISSING || it.status == DialogueStatus.NARRATED)
         }
         val cleanMissing = candidates.map { it.text }
@@ -3572,7 +3521,7 @@ class LlmScriptGenerator(
                     val sceneName = sceneNameById[shot.sceneId].orEmpty().ifBlank { "-" }
                     val dlgSnippet = shot.dialogue.replace("\n", " ").trim().take(40).ifBlank { "(空)" }
                     val visSnippet = shot.visualPrompt.replace("\n", " ").trim().take(48)
-                    "${shot.id} | #${shot.shotIndex} | [$lockTag] | ${shot.scale.name}/${shot.cameraMovement.name} | 角色:$charNames | 场景:$sceneName | 对白:$dlgSnippet | 画面:$visSnippet"
+                    "${shot.id} | #${shot.shotIndex} | [$lockTag] | ${shot.scale.name} | 角色:$charNames | 场景:$sceneName | 对白:$dlgSnippet | 画面:$visSnippet"
                 }
             }
             val charCatalog = characters.joinToString("；") { "${it.id}:${it.name}(${it.roleTag})" }
@@ -3658,8 +3607,15 @@ class LlmScriptGenerator(
                 }
             }.getOrNull().orEmpty()
 
-            validated(parsedPatches.filter { it.episodeId == episode.id && it.sourceStart != null }
-                .map { it.copy(visualPrompt = "", characterIds = emptyList()) })
+            validated(parsedPatches.filter {
+                (it.episodeId.isNullOrBlank() || it.episodeId == episode.id) && it.sourceStart != null
+            }.map {
+                it.copy(
+                    episodeId = it.episodeId?.trim()?.takeIf { ep -> ep.isNotEmpty() } ?: episode.id,
+                    visualPrompt = "",
+                    characterIds = emptyList()
+                )
+            })
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
@@ -3683,18 +3639,25 @@ class LlmScriptGenerator(
         return rawPatches.mapNotNull { patch ->
             val action = patch.action.trim().uppercase()
             if (action != "UPDATE_SHOT" && action != "INSERT_AFTER") return@mapNotNull null
+            val resolvedEpisodeId = patch.episodeId?.trim()?.takeIf { it.isNotEmpty() } ?: episodeId
             if (patch.targetShotId !in validShotIds ||
                 (action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds) ||
-                (patch.episodeId != null && patch.episodeId != episodeId) ||
-                (patch.sourceStart != null && patch.episodeId == null) ||
+                resolvedEpisodeId != episodeId ||
                 patch.narration.isNotBlank() || !validCharIds.containsAll(patch.characterIds)
             ) return@mapNotNull null
-            // The offline generator echoes a unique exact line; remote replies must also supply the offset.
             val line = patch.dialogue.trim()
-            val candidate = candidates.singleOrNull { item ->
-                (patch.sourceStart == null || item.start == patch.sourceStart) &&
-                    ((line.isEmpty() && patch.sourceStart != null) || line == item.text ||
-                        line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+            val candidate = if (patch.sourceStart != null) {
+                candidates.singleOrNull { item ->
+                    item.start == patch.sourceStart &&
+                        (line.isEmpty() || line == item.text ||
+                            line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+                }
+            } else {
+                candidates.firstOrNull { item ->
+                    item.start !in used &&
+                        (line == item.text ||
+                            line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+                }
             } ?: return@mapNotNull null
             if (!used.add(candidate.start)) return@mapNotNull null
             patch.copy(action = action, dialogue = "「${candidate.text}」", sourceStart = candidate.start,

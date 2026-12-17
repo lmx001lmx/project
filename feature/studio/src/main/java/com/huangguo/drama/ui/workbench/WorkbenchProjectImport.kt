@@ -1,11 +1,12 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -106,7 +107,18 @@ internal suspend fun executeNovelFileImport(
     onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)?,
     onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)?
 ): String {
-    val ext = displayName.substringAfterLast('.', "").lowercase()
+    val rawExt = displayName.substringAfterLast('.', "").trim().lowercase()
+    val mime = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    }.orEmpty().substringBefore(';').trim().lowercase()
+    val ext = when {
+        rawExt in setOf("docx", "md", "markdown", "epub", "txt") -> rawExt
+        mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        mime == "application/epub+zip" || mime.contains("epub") -> "epub"
+        mime in setOf("text/markdown", "text/x-markdown") || mime.contains("markdown") -> "md"
+        mime == "text/plain" -> "txt"
+        else -> rawExt
+    }
     val defaultTitle = displayName.substringBeforeLast('.').trim().ifBlank { "导入小说项目" }
     var tempFile: File? = null
     return try {
@@ -133,7 +145,7 @@ internal suspend fun executeNovelFileImport(
                                     stream,
                                     defaultTitle,
                                     DramaGenre.NOVEL_GENERAL,
-                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                    ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                     "zh_male_narrator_warm"
                                 )
                             }
@@ -155,7 +167,7 @@ internal suspend fun executeNovelFileImport(
                             rawText,
                             defaultTitle,
                             DramaGenre.NOVEL_GENERAL,
-                            VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                            ComicAspectRatio.LANDSCAPE_16_9.ratio,
                             "zh_male_narrator_warm"
                         )
                     }
@@ -181,7 +193,7 @@ internal suspend fun executeNovelFileImport(
                                 stagedFile,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
                         }
@@ -197,7 +209,7 @@ internal suspend fun executeNovelFileImport(
                                 rawText,
                                 defaultTitle,
                                 DramaGenre.NOVEL_GENERAL,
-                                VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                ComicAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
                         }

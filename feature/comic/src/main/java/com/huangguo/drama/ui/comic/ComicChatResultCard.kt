@@ -56,7 +56,7 @@ import java.io.File
 /**
  * 暖纸书卷风格的对话流「漫画产物内联预览卡片」。
  *
- * 先呈现当前进度与下一步主操作，导出/分享/转动态漫等次级操作默认收起。
+ * 先呈现当前进度与下一步主操作，导出/分享等次级操作默认收起。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,8 +66,7 @@ fun ComicChatResultCard(
     onExportPdf: ((chapterId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenPanel: (ComicThumbnail) -> Unit = { onOpenReader(it.chapterId) },
-    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
-    onConvertToMotionComic: ((chapterId: String) -> Unit)? = null
+    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val cardShape = RoundedCornerShape(16.dp)
@@ -98,8 +97,7 @@ fun ComicChatResultCard(
     val canOpenReader = model.chapterId.isNotBlank()
     val showExportPdfAction = !model.isOmnibus && onExportPdf != null
     val showShareAction = onShareComic != null && model.shareablePaths.isNotEmpty()
-    val showMotionComicAction = !model.isOmnibus && onConvertToMotionComic != null
-    val hasExportActions = showExportPdfAction || showShareAction || showMotionComicAction
+    val hasExportActions = showExportPdfAction || showShareAction
 
     Column(
         modifier = modifier
@@ -201,7 +199,7 @@ fun ComicChatResultCard(
                             fontWeight = FontWeight.SemiBold
                         )
                         val subtitle = exportSummary.ifBlank {
-                            if (model.isOmnibus) "按需分享合集" else "按需导出 PDF、分享或转动态漫"
+                            if (model.isOmnibus) "按需分享合集" else "按需导出 PDF 或分享"
                         }
                         Text(
                             text = subtitle,
@@ -253,13 +251,6 @@ fun ComicChatResultCard(
                                         model.shareablePaths
                                     )
                                 }
-                            )
-                        }
-                        if (showMotionComicAction) {
-                            ComicSecondaryActionButton(
-                                text = "转动态漫",
-                                enabled = canOpenReader,
-                                onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
                             )
                         }
                     }

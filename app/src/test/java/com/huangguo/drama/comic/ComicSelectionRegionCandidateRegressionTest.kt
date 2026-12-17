@@ -178,7 +178,7 @@ class ComicSelectionRegionCandidateRegressionTest {
             pinnedSeed = 888L
         )
 
-        assertEquals(listOf(active.absolutePath), entry.allReferencePaths())
+        assertEquals(listOf(active.absolutePath, front.absolutePath, side.absolutePath), entry.allReferencePaths())
         assertTrue(entry.buildConsistencyAnchor().contains("当前造型[破损玄色风衣]"))
         assertFalse(entry.buildConsistencyAnchor().contains("白衣"))
 
@@ -303,7 +303,7 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertEquals("shen_active.png", all.characterPortraitMap["沈砚"])
         assertEquals("base_lin.png", all.characterPortraitMap["林晚"])
         assertEquals("su_active.png", all.characterPortraitMap["苏墨"])
-        assertEquals(listOf("shen_active.png"), all.characterMultiAngleRefs["沈砚"])
+        assertEquals(listOf("shen_active.png", "shen_front.png"), all.characterMultiAngleRefs["沈砚"])
         assertEquals(888L, all.characterSeedMap["沈砚"])
         assertEquals(222L, all.characterSeedMap["林晚"])
         assertEquals(555L, all.characterSeedMap["苏墨"])
@@ -527,6 +527,7 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertEquals(
             listOf(
                 "https://cdn.example.invalid/${shenActive.name}",
+                "https://cdn.example.invalid/${shenFront.name}",
                 "https://cdn.example.invalid/${sceneBible.name}"
             ),
             seenRefs[1]
@@ -536,7 +537,6 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertTrue(seenPanels[1].visualPrompt.contains("当前造型[破损玄色风衣]"))
         assertFalse(seenPanels[1].visualPrompt.contains("干净白衣"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenInactive.name}"))
-        assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenFront.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenBase.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${linActive.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${linBase.name}"))

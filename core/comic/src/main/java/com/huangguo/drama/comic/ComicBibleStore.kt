@@ -47,19 +47,14 @@ data class ComicCharacterBibleEntry(
             ?: backPortraitPath.trim()
 
     /**
-     * Drawing references: only the currently active outfit image is used;
-     * when the active outfit has no image, fall back to the front/side/back portraits.
-     * Non-active outfits must never leak into generation references.
+     * Drawing references: include the currently active outfit image alongside front/side/back
+     * turnaround portraits. Non-active outfits must never leak into generation references.
      */
     fun allReferencePaths(): List<String> = buildList {
-        val activeOutfitRef = activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }
-        if (activeOutfitRef != null) {
-            add(activeOutfitRef)
-        } else {
-            frontPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
-            sidePortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
-            backPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
-        }
+        activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+        frontPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        sidePortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        backPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
     }.distinct()
 
     /**

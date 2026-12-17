@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -8,8 +9,6 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 
 data class CompiledShotPrompt(
     val prompt: String,
@@ -56,7 +55,6 @@ object PromptCompiler {
     }
 
     fun compileShotPrompt(
-        providerType: VideoProviderType = VideoProviderType.SEEDANCE,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -67,7 +65,6 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): CompiledShotPrompt {
         val prompt = compileVideoPrompt(
-            providerType = providerType,
             project = project,
             shot = shot,
             characters = characters,
@@ -229,7 +226,6 @@ object PromptCompiler {
     }
 
     fun compileVideoPrompt(
-        providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -239,27 +235,15 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
-        return when (providerType) {
-            VideoProviderType.RUNWAY -> compileRunwayPrompt(
-                project = project,
+        return compileChineseDirectorPrompt(
+                    project = project,
                 shot = shot,
                 characters = activeCharacters,
                 scene = scene,
                 turnaroundCharacterIds = turnaroundCharacterIds,
                 continuityDirectives = continuityDirectives,
                 resolvedCharacterVariants = resolvedCharacterVariants
-            )
-            else -> compileChineseDirectorPrompt(
-                providerType = providerType,
-                project = project,
-                shot = shot,
-                characters = activeCharacters,
-                scene = scene,
-                turnaroundCharacterIds = turnaroundCharacterIds,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-            )
-        }
+        )
     }
 
     fun compileKeyframePrompt(
@@ -291,6 +275,9 @@ object PromptCompiler {
             append(
                 shot.visualPrompt.trim().ifBlank {
                     when {
+                        !isLiveAction && isSquare -> "方画幅精致国漫厚涂叙事定格画面"
+                        !isLiveAction && isLandscape -> "精致国漫厚涂宽屏叙事定格画面"
+                        !isLiveAction -> "竖屏精致国漫叙事定格画面"
                         isSquare -> "方画幅电影级真人写实叙事定格画面"
                         isLandscape -> "电影级真人写实叙事定格画面"
                         else -> "竖屏影视核心冲突定格画面"
@@ -407,8 +394,8 @@ object PromptCompiler {
         return lines.joinToString("\n")
     }
 
-    private fun resolveAspectRatio(project: DramaProject): VideoAspectRatio =
-        VideoAspectRatio.fromRatio(project.aspectRatio)
+    private fun resolveAspectRatio(project: DramaProject): ComicAspectRatio =
+        ComicAspectRatio.fromRatio(project.aspectRatio)
 
     private fun sanitizeStoryBibleNotes(raw: String): String =
         raw.replace(STORY_BIBLE_WHITESPACE_REGEX, " ").trim().take(MAX_STORY_BIBLE_CHARS)
@@ -430,9 +417,9 @@ object PromptCompiler {
         val isLiveAction = isLiveActionProject(project)
 
         segments += when {
-            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, 1:1 square cinema framing, aspect ratio 1:1"
-            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, $ratio widescreen cinema framing, aspect ratio $ratio"
-            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
+            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, 1:1 square cinema framing, aspect ratio 1:1"
+            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, $ratio widescreen cinema framing, aspect ratio $ratio"
+            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, aspect ratio $ratio"
         }
 
         val subject = buildString {
@@ -553,15 +540,10 @@ object PromptCompiler {
             }
         }
 
-        if (shot.firstFrameUrl.isNotBlank()) {
-            segments += "Continuity: strictly preserve character facial features and wardrobe from the first reference frame"
-        }
-
         return segments.joinToString(". ")
     }
 
     private fun compileChineseDirectorPrompt(
-        providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
@@ -580,7 +562,11 @@ object PromptCompiler {
         val subjectContent = buildString {
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                    if (!isLiveAction) {
+                        if (isLandscape || isSquare) "精致国漫厚涂叙事画面" else "竖屏国漫核心冲突画面"
+                    } else {
+                        if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                    }
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -648,10 +634,13 @@ object PromptCompiler {
         }
         sections += "【场景与布光】$sceneContent"
 
-        sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${ratio}，时长${shot.durationSeconds.coerceAtLeast(1)}秒"
+        sections += "【景别与画幅】${shot.scale.label}，画幅${ratio}"
 
         val styleContent = project.visualStyle.trim().ifBlank {
             when {
+                !isLiveAction && isSquare -> "精致国漫厚涂方画幅质感"
+                !isLiveAction && isLandscape -> "精致国漫厚涂宽屏质感"
+                !isLiveAction -> "精致国漫厚涂竖屏质感"
                 isSquare -> "电影级真人写实方画幅质感"
                 isLandscape -> "电影级真人写实宽屏长片质感"
                 else -> "电影级写实竖屏影视质感"
@@ -670,12 +659,6 @@ object PromptCompiler {
             } else {
                 "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
             }
-        }
-
-        val supportsStrictFirstFrame =
-            providerType == VideoProviderType.SEEDANCE || providerType == VideoProviderType.KLING
-        if (shot.firstFrameUrl.isNotBlank() && supportsStrictFirstFrame) {
-            sections += "严格保持首帧人物五官与服装连贯"
         }
 
         return sections.joinToString("\n")
@@ -698,10 +681,9 @@ object PromptCompiler {
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
         val requestedIds = shot.characterIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (requestedIds.isEmpty()) return characters
+        if (requestedIds.isEmpty()) return emptyList()
         val byId = characters.associateBy { it.id }
-        val matched = requestedIds.mapNotNull { byId[it] }
-        return matched.ifEmpty { characters }
+        return requestedIds.mapNotNull { byId[it] }
     }
 
     private fun buildCharacterChineseAnchor(

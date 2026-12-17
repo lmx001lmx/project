@@ -50,6 +50,20 @@ interface SecretCipher {
     fun decrypt(cipherText: String): String
     fun resetKeyAlias(): Boolean = false
 
+    fun encryptWithAliasResetRetry(plainText: String): String {
+        return try {
+            encrypt(plainText)
+        } catch (err: Exception) {
+            if (err is java.util.concurrent.CancellationException) throw err
+            val resetOk = runCatching { resetKeyAlias() }.getOrDefault(false)
+            if (resetOk) {
+                encrypt(plainText)
+            } else {
+                throw err
+            }
+        }
+    }
+
     fun decryptWithStatus(cipherText: String): DecryptResult {
         if (cipherText.isBlank()) return DecryptResult(DecryptStatus.EMPTY)
         return try {

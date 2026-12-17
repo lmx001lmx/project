@@ -5,7 +5,6 @@ import com.huangguo.drama.data.LedgerGroupSummary
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.CostGovernanceConfig
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -38,24 +37,22 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 episodeNumber = 1,
                 title = "第一章 雨夜归来",
-                synopsis = "开篇",
-                exportedVideoPath = "/tmp/ep_1.mp4"
+                exportedComicPath = "/tmp/ep_1.png",
+                synopsis = "开篇"
             ),
             Episode(
                 id = "ep_2",
                 projectId = project.id,
                 episodeNumber = 2,
                 title = "第二章 密室对峙",
-                synopsis = "对峙",
-                exportedVideoPath = ""
+                synopsis = "对峙"
             ),
             Episode(
                 id = "ep_3",
                 projectId = project.id,
                 episodeNumber = 3,
                 title = "第三章 尚未拆镜",
-                synopsis = "待改编",
-                exportedVideoPath = ""
+                synopsis = "待改编"
             )
         )
         val characters = listOf(
@@ -94,14 +91,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "烛火摇曳下的青年近景",
                 dialogue = "今晚必须查明真相。",
-                durationSeconds = 5,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/s1.mp4",
-                localAudioPath = "/tmp/s1.wav",
-                lipSyncedVideoPath = "/tmp/s1_lip.mp4"
+                keyframeLocalPath = "/tmp/shot_1.png",
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "shot_2",
@@ -109,14 +102,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.MS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "大堂中景，两人对峙",
                 dialogue = "你确定账本在这里？",
-                durationSeconds = 4,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/s2.mp4",
-                localAudioPath = "/tmp/s2.wav",
-                lipSyncedVideoPath = ""
+                keyframeLocalPath = "/tmp/shot_2.png",
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "shot_3",
@@ -124,14 +113,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.ORBIT,
                 visualPrompt = "古镇长街全景，细雨朦胧",
                 dialogue = "",
                 narration = "夜色渐深，雨声未歇。",
-                durationSeconds = 6,
-                status = ShotStatus.DRAFT,
-                localVideoPath = "",
-                localAudioPath = ""
+                status = ShotStatus.DRAFT
             ),
             StoryboardShot(
                 id = "shot_4",
@@ -139,11 +124,9 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = "门廊剪影与灯笼晃动",
                 dialogue = "",
                 narration = "",
-                durationSeconds = 3,
                 status = ShotStatus.FAILED,
                 errorMessage = "云端超时"
             )
@@ -165,17 +148,17 @@ class Wave10ProducerDashboardTest {
         assertEquals(2, f.completedVideoShots)
         assertEquals(4, f.totalShots)
         assertEquals(1, f.failedVideoShots)
-        assertEquals(2, f.voicedShots)
+        assertEquals(0, f.voicedShots)
         assertEquals(3, f.speechShots)
-        assertEquals(1, f.lipSyncedShots)
+        assertEquals(0, f.lipSyncedShots)
         assertEquals(2, f.eligibleLipSyncShots)
         assertEquals(1, f.exportedEpisodes)
 
         assertEquals(2f / 3f, f.scriptAdaptationRatio, 0.001f)
         assertEquals(2f / 3f, f.characterReadyRatio, 0.001f)
         assertEquals(0.5f, f.videoCompletionRatio, 0.001f)
-        assertEquals(2f / 3f, f.voiceCompletionRatio, 0.001f)
-        assertEquals(0.5f, f.lipSyncCompletionRatio, 0.001f)
+        assertEquals(0f, f.voiceCompletionRatio, 0.001f)
+        assertEquals(0f, f.lipSyncCompletionRatio, 0.001f)
         assertEquals(1f / 3f, f.exportCompletionRatio, 0.001f)
     }
 
@@ -197,8 +180,8 @@ class Wave10ProducerDashboardTest {
                     entryCount = 10,
                     succeededCount = 7,
                     rejectedCount = 3,
-                    amountCny = 65.0,
-                    durationSeconds = 40
+                    durationSeconds = 0,
+                    amountCny = 65.0
                 ),
                 LedgerGroupSummary(
                     key = "proj_other",
@@ -206,8 +189,8 @@ class Wave10ProducerDashboardTest {
                     entryCount = 10,
                     succeededCount = 8,
                     rejectedCount = 9,
-                    amountCny = 999.0,
-                    durationSeconds = 80
+                    durationSeconds = 0,
+                    amountCny = 999.0
                 )
             ),
             byEpisode = emptyList(),
@@ -215,17 +198,13 @@ class Wave10ProducerDashboardTest {
             recentEntries = emptyList()
         )
         val remainingEstimate = ProductionCostEstimate(
-            episodeCount = 2,
-            shotCount = 10,
-            pendingVideoShots = 6,
-            totalVideoSeconds = 30,
+            totalShots = 10,
+            pendingPanelShots = 6,
             estimatedImageCalls = 4,
-            estimatedTtsChars = 200,
-            estimatedLipSyncShots = 2,
-            estimatedDurationSeconds = 90,
-            estimatedCostCny = 55.0,
-            providerLabel = "Seedance",
-            breakdown = emptyList()
+            imageCostCny = 55.0,
+            totalCostCny = 55.0,
+            estimatedSeconds = 90,
+            remainingEpisodes = 2
         )
 
         val hardStopReport = ProjectProducerDashboardAnalyzer.analyze(
@@ -285,24 +264,21 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 episodeNumber = 1,
                 title = "第一章 已就绪待合成",
-                synopsis = "全镜完成但未导出",
-                exportedVideoPath = ""
+                synopsis = "全镜完成但未导出"
             ),
             Episode(
                 id = "ep_risky",
                 projectId = project.id,
                 episodeNumber = 2,
                 title = "第二章 高危与失败",
-                synopsis = "存在高危提示词和失败镜",
-                exportedVideoPath = ""
+                synopsis = "存在高危提示词和失败镜"
             ),
             Episode(
                 id = "ep_unadapted",
                 projectId = project.id,
                 episodeNumber = 3,
                 title = "第三章 待拆镜",
-                synopsis = "暂无分镜",
-                exportedVideoPath = ""
+                synopsis = "暂无分镜"
             )
         )
         val characters = listOf(
@@ -342,12 +318,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "清晨阳光洒在青石长街全景",
                 dialogue = "",
-                durationSeconds = 5,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/ready_1.mp4"
+                keyframeLocalPath = "/tmp/shot_ready_1.png",
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "shot_risky_1",
@@ -355,10 +329,8 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "战场特写，鲜血四溅，血肉模糊的恐怖画面",
                 dialogue = "快撤退！",
-                durationSeconds = 5,
                 status = ShotStatus.FAILED,
                 errorMessage = "审核拦截"
             )
@@ -383,7 +355,7 @@ class Wave10ProducerDashboardTest {
                     shotId = "shot_ready_1",
                     episodeId = "ep_ready",
                     projectId = project.id,
-                    tagId = ReviewIssueTag.PACING.id,
+                    tagId = ReviewIssueTag.COMPOSITION.id,
                     comment = "已修复节奏",
                     resolved = true
                 )
@@ -439,12 +411,9 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = idx,
                 scale = ShotScale.MS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = "室内对话中景 #$idx",
                 dialogue = "台词 $idx",
-                durationSeconds = 5,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/mono_$idx.mp4"
+                status = ShotStatus.COMPLETED
             )
         }
 
@@ -466,7 +435,7 @@ class Wave10ProducerDashboardTest {
             episodeNumber = 1,
             title = "圆满收官",
             synopsis = "全流程交付完成",
-            exportedVideoPath = "/tmp/ep_clean.mp4"
+            exportedComicPath = "/tmp/healthy.png"
         )
         val healthyChars = listOf(
             CharacterAsset(
@@ -495,12 +464,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.WS,
-                cameraMovement = CameraMovement.PULL_OUT,
                 visualPrompt = "晨雾庭院远景",
                 dialogue = "",
-                durationSeconds = 4,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/h1.mp4"
+                keyframeLocalPath = "/tmp/h1.png",
+                status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
                 id = "h2",
@@ -508,14 +475,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 2,
                 scale = ShotScale.CU,
-                cameraMovement = CameraMovement.PUSH_IN,
                 visualPrompt = "主角微笑特写",
                 dialogue = "一切尘埃落定了。",
-                durationSeconds = 6,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/h2.mp4",
-                localAudioPath = "/tmp/h2.wav",
-                lipSyncedVideoPath = "/tmp/h2_lip.mp4"
+                keyframeLocalPath = "/tmp/h2.png",
+                status = ShotStatus.COMPLETED
             )
         )
 

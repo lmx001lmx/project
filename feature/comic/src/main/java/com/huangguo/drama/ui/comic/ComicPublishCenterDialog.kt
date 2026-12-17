@@ -112,7 +112,7 @@ fun ComicPublishCenterDialog(
     onImportEditableBundle: ((ComicImportConflictPolicy, (Result<Int>) -> Unit) -> Unit)? = null,
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
-    val formState = remember(projectTitle, chapters) { ComicPublicationFormState(projectTitle, chapters) }
+    val formState = remember(projectTitle) { ComicPublicationFormState(projectTitle, chapters) }
     var importPolicy by remember(projectTitle) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }
     var importInProgress by remember(projectTitle) { mutableStateOf(false) }
     var importMessage by remember(projectTitle) { mutableStateOf<String?>(null) }

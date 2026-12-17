@@ -18,12 +18,9 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageModelConfig
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -48,15 +45,11 @@ internal fun rememberStudioProjectStatus(
     chars: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     wave8ProjectRouting: ProjectModelRoutingConfig,
-    videoConfigs: List<VideoModelConfig>,
     studioImageConfig: ImageModelConfig,
     studioLlmConfig: LlmModelConfig,
-    autoLipSync: Boolean,
     ledgerVersion: Long
 ): StudioProjectStatus {
     val status = remember(projectId) { StudioProjectStatus() }
-    val studioTtsConfig by repository.ttsConfigFlow.collectAsState(initial = TtsModelConfig())
-    val studioLipSyncConfig by repository.lipSyncConfigFlow.collectAsState(initial = LipSyncModelConfig())
     LaunchedEffect(projectId, ledgerVersion) {
         if (projectId.isNotBlank()) {
             status.projectActualCostCny = runCatchingCancellable {
@@ -71,13 +64,10 @@ internal fun rememberStudioProjectStatus(
             }.getOrDefault(status.lockedShotIds)
         }
     }
-    LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting, videoConfigs,
-        studioImageConfig, studioTtsConfig, studioLipSyncConfig, studioLlmConfig, autoLipSync, status.lockedShotIds) {
+    LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting,
+        studioImageConfig, studioLlmConfig, status.lockedShotIds) {
         if (projectId.isNotBlank()) {
             kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.
-            status.bookRemainingCost = runCatchingCancellable {
-                withContext(Dispatchers.IO) { repository.estimateBookRemainingCost(projectId, enableAutoLipSync = autoLipSync) }
-            }.getOrNull()
             status.longFormReadinessItems = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
             }.getOrElse { emptyList() }

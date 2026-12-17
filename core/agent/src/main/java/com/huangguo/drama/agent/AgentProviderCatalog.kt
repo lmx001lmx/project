@@ -97,53 +97,13 @@ object AgentProviderCatalog {
         ),
         AgentProviderPreset(
             id = "preset_dashscope",
-            displayName = "阿里云百炼 / 万相",
+            displayName = "阿里云百炼 / 万相绘图",
             shortLabel = "阿里百炼",
             providerKind = AgentProviderKind.DASHSCOPE_WANX,
             defaultBaseUrl = "https://dashscope.aliyuncs.com/api/v1",
-            recommendedModel = "wan2.1-i2v-turbo",
-            suggestedModels = listOf("wan2.1-i2v-turbo", "wanx2.1-t2i-turbo", "cosyvoice-v1"),
-            hint = "一站式覆盖通义万相绘图、视频生成与 CosyVoice 配音"
-        ),
-        AgentProviderPreset(
-            id = "preset_seedance",
-            displayName = "火山方舟 / 即梦 Seedance",
-            shortLabel = "火山方舟",
-            providerKind = AgentProviderKind.SEEDANCE,
-            defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-            recommendedModel = "doubao-seedance-1-0-pro-250528",
-            suggestedModels = listOf("doubao-seedance-1-0-pro-250528", "doubao-seedance-1-0-lite-i2v-250428"),
-            hint = "火山方舟图生视频与首尾帧电影级渲染"
-        ),
-        AgentProviderPreset(
-            id = "preset_kling",
-            displayName = "可灵 AI (Kling)",
-            shortLabel = "可灵 AI",
-            providerKind = AgentProviderKind.KLING,
-            defaultBaseUrl = "https://api.klingai.com",
-            recommendedModel = "kling-v2-master",
-            suggestedModels = listOf("kling-v2-master", "kling-v1-6"),
-            hint = "支持首尾帧与多图参考视频生成（AK/SK 可在专业运维页微调）"
-        ),
-        AgentProviderPreset(
-            id = "preset_hailuo",
-            displayName = "海螺 AI / MiniMax",
-            shortLabel = "海螺 AI",
-            providerKind = AgentProviderKind.MINIMAX_HAILUO,
-            defaultBaseUrl = "https://api.minimax.chat/v1",
-            recommendedModel = "I2V-01-Director",
-            suggestedModels = listOf("I2V-01-Director", "S2V-01", "speech-02-hd"),
-            hint = "海螺导演运镜视频与 MiniMax 情感配音"
-        ),
-        AgentProviderPreset(
-            id = "preset_runway",
-            displayName = "Runway Gen-3 / Gen-4",
-            shortLabel = "Runway",
-            providerKind = AgentProviderKind.RUNWAY,
-            defaultBaseUrl = "https://api.dev.runwayml.com/v1",
-            recommendedModel = "gen4_turbo",
-            suggestedModels = listOf("gen4_turbo", "gen3a_turbo"),
-            hint = "Runway 电影级图生视频引擎"
+            recommendedModel = "wanx2.1-t2i-turbo",
+            suggestedModels = listOf("wanx2.1-t2i-turbo", "wanx2.1-t2i-plus"),
+            hint = "通义万相漫画角色设定与分格画稿生成"
         ),
         AgentProviderPreset(
             id = "preset_local",
@@ -152,8 +112,8 @@ object AgentProviderCatalog {
             providerKind = AgentProviderKind.LOCAL_BUILTIN,
             defaultBaseUrl = "",
             recommendedModel = "local-demo-engine",
-            suggestedModels = listOf("local-demo-engine", "local-tts"),
-            hint = "免 API Key 端侧演练绘图、视频与配音，零成本跑通全流程"
+            suggestedModels = listOf("local-demo-engine"),
+            hint = "免 API Key 端侧演练漫画绘图流程，零成本跑通全流程"
         )
     )
 
@@ -199,7 +159,7 @@ object AgentProviderCatalog {
         }
         return grouped.map { (key, list) ->
             val first = list.first()
-            val requiresKey = list.any { it.requiresApiKey && !it.allowsKeylessVoice }
+            val requiresKey = list.any { it.requiresApiKey }
             val alias = first.apiKeyAlias.trim()
             val hasKey = !requiresKey || (alias.isNotEmpty() && alias in configuredKeyAliases)
             AgentProviderConnectionGroup(
@@ -264,8 +224,7 @@ object AgentProviderCatalog {
             rpmLimit = baseProfile?.rpmLimit ?: 30,
             timeoutSec = baseProfile?.timeoutSec ?: 120,
             temperature = baseProfile?.temperature ?: 0.2,
-            maxTokens = baseProfile?.maxTokens ?: 8192,
-            voiceProvider = baseProfile?.voiceProvider
+            maxTokens = baseProfile?.maxTokens ?: 8192
         )
     }
 }

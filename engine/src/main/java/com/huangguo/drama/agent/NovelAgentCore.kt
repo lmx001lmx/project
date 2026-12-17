@@ -7,10 +7,12 @@ import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.withModelCallBudget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -39,6 +41,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -86,6 +89,18 @@ class NovelAgentCore(
     private var queueOwner: Any? = null
     private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
+    private val sessionTemporaryBudgetCaps = ConcurrentHashMap<String, Double>()
+    private val pausePersistScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    private fun effectiveApprovalPolicy(
+        sessionId: String,
+        basePolicy: AgentApprovalPolicy
+    ): AgentApprovalPolicy {
+        val sanitized = basePolicy.sanitized()
+        if (!sanitized.pauseOnBudgetLimit) return sanitized
+        val tempCap = sessionTemporaryBudgetCaps[sessionId]?.takeIf { it.isFinite() && it > 0.0 } ?: return sanitized
+        return sanitized.copy(budgetCapCny = maxOf(sanitized.budgetCapCny, tempCap))
+    }
 
     val currentSessionEpoch: Long get() = sessionEpoch.value
 
@@ -431,22 +446,26 @@ class NovelAgentCore(
         owner: Any,
         policyUpdated: Boolean
     ) {
+        val raisedBudget = approved && policyUpdated && pending.kind == ApprovalKind.BUDGET_LIMIT
+        val resume = current.messages.flatMap { it.toolInvocations }.singleOrNull {
+            approved && it.id == pending.toolInvocationId && it.status == ToolCallStatus.WAITING_APPROVAL &&
+                it.toolName in NovelAgentComicTools.TOOL_NAMES
+        }
+        val nextInvocationStatus = when {
+            !approved -> ToolCallStatus.FAILED
+            resume != null -> ToolCallStatus.PENDING
+            else -> ToolCallStatus.SUCCEEDED
+        }
         val updatedMessages = updateInvocationStatusInMessages(
             messages = current.messages,
             invocationId = pending.toolInvocationId,
-            newStatus = if (approved) ToolCallStatus.SUCCEEDED else ToolCallStatus.FAILED,
+            newStatus = nextInvocationStatus,
             note = if (approved) {
                 "用户已批准${if (cleanFeedback.isNotEmpty()) "（备注：$cleanFeedback）" else ""}"
             } else {
                 "用户未通过${if (cleanFeedback.isNotEmpty()) "（反馈：$cleanFeedback）" else ""}"
             }
         )
-
-        val raisedBudget = approved && policyUpdated && pending.kind == ApprovalKind.BUDGET_LIMIT
-        val resume = current.messages.flatMap { it.toolInvocations }.singleOrNull {
-            approved && it.id == pending.toolInvocationId && it.status == ToolCallStatus.WAITING_APPROVAL &&
-                it.toolName in NovelAgentComicTools.TOOL_NAMES
-        }
         val decisionPrompt = if (resume != null) {
             "我已确认本次漫画操作。系统会按原参数执行，请核对工具结果，禁止重复提交。$cleanFeedback"
         } else if (raisedBudget) {
@@ -462,15 +481,9 @@ class NovelAgentCore(
             content = decisionPrompt
         )
 
-        val review = pending.storyboard?.takeIf { pending.kind == ApprovalKind.STORYBOARD_REVIEW }
-        val version = if (approved && review != null) withContext(ioDispatcher) { review.version() } else null
+        val version: String? = null
         updateAndPersistForGeneration(runGen) { state ->
             state.copy(
-                approvedStoryboards = when {
-                    review == null -> state.approvedStoryboards
-                    version == null -> state.approvedStoryboards - review.episodeId
-                    else -> state.approvedStoryboards + (review.episodeId to version)
-                },
                 messages = updatedMessages + userDecisionMsg,
                 pendingApproval = null,
                 approvalPolicy = modelSlotStore.approvalPolicyState.value,
@@ -511,20 +524,26 @@ class NovelAgentCore(
     }
 
     fun pauseRun() {
-        val jobToCancel = synchronized(controlLock) {
-            runGeneration.incrementAndGet()
+        val (jobToCancel, pausedGen, pausedSessionId, pausedEpoch) = synchronized(controlLock) {
+            val nextGen = runGeneration.incrementAndGet()
             queueOwner = null
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
             val current = activeLoopJob
             activeLoopJob = null
-            current
+            val state = _sessionState.value
+            listOf(current, nextGen, state.sessionId, sessionEpoch.value)
         }
-        jobToCancel?.cancel(PauseRequestedException())
+        (jobToCancel as? Job)?.cancel(PauseRequestedException())
+        val targetGen = pausedGen as Long
+        val targetSessionId = pausedSessionId as String
+        val targetEpoch = pausedEpoch as Long
+        var shouldPersist = false
         _sessionState.update { current ->
             if (!current.isRunning) {
                 current
             } else {
+                shouldPersist = true
                 convergeDanglingInvocations(
                     state = current.copy(
                         isRunning = false,
@@ -533,6 +552,19 @@ class NovelAgentCore(
                     ),
                     reason = "cancelled"
                 )
+            }
+        }
+        if (shouldPersist) {
+            pausePersistScope.launch {
+                runMutex.withLock {
+                    if (sessionEpoch.value == targetEpoch &&
+                        runGeneration.get() == targetGen &&
+                        _sessionState.value.sessionId == targetSessionId &&
+                        !_sessionState.value.isRunning
+                    ) {
+                        persistCurrentState()
+                    }
+                }
             }
         }
     }
@@ -702,7 +734,7 @@ class NovelAgentCore(
             content = buildString {
                 appendLine("当前尚未配置「总控导演（Director）」模型 API Key，无法启动自主导演 Agent。")
                 appendLine("请前往右上角「模型设置」为「总控导演」槽位配置兼容 OpenAI Function Calling 的模型（如 DeepSeek、Gemini、GPT-4o 或 Claude 网关）并填入 API Key。")
-                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与项目画幅电影合成。")
+                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与漫画分格绘制与排版导出。")
             }
         )
         updateAndPersist { state ->
@@ -766,7 +798,7 @@ class NovelAgentCore(
                             }
                             val snapshot = current.copy(
                                 projectAspectRatio = project?.aspectRatio ?: current.projectAspectRatio,
-                                approvalPolicy = modelSlotStore.approvalPolicyState.value
+                                approvalPolicy = effectiveApprovalPolicy(current.sessionId, modelSlotStore.approvalPolicyState.value)
                             )
                             val resumed = resume?.takeIf { iteration == 0 }
                             val llmMessages = if (resumed == null) buildLlmConversation(snapshot) else emptyList()
@@ -792,18 +824,23 @@ class NovelAgentCore(
                                         }
                                     },
                                     request = plan
-                                ).also {
-                                    updateAndPersistForGeneration(runGen) { state ->
-                                        state.copy(spentCny = (state.spentCny + estimate).coerceAtMost(Double.MAX_VALUE))
-                                    }
-                                }
+                                )
                             } catch (err: DirectorApprovalRequired) {
+                                val requestedAllowance = maxOf(estimate, 200.0)
                                 val approval = AgentApprovalRequest(
                                     id = newMessageId(), kind = ApprovalKind.BUDGET_LIMIT,
                                     title = "导演规划需要预算审批",
                                     description = "${snapshot.approvalPolicy.budgetApprovalLabel()}。下一次导演请求预计 ¥${String.format(Locale.ROOT, "%.2f", estimate)}，请调整额度后继续。",
                                     currentSpentCny = err.spent, estimatedCostCny = estimate,
-                                    budgetCapCny = snapshot.approvalPolicy.budgetCapCny
+                                    budgetCapCny = snapshot.approvalPolicy.budgetCapCny,
+                                    metadataJson = buildJsonObject {
+                                        put("project_id", snapshot.projectId)
+                                        put("tool_name", "director_plan")
+                                        put("current_spent_cny", err.spent)
+                                        put("budget_cap_cny", snapshot.approvalPolicy.budgetCapCny)
+                                        put("estimated_cost_cny", estimate)
+                                        put("requested_allowance_cny", requestedAllowance)
+                                    }.toString()
                                 )
                                 updateAndPersistForGeneration(runGen) { state ->
                                     state.copy(isRunning = false, pendingApproval = approval,
@@ -818,10 +855,11 @@ class NovelAgentCore(
                                 throw err
                             } catch (err: AgentTransportExhaustedException) {
                                 throw err
+                            } catch (err: CorruptedProjectLifecycleException) {
+                                throw err
+                            } catch (err: SecurityException) {
+                                throw err
                             } catch (err: Exception) {
-                                // A paid backend owns its retry policy. Local persistence errors after
-                                // a successful response must not dispatch the same director turn again.
-                                if (repo != null) throw err
                                 consecutiveFailures++
                                 lastFailureDetail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
                                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -839,6 +877,12 @@ class NovelAgentCore(
                                 continue
                             }
 
+                            if (resumed == null && repo != null) {
+                                updateAndPersistForGeneration(runGen) { state ->
+                                    state.copy(spentCny = (state.spentCny + estimate).coerceAtMost(Double.MAX_VALUE))
+                                }
+                            }
+
                             currentCoroutineContext().ensureActive()
                             if (!isGenerationActive(runGen)) return@launch
 
@@ -849,7 +893,6 @@ class NovelAgentCore(
                                     role = AgentMessageRole.ASSISTANT,
                                     content = turnResult.content,
                                     reasoningContent = turnResult.reasoningContent,
-                                    previewVideoPath = _sessionState.value.latestPreviewVideoPath
                                 )
                                 updateAndPersistForGeneration(runGen) { state ->
                                     state.copy(
@@ -941,7 +984,7 @@ class NovelAgentCore(
                                             sessionId = currentState.sessionId,
                                             projectId = currentState.projectId,
                                             pageBudgetChars = pageBudget,
-                                            approvalPolicy = modelSlotStore.approvalPolicyState.value,
+                                            approvalPolicy = effectiveApprovalPolicy(currentState.sessionId, modelSlotStore.approvalPolicyState.value),
                                             spentCny = currentState.spentCny,
                                             approvedPortraitProjectId = grant.portraitProject,
                                             approvedPortraitVersion = grant.portraitVersion,
@@ -1030,12 +1073,6 @@ class NovelAgentCore(
                                     fallbackId = currentState.projectId,
                                     fallbackTitle = currentState.projectTitle
                                 )
-                                val preview = execResult.previewVideoPath?.takeIf {
-                                    val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }.getOrNull()
-                                    (args?.get("project_id") as? JsonPrimitive)?.contentOrNull.orEmpty().trim().ifBlank {
-                                        currentState.projectId
-                                    } == boundProjectId
-                                }
 
                                 updateAndPersistForGeneration(runGen) { state ->
                                     val nextMessages = state.messages.map { msg ->
@@ -1049,7 +1086,6 @@ class NovelAgentCore(
                                                         summary = execResult.summary,
                                                         payloadJson = execResult.payloadJson,
                                                         artifactPaths = execResult.artifactPaths,
-                                                        previewVideoPath = execResult.previewVideoPath,
                                                         costDeltaCny = if (execResult.operationId in state.settledOperationIds) inv.costDeltaCny else delta,
                                                         finishedAtMs = finishedAt
                                                     )
@@ -1070,7 +1106,6 @@ class NovelAgentCore(
                                             }
                                             msg.copy(
                                                 toolInvocations = nextInvocations,
-                                                previewVideoPath = execResult.previewVideoPath ?: msg.previewVideoPath,
                                                 artifactPaths = (msg.artifactPaths + execResult.artifactPaths).distinct()
                                             )
                                         }
@@ -1083,7 +1118,6 @@ class NovelAgentCore(
                                         messages = nextMessages,
                                         spentCny = if (execResult.operationId in state.settledOperationIds) state.spentCny
                                             else (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
-                                        latestPreviewVideoPath = preview ?: state.latestPreviewVideoPath.takeIf { state.projectId == boundProjectId },
                                         pendingApproval = approvalReq ?: state.pendingApproval,
                                         attachedNovelFilePath = if (importedNovelSucceeded) null else state.attachedNovelFilePath,
                                         activeStatusText = approvalReq?.title ?: execResult.summary,
@@ -1124,7 +1158,6 @@ class NovelAgentCore(
                             id = newMessageId(),
                             role = AgentMessageRole.ASSISTANT,
                             content = "已连续自动执行 $maxToolIterations 步工具调用，为防止无限循环已暂时停驻。如需继续推进剩余章节，请回复「继续」。",
-                            previewVideoPath = _sessionState.value.latestPreviewVideoPath
                         )
                         updateAndPersistForGeneration(runGen) { state ->
                             state.copy(
@@ -1231,7 +1264,6 @@ class NovelAgentCore(
                 appendLine("最近一次错误：$detail")
                 append("修复建议：请检查模型设置与 API Key、网络连通性或目标章节/项目状态，修正后再回复「继续」。")
             },
-            previewVideoPath = _sessionState.value.latestPreviewVideoPath
         )
         updateAndPersistForGeneration(runGen) { state ->
             convergeDanglingInvocations(
@@ -1282,13 +1314,13 @@ class NovelAgentCore(
     }
 
     private fun preserveSignedTurns(original: List<AgentChatMessage>, compacted: List<AgentChatMessage>): List<AgentChatMessage> {
-        // An approval decision follows the paused assistant message in the transcript.
         val end = original.indexOfLast { it.role == AgentMessageRole.ASSISTANT }
         val signed = original.filter { it.nativeReplay != null }.associateBy { it.id }
-        if (end < 0 || original[end].toolInvocations.isEmpty()) return compacted.map { signed[it.id] ?: it }
-        // Keep the most recent tool turn intact, including freshly read source and skill text.
-        // Restore older signed calls only as complete turns that still fit the context budget.
-        val tail = original.drop(end)
+        val recentStart = (original.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(0)
+        val anchor = if (end >= 0 && original[end].toolInvocations.isNotEmpty()) minOf(end, recentStart) else recentStart
+        // Keep messages inside RECENT_FULL_MESSAGES_WINDOW (and the latest tool turn) intact,
+        // including freshly read source and skill text, without truncating them during compaction.
+        val tail = original.drop(anchor)
         val ids = tail.mapTo(hashSetOf()) { it.id }
         return compacted.filterNot { it.id in ids }.map { signed[it.id] ?: it } + tail
     }
@@ -1397,17 +1429,17 @@ class NovelAgentCore(
     }
 
     fun buildSystemPrompt(state: AgentSessionState): String = buildString {
-        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 真人电影级长视频。")
+        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 忠实原著的 AI 漫画作品。")
         appendLine()
         appendLine("【铁律与创作标准】")
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
-        appendLine("2. ${state.projectAspectRatio} 真人写实电影感：所有画面提示词、定妆照、关键帧与镜头语言必须坚持 ${state.projectAspectRatio} 电影级真人写实摄影质感。")
+        appendLine("2. ${state.projectAspectRatio} 精致国漫/漫画视觉规范：所有画面提示词、角色设定图、关键帧与漫画分格必须严格遵循 ${state.projectAspectRatio} 画幅与全书美术圣经。")
         appendLine("3. 绝不截断章节：导入或读取小说时必须完整保留全部章节内容。")
-        appendLine("4. 强制忠实度闭环：adapt_chapter_storyboard 已自动核验修复；若有未解决对白，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
-        appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至合成章节 MP4 或长篇总电影：")
+        appendLine("4. 强制忠实度闭环：adapt_comic_chapter（及修订工具 edit_comic_structure）已内置原著忠实度核验与修复；若有未解决对白或结构问题，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
+        appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至完成漫画分格绘制、视觉质检并导出漫画 PDF / CBZ：")
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
-        appendLine("   - 门控 B：调用付费生图/配音/视频工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
-        appendLine("6. 推荐使用标准流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认定妆) -> adapt_chapter_storyboard -> (按策略确认分镜) -> generate_chapter_keyframes -> (可选 inspect_visual_consistency) -> generate_chapter_videos -> generate_chapter_voiceover -> compose_chapter_video -> (多章时 merge_long_film)。")
+        appendLine("   - 门控 B：调用付费生图/漫画绘制工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
+        appendLine("6. 推荐使用标准漫画流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认角色定妆) -> adapt_comic_chapter -> render_comic_panels -> inspect_comic_quality -> export_comic_chapter（多章合订时调用 export_comic_omnibus）。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()
         }.orEmpty()
@@ -1443,7 +1475,7 @@ class NovelAgentCore(
                 buildString {
                     append("我已确认角色定妆照通过。")
                     if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请立即继续自动推进后续流程：改编章节分镜、核验修复原著忠实度、生成首帧、渲染视频、合成配音并输出章节电影 MP4。")
+                    append("请立即继续自动推进后续流程：改编章节漫画脚本、核验修复原著忠实度、绘制漫画分格、执行视觉质检并导出漫画 PDF / CBZ。")
                 }
             } else {
                 buildString {
@@ -1460,7 +1492,7 @@ class NovelAgentCore(
                 buildString {
                     append("我已批准本次预算放行，系统内核已授予一次性预算放行令牌。")
                     if (feedback.isNotEmpty()) append("备注：$feedback。")
-                    append("请立即重新调用被暂停的工具继续完成制作，并继续后续配音与章节成片合成。")
+                    append("请立即重新调用被暂停的工具继续完成制作，并继续后续视觉质检与漫画 PDF / CBZ 导出。")
                 }
             } else {
                 buildString {
@@ -1473,21 +1505,6 @@ class NovelAgentCore(
         ApprovalKind.COMIC_MUTATION -> if (approved) {
             "已确认此漫画版本的操作，请核对结果，禁止重复提交。"
         } else "已拒绝漫画操作，请停止。"
-        ApprovalKind.STORYBOARD_REVIEW -> {
-            if (approved) {
-                buildString {
-                    append("分镜脚本已确认通过。")
-                    if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请复用已核验分镜，不要重复改编或修改镜头，继续推进首帧、视频、配音与成片合成。")
-                }
-            } else {
-                buildString {
-                    append("分镜脚本需要修改。")
-                    if (feedback.isNotEmpty()) append("修改意见：$feedback。")
-                    append("请调用 adapt_chapter_storyboard 并将我的修改意见填入 revision_feedback 参数重新改编分镜。")
-                }
-            }
-        }
     }
 
     private fun approvalGrant(
@@ -1503,11 +1520,28 @@ class NovelAgentCore(
                 portraitVersion = scope("portrait_version")
             )
             ApprovalKind.BUDGET_LIMIT -> {
+                val metaSpent = (meta?.get("current_spent_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it >= 0.0 } ?: pending.currentSpentCny
+                val metaCap = (meta?.get("budget_cap_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it >= 0.0 } ?: pending.budgetCapCny
+                val metaAllowance = (meta?.get("requested_allowance_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                val amount = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 } ?: pending.estimatedCostCny
+                val effectiveAllowance = metaAllowance ?: maxOf(amount, 200.0)
+                val temporarySessionCap = maxOf(
+                    metaCap,
+                    state.approvalPolicy.budgetCapCny,
+                    metaSpent + amount,
+                    metaSpent + effectiveAllowance
+                )
+                if (temporarySessionCap.isFinite() && temporarySessionCap > 0.0) {
+                    sessionTemporaryBudgetCaps.merge(state.sessionId, temporarySessionCap) { old, new -> maxOf(old, new) }
+                }
                 val tool = scope("tool_name") ?: state.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
                     .firstOrNull { it.id == pending.toolInvocationId }?.toolName?.takeIf { it.isNotBlank() }
-                val amount = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
                 val scopeId = scope("episode_id") ?: scope("project_id")
-                if (tool == null || scopeId == null || amount == null || !amount.isFinite() || amount <= 0.0 ||
+                if (tool == null || tool == "director_plan" || scopeId == null || !amount.isFinite() || amount <= 0.0 ||
                     kotlin.math.abs(amount - pending.estimatedCostCny) > 0.000001
                 ) ApprovalGrant()
                 else ApprovalGrant(
@@ -1518,7 +1552,6 @@ class NovelAgentCore(
                 )
             }
             ApprovalKind.COMIC_MUTATION -> ApprovalGrant(comicScope = scope("comic_scope"))
-            ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant()
         }
     }
 

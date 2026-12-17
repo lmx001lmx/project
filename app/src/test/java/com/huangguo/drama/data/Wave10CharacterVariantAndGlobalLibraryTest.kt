@@ -12,7 +12,6 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoProviderType
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -247,8 +246,6 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
                 wardrobePrompt = "深灰羊绒长风衣",
                 portraitLocalPath = srcPortrait.absolutePath,
                 turnaroundLocalPath = srcTurnaround.absolutePath,
-                voiceId = "zh_male_calm",
-                voiceStyle = "低沉克制",
                 voiceSpeed = 0.95f,
                 voiceRefLocalPath = srcVoiceRef.absolutePath,
                 defaultVariants = listOf(
@@ -322,151 +319,4 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
         assertFalse(reloadedStore.sceneMediaDir("scene_alley").exists())
     }
 
-    @Test
-    fun `PromptCompiler suppresses both outfitState and wardrobePrompt on COSTUME continuity or variant wardrobeOverride`() {
-        val project = DramaProject(
-            id = "p_w10_prompt",
-            title = "迷雾追凶",
-            genre = DramaGenre.ANCIENT_MYSTERY,
-            logline = "悬疑长片",
-            visualStyle = "电影级真人写实"
-        )
-        val charLin = CharacterAsset(
-            id = "c_lin",
-            projectId = project.id,
-            name = "Lin Mo",
-            roleTag = "Lead",
-            appearancePrompt = "sharp eyes, short black hair",
-            wardrobePrompt = "BASE_CLASSIC_TRENCH_COAT",
-            outfitState = "OLD_STATIC_OUTFIT_STATE"
-        )
-        val charSu = CharacterAsset(
-            id = "c_su",
-            projectId = project.id,
-            name = "Su Wan",
-            roleTag = "Co-Lead",
-            appearancePrompt = "calm gaze",
-            wardrobePrompt = "SU_BASE_SILK_DRESS",
-            outfitState = "SU_STATIC_STATE"
-        )
-        val shot = StoryboardShot(
-            id = "s_1",
-            episodeId = "ep_5",
-            projectId = project.id,
-            shotIndex = 1,
-            characterIds = listOf(charLin.id, charSu.id),
-            visualPrompt = "Lin Mo and Su Wan confront each other in the rain",
-            dialogue = ""
-        )
-
-        // Case 1: COSTUME continuity directive for Lin Mo suppresses BOTH outfitState AND wardrobePrompt for Lin Mo,
-        // while leaving Su Wan's wardrobe intact.
-        val continuityStore = ContinuityStateStore(File(tempRoot, "pc_cont"))
-        val costumeDirective = continuityStore.formatPromptDirectives(
-            listOf(
-                ContinuityEntry(
-                    id = "cont_1",
-                    projectId = project.id,
-                    category = ContinuityCategory.COSTUME,
-                    subjectName = "Lin Mo",
-                    description = "soaked black tactical raincoat",
-                    startEpisodeIndex = 5
-                )
-            )
-        )
-
-        val cnCostumePrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = project,
-            shot = shot,
-            characters = listOf(charLin, charSu),
-            continuityDirectives = costumeDirective
-        )
-        assertFalse("COSTUME 连续性必须压制基础 wardrobePrompt", cnCostumePrompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertFalse("COSTUME 连续性必须压制静态 outfitState", cnCostumePrompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(cnCostumePrompt.contains("soaked black tactical raincoat"))
-        assertTrue("未命中 COSTUME 连续性的角色应保留基础服饰", cnCostumePrompt.contains("SU_BASE_SILK_DRESS"))
-
-        val runwayCostumePrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = project,
-            shot = shot,
-            characters = listOf(charLin, charSu),
-            continuityDirectives = costumeDirective
-        )
-        assertFalse(runwayCostumePrompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertFalse(runwayCostumePrompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(runwayCostumePrompt.contains("SU_BASE_SILK_DRESS"))
-
-        // Case 2: ResolvedCharacterVariant with wardrobeOverride + appearanceDelta suppresses BOTH
-        // wardrobePrompt AND outfitState, injecting wardrobeOverride and appearanceDelta instead.
-        val variantMap = mapOf(
-            charLin.id to ResolvedCharacterVariant(
-                characterId = charLin.id,
-                activeVariants = emptyList(),
-                wardrobeOverride = "TORN_MIDNIGHT_ARMOR_OVERRIDE",
-                appearanceDelta = "silver streaks at temples; bleeding cheek bandage",
-                preferredImagePath = "",
-                preferredImageUrl = ""
-            )
-        )
-
-        val compiledShot = PromptCompiler.compileShotPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = project,
-            shot = shot,
-            characters = listOf(charLin, charSu),
-            resolvedCharacterVariants = variantMap
-        )
-        assertFalse(compiledShot.prompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertFalse(compiledShot.prompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(compiledShot.prompt.contains("TORN_MIDNIGHT_ARMOR_OVERRIDE"))
-        assertTrue(compiledShot.prompt.contains("silver streaks at temples; bleeding cheek bandage"))
-        assertTrue(compiledShot.prompt.contains("SU_BASE_SILK_DRESS"))
-
-        val keyframePrompt = PromptCompiler.compileKeyframePrompt(
-            project = project,
-            shot = shot,
-            characters = listOf(charLin, charSu),
-            resolvedCharacterVariants = variantMap
-        )
-        assertFalse(keyframePrompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertFalse(keyframePrompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(keyframePrompt.contains("TORN_MIDNIGHT_ARMOR_OVERRIDE"))
-        assertTrue(keyframePrompt.contains("silver streaks at temples; bleeding cheek bandage"))
-
-        val runwayVariantPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = project,
-            shot = shot,
-            characters = listOf(charLin, charSu),
-            resolvedCharacterVariants = variantMap
-        )
-        assertFalse(runwayVariantPrompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertFalse(runwayVariantPrompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(runwayVariantPrompt.contains("wardrobe override: TORN_MIDNIGHT_ARMOR_OVERRIDE"))
-        assertTrue(runwayVariantPrompt.contains("appearance delta: silver streaks at temples; bleeding cheek bandage"))
-
-        // Case 3: Variant with appearanceDelta only (blank wardrobeOverride) preserves base wardrobePrompt & outfitState
-        val appearanceOnlyMap = mapOf(
-            charLin.id to ResolvedCharacterVariant(
-                characterId = charLin.id,
-                activeVariants = emptyList(),
-                wardrobeOverride = "",
-                appearanceDelta = "grey-streaked hair",
-                preferredImagePath = "",
-                preferredImageUrl = ""
-            )
-        )
-        val appearanceOnlyPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = project,
-            shot = shot,
-            characters = listOf(charLin),
-            resolvedCharacterVariants = appearanceOnlyMap
-        )
-        assertTrue(appearanceOnlyPrompt.contains("BASE_CLASSIC_TRENCH_COAT"))
-        assertTrue(appearanceOnlyPrompt.contains("OLD_STATIC_OUTFIT_STATE"))
-        assertTrue(appearanceOnlyPrompt.contains("appearance delta: grey-streaked hair"))
-    }
 }

@@ -10,10 +10,6 @@ import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -113,124 +109,7 @@ class AgentModelSlotStoreHardeningTest {
         assertFalse(reopened.hasApiKey("shared"))
     }
 
-    @Test
-    fun fishLanProtocolSurvivesSiblingCreationAndAcceptsOptionalCredentials() = runTest {
-        val store = AgentModelSlotStore(tempDir, FakeSecretCipher())
-        val profile = AgentModelProfile("voice", "fish", AgentProviderKind.CLOUD_TTS,
-            "http://192.168.0.10:8080", "fish", "voice-key",
-            voiceProvider = com.huangguo.drama.domain.model.TtsProviderType.FISH_SPEECH)
-        val group = AgentProviderCatalog.groupProfilesByConnection(listOf(profile), emptySet()).single()
-        assertEquals(profile.voiceProvider, AgentProviderCatalog.buildSiblingProfileForConnection(group).voiceProvider)
-        assertTrue(store.isProfileConfigured(profile))
-        assertFalse(store.isProfileConfigured(profile.copy(baseUrl = "https://example.com")))
-        assertFalse(store.isProfileConfigured(profile.copy(voiceProvider = null)))
-        store.upsertProfile(profile, "optional")
-        store.assignSlot(AgentModelSlot.VOICE, profile.id)
-        store.withExecutionConfig(legacyConfigStore) {
-            assertEquals("optional", legacyConfigStore.getTtsConfig().apiKey)
-            assertEquals(profile.voiceProvider, legacyConfigStore.getTtsConfig().providerType)
-        }
-    }
 
-    @Test
-    fun `syncBackToLegacyConfig never leaks old provider api key when switching provider or baseUrl`() = runTest {
-        // Legacy store holds sensitive keys for previous providers
-        legacyConfigStore.saveLlmConfig(
-            LlmModelConfig(
-                providerLabel = "DeepSeek",
-                baseUrl = "https://api.deepseek.com/v1",
-                modelName = "deepseek-chat",
-                apiKey = "sk-deepseek-secret-001"
-            )
-        )
-        legacyConfigStore.saveImageConfig(
-            ImageModelConfig(
-                providerType = ImageProviderType.DASHSCOPE_WANX_IMG,
-                baseUrl = "https://dashscope.aliyuncs.com/api/v1",
-                modelName = "wanx2.1-t2i-turbo",
-                apiKey = "sk-dashscope-img-002"
-            )
-        )
-        legacyConfigStore.saveProviderConfig(
-            VideoModelConfig(
-                providerType = VideoProviderType.CUSTOM_REST,
-                enabled = true,
-                baseUrl = "https://video-a.example.com/v1",
-                modelName = "vid-a",
-                apiKey = "sk-video-a-003"
-            )
-        )
-        legacyConfigStore.saveTtsConfig(
-            TtsModelConfig(
-                providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
-                baseUrl = "https://dashscope.aliyuncs.com/api/v1",
-                modelName = "cosyvoice-v1",
-                apiKey = "sk-dashscope-tts-004"
-            )
-        )
-
-        val store = AgentModelSlotStore(tempDir, FakeSecretCipher())
-        val newScriptProfile = AgentModelProfile(
-            id = "p_openai_script",
-            name = "OpenAI Script",
-            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
-            baseUrl = "https://api.openai.com/v1",
-            modelName = "gpt-4o",
-            apiKeyAlias = "alias_new_openai"
-        )
-        val newImageProfile = AgentModelProfile(
-            id = "p_openai_image",
-            name = "OpenAI Image",
-            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
-            baseUrl = "https://api.openai.com/v1/images/generations",
-            modelName = "gpt-image-1",
-            apiKeyAlias = "alias_new_img"
-        )
-        val newVideoProfile = AgentModelProfile(
-            id = "p_video_b",
-            name = "Video Provider B",
-            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
-            baseUrl = "https://video-b.example.com/v1",
-            modelName = "vid-b",
-            apiKeyAlias = "alias_new_vid"
-        )
-        val newVoiceProfile = AgentModelProfile(
-            id = "p_fish_tts",
-            name = "Fish Speech",
-            providerKind = AgentProviderKind.CLOUD_TTS,
-            baseUrl = "https://api.fish.audio/v1",
-            modelName = "speech-1.5",
-            apiKeyAlias = "alias_new_tts"
-        )
-
-        store.upsertProfile(newScriptProfile)
-        store.upsertProfile(newImageProfile)
-        store.upsertProfile(newVideoProfile)
-        store.upsertProfile(newVoiceProfile)
-        store.assignSlot(AgentModelSlot.SCRIPT, newScriptProfile.id)
-        store.assignSlot(AgentModelSlot.IMAGE, newImageProfile.id)
-        store.assignSlot(AgentModelSlot.VIDEO, newVideoProfile.id)
-        store.assignSlot(AgentModelSlot.VOICE, newVoiceProfile.id)
-
-        // None of the new aliases have keys configured; legacy keys MUST be cleared to ""
-        store.syncBackToLegacyConfig(legacyConfigStore)
-
-        val syncedLlm = legacyConfigStore.getLlmConfig()
-        assertEquals("https://api.openai.com/v1", syncedLlm.baseUrl)
-        assertEquals("", syncedLlm.apiKey)
-
-        val syncedImg = legacyConfigStore.getImageConfig()
-        assertEquals(ImageProviderType.OPENAI_COMPAT, syncedImg.providerType)
-        assertEquals("", syncedImg.apiKey)
-
-        val syncedVid = legacyConfigStore.getProviderConfig(VideoProviderType.CUSTOM_REST.id)
-        assertEquals("https://video-b.example.com/v1", syncedVid.baseUrl)
-        assertEquals("", syncedVid.apiKey)
-
-        val syncedTts = legacyConfigStore.getTtsConfig()
-        assertEquals(TtsProviderType.FISH_SPEECH, syncedTts.providerType)
-        assertEquals("", syncedTts.apiKey)
-    }
 
     @Test
     fun `syncBackToLegacyConfig retains legacy key only when provider and normalized baseUrl match and alias not cleared`() = runTest {

@@ -1,8 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.compose.foundation.layout.size
-import com.huangguo.drama.data.isOriginalFor
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 
 const val WAVE8_MIN_SHOT_DURATION_SECONDS = 1
@@ -127,29 +125,21 @@ data class Wave8StoryboardSelectionState(
  */
 data class Wave8DurationValidationResult(
     val isValid: Boolean,
-    val durationSeconds: Int? = null,
     val errorMessage: String? = null
 )
 
 /**
  * 校验整数形式的分镜时长是否在合法范围（1..30 秒）。
  */
-fun validateWave8BatchDuration(durationSeconds: Int): Wave8DurationValidationResult = when {
-    durationSeconds < WAVE8_MIN_SHOT_DURATION_SECONDS -> Wave8DurationValidationResult(
-        isValid = false,
-        durationSeconds = null,
-        errorMessage = "分镜时长必须不少于 ${WAVE8_MIN_SHOT_DURATION_SECONDS} 秒"
-    )
-    durationSeconds > WAVE8_MAX_SHOT_DURATION_SECONDS -> Wave8DurationValidationResult(
-        isValid = false,
-        durationSeconds = null,
-        errorMessage = "分镜时长不能超过 ${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒"
-    )
-    else -> Wave8DurationValidationResult(
-        isValid = true,
-        durationSeconds = durationSeconds,
-        errorMessage = null
-    )
+fun validateWave8BatchDuration(seconds: Int): Wave8DurationValidationResult {
+    return if (seconds in WAVE8_MIN_SHOT_DURATION_SECONDS..WAVE8_MAX_SHOT_DURATION_SECONDS) {
+        Wave8DurationValidationResult(isValid = true)
+    } else {
+        Wave8DurationValidationResult(
+            isValid = false,
+            errorMessage = "时长需在 ${WAVE8_MIN_SHOT_DURATION_SECONDS}–${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒之间"
+        )
+    }
 }
 
 /**
@@ -160,14 +150,12 @@ fun validateWave8BatchDuration(rawInput: String): Wave8DurationValidationResult 
     if (trimmed.isEmpty()) {
         return Wave8DurationValidationResult(
             isValid = false,
-            durationSeconds = null,
             errorMessage = "请输入时长（${WAVE8_MIN_SHOT_DURATION_SECONDS}–${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒）"
         )
     }
     val parsed = trimmed.toIntOrNull()
         ?: return Wave8DurationValidationResult(
             isValid = false,
-            durationSeconds = null,
             errorMessage = "请输入有效整数秒数"
         )
     return validateWave8BatchDuration(parsed)
@@ -176,8 +164,6 @@ fun validateWave8BatchDuration(rawInput: String): Wave8DurationValidationResult 
 /**
  * 将时长安全钳位到 1..30 秒区间。
  */
-fun clampWave8DurationSeconds(durationSeconds: Int): Int =
-    durationSeconds.coerceIn(WAVE8_MIN_SHOT_DURATION_SECONDS, WAVE8_MAX_SHOT_DURATION_SECONDS)
 
 /**
  * 单镜操作可用性快照（供卡片渲染与纯逻辑单测共用）。
@@ -254,22 +240,7 @@ fun canSplitShot(
  */
 fun hasPreLipSyncBackupForShot(
     shot: StoryboardShot,
-    takes: List<ShotTake> = emptyList()
-): Boolean {
-    val lipSyncPath = shot.lipSyncedVideoPath.trim()
-    if (lipSyncPath.isEmpty()) return false
-
-    val hasBackupTake = takes.any { take ->
-        take.isOriginalFor(shot) &&
-            take.localVideoPath.trim().let { path ->
-                path.isNotEmpty() && path != lipSyncPath
-            }
-    }
-    if (hasBackupTake) return true
-
-    val originalLocalPath = shot.localVideoPath.trim()
-    return originalLocalPath.isNotEmpty() && originalLocalPath != lipSyncPath
-}
+): Boolean = false
 
 /**
  * 一次性计算单镜在 Wave-8 操作条中的所有可用性状态。
@@ -278,7 +249,6 @@ fun resolveWave8ShotActionEligibility(
     shots: List<StoryboardShot>,
     shot: StoryboardShot,
     lockedShotIds: Set<String> = emptySet(),
-    takes: List<ShotTake> = emptyList(),
     isBusy: Boolean = false
 ): Wave8ShotActionEligibility {
     val isLocked = shot.id in lockedShotIds
@@ -287,7 +257,7 @@ fun resolveWave8ShotActionEligibility(
         canMergeNext = canMergeShotWithNext(shots, shot.id, lockedShotIds, isBusy),
         canMoveUp = canMoveShotUp(shots, shot.id, isBusy),
         canMoveDown = canMoveShotDown(shots, shot.id, isBusy),
-        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot, takes),
+        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
         isLocked = isLocked
     )
 }

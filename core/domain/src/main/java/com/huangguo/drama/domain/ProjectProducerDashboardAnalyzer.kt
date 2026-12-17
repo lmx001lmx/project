@@ -58,8 +58,6 @@ data class ProductionFunnelMetrics(
                 if (totalEpisodes > 0) add(scriptAdaptationRatio)
                 if (totalCharacters > 0) add(characterReadyRatio)
                 if (totalShots > 0) add(videoCompletionRatio)
-                if (speechShots > 0) add(voiceCompletionRatio)
-                if (eligibleLipSyncShots > 0) add(lipSyncCompletionRatio)
                 if (totalEpisodes > 0) add(exportCompletionRatio)
             }
             if (activeStages.isEmpty()) return 0f
@@ -165,21 +163,21 @@ object ProjectProducerDashboardAnalyzer {
 
         val totalShots = projectShots.size
         val completedVideoShots = projectShots.count {
-            it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank()
+            it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank()
         }
         val failedVideoShots = projectShots.count { it.status == ShotStatus.FAILED }
 
         val speechShotList = projectShots.filter { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val speechShots = speechShotList.size
-        val voicedShots = speechShotList.count { it.localAudioPath.isNotBlank() }
+        val voicedShots = 0
 
         val eligibleLipSyncList = projectShots.filter {
             it.dialogue.isNotBlank() && it.scale in LIP_SYNC_ELIGIBLE_SCALES
         }
         val eligibleLipSyncShots = eligibleLipSyncList.size
-        val lipSyncedShots = eligibleLipSyncList.count { it.lipSyncedVideoPath.isNotBlank() }
+        val lipSyncedShots = 0
 
-        val exportedEpisodes = projectEpisodes.count { it.exportedVideoPath.isNotBlank() }
+        val exportedEpisodes = projectEpisodes.count { it.exportedComicPath.isNotBlank() }
 
         val funnel = ProductionFunnelMetrics(
             scriptAdaptedEpisodes = scriptAdaptedEpisodes,
@@ -269,8 +267,8 @@ object ProjectProducerDashboardAnalyzer {
             }
 
             val pacingReport = ShotPacingAndVarietyAnalyzer.analyze(epShots)
-            pacingScores += pacingReport.rhythmScore
-            if (pacingReport.rhythmScore < LOW_PACING_SCORE_THRESHOLD) {
+            pacingScores += pacingReport.varietyScore
+            if (pacingReport.varietyScore < LOW_PACING_SCORE_THRESHOLD) {
                 lowPacingEpisodeIds += episode.id
             }
         }
@@ -405,7 +403,7 @@ object ProjectProducerDashboardAnalyzer {
                 targetTab = TAB_STORYBOARD,
                 episodeId = firstFailedShot.episodeId,
                 shotId = firstFailedShot.id,
-                title = "${funnel.failedVideoShots} 个分镜视频生成失败",
+                title = "${funnel.failedVideoShots} 个漫画分格生成失败",
                 detail = "首个失败镜头：$epLabel 镜 #${firstFailedShot.shotIndex}${firstFailedShot.errorMessage.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}",
                 actionLabel = "重试分镜"
             )
@@ -535,9 +533,9 @@ object ProjectProducerDashboardAnalyzer {
         // Episodes ready to assemble & export -> Tab 3 (Assemble)
         val readyToExport = episodes.filter { ep ->
             val epShots = shotsByEpisode[ep.id].orEmpty()
-            ep.exportedVideoPath.isBlank() &&
+            ep.exportedComicPath.isBlank() &&
                 epShots.isNotEmpty() &&
-                epShots.all { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() }
+                epShots.all { it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank() }
         }
         if (readyToExport.isNotEmpty()) {
             val firstReady = readyToExport.first()
@@ -548,7 +546,7 @@ object ProjectProducerDashboardAnalyzer {
                 episodeId = firstReady.id,
                 shotId = null,
                 title = "${readyToExport.size} 个章节已就绪待合成成片",
-                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已成片，可直接合成交付 MP4",
+                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已成片，可直接导出漫画 PDF / CBZ",
                 actionLabel = "去合成"
             )
         }

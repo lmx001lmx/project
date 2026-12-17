@@ -38,15 +38,11 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.hasPendingRemoteTask
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -62,13 +58,10 @@ data class ShotMediaExistenceSnapshot(
 
 fun computeShotMediaExistence(
     keyframeLocalPath: String,
-    localAudioPath: String,
-    localVideoPath: String,
     fileExists: (String) -> Boolean = { path -> File(path).exists() }
 ): ShotMediaExistenceSnapshot = ShotMediaExistenceSnapshot(
     hasKeyframe = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath),
-    hasAudio = localAudioPath.isNotBlank() && fileExists(localAudioPath),
-    hasVideo = localVideoPath.isNotBlank() && fileExists(localVideoPath)
+    hasVideo = false
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,8 +73,6 @@ internal fun StoryboardShotCard(
     selectedEpisodeId: String,
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
-    videoConfigs: List<VideoModelConfig>,
-    takes: List<ShotTake>,
     busyShotActions: Set<String>,
     lockedShotIds: Set<String>,
     episodeReviewNotes: List<ShotReviewNote>,
@@ -128,21 +119,17 @@ internal fun StoryboardShotCard(
     onExtractPrevTailFrame: (String) -> Unit,
     onGenerateShotAudio: (String) -> Unit,
     onApplyLipSync: (String) -> Unit,
-    onUpdateShotLastFrame: (shotId: String, lastFrameUrl: String) -> Unit,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
-    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
-    onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     onUpdateShotAssetBindings: (shotId: String, characterIds: List<String>, sceneId: String) -> Unit,
     onToggleShotLocked: (shotId: String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
     onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord>,
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
     onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onSpeakDialogue: (String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
@@ -152,15 +139,9 @@ internal fun StoryboardShotCard(
     projectModelOverride: String = ""
 ) {
     val resume = shot.hasPendingRemoteTask()
-    val requestedProvider = if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }.trim()
-    val config = videoConfigs.firstOrNull { it.providerType.id == requestedProvider }
-        ?: if (resume) null else videoConfigs.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
-    val providerId = config?.providerType?.id ?: requestedProvider
-    val provider = VideoProviderType.entries.firstOrNull { it.id == providerId }
-    val providerBadge = provider?.shortBadge ?: providerId
-    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank {
-        config?.modelName ?: provider?.defaultModel.orEmpty()
-    }
+    val providerId = (if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }).trim()
+    val providerBadge = providerId.ifBlank { "默认" }
+    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank { shot.modelName }.ifBlank { "默认模型" }
     val isBusy = shot.status == ShotStatus.SUBMITTING || "video:${shot.id}" in busyShotActions
     val canMoveUp = fullIndex > 0
     val canMoveDown = fullIndex in 0 until shots.lastIndex
@@ -172,16 +153,12 @@ internal fun StoryboardShotCard(
     LaunchedEffect(
         shot.id,
         shot.keyframeLocalPath,
-        shot.localAudioPath,
-        shot.localVideoPath,
         shot.status,
         shotHasBusyAction
     ) {
         mediaExistence = withContext(Dispatchers.IO) {
             computeShotMediaExistence(
-                keyframeLocalPath = shot.keyframeLocalPath,
-                localAudioPath = shot.localAudioPath,
-                localVideoPath = shot.localVideoPath
+                keyframeLocalPath = shot.keyframeLocalPath
             )
         }
     }
@@ -218,7 +195,7 @@ internal fun StoryboardShotCard(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    text = "${shot.scale.label} · ${shot.cameraMovement.label} · ${shot.durationSeconds}s",
+                    text = shot.scale.label,
                     color = HuangguoColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -337,31 +314,21 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Narration & Dialogue
+        // Narration & Dialogue (comic text strips)
         if (shot.narration.isNotBlank()) {
-            ShotSpeechStrip(
-                badge = "旁白",
-                badgeColor = HuangguoColors.SkyProcessing,
-                badgeBg = HuangguoColors.InfoSoftBg,
-                containerBg = HuangguoColors.InsetSurface,
-                text = shot.narration,
-                textColor = HuangguoColors.TextSecondary,
-                contentDescription = "试听旁白",
-                iconTint = HuangguoColors.SkyProcessing,
-                onSpeak = { onSpeakDialogue(shot.narration) }
+            Text(
+                text = "旁白：${shot.narration}",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
         if (shot.dialogue.isNotBlank()) {
-            ShotSpeechStrip(
-                badge = "台词",
-                badgeColor = HuangguoColors.WarningInk,
-                badgeBg = HuangguoColors.WarningSoftBg,
-                containerBg = HuangguoColors.SurfaceDark,
-                text = shot.dialogue,
-                textColor = HuangguoColors.WarningInk,
-                contentDescription = "试听台词",
-                iconTint = HuangguoColors.MangoGold,
-                onSpeak = { onSpeakDialogue(shot.dialogue) }
+            Text(
+                text = "台词：${shot.dialogue}",
+                color = HuangguoColors.WarningInk,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
 
@@ -373,28 +340,6 @@ internal fun StoryboardShotCard(
         }
         Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(VideoProviderType.entries, key = { it.id }) { p ->
-                val active = providerId == p.id
-                val cfg = videoConfigs.firstOrNull { it.providerType == p }
-                val ready = p == VideoProviderType.LOCAL_DEMO || cfg?.isReadyForRemote() == true
-                Text(
-                    text = if (ready) p.shortBadge else "${p.shortBadge}(未配Key)",
-                    color = when {
-                        active -> Color.White
-                        ready -> HuangguoColors.TextSecondary
-                        else -> HuangguoColors.TextMuted
-                    },
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                        .clickable(enabled = !isBusy && !resume && !isShotLocked && !active && projectVideoOverride.isBlank()) {
-                            onSaveShot(shot.copy(providerId = p.id))
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
         }
 
         if (shot.errorMessage.isNotBlank()) {
@@ -405,35 +350,12 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Audio / Keyframe / Timeline / SFX / Transition / Asset Binding section
-        ShotPipelineAndTimelineSection(
-            shot = shot,
-            characters = characters,
-            scenes = scenes,
-            busyShotActions = busyShotActions,
-            hasKeyframe = mediaExistence.hasKeyframe,
-            hasAudio = mediaExistence.hasAudio,
-            editingLastFrameShotId = editingLastFrameShotId,
-            lastFrameUrlDraft = lastFrameUrlDraft,
-            onEditingLastFrameShotIdChange = onEditingLastFrameShotIdChange,
-            onLastFrameUrlDraftChange = onLastFrameUrlDraftChange,
-            onGenerateKeyframe = onGenerateKeyframe,
-            onExtractPrevTailFrame = onExtractPrevTailFrame,
-            onGenerateShotAudio = onGenerateShotAudio,
-            onApplyLipSync = onApplyLipSync,
-            onUpdateShotLastFrame = onUpdateShotLastFrame,
-            onUpdateShotSfxTransition = onUpdateShotSfxTransition,
-            onUpdateShotTimeline = onUpdateShotTimeline,
-            onUpdateShotAssetBindings = onUpdateShotAssetBindings
-        )
-
         // Advanced Actions + Inline Drawers + Takes + Primary Action Row
         ShotAdvancedActionsAndDrawersSection(
             shot = shot,
             shots = shots,
             fullIndex = fullIndex,
             selectedEpisodeId = selectedEpisodeId,
-            takes = takes,
             busyShotActions = busyShotActions,
             lockedShotIds = lockedShotIds,
             shotReviewNotes = shotReviewNotes,
@@ -480,7 +402,6 @@ internal fun StoryboardShotCard(
             onToggleReviewNoteResolved = onToggleReviewNoteResolved,
             onDeleteReviewNote = onDeleteReviewNote,
             onExtractShotFrameAtMs = onExtractShotFrameAtMs,
-            onSelectTake = onSelectTake,
             onPreviewShot = onPreviewShot,
             onGenerateShot = onGenerateShot,
             onEditShot = onEditShot,

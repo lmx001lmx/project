@@ -70,7 +70,7 @@ fun ModelCenterScreen(
                     Button(onClick = onDirector, modifier = Modifier.fillMaxWidth()) { Text("回到总导演") }
                     TextButton(onClick = { editing = true }) { Text("使用其他服务商或密钥") }
                 } else {
-                    StudioTierHeader("快速配置总导演", "只需一个密钥即可开始对话。绘图、视频和配音可单独配置。")
+                    StudioTierHeader("快速配置总导演", "只需一个密钥即可开始对话。编剧、绘图和视觉质检可单独配置。")
                     Text("1  选择服务商", style = MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         directorPresets.forEach { item ->

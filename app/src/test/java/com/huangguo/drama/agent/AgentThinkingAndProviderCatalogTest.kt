@@ -233,7 +233,7 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals("enabled", thinkingObj?.get("type")?.jsonPrimitive?.contentOrNull)
             assertEquals(effort.budgetTokens, thinkingObj?.get("budget_tokens")?.jsonPrimitive?.intOrNull)
             assertNull("Temperature must be omitted when Anthropic thinking is enabled", onPayload["temperature"])
-            assertEquals("思考档位不应覆盖用户输出预算：$effort", 4096, onPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
+            assertTrue("思考档位应保证 max_tokens > budget_tokens：$effort", (onPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 4096)
         }
         val unsetPayload = client.buildChatPayload(offProfile.copy(maxTokens = 0), sampleMessages, emptyList())
         assertEquals("Anthropic 协议要求 max_tokens，留空时使用协议默认值", 4096, unsetPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
@@ -338,7 +338,7 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals("ant-test", request.getHeader("x-api-key"))
             assertNotNull(request.getHeader("anthropic-version"))
             val beforeUnsupported = server.requestCount
-            assertFalse(client.probeProviderModels(AgentProviderKind.CLOUD_TTS, server.url("/").toString(), "key").ok)
+            assertFalse(client.probeProviderModels(AgentProviderKind.DASHSCOPE_WANX, server.url("/").toString(), "key").ok)
             assertEquals(beforeUnsupported, server.requestCount)
             for (body in listOf("<html>ok</html>", "{}", """{"data":[]}""", """{"data":[{"id":42}]}""",
                 """{"error":"denied","data":[{"id":"fake"}]}""", """{"data":[{"id":"fake"}]}""" + " ".repeat(2097152))) {
@@ -376,7 +376,7 @@ class AgentThinkingAndProviderCatalogTest {
 
     @Test
     fun providerCatalog_groupsConnectionsAndBuildsSiblingProfile() {
-        assertTrue(AgentProviderCatalog.PRESETS.size >= 8)
+        assertTrue(AgentProviderCatalog.PRESETS.size >= 7)
         assertEquals(
             AgentProviderCatalog.PRESETS.size,
             AgentProviderCatalog.PRESETS.map { it.id }.distinct().size

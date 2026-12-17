@@ -7,7 +7,6 @@ import com.huangguo.drama.data.continuityCandidateDirs
 import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.generateCharacterPortraitImpl
 import com.huangguo.drama.data.generateSceneConceptArtImpl
-import com.huangguo.drama.data.generateShotAudioImpl
 import com.huangguo.drama.data.generateShotKeyframeImpl
 import com.huangguo.drama.data.hasActiveVideoWork
 import com.huangguo.drama.data.OperationCosts
@@ -20,31 +19,26 @@ import com.huangguo.drama.data.getLastChapterAdaptationFallback
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.data.estimateShotSpeechCostCny
-import com.huangguo.drama.data.estimateVideoShotCostCny
 import com.huangguo.drama.data.projectBudgetUsageCny
-import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.withModelCallBudget
 import com.huangguo.drama.domain.DialogueStatus
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okio.ByteString.Companion.encodeUtf8
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -73,7 +67,6 @@ data class AgentToolExecutionResult(
     val payloadJson: String,
     val artifactPaths: List<String> = emptyList(),
     val approvalRequest: AgentApprovalRequest? = null,
-    val previewVideoPath: String? = null,
     val costDeltaCny: Double = 0.0,
     val operationId: String? = null
 )
@@ -284,13 +277,8 @@ class RepositoryNovelToolExecutor(
                     ) { handleBuildStoryBible(args, context) }
                     TOOL_GENERATE_CHARACTER_PORTRAITS -> handleGenerateCharacterPortraits(args, context)
                     TOOL_ADAPT_CHAPTER_STORYBOARD -> handleAdaptChapterStoryboard(args, context)
-                    TOOL_CHECK_AND_REPAIR_FIDELITY -> handleCheckAndRepairFidelity(args, context)
                     TOOL_GENERATE_CHAPTER_KEYFRAMES -> handleGenerateChapterKeyframes(args, context)
                     TOOL_INSPECT_VISUAL_CONSISTENCY -> handleInspectVisualConsistency(args, context)
-                    TOOL_GENERATE_CHAPTER_VIDEOS -> handleGenerateChapterVideos(args, context)
-                    TOOL_GENERATE_CHAPTER_VOICEOVER -> handleGenerateChapterVoiceover(args, context)
-                    TOOL_COMPOSE_CHAPTER_VIDEO -> handleComposeChapterVideo(args, context)
-                    TOOL_MERGE_LONG_FILM -> handleMergeLongFilm(args, context)
                     NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA -> handleRegenerateShotMedia(args, context)
                     else -> if (comicToolExecutor != null && comicToolExecutor.supports(toolName)) {
                         comicToolExecutor.execute(
@@ -365,8 +353,8 @@ class RepositoryNovelToolExecutor(
         val characters = repository.observeCharacters(projectId).first()
         val scenes = repository.observeScenes(projectId).first()
         val actualCost = repository.getProjectActualCostCny(projectId)
-        val exports = episodes.filter { it.exportedAt > 0L && it.exportedVideoPath.endsWith(".mp4", true) &&
-            AgentQualityInspector.validMedia(it.exportedVideoPath) }
+        val exports = episodes.filter { it.exportedAt > 0L && it.exportedComicPath.isNotBlank() &&
+            AgentQualityInspector.validMedia(it.exportedComicPath) }
         val exportedIds = exports.mapTo(hashSetOf()) { it.id }
         val comicSummaries = comicToolExecutor?.listChapterSummaries(project.id).orEmpty()
 
@@ -400,7 +388,7 @@ class RepositoryNovelToolExecutor(
                     put("source_chars", ep.sourceCodePoints)
                     put("total_shots", ep.totalShots)
                     put("completed_shots", ep.completedShots)
-                    put("exported_video_path", ep.exportedVideoPath.takeIf { ep.id in exportedIds }.orEmpty())
+                    put("exported_comic_path", ep.exportedComicPath.takeIf { ep.id in exportedIds }.orEmpty())
                 }
             }
         }
@@ -409,7 +397,6 @@ class RepositoryNovelToolExecutor(
             ok = true,
             summary = "项目《${project.title}》共 ${episodes.size} 章（已成片 $exportedCount 章），角色 ${characters.size} 名，场景 ${scenes.size} 个",
             payloadJson = payload.toString(),
-            previewVideoPath = exports.maxByOrNull { it.exportedAt }?.exportedVideoPath
         )
     }
 
@@ -738,15 +725,12 @@ class RepositoryNovelToolExecutor(
         val targetShots = (args.int("target_shot_count") ?: 8).coerceIn(4, 40)
         val revisionFeedback = args.str("revision_feedback").trim()
 
-        if (revisionFeedback.isEmpty() && repository.observeEpisodeShots(episode.id).first().isNotEmpty()) {
-            val existing = review(episode)
-            if (context.approvedStoryboards[episode.id] == existing.version()) {
-                return AgentToolExecutionResult(true, "复用已审分镜，不重复改编", buildJsonObject {
-                    put("episode_id", episode.id)
-                    put("shot_count", existing.shots.size)
-                }.toString())
-            }
-            return handleCheckAndRepairFidelity(args, context)
+        val existingShots = repository.observeEpisodeShots(episode.id).first()
+        if (revisionFeedback.isEmpty() && existingShots.isNotEmpty()) {
+            return AgentToolExecutionResult(true, "复用已有分镜，不重复改编", buildJsonObject {
+                put("episode_id", episode.id)
+                put("shot_count", existingShots.size)
+            }.toString())
         }
         context.onStatusUpdate("正在忠实改编第 ${episode.episodeNumber} 章《${episode.title}》分镜脚本...")
 
@@ -772,125 +756,22 @@ class RepositoryNovelToolExecutor(
             ).getOrThrow()
             check(shots.isNotEmpty()) { "改编未生成分镜" }
             val fallback = repository.getLastChapterAdaptationFallback(episode.id)
-            val adapted = currentEpisode(episode.projectId, episode.id)
-            val checked = repairFidelity(adapted, context)
-            if (fallback == null) checked else checked.copy(
-                summary = "$fallback；${checked.summary}",
+            val summaryText = buildString {
+                if (fallback != null) append("$fallback；")
+                append("第 ${episode.episodeNumber} 章分镜改编完成，共 ${shots.size} 格")
+            }
+            AgentToolExecutionResult(
+                ok = true,
+                summary = summaryText,
                 payloadJson = buildJsonObject {
-                    json.parseToJsonElement(checked.payloadJson).jsonObject.forEach { (key, value) -> put(key, value) }
-                    put("adaptation_fallback", fallback)
+                    put("episode_id", episode.id)
+                    put("chapter_number", episode.episodeNumber)
+                    put("shot_count", shots.size)
+                    if (fallback != null) put("adaptation_fallback", fallback)
                 }.toString()
             )
         }
     }
-
-    private suspend fun review(episode: Episode): StoryboardReview {
-        val ratio = checkNotNull(repository.observeProject(episode.projectId).first()).aspectRatio
-        val current = currentEpisode(episode.projectId, episode.id)
-        return storyboardReview(current, ratio, repository.observeEpisodeShots(episode.id).first())
-    }
-
-    private suspend fun reviewGate(
-        episode: Episode, context: ToolExecutionContext, shots: List<StoryboardShot>,
-        verified: AgentToolExecutionResult? = null
-    ): AgentToolExecutionResult? {
-        if (shots.isEmpty()) return errorResult("尚无分镜，请先改编章节")
-        val current = review(episode)
-        if (current != storyboardReview(episode, current.ratio, shots)) return errorResult("分镜或原文已变化，请重新核验")
-        if (current.source.isNotBlank()) {
-            val missing = repository.analyzeEpisodeNovelFidelity(episode.id).getOrThrow().missingDialogues
-            if (missing.isNotEmpty()) return errorResult("严格忠实模式：仍有 ${missing.size} 处原著对白未解决，请先核验修复，暂停渲染")
-        }
-        if (!context.approvalPolicy.pauseAfterChapterStoryboard ||
-            context.approvedStoryboards[episode.id] == current.version()) return null
-        val request = AgentApprovalRequest(
-            id = "appr_storyboard_${UUID.randomUUID()}", kind = ApprovalKind.STORYBOARD_REVIEW,
-            title = "请审阅第 ${episode.episodeNumber} 章分镜脚本",
-            description = "《${episode.title}》共 ${shots.size} 个 ${current.ratio} 分镜，确认仅适用于此稿。",
-            storyboard = current,
-            metadataJson = buildJsonObject {
-                put("episode_id", episode.id)
-                put("project_id", episode.projectId)
-                put("shot_count", shots.size)
-                put("version", current.version())
-            }.toString()
-        )
-        return (verified ?: AgentToolExecutionResult(true, request.title, request.metadataJson))
-            .copy(approvalRequest = request)
-    }
-
-    private suspend fun handleCheckAndRepairFidelity(
-        args: JsonObject,
-        context: ToolExecutionContext
-    ): AgentToolExecutionResult {
-        val episode = resolveEpisode(args, context)
-            ?: return errorResult("未找到目标章节")
-
-        context.onStatusUpdate("正在核验第 ${episode.episodeNumber} 章原著忠实度...")
-        return runBudgeted(
-            episode.projectId, episode.id, TOOL_CHECK_AND_REPAIR_FIDELITY,
-            "原著对白修复", 0.0, context, episode.episodeNumber
-        ) { repairFidelity(episode, context) }
-    }
-
-    private suspend fun repairFidelity(episode: Episode, context: ToolExecutionContext): AgentToolExecutionResult {
-        val before = repository.analyzeEpisodeNovelFidelity(episode.id).getOrThrow()
-
-        var boundCharacters = 0
-        if (before.missingCharacterIds.isNotEmpty()) {
-            boundCharacters = repository.autoBindMissingCharactersFromFidelity(episode.id).getOrThrow()
-        }
-
-        var repairedDialogues = 0
-        var repairFailure: String? = null
-        if (before.missingDialogues.isNotEmpty()) {
-            context.onStatusUpdate("检测到 ${before.missingDialogues.size} 处原著对白遗漏，正在自动修复...")
-            repairedDialogues = repository.repairEpisodeFidelityDialogues(episode.id).getOrElse { error ->
-                if (error is CancellationException) throw error
-                repairFailure = error.message ?: "对白修复失败"
-                0
-            }
-        }
-
-        val finalShots = repository.observeEpisodeShots(episode.id).first()
-        val after = repository.analyzeEpisodeNovelFidelity(episode.id).getOrThrow()
-        val payload = buildJsonObject {
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("project_id", episode.projectId)
-            put("shot_count", finalShots.size)
-            put("unresolved_dialogues", buildJsonArray {
-                after.dialogueChecks.filter { it.status != DialogueStatus.MATCHED }.take(30).forEach { line ->
-                    add(buildJsonObject {
-                        put("text", line.text)
-                        put("start", line.start)
-                        put("end_exclusive", line.endExclusive)
-                        put("status", line.status.name)
-                    })
-                }
-            })
-            put("before_overall_fidelity_percent", before.overallFidelityPercent)
-            put("after_overall_fidelity_percent", after.overallFidelityPercent)
-            put("dialogue_coverage_percent", after.dialogueCoveragePercent)
-            put("narration_coverage_percent", after.narrationCoveragePercent)
-            put("auto_bound_character_shots", boundCharacters)
-            put("repaired_dialogue_patches", repairedDialogues)
-            put("remaining_missing_dialogues", after.missingDialogues.size)
-            repairFailure?.let { put("repair_error", it) }
-            put("requires_manual_review", repairFailure != null || after.missingDialogues.isNotEmpty())
-            put("remaining_missing_characters", after.missingCharacterNames.size)
-        }
-        val result = AgentToolExecutionResult(
-            ok = repairFailure == null && after.missingDialogues.isEmpty(),
-            summary = "第 ${episode.episodeNumber} 章原著忠实度：${before.overallFidelityPercent}% → ${after.overallFidelityPercent}%（补绑角色 $boundCharacters 处，修复对白 $repairedDialogues 处）" +
-                repairFailure?.let { "；$it" }.orEmpty() +
-                if (after.missingDialogues.isEmpty()) "" else "；仍有 ${after.missingDialogues.size} 处对白待复核，已暂停渲染",
-            payloadJson = payload.toString()
-        )
-        if (!result.ok) return result
-        return reviewGate(episode, context, finalShots, result) ?: result
-    }
-
     private suspend fun handleGenerateChapterKeyframes(
         args: JsonObject,
         context: ToolExecutionContext
@@ -899,9 +780,7 @@ class RepositoryNovelToolExecutor(
             ?: return errorResult("未找到目标章节")
 
         val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
-        reviewGate(episode, context, shots)?.let { return it }
-
-        val pendingShots = shots.filter { !hasMedia(it.keyframeLocalPath) && !repository.isShotLocked(it.id) && !it.hasActiveVideoWork() }
+        val pendingShots = shots.filter { !hasMedia(it.keyframeLocalPath) && !repository.isShotLocked(it.id) }
         val pendingShotsCount = pendingShots.size
         val image = repository.resolveImageConfigForProject(episode.projectId)
         val estimatedCost = roundToCents(pendingShotsCount * repository.estimateImageCallCostCny(image))
@@ -915,18 +794,18 @@ class RepositoryNovelToolExecutor(
             context = context,
             chapterNumber = episode.episodeNumber
         ) {
-            withContext(plan) { generateShotAssets(episode, shots, context, audio = false) }
+            withContext(plan) { generateShotAssets(episode, shots, context) }
         }
     }
 
     private fun hasMedia(path: String): Boolean = path.isNotBlank() && File(path).let { it.isFile && it.canRead() && it.length() > 0L }
 
     private suspend fun generateShotAssets(
-        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext, audio: Boolean
+        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext
     ): AgentToolExecutionResult {
-        fun pathOf(shot: StoryboardShot) = if (audio) shot.localAudioPath else shot.keyframeLocalPath
+        fun pathOf(shot: StoryboardShot) = shot.keyframeLocalPath
         val approved = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[MediaGenerationPlan]).shots.toSet()
-        val label = if (audio) "配音" else "分镜首帧"
+        val label = "分镜首帧"
         val paths = mutableListOf<String>()
         val failures = linkedMapOf<String, String>()
         for ((index, shot) in shots.withIndex()) {
@@ -938,8 +817,7 @@ class RepositoryNovelToolExecutor(
                 else -> {
                     context.onStatusUpdate("正在生成第 ${episode.episodeNumber} 章$label (${index + 1}/${shots.size})...")
                     try {
-                        val result = if (audio) repository.generateShotAudioImpl(shot.id, shot)
-                            else repository.generateShotKeyframeImpl(shot.id, shot)
+                        val result = repository.generateShotKeyframeImpl(shot.id, shot)
                         val generated = pathOf(result.getOrThrow())
                         if (hasMedia(generated)) paths += generated else failures[shot.id] = "未生成有效文件"
                     } catch (ce: CancellationException) {
@@ -958,8 +836,8 @@ class RepositoryNovelToolExecutor(
             payloadJson = buildJsonObject {
                 put("episode_id", episode.id)
                 put("chapter_number", episode.episodeNumber)
-                put(if (audio) "speakable_shots" else "total_shots", shots.size)
-                put(if (audio) "generated_audio_count" else "keyframes_ready", paths.size)
+                put("total_shots", shots.size)
+                put("keyframes_ready", paths.size)
                 put("failed_count", failures.size)
                 put("failed_shot_ids", JsonArray(failures.keys.map { JsonPrimitive(it) }))
                 put("failures", JsonObject(failures.mapValues { JsonPrimitive(it.value) }))
@@ -999,7 +877,7 @@ class RepositoryNovelToolExecutor(
         suspend fun authorizedPath(): String? {
             val assets = repository.observeCharacters(projectId).first().map { it.referenceImageUrl } +
                 repository.observeScenes(projectId).first().flatMap { listOf(it.localImagePath, it.referenceImageUrl) } +
-                repository.observeProjectShots(projectId).first().flatMap { listOf(it.keyframeLocalPath, it.firstFrameUrl, it.lastFrameUrl) }
+                repository.observeProjectShots(projectId).first().map { it.keyframeLocalPath }
             return withContext(Dispatchers.IO) { authorizedVisionPath(imagePath, assets) }
         }
         val authorized = authorizedPath() ?: return errorResult("图片不属于当前项目或已失效")
@@ -1043,252 +921,31 @@ class RepositoryNovelToolExecutor(
         )
     }
 
-    private suspend fun handleGenerateChapterVideos(
-        args: JsonObject,
-        context: ToolExecutionContext
-    ): AgentToolExecutionResult {
-        val episode = resolveEpisode(args, context)
-            ?: return errorResult("未找到目标章节")
-        val enableTailChaining = args.bool("enable_tail_frame_chaining") ?: true
-
-        val planned = repository.observeEpisodeShots(episode.id).first()
-        reviewGate(episode, context, planned)?.let { return it }
-        val (scope, plan) = mediaPlan(episode.projectId, planned, video = true, approval = context)
-        // This tool only renders video. A resumed download incurs no new image, speech or video charge.
-        val pending = planned.filterNot { hasReadyVideo(it) || repository.isShotLocked(it.id) }
-        val estimatedCost = roundToCents(pending.filterNot { it.hasPendingRemoteTask() }.sumOf { shot ->
-            val providerId = plan.routing?.videoProviderId?.trim().orEmpty().ifBlank { shot.providerId }
-            val provider = plan.videos?.singleOrNull()?.providerType
-                ?: plan.videos?.firstOrNull { it.providerType.id == providerId.trim() }?.providerType
-                ?: VideoProviderType.LOCAL_DEMO
-            repository.estimateVideoShotCostCny(provider, shot.durationSeconds)
-        })
-
-        return runBudgeted(
-            projectId = episode.projectId,
-            targetScopeId = operationScope(episode.id, enableTailChaining.toString(), scope),
-            toolName = TOOL_GENERATE_CHAPTER_VIDEOS,
-            scopeLabel = "第 ${episode.episodeNumber} 章视频镜头渲染",
-            estimatedCostCny = estimatedCost,
-            context = context,
-            chapterNumber = episode.episodeNumber
-        ) {
-            context.onStatusUpdate("正在渲染第 ${episode.episodeNumber} 章视频镜头（共 ${pending.size} 个待渲染镜头）...")
-            val (_, failed) = withContext(plan) { repository.generateAllShotsInEpisode(episode.id, enableTailChaining) }
-            val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
-            val failures = linkedMapOf<String, String>()
-            val videoPaths = shots.mapNotNull { shot ->
-                val file = repository.resolveShotVideoFile(shot)?.takeIf { hasReadyVideo(shot) }
-                if (file == null) failures[shot.id] = shot.errorMessage.ifBlank {
-                    if (repository.isShotLocked(shot.id)) "分镜已锁定" else "未生成有效视频"
-                }
-                file?.absolutePath
-            }
-            val failedCount = maxOf(failed, failures.size)
-            AgentToolExecutionResult(
-                ok = shots.isNotEmpty() && failedCount == 0,
-                summary = "第 ${episode.episodeNumber} 章视频就绪 ${videoPaths.size}/${shots.size} 镜，失败 $failedCount 镜",
-                payloadJson = buildJsonObject {
-                    put("episode_id", episode.id)
-                    put("chapter_number", episode.episodeNumber)
-                    put("newly_succeeded", pending.count { original -> shots.any { it.id == original.id && it.id !in failures } })
-                    put("failed_count", failedCount)
-                    put("failed_shot_ids", JsonArray(failures.keys.map { JsonPrimitive(it) }))
-                    put("failures", JsonObject(failures.mapValues { JsonPrimitive(it.value) }))
-                    put("completed_shots", videoPaths.size)
-                    put("total_shots", shots.size)
-                }.toString(),
-                artifactPaths = videoPaths
-            )
-        }
-    }
-
-    private suspend fun handleGenerateChapterVoiceover(
-        args: JsonObject,
-        context: ToolExecutionContext
-    ): AgentToolExecutionResult {
-        val episode = resolveEpisode(args, context)
-            ?: return errorResult("未找到目标章节")
-
-        val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
-        reviewGate(episode, context, shots)?.let { return it }
-        val speakableShots = shots.filter { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
-        if (speakableShots.isEmpty()) {
-            return AgentToolExecutionResult(
-                ok = true,
-                summary = "第 ${episode.episodeNumber} 章无台词/旁白需要配音",
-                payloadJson = buildJsonObject {
-                    put("episode_id", episode.id)
-                    put("generated_audio_count", 0)
-                    put("cost_delta_cny", 0.0)
-                }.toString()
-            )
-        }
-
-        val pendingSpeakable = speakableShots.filter { shot ->
-            !hasMedia(shot.localAudioPath) && !repository.isShotLocked(shot.id) && !shot.hasActiveVideoWork()
-        }
-        if (pendingSpeakable.isEmpty()) {
-            // Report cached files and blocked shots without resolving credentials or approving new work.
-            return withContext(MediaGenerationPlan(verifyInputs = {})) {
-                generateShotAssets(episode, speakableShots, context, audio = true)
-            }
-        }
-        val tts = repository.resolveTtsConfigForProject(episode.projectId)
-        val (scope, plan) = mediaPlan(episode.projectId, pendingSpeakable, voice = tts, approval = context)
-        val speechCost = pendingSpeakable.sumOf { repository.estimateShotSpeechCostCny(it, tts) }
-        val estimatedCost = kotlin.math.ceil(speechCost * 100.0 - 1e-9).coerceAtLeast(0.0) / 100.0
-
-        return runBudgeted(
-            projectId = episode.projectId,
-            targetScopeId = operationScope(episode.id, scope),
-            toolName = TOOL_GENERATE_CHAPTER_VOICEOVER,
-            scopeLabel = "第 ${episode.episodeNumber} 章角色配音与旁白合成（${pendingSpeakable.size} 镜）",
-            estimatedCostCny = estimatedCost,
-            context = context,
-            chapterNumber = episode.episodeNumber
-        ) {
-            withContext(plan) { generateShotAssets(episode, speakableShots, context, audio = true) }
-        }
-    }
-
-    private suspend fun handleComposeChapterVideo(
-        args: JsonObject,
-        context: ToolExecutionContext
-    ): AgentToolExecutionResult {
-        val episode = resolveEpisode(args, context)
-            ?: return errorResult("未找到目标章节")
-        val shots = repository.observeEpisodeShots(episode.id).first()
-        reviewGate(episode, context, shots)?.let { return it }
-        val missingAudio = AgentQualityInspector.inspectEpisodeQuality(episode, shots).missingAudioShotIds
-        if (missingAudio.isNotEmpty()) return errorResult("缺少有效配音：${missingAudio.joinToString()}，请先修复")
-        val burnSubtitles = args.bool("burn_subtitles") ?: true
-
-        context.onStatusUpdate("正在合成第 ${episode.episodeNumber} 章完整电影 MP4...")
-        val outputPath = repository.assembleEpisodeVideo(
-            episodeId = episode.id,
-            exportToGallery = false,
-            requireVoiceover = true,
-            burnSubtitles = burnSubtitles,
-            onProgress = { pct ->
-                context.onStatusUpdate("正在合成第 ${episode.episodeNumber} 章 MP4 ($pct%)...")
-            }
-        ).getOrThrow()
-
-        val payload = buildJsonObject {
-            put("project_id", episode.projectId)
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("output_mp4_path", outputPath)
-        }
-        return AgentToolExecutionResult(
-            ok = true,
-            summary = "第 ${episode.episodeNumber} 章《${episode.title}》成片已合成：$outputPath",
-            payloadJson = payload.toString(),
-            artifactPaths = listOf(outputPath),
-            previewVideoPath = outputPath
-        )
-    }
-
-    private suspend fun handleMergeLongFilm(
-        args: JsonObject,
-        context: ToolExecutionContext
-    ): AgentToolExecutionResult {
-        val projectId = resolveProjectId(args, context)
-        if (projectId.isBlank()) return errorResult("缺少 project_id")
-
-        val requestedIds = args.strList("episode_ids")
-        val projectShots = repository.observeProjectShots(projectId).first()
-        val exportedEpisodes = currentAgentExports(projectId, repository.observeEpisodes(projectId).first(), projectShots)
-
-        val targetIds = if (requestedIds.isNotEmpty()) {
-            val availableIds = exportedEpisodes.map { it.id }.toSet()
-            if (requestedIds.any { it !in availableIds }) return errorResult("指定章节不存在或尚未合成成片")
-            requestedIds
-        } else {
-            exportedEpisodes
-                .sortedBy { it.episodeNumber }
-                .map { it.id }
-        }
-        if (targetIds.isEmpty()) {
-            return errorResult("当前项目尚无已合成的章节成片可供合并")
-        }
-
-        val selected = targetIds.toSet()
-        val byEpisode = projectShots.groupBy { it.episodeId }
-        for (episode in exportedEpisodes.filter { it.id in selected }) {
-            val shots = byEpisode[episode.id].orEmpty()
-            reviewGate(episode, context, shots)?.let { return it }
-            val missing = AgentQualityInspector.inspectEpisodeQuality(episode, shots).missingAudioShotIds
-            if (missing.isNotEmpty()) return errorResult("第 ${episode.episodeNumber} 章缺少有效配音：${missing.joinToString()}，请先修复并重新合成")
-        }
-        context.onStatusUpdate("正在将 ${targetIds.size} 个章节合成完整长篇电影...")
-        val (filmFile, srtFile) = repository.mergeChaptersToLongFilm(
-            projectId = projectId,
-            episodeIds = targetIds,
-            onProgress = { pct ->
-                context.onStatusUpdate("正在合成长篇总电影 ($pct%)...")
-            }
-        ).getOrThrow()
-
-        val payload = buildJsonObject {
-            put("project_id", projectId)
-            put("merged_episode_count", targetIds.size)
-            put("long_film_path", filmFile.absolutePath)
-            put("subtitle_path", srtFile.absolutePath)
-        }
-        return AgentToolExecutionResult(
-            ok = true,
-            summary = "长篇总电影已合成（共 ${targetIds.size} 章）：${filmFile.absolutePath}",
-            payloadJson = payload.toString(),
-            artifactPaths = listOf(filmFile.absolutePath, srtFile.absolutePath),
-            previewVideoPath = filmFile.absolutePath
-        )
-    }
-
-    // The core round-trips this opaque scope in the approval's episode_id field.
-    private fun operationScope(vararg parts: String): String = UUID.nameUUIDFromBytes(
-        JsonArray(parts.map { JsonPrimitive(it) }).toString().toByteArray(Charsets.UTF_8)
-    ).toString()
-
-    private fun hasReadyVideo(shot: StoryboardShot): Boolean = shot.status == ShotStatus.COMPLETED &&
-        repository.resolveShotVideoFile(shot)?.let { it.isFile && it.canRead() && it.length() >= AutoEpisodeDirector.MIN_VALID_VIDEO_BYTES } == true
+    private fun operationScope(vararg parts: String): String =
+        parts.joinToString("").encodeUtf8().sha256().hex()
 
     private suspend fun mediaPlan(
         projectId: String, shots: List<StoryboardShot>, image: ImageModelConfig? = null,
-        voice: TtsModelConfig? = null, video: Boolean = false, portraits: Boolean = false,
+        portraits: Boolean = false,
         approval: ToolExecutionContext? = null,
         verifyAssets: suspend () -> Unit = {}
     ): Pair<String, MediaGenerationPlan> = withContext(Dispatchers.IO) {
         require(shots.all { it.projectId == projectId }) { "分镜不属于当前项目" }
         val routing = repository.projectModelRoutingStore.getRouting(projectId)
-        val videos = if (video) repository.configStore.getVideoConfigs() else null
         val episodeIds = shots.mapTo(hashSetOf()) { it.episodeId }
         val shotIds = shots.mapTo(hashSetOf()) { it.id }
         suspend fun inputs(): String {
             check(!repository.isProjectTrashed(projectId)) { "项目已移入回收站，已取消生成" }
             val project = checkNotNull(repository.observeProject(projectId).first()) { "项目已删除" }
-            // Each selected asset is checked separately so earlier outputs do not invalidate the batch.
             if (portraits) return operationScope(json.encodeToString(project),
                 json.encodeToString(repository.getProjectGlossary(projectId)),
                 json.encodeToString(repository.getProjectStyleControls(projectId)))
             val characters = repository.observeCharacters(projectId).first().sortedBy { it.id }
-            val characterIds = characters.mapTo(hashSetOf()) { it.id }
             val episodes = episodeIds.map { currentEpisode(projectId, it) }
-            if (approval != null && approval.approvalPolicy.pauseAfterChapterStoryboard) {
-                for (episode in episodes) {
-                    val current = storyboardReview(episode, project.aspectRatio, repository.observeEpisodeShots(episode.id).first())
-                    check(approval.approvedStoryboards[episode.id] == current.version()) { "已审分镜发生变化，请重新审批" }
-                }
-            }
             val shared = operationScope(json.encodeToString(project), json.encodeToString(characters),
                 json.encodeToString(episodes.associate { it.id to it.episodeNumber }.toSortedMap().toMap()),
                 json.encodeToString(repository.getProjectGlossary(projectId)),
                 json.encodeToString(repository.getLockedShotIds().filter { it in shotIds }.sorted()))
-            if (voice != null) {
-                val speeds = repository.getCharacterVoiceSpeedMap().filterKeys { it in characterIds }.toSortedMap().toMap()
-                return operationScope(shared, json.encodeToString(speeds))
-            }
             return operationScope(shared, json.encodeToString(repository.observeScenes(projectId).first().sortedBy { it.id }),
                 json.encodeToString(repository.getProjectStyleControls(projectId)),
                 json.encodeToString(repository.getTurnaroundCharacterIds(projectId).sorted()),
@@ -1298,16 +955,13 @@ class RepositoryNovelToolExecutor(
         }
         val original = inputs()
         val scope = operationScope(projectId, json.encodeToString(shots), original, routing.toString(),
-            json.encodeToString(image?.copy(apiKey = "")), json.encodeToString(voice?.copy(apiKey = "")),
-            json.encodeToString(videos?.map { it.copy(apiKey = "", secondaryKey = "") }),
-            videos?.map { it.isReadyForRemote() }.toString())
-        scope to MediaGenerationPlan(shots, image, voice, videos, routing) {
+            json.encodeToString(image?.copy(apiKey = "")))
+        scope to MediaGenerationPlan(shots, image, routing) {
             withContext(Dispatchers.IO) {
                 verifyAssets()
                 check(repository.projectModelRoutingStore.getRouting(projectId) == routing &&
                     (image == null || repository.resolveImageConfigForProject(projectId) == image) &&
-                    (voice == null || repository.resolveTtsConfigForProject(projectId) == voice) &&
-                    (videos == null || repository.configStore.getVideoConfigs() == videos) && inputs() == original) {
+                    inputs() == original) {
                     "生成输入、锁定状态或模型路由已变化，请重新核价"
                 }
             }
@@ -1324,39 +978,15 @@ class RepositoryNovelToolExecutor(
         val prompt = args.str("prompt_override").trim()
         val force = args.bool("force_new_submit") ?: true
         if (projectId.isBlank() || shotId.isBlank()) return errorResult("单镜重绘需要 project_id 和 shot_id")
-        if (mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE &&
-            mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO &&
-            mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER
-        ) return errorResult("不支持的 media_type：$mediaType")
+        if (mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) {
+            return errorResult("当前仅支持 media_type=image（分镜关键图重绘）：$mediaType")
+        }
         val shot = repository.dao.getShot(shotId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return errorResult("未找到指定分镜：$shotId")
-        val episode = currentEpisode(projectId, shot.episodeId)
-        if (prompt.isNotEmpty() && context.approvalPolicy.pauseAfterChapterStoryboard) {
-            return errorResult("分镜审批已开启，请先修订分镜并重新审批，不能在渲染时替换提示词")
-        }
-        reviewGate(episode, context, repository.observeEpisodeShots(episode.id).first())?.let { return it }
         if (repository.isShotLocked(shotId)) return errorResult("分镜已锁定：$shotId")
-        val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO
-        val resumeOnly = video && !force && prompt.isEmpty() && shot.hasPendingRemoteTask()
-        if (!resumeOnly && shot.hasActiveVideoWork()) return errorResult("分镜已有云端任务，请先续接原任务")
-        val voice = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER
-        if (voice && (prompt.isNotEmpty() || (shot.dialogue.isBlank() && shot.narration.isBlank()))) {
-            return errorResult("配音需有台词或旁白且不接受画面提示词")
-        }
-        val image = if (video || voice) null else repository.resolveImageConfigForProject(projectId)
-        val tts = if (voice) repository.resolveTtsConfigForProject(projectId) else null
-        val (scope, plan) = mediaPlan(projectId, listOf(shot), image = image, video = video, voice = tts, approval = context)
-        val estimate = if (tts != null) {
-            kotlin.math.ceil(repository.estimateShotSpeechCostCny(shot, tts) * 100.0 - 1e-9).coerceAtLeast(0.0) / 100.0
-        } else if (image != null) {
-            repository.estimateImageCallCostCny(image)
-        } else if (resumeOnly || (!force && prompt.isEmpty() && hasReadyVideo(shot))) {
-            0.0
-        } else {
-            val providerId = plan.routing?.videoProviderId?.trim().orEmpty().ifBlank { shot.providerId }
-            val provider = repository.configStore.getProviderConfig(providerId).providerType
-            repository.estimateVideoShotCostCny(provider, shot.durationSeconds)
-        }
+        val image = repository.resolveImageConfigForProject(projectId)
+        val (scope, plan) = mediaPlan(projectId, listOf(shot), image = image, approval = context)
+        val estimate = repository.estimateImageCallCostCny(image)
         val toolName = NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA
         return runBudgeted(
             projectId = projectId,
@@ -1390,7 +1020,7 @@ class RepositoryNovelToolExecutor(
                 context.approvalPolicy.sanitized().budgetCapCny, chapterNumber
             )
         val perRequestApproval = toolName in setOf(TOOL_BUILD_STORY_BIBLE,
-            TOOL_ADAPT_CHAPTER_STORYBOARD, TOOL_CHECK_AND_REPAIR_FIDELITY)
+            TOOL_ADAPT_CHAPTER_STORYBOARD)
         val projectCap = context.approvalPolicy.sanitized().budgetCapCny.takeIf {
             context.approvalPolicy.pauseOnBudgetLimit && !approved && !perRequestApproval
         }
@@ -1399,8 +1029,8 @@ class RepositoryNovelToolExecutor(
             projectCapCny = projectCap
         )
         var paused: AgentToolExecutionResult? = null
-        val requestBudget = ScriptRequestBudget(repository.appContext?.cacheDir) { amount, model, body, send ->
-            val scope = operationScope(targetScopeId, model, body)
+        val requestBudget = ScriptRequestBudget(repository.appContext?.cacheDir) { amount, model, _, send ->
+            val scope = operationScope(targetScopeId, model)
             repository.withModelCallBudget(
                 projectId = projectId,
                 estimate = amount,
@@ -1459,6 +1089,7 @@ class RepositoryNovelToolExecutor(
         projectId: String, targetScopeId: String, toolName: String, scopeLabel: String,
         estimatedCostCny: Double, realSpent: Double, cap: Double, chapterNumber: Int?
     ): AgentToolExecutionResult {
+        val requestedAllowance = maxOf(estimatedCostCny, 200.0)
         val approval = AgentApprovalRequest(
             id = "appr_budget_${UUID.randomUUID().toString().take(8)}",
             kind = ApprovalKind.BUDGET_LIMIT,
@@ -1483,7 +1114,10 @@ class RepositoryNovelToolExecutor(
                 if (chapterNumber != null) {
                     put("chapter_number", chapterNumber)
                 }
+                put("current_spent_cny", realSpent)
+                put("budget_cap_cny", cap)
                 put("estimated_cost_cny", estimatedCostCny)
+                put("requested_allowance_cny", requestedAllowance)
             }.toString()
         )
         val payload = buildJsonObject {
@@ -1507,14 +1141,13 @@ class RepositoryNovelToolExecutor(
         repository.createProject(
             title = title,
             genre = DramaGenre.NOVEL_GENERAL,
-            logline = "《$title》原著忠实长篇影视化改编（16:9 电影级真人写实）",
+            logline = "《$title》原著忠实长篇漫画改编（3:4 竖版国漫分格）",
             visualStyle = visualStyle,
             providerId = providerId
         ).also { created ->
             repository.updateProjectProductionSettings(
                 projectId = created.id,
-                aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
-                narratorVoiceId = created.narratorVoiceId,
+                aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio,
                 storyBibleNotes = created.storyBibleNotes
             )
         }
@@ -1566,16 +1199,11 @@ class RepositoryNovelToolExecutor(
         const val TOOL_BUILD_STORY_BIBLE = "build_story_bible"
         const val TOOL_GENERATE_CHARACTER_PORTRAITS = "generate_character_portraits"
         const val TOOL_ADAPT_CHAPTER_STORYBOARD = "adapt_chapter_storyboard"
-        const val TOOL_CHECK_AND_REPAIR_FIDELITY = "check_and_repair_fidelity"
         const val TOOL_GENERATE_CHAPTER_KEYFRAMES = "generate_chapter_keyframes"
         const val TOOL_INSPECT_VISUAL_CONSISTENCY = "inspect_visual_consistency"
-        const val TOOL_GENERATE_CHAPTER_VIDEOS = "generate_chapter_videos"
-        const val TOOL_GENERATE_CHAPTER_VOICEOVER = "generate_chapter_voiceover"
-        const val TOOL_COMPOSE_CHAPTER_VIDEO = "compose_chapter_video"
-        const val TOOL_MERGE_LONG_FILM = "merge_long_film"
 
         internal const val DEFAULT_CINEMA_VISUAL_STYLE =
-            "电影级真人写实质感，35mm 自然光影，16:9 长篇小说忠实影视化构图"
+            "精致国漫厚涂质感，细腻光影与线条表现，3:4 竖版漫画分格忠实原著构图"
 
         /**
          * 预算门控判定：
@@ -1622,7 +1250,7 @@ class RepositoryNovelToolExecutor(
                         "project_id": { "type": "string", "description": "已有项目 ID，留空则新建项目" },
                         "title": { "type": "string", "description": "小说书名或项目标题" },
                         "novel_text": { "type": "string", "description": "完整原著小说正文（若会话已附带大文件可留空自动读取）" },
-                        "visual_style": { "type": "string", "description": "视觉画风，新建项目默认 16:9 电影级真人写实质感" }
+                        "visual_style": { "type": "string", "description": "视觉画风，新建项目默认 16:9 精致国漫厚涂质感" }
                       }
                     }
                 """.trimIndent()
@@ -1690,21 +1318,6 @@ class RepositoryNovelToolExecutor(
                 """.trimIndent()
             ),
             AgentToolSpec(
-                name = TOOL_CHECK_AND_REPAIR_FIDELITY,
-                displayTitle = "原著忠实度核验与修复",
-                description = "检测指定章节分镜对原著对白、旁白与出场角色的覆盖率，自动补绑漏绑角色并修复缺失原著对白。",
-                parametersSchemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project_id": { "type": "string" },
-                        "episode_id": { "type": "string" },
-                        "chapter_number": { "type": "integer" }
-                      }
-                    }
-                """.trimIndent()
-            ),
-            AgentToolSpec(
                 name = TOOL_GENERATE_CHAPTER_KEYFRAMES,
                 displayTitle = "生成章节分镜首帧",
                 description = "为指定章节尚未生成关键首帧的分镜批量按项目实际画幅绘制电影关键帧。",
@@ -1731,71 +1344,6 @@ class RepositoryNovelToolExecutor(
                         "expected_description": { "type": "string", "description": "预期的角色外貌或分镜画面描述" }
                       },
                       "required": ["image_path", "expected_description"]
-                    }
-                """.trimIndent()
-            ),
-            AgentToolSpec(
-                name = TOOL_GENERATE_CHAPTER_VIDEOS,
-                displayTitle = "生成章节视频镜头",
-                description = "先估算本章视频生成费用，若超出预算上限且开启预算拦截则暂停请求用户审批；用户批准后直接重新调用本工具即可放行并自动串联首尾帧生成全章视频镜头。",
-                parametersSchemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project_id": { "type": "string" },
-                        "episode_id": { "type": "string" },
-                        "chapter_number": { "type": "integer" },
-                        "enable_tail_frame_chaining": { "type": "boolean", "description": "是否启用尾帧衔接，默认 true" }
-                      }
-                    }
-                """.trimIndent()
-            ),
-            AgentToolSpec(
-                name = TOOL_GENERATE_CHAPTER_VOICEOVER,
-                displayTitle = "生成章节配音",
-                description = "为指定章节包含对白或旁白的分镜批量合成角色情感配音与旁白音频。",
-                parametersSchemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project_id": { "type": "string" },
-                        "episode_id": { "type": "string" },
-                        "chapter_number": { "type": "integer" }
-                      }
-                    }
-                """.trimIndent()
-            ),
-            AgentToolSpec(
-                name = TOOL_COMPOSE_CHAPTER_VIDEO,
-                displayTitle = "合成章节电影 MP4",
-                description = "将指定章节全部镜头视频、配音与字幕合成为完整章节电影 MP4 并返回预览路径。",
-                parametersSchemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project_id": { "type": "string" },
-                        "episode_id": { "type": "string" },
-                        "chapter_number": { "type": "integer" },
-                        "burn_subtitles": { "type": "boolean", "description": "是否烧录原著中文字幕，默认 true" }
-                      }
-                    }
-                """.trimIndent()
-            ),
-            AgentToolSpec(
-                name = TOOL_MERGE_LONG_FILM,
-                displayTitle = "合成长篇总电影",
-                description = "将项目内多个已成片章节按顺序无缝拼接为完整长篇电影 MP4 与章节时间戳。",
-                parametersSchemaJson = """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project_id": { "type": "string" },
-                        "episode_ids": {
-                          "type": "array",
-                          "items": { "type": "string" },
-                          "description": "可选，指定要合并的章节 ID 列表；留空则自动合并所有已成片章节"
-                        }
-                      }
                     }
                 """.trimIndent()
             )

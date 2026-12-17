@@ -9,19 +9,13 @@ import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.data.remote.VideoGenerationCoordinator
-import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.EpisodeVideoAssembler
-import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import okhttp3.OkHttpClient
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import kotlinx.coroutines.CancellationException
@@ -38,280 +32,16 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import com.huangguo.drama.data.remote.BudgetExceededException
 
-@RunWith(RobolectricTestRunner::class)
-class ComicMotionRepositoryTest {
-    @get:Rule val temp = TemporaryFolder()
-
-    @Test
-    fun importPreservesSameNumberEpisodeAndChecksTakesAgainBeforeOverwrite() = runTest {
-        val app = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(app, DramaDatabase::class.java).allowMainThreadQueries().build()
-        try {
-            val dao = db.dramaDao()
-            val config = SecureConfigStore(app)
-            val adapters = VideoModelAdapterRegistry(emptyList())
-            val http = OkHttpClient()
-            val repo = DramaRepository(dao, config, adapters,
-                VideoGenerationCoordinator(dao, config, adapters, http, temp.newFolder("shots")),
-                LlmScriptGenerator(HttpAdapterSupport(http)), LocalDramaVideoSynthesizer(), EpisodeVideoAssembler(app),
-                temp.newFolder("theater"), temp.newFolder("exports"), roomDatabase = db)
-            val id = "project"
-            dao.upsertProject(DramaProject(id, "film", DramaGenre.NOVEL_GENERAL, "story").toEntity())
-            val film = Episode("motion_ch", id, 1, "film", "story", exportedVideoPath = "film.mp4", exportedAt = 123)
-            val shot = StoryboardShot("old", film.id, id, 1, visualPrompt = "street", dialogue = "hello")
-            val take = ShotTake("take", shot.id, id, "local_demo", localVideoPath = "take.mp4", isSelected = true)
-            dao.upsertEpisode(film.toEntity())
-            dao.upsertShot(shot.toEntity())
-            dao.upsertShotTake(take.toEntity())
-            val store = ComicBookStore(temp.root)
-            val source = writeComicTestPng(store.panelImageFile(id, "ch", "p", 1))
-            val chapter = store.saveChapter(ComicChapter("ch", id, 1, "comic", panels = listOf(
-                ComicPanel("p", 0, visualPrompt = "rain", status = ComicPanelStatus.READY, imagePath = source.path))))
-            val original = checkNotNull(repo.inspectComicMotionConflict(id, film.id))
-            val motion = repo.importComicMotion(chapter)
-            assertTrue(motion.id != film.id && motion.episodeNumber == 2)
-            assertEquals("", ComicBookPlanner.sourceText(motion))
-            assertEquals("story", ComicBookPlanner.sourceText(film))
-            assertEquals("小说原文", ComicBookPlanner.sourceText(motion.copy(sourceNovelText = " 小说原文\n")))
-            assertEquals(original, repo.inspectComicMotionConflict(id, film.id))
-            val keyframe = File(dao.getEpisodeShots(motion.id).single().keyframeLocalPath)
-            assertTrue(keyframe != source && keyframe.readBytes().contentEquals(source.readBytes()))
-            val edited = take.copy(note = "edited")
-            dao.upsertShotTake(edited.toEntity())
-            assertTrue(runCatching { repo.importComicMotion(chapter, original) }.isFailure)
-            assertEquals(listOf(keyframe), repo.keyframesDir.listFiles().orEmpty().toList())
-            assertEquals(film.toEntity(), dao.getEpisode(film.id))
-            val confirmed = checkNotNull(repo.inspectComicMotionConflict(id, film.id))
-            repo.importComicMotion(chapter, confirmed)
-            val snapshot = repo.listEpisodeSnapshots(film.id).single()
-            assertEquals(listOf(edited), snapshot.takes)
-            assertEquals(shot.id, snapshot.shots.single().id)
-            assertTrue(dao.getEpisodeShots(film.id).single().id != shot.id)
-        } finally {
-            db.close()
-        }
-    }
-}
 
 class ComicMotionAndBatchTest {
     @get:Rule val temp = TemporaryFolder()
 
     // -------------------------------------------------------------------------
-    // ComicMotionBridge Tests
+    // Comic Batch Tests
     // -------------------------------------------------------------------------
 
-    @Test
-    fun buildMotionEpisodeAndShotsSortsPanelsAndMapsPromptsAndKeyframes() {
-        val panelSecond = ComicPanel(
-            id = "p2",
-            panelIndex = 2,
-            visualPrompt = "hero drawing glowing sword in rain",
-            cameraAngle = "low angle wide shot",
-            bubbles = listOf(
-                ComicSpeechBubble(
-                    id = "b2",
-                    speaker = "林墨",
-                    text = "今天必须分出胜负！",
-                    type = ComicBubbleType.SHOUT
-                )
-            ),
-            imagePath = "/storage/comic/ch1/p2.png",
-            status = ComicPanelStatus.READY
-        )
-        val panelFirst = ComicPanel(
-            id = "p0",
-            panelIndex = 0,
-            visualPrompt = "misty bamboo valley at dawn",
-            cameraAngle = "close-up",
-            bubbles = listOf(
-                ComicSpeechBubble(
-                    id = "b0",
-                    text = "三年前的那场雨，从未真正停过。",
-                    type = ComicBubbleType.NARRATION
-                )
-            ),
-            imagePath = "/storage/comic/ch1/p0.png",
-            status = ComicPanelStatus.PENDING
-        )
-        val panelMiddle = ComicPanel(
-            id = "p1",
-            panelIndex = 1,
-            visualPrompt = "silver blade unsheathing with sparks",
-            cameraAngle = "medium shot",
-            bubbles = listOf(
-                ComicSpeechBubble(
-                    id = "b1_speech",
-                    speaker = "苏璃",
-                    text = "小心背后！",
-                    type = ComicBubbleType.SPEECH
-                ),
-                ComicSpeechBubble(
-                    id = "b1_thought",
-                    speaker = "",
-                    text = "这一招比预想的快。",
-                    type = ComicBubbleType.THOUGHT
-                ),
-                ComicSpeechBubble(
-                    id = "b1_sfx",
-                    text = "锵——",
-                    type = ComicBubbleType.SFX
-                ),
-                ComicSpeechBubble(
-                    id = "b1_narr",
-                    text = "剑气瞬间撕裂夜幕。",
-                    type = ComicBubbleType.NARRATION
-                )
-            ),
-            imagePath = "/storage/comic/ch1/p1.png",
-            status = ComicPanelStatus.READY
-        )
 
-        val chapter = ComicChapter(
-            id = "ch_001",
-            projectId = "proj_99",
-            chapterNumber = 1,
-            title = "雨夜断剑",
-            artStyle = ComicArtStyle.GUOFENG_INK,
-            panels = listOf(panelSecond, panelFirst, panelMiddle)
-        )
 
-        val (episode, shots) = ComicMotionBridge.buildMotionEpisodeAndShots(
-            chapter = chapter,
-            projectId = "proj_99",
-            episodeNumber = 3
-        )
-
-        assertEquals("motion_ch_001", episode.id)
-        assertEquals("proj_99", episode.projectId)
-        assertEquals(3, episode.episodeNumber)
-        assertEquals("雨夜断剑", episode.title)
-        assertTrue(episode.synopsis.contains("雨夜断剑"))
-
-        assertEquals(3, shots.size)
-
-        // Panel 0 (PENDING -> keyframeLocalPath should remain empty)
-        val shot0 = shots[0]
-        assertEquals(1, shot0.shotIndex)
-        assertEquals("motion_ch_001_p0", shot0.id)
-        assertEquals("close-up，轻微推镜动态漫镜头：misty bamboo valley at dawn", shot0.visualPrompt)
-        assertEquals("", shot0.dialogue)
-        assertEquals("三年前的那场雨，从未真正停过。", shot0.narration)
-        assertEquals("", shot0.keyframeLocalPath)
-        assertEquals(ShotScale.CU, shot0.scale)
-        assertEquals(CameraMovement.PUSH_IN, shot0.cameraMovement)
-        assertEquals(ShotStatus.DRAFT, shot0.status)
-
-        // Preview models never borrow a comic media path.
-        val shot1 = shots[1]
-        assertEquals(2, shot1.shotIndex)
-        assertEquals("medium shot，轻微推镜动态漫镜头：silver blade unsheathing with sparks", shot1.visualPrompt)
-        assertEquals("苏璃：小心背后！\n这一招比预想的快。", shot1.dialogue)
-        assertFalse(shot1.dialogue.contains("锵——"))
-        assertEquals("剑气瞬间撕裂夜幕。", shot1.narration)
-        assertEquals("锵——", shot1.sfxCue)
-        assertEquals("", shot1.keyframeLocalPath)
-        assertEquals(ShotScale.MS, shot1.scale)
-
-        // Panel 2 uses the wide shot scale.
-        val shot2 = shots[2]
-        assertEquals(3, shot2.shotIndex)
-        assertEquals("low angle wide shot，轻微推镜动态漫镜头：hero drawing glowing sword in rain", shot2.visualPrompt)
-        assertEquals("林墨：今天必须分出胜负！", shot2.dialogue)
-        assertEquals("", shot2.narration)
-        assertEquals("", shot2.keyframeLocalPath)
-        assertEquals(ShotScale.WS, shot2.scale)
-    }
-
-    @Test
-    fun independentMotionCopiesSurviveEitherDeletionAndRollBackPartialFailure() {
-        val store = ComicBookStore(temp.root)
-        val source = writeComicTestPng(store.panelImageFile("project", "ch", "p"))
-        val panel = ComicPanel("p", 0, visualPrompt = "rain", status = ComicPanelStatus.READY, imagePath = source.path)
-        val chapter = store.saveChapter(ComicChapter("ch", "project", 1, "title", panels = listOf(panel)))
-        val dir = temp.newFolder("keyframes")
-        fun convert(input: ComicChapter) = ComicMotionBridge.buildMotionEpisodeAndShots(input, "project", 1,
-            targetKeyframesDir = dir)
-        val failed = runCatching { convert(chapter.copy(panels = listOf(panel, panel.copy(id = "q", imagePath = "missing")))) }
-        assertTrue(failed.isFailure && dir.listFiles()!!.isEmpty())
-        val first = File(convert(chapter).second.single().keyframeLocalPath)
-        assertTrue(first.delete() && source.exists())
-        val (episode, shots) = convert(chapter)
-        assertTrue(episode.synopsis.contains("sourceComicChapterId=ch"))
-        val copy = File(shots.single().keyframeLocalPath)
-        assertTrue(copy.parentFile == dir && copy.readBytes().contentEquals(source.readBytes()))
-        assertTrue(store.deleteChapter("project", "ch"))
-        assertTrue(!source.exists() && ComicExporter.isDecodableImage(copy))
-    }
-
-    @Test
-    fun buildMotionEpisodeAndShotsClampsDurationBetweenThreeAndEightSeconds() {
-        val noBubblePanel = ComicPanel(
-            id = "p_empty",
-            panelIndex = 0,
-            visualPrompt = "silent cliffside",
-            bubbles = emptyList()
-        )
-        val shortBubblePanel = ComicPanel(
-            id = "p_short",
-            panelIndex = 1,
-            visualPrompt = "quick glance",
-            bubbles = listOf(
-                ComicSpeechBubble(id = "b_s", speaker = "甲", text = "嗯。", type = ComicBubbleType.SPEECH)
-            )
-        )
-        val mediumBubblePanel = ComicPanel(
-            id = "p_med",
-            panelIndex = 2,
-            visualPrompt = "hallway conversation",
-            bubbles = listOf(
-                ComicSpeechBubble(
-                    id = "b_m",
-                    speaker = "乙",
-                    text = "我们必须在天亮之前赶回城门，否则一切都晚了。",
-                    type = ComicBubbleType.SPEECH
-                )
-            )
-        )
-        val longBubblePanel = ComicPanel(
-            id = "p_long",
-            panelIndex = 3,
-            visualPrompt = "ancient scroll reveal",
-            bubbles = listOf(
-                ComicSpeechBubble(
-                    id = "b_l",
-                    text = "这是一段非常漫长的旁白与台词内容，用来验证当单格漫画气泡文本超过一百字时，动态漫镜头时长依然被严格限制在八秒上限之内，不会因为文字过长而破坏节奏。",
-                    type = ComicBubbleType.NARRATION
-                )
-            )
-        )
-
-        val chapter = ComicChapter(
-            id = "ch_dur",
-            projectId = "proj_1",
-            chapterNumber = 2,
-            title = "节奏测试",
-            panels = listOf(noBubblePanel, shortBubblePanel, mediumBubblePanel, longBubblePanel)
-        )
-
-        val (_, shotsWithDefault2) = ComicMotionBridge.buildMotionEpisodeAndShots(
-            chapter = chapter,
-            projectId = "proj_1",
-            episodeNumber = 2,
-            defaultShotDurationSec = 2 // below min 3 -> clamped to 3
-        )
-        assertEquals(3, shotsWithDefault2[0].durationSeconds)
-        assertEquals(3, shotsWithDefault2[1].durationSeconds)
-        assertTrue(shotsWithDefault2[2].durationSeconds in 3..8)
-        assertEquals(8, shotsWithDefault2[3].durationSeconds)
-
-        val (_, shotsWithDefault12) = ComicMotionBridge.buildMotionEpisodeAndShots(
-            chapter = chapter,
-            projectId = "proj_1",
-            episodeNumber = 2,
-            defaultShotDurationSec = 12 // above max 8 -> clamped to 8
-        )
-        assertEquals(8, shotsWithDefault12[0].durationSeconds)
-    }
 
     // -------------------------------------------------------------------------
     // ComicBatchCoordinator Tests

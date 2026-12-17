@@ -246,7 +246,7 @@ internal fun ComicReaderTopBar(
                     .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                maxItemsInEachRow = 4
+                maxItemsInEachRow = 5
             ) {
                 ReaderActionPill(
                     label = "分镜预审",

@@ -51,9 +51,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 private val CORE_SLOTS = listOf(
     AgentModelSlot.DIRECTOR,
-    AgentModelSlot.IMAGE,
-    AgentModelSlot.VIDEO,
-    AgentModelSlot.VOICE
+    AgentModelSlot.IMAGE
 )
 
 private val ADVANCED_SLOTS = listOf(
@@ -116,7 +114,7 @@ internal fun SlotRoutingTabContent(
                             text = if (directorReady) {
                                 "核心场景已就绪 $coreReadyCount / ${CORE_SLOTS.size}"
                             } else {
-                                "先配置「总控导演」API Key 即可开始对话制片"
+                                "先配置「总控导演」API Key 即可开始 AI 漫画创作"
                             },
                             color = HuangguoColors.TextPrimary,
                             fontSize = 14.sp,
@@ -136,7 +134,7 @@ internal fun SlotRoutingTabContent(
                         }
                     }
                     Text(
-                        text = "在「服务商与模型」填一次 API Key 即可复用多个模型；未配绘图/视频/配音时自动用本地演练兜底。",
+                        text = "在「服务商与模型」填一次 API Key 即可复用多个模型；未配绘图模型时自动用本地演练兜底。",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -145,7 +143,7 @@ internal fun SlotRoutingTabContent(
             }
         }
 
-        // Core 4 Slots (DIRECTOR with inline Thinking Mode controls, IMAGE, VIDEO, VOICE)
+        // Core Slots (DIRECTOR with inline Thinking Mode controls, SCRIPT, IMAGE, VISION)
         items(CORE_SLOTS, key = { it.name }) { slot ->
             val assignedId = registryState.assignments[slot]
             val assignedProfile = assignedId?.let { profileById[it] }

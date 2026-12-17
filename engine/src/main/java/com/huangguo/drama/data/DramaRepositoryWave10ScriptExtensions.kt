@@ -7,7 +7,6 @@ import com.huangguo.drama.domain.DialogueStatus
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.MarkdownImportPreview
 import com.huangguo.drama.domain.StoryboardMarkdownCodec
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -213,13 +212,11 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                             projectId = episode.projectId,
                             shotIndex = working.size + 1,
                             scale = ShotScale.CU,
-                            cameraMovement = CameraMovement.PUSH_IN,
                             characterIds = patch.characterIds.ifEmpty { anchorShot.characterIds }.distinct(),
                             visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
                             dialogue = cleanDialogue,
                             emotionMood = anchorShot.emotionMood.ifBlank { "人物对白" },
-                            durationSeconds = 5,
-                            providerId = project.defaultProviderId,
+                                        providerId = project.defaultProviderId,
                             status = ShotStatus.DRAFT,
                             updatedAt = now,
                             sceneId = anchorShot.sceneId,
@@ -279,11 +276,14 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
     val scenes = dao.getScenes(cleanProjectId).map { it.toDomain() }
 
     val decodedBlocks = StoryboardMarkdownCodec.decode(markdown)
-    val targetBlock = decodedBlocks.firstOrNull { it.episodeId == cleanEpisodeId && it.rows.isNotEmpty() }
-        ?: decodedBlocks.firstOrNull { it.rows.isNotEmpty() }
+    val targetBlock = StoryboardMarkdownCodec.resolveTargetEpisodeBlock(
+        blocks = decodedBlocks,
+        episodeId = cleanEpisodeId,
+        episodeNumber = episode.episodeNumber
+    )
     val parsedRows = targetBlock?.rows.orEmpty()
     require(parsedRows.isNotEmpty()) {
-        "未能从 Markdown 中解析出有效分镜行，已中止导入以保护现有分镜"
+        "未能从 Markdown 中解析出与第${episode.episodeNumber}章匹配的有效分镜行，已中止导入以保护现有分镜"
     }
 
     // 章节锁协调结构编辑，Room 事务同时隔离后台生成的媒体写回与其他章节的 ID 变动。
@@ -359,16 +359,12 @@ suspend fun DramaRepository.reorderEpisodes(
             existingEpisodes.map { it.id to it.episodeNumber }) {
             "重排期间章节已变更，请刷新重试"
         }
-        val published = dao.getTheaterEpisodesByDrama("user_drama_$cleanProjectId").associateBy { it.id }
-        val changedPublications = cleanOrderedIds.mapIndexedNotNull { idx, epId ->
+        cleanOrderedIds.forEachIndexed { idx, epId ->
             val targetNumber = idx + 1
             if (oldNumbersInNewOrder[idx] != targetNumber) {
                 check(dao.renumberEpisode(cleanProjectId, epId, targetNumber) == 1)
             }
-            published["te_user_$epId"]?.takeIf { it.episodeNumber != targetNumber }
-                ?.copy(episodeNumber = targetNumber)
         }
-        if (changedPublications.isNotEmpty()) dao.upsertTheaterEpisodes(changedPublications)
         val reorderId = UUID.randomUUID()
         for (store in continuityCandidateDirs().map { ContinuityStateStore.shared(it) }.distinct()) {
             val rollback = store.reorderRanges(cleanProjectId, oldNumbersInNewOrder, reorderId)

@@ -1,7 +1,6 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
-import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -63,9 +62,9 @@ fun currentAgentExports(
     if (projectId.isBlank()) return emptyList()
     val byEpisode = shots.groupBy { it.episodeId }
     return episodes.filter { ep ->
-        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedVideoPath.endsWith(".mp4", true) &&
-            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.localVideoPath == ep.exportedVideoPath ||
-                it.lipSyncedVideoPath == ep.exportedVideoPath } && AgentQualityInspector.validMedia(ep.exportedVideoPath)
+        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedComicPath.isNotBlank() &&
+            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.keyframeLocalPath == ep.exportedComicPath } &&
+            AgentQualityInspector.validMedia(ep.exportedComicPath)
     }
 }
 
@@ -152,9 +151,7 @@ object AgentQualityInspector {
                 )
             }
 
-            val localFish = slot == AgentModelSlot.VOICE && profile.voiceProvider == TtsProviderType.FISH_SPEECH &&
-                LanOnlyCleartextInterceptor.isLanOrLocalUrl(profile.baseUrl)
-            if (profile.requiresApiKey && !localFish) {
+            if (profile.requiresApiKey) {
                 val alias = profile.apiKeyAlias.trim()
                 if (alias.isEmpty() || alias !in normalizedAliases) {
                     slotReady = false
@@ -353,29 +350,6 @@ object AgentQualityInspector {
         val failedShotIds = mutableListOf<String>()
 
         for (shot in orderedShots) {
-            // 1. Duration check
-            when {
-                shot.durationSeconds <= 0 -> {
-                    issues += InspectionIssue(
-                        severity = SEVERITY_BLOCKER,
-                        code = "SHOT_DURATION_INVALID",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）时长异常（${shot.durationSeconds}s），必须大于 0 秒。",
-                        suggestedAction = "请修正镜头 ${shot.id} 的时长为 2~15 秒后再渲染或合成。"
-                    )
-                }
-
-                shot.durationSeconds > MAX_RECOMMENDED_SHOT_DURATION_SEC -> {
-                    issues += InspectionIssue(
-                        severity = SEVERITY_WARNING,
-                        code = "SHOT_DURATION_EXCESSIVE",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）时长达到 ${shot.durationSeconds}s，超过 ${MAX_RECOMMENDED_SHOT_DURATION_SEC}s 建议上限。",
-                        suggestedAction = "建议将镜头 ${shot.id} 拆分为多个短镜头或将时长调整至 ${MAX_RECOMMENDED_SHOT_DURATION_SEC} 秒以内。"
-                    )
-                }
-            }
-
             // 2. Generation status check (failed or stuck/in-progress)
             if (shot.status == ShotStatus.FAILED) {
                 failedShotIds += shot.id
@@ -385,7 +359,7 @@ object AgentQualityInspector {
                     code = "SHOT_GENERATION_FAILED",
                     targetId = shot.id,
                     message = "镜头 #${shot.shotIndex}（${shot.id}）处于生成失败状态$errorSuffix。",
-                    suggestedAction = "请调用 ${repair(shot, "video")} 重新生成镜头 ${shot.id}，必要时切换备用视频模型。"
+                    suggestedAction = "请调用 ${repair(shot, "image")} 重新生成分镜 ${shot.id} 的画面。"
                 )
             } else if (shot.status in IN_PROGRESS_STATUSES) {
                 val elapsedMs = if (shot.updatedAt > 0L) nowMs - shot.updatedAt else 0L
@@ -396,7 +370,7 @@ object AgentQualityInspector {
                         code = "SHOT_STUCK_TIMEOUT",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）在「${shot.status.label}」状态停留超过 ${stuckMinutes} 分钟，疑似任务超时卡住。",
-                        suggestedAction = "请先取消或重置卡住的镜头 ${shot.id}，并调用 ${repair(shot, "video")} 重新提交渲染。"
+                        suggestedAction = "请先取消或重置卡住的分镜 ${shot.id}，并调用 ${repair(shot, "image")} 重新生成画面。"
                     )
                 } else {
                     issues += InspectionIssue(
@@ -411,7 +385,6 @@ object AgentQualityInspector {
 
             // 3. Keyframe check
             val keyframeLocal = shot.keyframeLocalPath.trim()
-            val firstFrameRef = shot.firstFrameUrl.trim()
             var hasValidKeyframe = false
             when {
                 keyframeLocal.isNotEmpty() -> {
@@ -434,26 +407,6 @@ object AgentQualityInspector {
                     }
                 }
 
-                firstFrameRef.isNotEmpty() -> {
-                    if (firstFrameRef.isRemoteUrl() || !verifyLocalFiles) {
-                        hasValidKeyframe = true
-                    } else {
-                        val check = validateLocalMediaFile(firstFrameRef)
-                        if (check.isValid) {
-                            hasValidKeyframe = true
-                        } else {
-                            missingKeyframeShotIds += shot.id
-                            issues += InspectionIssue(
-                                severity = SEVERITY_WARNING,
-                                code = "SHOT_KEYFRAME_INVALID",
-                                targetId = shot.id,
-                                message = "镜头 #${shot.shotIndex}（${shot.id}）首帧图文件无效（${check.reason}）。",
-                                suggestedAction = "请调用 ${repair(shot, "image")} 为镜头 ${shot.id} 重新生成关键首帧图。"
-                            )
-                        }
-                    }
-                }
-
                 else -> {
                     missingKeyframeShotIds += shot.id
                     issues += InspectionIssue(
@@ -469,110 +422,24 @@ object AgentQualityInspector {
                 shotsWithKeyframe++
             }
 
-            // 4. Video check (prefer lip-synced video if present, fallback to localVideoPath)
-            val effectiveLocalVideo = shot.lipSyncedVideoPath.trim().ifEmpty { shot.localVideoPath.trim() }
-            val remoteVideo = shot.remoteVideoUrl.trim()
-            var hasValidVideo = false
-            when {
-                effectiveLocalVideo.isNotEmpty() -> {
-                    if (!verifyLocalFiles) {
-                        hasValidVideo = true
-                    } else {
-                        val check = validateLocalMediaFile(effectiveLocalVideo)
-                        if (check.isValid) {
-                            hasValidVideo = true
-                        } else {
-                            missingVideoShotIds += shot.id
-                            issues += InspectionIssue(
-                                severity = SEVERITY_BLOCKER,
-                                code = "SHOT_VIDEO_INVALID",
-                                targetId = shot.id,
-                                message = "镜头 #${shot.shotIndex}（${shot.id}）本地视频文件无效（${check.reason}）。",
-                                suggestedAction = "请调用 ${repair(shot, "video")} 重新渲染并下载镜头 ${shot.id} 的视频文件。"
-                            )
-                        }
-                    }
-                }
-
-                !verifyLocalFiles && remoteVideo.isRemoteUrl() -> {
-                    hasValidVideo = true
-                }
-
-                remoteVideo.isRemoteUrl() -> {
-                    missingVideoShotIds += shot.id
-                    issues += InspectionIssue(
-                        severity = SEVERITY_BLOCKER,
-                        code = "SHOT_VIDEO_NOT_DOWNLOADED",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）仅有远端视频地址，尚未下载到本地。",
-                        suggestedAction = "请先下载镜头 ${shot.id} 的远端视频到本地，或重新调用 ${repair(shot, "video")}。"
-                    )
-                }
-
-                else -> {
-                    missingVideoShotIds += shot.id
-                    val action = if (!hasValidKeyframe) {
-                        "请先调用 ${repair(shot, "image")} 为镜头 ${shot.id} 生成首帧，再调用 ${repair(shot, "video")} 渲染视频。"
-                    } else {
-                        "请调用 ${repair(shot, "video")} 为镜头 ${shot.id} 渲染视频。"
-                    }
-                    issues += InspectionIssue(
-                        severity = SEVERITY_BLOCKER,
-                        code = "SHOT_VIDEO_MISSING",
-                        targetId = shot.id,
-                        message = "镜头 #${shot.shotIndex}（${shot.id}）尚未生成视频成片。",
-                        suggestedAction = action
-                    )
-                }
-            }
-            if (hasValidVideo) {
+            // 4. Comic keyframe readiness
+            if (hasValidKeyframe) {
                 shotsWithVideo++
-            }
-
-            // 5. Audio check
-            val audioLocal = shot.localAudioPath.trim()
-            val needsAudio = shot.dialogue.isNotBlank() || shot.narration.isNotBlank()
-            if (!needsAudio && audioLocal.isEmpty()) continue
-            if (audioLocal.isNotEmpty()) {
-                if (!verifyLocalFiles) {
-                    shotsWithAudio++
-                } else {
-                    val check = validateLocalMediaFile(audioLocal)
-                    if (check.isValid) {
-                        shotsWithAudio++
-                    } else {
-                        if (needsAudio) missingAudioShotIds += shot.id
-                        issues += InspectionIssue(
-                            severity = if (needsAudio) SEVERITY_BLOCKER else SEVERITY_WARNING,
-                            code = "SHOT_AUDIO_INVALID",
-                            targetId = shot.id,
-                            message = "镜头 #${shot.shotIndex}（${shot.id}）本地配音文件无效（${check.reason}）。",
-                            suggestedAction = if (needsAudio) "请重新调用 ${repair(shot, "voiceover")} 为镜头 ${shot.id} 合成配音。" else "请移除失效的空镜音轨。"
-                        )
-                    }
-                }
-            } else if (needsAudio) {
-                missingAudioShotIds += shot.id
-                issues += InspectionIssue(
-                    severity = SEVERITY_BLOCKER,
-                    code = "SHOT_AUDIO_MISSING",
-                    targetId = shot.id,
-                    message = "镜头 #${shot.shotIndex}（${shot.id}）包含对白或旁白，但尚未生成本地配音。",
-                    suggestedAction = "请调用 ${repair(shot, "voiceover")} 为镜头 ${shot.id} 生成配音后再合成成片。"
-                )
+            } else {
+                missingVideoShotIds += shot.id
             }
         }
 
-        val blockerCount = issues.count { it.severity == SEVERITY_BLOCKER }
+                val blockerCount = issues.count { it.severity == SEVERITY_BLOCKER }
         val warningCount = issues.count { it.severity == SEVERITY_WARNING }
         val readyToAssemble = blockerCount == 0 &&
             missingVideoShotIds.isEmpty() &&
             failedShotIds.isEmpty()
 
         val summary = if (readyToAssemble) {
-            "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧 $shotsWithKeyframe、视频 $shotsWithVideo、配音 $shotsWithAudio），已满足成片合成条件，$warningCount 项提醒。"
+            "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧/画格就绪 $shotsWithKeyframe/${orderedShots.size}），已满足漫画绘制与导出条件，$warningCount 项提醒。"
         } else {
-            "第 ${episode.episodeNumber} 集暂不可合成：共 ${orderedShots.size} 个分镜，缺首帧 ${missingKeyframeShotIds.size} 个、缺视频 ${missingVideoShotIds.size} 个、缺音 ${missingAudioShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
+            "第 ${episode.episodeNumber} 集暂不可导出：共 ${orderedShots.size} 个分镜，首帧/画格就绪 $shotsWithKeyframe/${orderedShots.size}、缺首帧 ${missingKeyframeShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
         }
 
         return EpisodeQualityReport(

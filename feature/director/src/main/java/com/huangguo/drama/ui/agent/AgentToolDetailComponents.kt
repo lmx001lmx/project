@@ -94,12 +94,12 @@ internal fun ToolDetailAssetRow(
     ) {
         Text(
             text = asset.kindLabel,
-            color = if (asset.isVideo) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
+            color = if (asset.canOpen) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (asset.isVideo) HuangguoColors.AccentSoftBg else HuangguoColors.SuccessSoftBg)
+                .background(if (asset.canOpen) HuangguoColors.AccentSoftBg else HuangguoColors.SuccessSoftBg)
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
         Column(
@@ -123,7 +123,7 @@ internal fun ToolDetailAssetRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (asset.isVideo && onPlayVideo != null) {
+        if (asset.canOpen && onPlayVideo != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -135,12 +135,12 @@ internal fun ToolDetailAssetRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "播放视频",
+                    contentDescription = "打开作品",
                     tint = Color.White,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = "播放",
+                    text = "打开",
                     color = Color.White,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -158,7 +158,7 @@ internal data class ToolStatusBadgeStyle(
 
 internal data class ToolAssetEntry(
     val path: String,
-    val isVideo: Boolean,
+    val canOpen: Boolean,
     val kindLabel: String
 )
 
@@ -226,13 +226,8 @@ internal fun prettyFormatJsonOrText(raw: String): String {
 
 internal fun buildAssetEntries(
     artifactPaths: List<String>,
-    previewVideoPath: String?
 ): List<ToolAssetEntry> {
     val ordered = LinkedHashSet<String>()
-    val normalizedPreview = previewVideoPath?.trim().orEmpty()
-    if (normalizedPreview.isNotEmpty()) {
-        ordered.add(normalizedPreview)
-    }
     artifactPaths.forEach { path ->
         val trimmed = path.trim()
         if (trimmed.isNotEmpty()) {
@@ -241,13 +236,13 @@ internal fun buildAssetEntries(
     }
     return ordered.map { path ->
         val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
-        val isVideo = path == normalizedPreview || ext in setOf("mp4", "mov", "mkv", "webm", "m4v")
         val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+        val isComic = ext in setOf("pdf", "cbz")
         val kindLabel = when {
-            isVideo -> "视频"
+            isComic -> "漫画"
             isImage -> "图片"
             else -> "资产"
         }
-        ToolAssetEntry(path = path, isVideo = isVideo, kindLabel = kindLabel)
+        ToolAssetEntry(path = path, canOpen = isComic || isImage, kindLabel = kindLabel)
     }
 }

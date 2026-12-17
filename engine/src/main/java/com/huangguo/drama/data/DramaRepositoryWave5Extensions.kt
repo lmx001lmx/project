@@ -7,9 +7,9 @@ import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -65,7 +65,17 @@ suspend fun DramaRepository.lintEpisodePrompts(
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
-    return PromptSafetyLintChecker.lintEpisodeShots(shots)
+    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
+    val projectId = episode?.projectId ?: shots.firstOrNull()?.projectId.orEmpty()
+    val project = if (projectId.isNotBlank()) observeProject(projectId).first() else null
+    val characters = if (projectId.isNotBlank()) dao.getCharacters(projectId).map { it.toDomain() } else emptyList()
+    val scenes = if (projectId.isNotBlank()) dao.getScenes(projectId).map { it.toDomain() } else emptyList()
+    return PromptSafetyLintChecker.lintEpisodeShots(
+        shots = shots,
+        characters = characters,
+        scenes = scenes,
+        storyBibleNotes = project?.storyBibleNotes.orEmpty()
+    )
 }
 
 /**
@@ -181,7 +191,7 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
         template.name.trim().ifEmpty { "未命名短剧" }
     }
     val visualStyle = template.visualStyleTag.trim()
-        .ifEmpty { "电影级真人写实质感，35mm自然光影" }
+        .ifEmpty { "精致国漫厚涂质感，35mm自然光影" }
     val logline = template.description.trim()
         .ifEmpty { "基于风格模板「${template.name.trim().ifEmpty { template.templateId }}」创建" }
     val inferredGenre = inferGenreFromTemplate(template)
@@ -195,9 +205,7 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     )
 
     val moodboardPrompt = template.moodboardPrompt.trim()
-    val matchedPlatform = PublishPlatformPreset.entries.firstOrNull {
-        it.name.equals(template.defaultPlatformName.trim(), ignoreCase = true)
-    }
+    val matchedPlatform: String? = template.defaultPlatformName.trim().ifBlank { null }
 
     var persistedProject = created
     val nextStoryBibleNotes = if (moodboardPrompt.isNotEmpty()) {
@@ -205,7 +213,13 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     } else {
         created.storyBibleNotes
     }
-    val nextAspectRatio = matchedPlatform?.aspectRatio ?: created.aspectRatio
+    val nextAspectRatio = when (matchedPlatform?.uppercase()) {
+        "COMIC_STRIP", "9:16" -> ComicAspectRatio.PORTRAIT_9_16.ratio
+        "LANDSCAPE", "16:9" -> ComicAspectRatio.LANDSCAPE_16_9.ratio
+        "COMIC_PAGE", "3:4" -> ComicAspectRatio.PORTRAIT_3_4.ratio
+        null -> created.aspectRatio
+        else -> ComicAspectRatio.PORTRAIT_3_4.ratio
+    }
     if (nextStoryBibleNotes != created.storyBibleNotes || nextAspectRatio != created.aspectRatio) {
         persistedProject = created.copy(
             storyBibleNotes = nextStoryBibleNotes,
@@ -275,8 +289,8 @@ suspend fun DramaRepository.exportCurrentProjectAsTemplate(
         .ifEmpty { styleControls.moodboardLocalPath.trim() }
 
     val defaultPlatformName = when (project.aspectRatio.trim()) {
-        PublishPlatformPreset.DOUYIN_VERTICAL.aspectRatio -> PublishPlatformPreset.DOUYIN_VERTICAL.name
-        else -> PublishPlatformPreset.BILIBILI_1080P.name
+        "9:16" -> "COMIC_STRIP"
+        else -> "COMIC_PAGE"
     }
 
     val templateId = "tpl_${UUID.randomUUID().toString().take(8)}"

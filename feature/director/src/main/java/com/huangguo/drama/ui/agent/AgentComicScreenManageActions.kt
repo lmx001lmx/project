@@ -307,16 +307,6 @@ internal fun AgentComicRuntime.shareComicPanel(panelId: String) {
     }
 }
 
-internal fun AgentComicRuntime.convertComicToMotion(chapterId: String) {
-    launchComicTask("读取动态漫目标") {
-        check(resolvedProjectId.isNotBlank()) { "请先绑定作品工程" }
-        val chapter = loadExact(chapterId)
-        val episode = repository.observeEpisodes(pid).first().singleOrNull { it.episodeNumber == chapter.chapterNumber }
-        val conflict = episode?.let { repository.inspectComicMotionConflict(pid, it.id) }
-        currentCoroutineContext()[ComicCallBudget]?.verify()
-        motionRequest = MotionRequest(chapter, conflict)
-    }
-}
 
 internal fun AgentComicRuntime.toggleComicFormat(newFormat: ComicFormat) {
     val store = comicBookStore ?: return

@@ -7,7 +7,6 @@ import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFormat
-import com.huangguo.drama.comic.ComicMotionConflict
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.needsVisionReview
 import com.huangguo.drama.ui.comic.ComicChatCardModel
@@ -43,11 +42,7 @@ fun finishedComicBatchIds(projectId: String, jobs: List<WorkInfo>): Set<UUID> = 
 }
 
 internal data class ComicUiTask(val id: UUID, val type: String, val job: Job)
-internal data class MotionRequest(
-    val chapter: ComicChapter,
-    val conflict: ComicMotionConflict?,
-    val allowStaleArtwork: Boolean = false
-)
+
 
 internal fun formatComicDocumentDelivery(
     label: String,

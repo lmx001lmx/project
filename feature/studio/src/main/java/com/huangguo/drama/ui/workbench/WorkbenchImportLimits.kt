@@ -27,5 +27,5 @@ suspend fun InputStream.stageWorkbenchImport(file: File, type: String) {
 suspend fun InputStream.readWorkbenchText(maxBytes: Long = NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES): String {
     val output = ByteArrayOutputStream()
     copyBounded(this, output, maxBytes)
-    return output.toString(Charsets.UTF_8.name())
+    return NovelChapterParser.decodeTextBytes(output.toByteArray())
 }

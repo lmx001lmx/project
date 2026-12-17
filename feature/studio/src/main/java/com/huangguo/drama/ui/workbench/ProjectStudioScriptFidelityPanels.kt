@@ -236,7 +236,7 @@ internal fun FidelityDiagnosticReportPanel(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "总时长 ${fidelityReport.estimatedTotalDurationSec}s · ${fidelityReport.shotCount}镜",
+                text = "共 ${fidelityReport.shotCount} 格分镜",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp
             )

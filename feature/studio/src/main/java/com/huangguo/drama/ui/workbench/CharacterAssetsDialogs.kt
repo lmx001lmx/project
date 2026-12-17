@@ -91,7 +91,6 @@ internal fun AddCharacterDialog(
     var appearance by remember(projectId) { mutableStateOf("") }
     var wardrobe by remember(projectId) { mutableStateOf("") }
     var refUrl by remember(projectId) { mutableStateOf("") }
-    var voiceId by remember(projectId) { mutableStateOf("zh_male_calm") }
 
     AlertDialog(
         onDismissRequest = { onDismiss() },
@@ -104,7 +103,6 @@ internal fun AddCharacterDialog(
                 OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外貌特征锚点 (脸型/发型/气质)") }, minLines = 2, colors = studioFieldColors())
                 OutlinedTextField(value = wardrobe, onValueChange = { wardrobe = it }, label = { Text("固定服饰描述") }, singleLine = true, colors = studioFieldColors())
                 OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
-                OutlinedTextField(value = voiceId, onValueChange = { voiceId = it }, label = { Text("角色配音音色 ID (如 zh_male_calm / alloy)") }, singleLine = true, colors = studioFieldColors())
             }
         },
         confirmButton = {
@@ -119,7 +117,6 @@ internal fun AddCharacterDialog(
                             appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
                             wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
                             referenceImageUrl = refUrl.trim(),
-                            voiceId = voiceId.trim().ifBlank { "zh_male_calm" }
                         )
                     )
                 }

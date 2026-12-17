@@ -1131,7 +1131,8 @@ class ComicPageRenderer {
                     }
                 }
 
-                val outFile = File(outputDir, String.format(Locale.ROOT, "page_%03d.%s", pageIdx + 1, ext))
+                val pageDigits = maxOf(3, pageSpecs.size.toString().length)
+                val outFile = File(outputDir, String.format(Locale.ROOT, "page_%0${pageDigits}d.%s", pageIdx + 1, ext))
                 writeBitmapAtomically(pageBitmap, outFile, compressionFormat, compressionQuality)
                 outputFiles += outFile
             } finally {
@@ -1157,9 +1158,11 @@ class ComicPageRenderer {
         val ext = fileExtensionFor(compressionFormat)
         val prefix = fileNamePrefix?.trim()?.takeIf { it.isNotEmpty() }
             ?: String.format(Locale.ROOT, "raw_ch%03d", chapter.chapterNumber)
-        return chapter.panels.sortedBy { it.panelIndex }.mapIndexed { idx, panel ->
+        val sortedPanels = chapter.panels.sortedBy { it.panelIndex }
+        val panelDigits = maxOf(3, sortedPanels.size.toString().length)
+        return sortedPanels.mapIndexed { idx, panel ->
             val unlettered = panel.copy(bubbles = emptyList())
-            val outFile = File(outputDir, String.format(Locale.ROOT, "%s_p%03d.%s", prefix, idx + 1, ext))
+            val outFile = File(outputDir, String.format(Locale.ROOT, "%s_p%0${panelDigits}d.%s", prefix, idx + 1, ext))
             renderSinglePanelWithBubbles(
                 panel = unlettered,
                 artStyle = chapter.artStyle,
@@ -1233,7 +1236,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = true,
                     textColor = COLOR_INK,
-                    verticalText = bubble.verticalTextOverride ?: false
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1273,7 +1276,8 @@ class ComicPageRenderer {
                     text = text,
                     rect = rect,
                     baseFontSize = fontSize,
-                    monochrome = monochrome
+                    monochrome = monochrome,
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1288,7 +1292,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = COLOR_WHISPER_INK,
-                    verticalText = bubble.verticalTextOverride ?: false
+                    verticalText = effectiveVertical
                 )
             }
 
@@ -1651,7 +1655,8 @@ class ComicPageRenderer {
         text: String,
         rect: ComicLayoutEngine.PanelRectF,
         baseFontSize: Float,
-        monochrome: Boolean
+        monochrome: Boolean,
+        verticalText: Boolean = false
     ) {
         val textSize = (baseFontSize * 1.15f).coerceIn(22f, 96f)
         val maxW = rect.width.toInt().coerceAtLeast(40)
@@ -1670,6 +1675,70 @@ class ComicPageRenderer {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
             style = Paint.Style.FILL
             color = if (monochrome) COLOR_INK else COLOR_SFX_ACCENT
+        }
+
+        if (verticalText) {
+            outlinePaint.textAlign = Paint.Align.CENTER
+            fillPaint.textAlign = Paint.Align.CENTER
+            val fm = fillPaint.fontMetrics
+            val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
+            val charStepY = max(textSize * 1.12f, fm.bottom - fm.top)
+            val maxCharsPerCol = max(1, ((rect.height * 0.85f) / charStepY).toInt())
+            val columns = ComicLayoutEngine.layoutVerticalColumns(text, maxCharsPerCol)
+            if (columns.isEmpty()) return
+            val visibleCols = columns.map { it.codePoints().toArray() }
+            val glyphWidth = visibleCols.maxOf { col ->
+                col.maxOfOrNull { fillPaint.measureText(String(Character.toChars(it))) } ?: 0f
+            }
+            val colStepX = max(textSize * 1.24f, glyphWidth)
+            val colUnitW = max(textSize, glyphWidth)
+            val blockWidth = (visibleCols.size - 1) * colStepX + colUnitW
+            val maxCharsInVisible = visibleCols.maxOfOrNull { it.size } ?: 1
+            val blockHeight = maxCharsInVisible * charStepY
+            val w = blockWidth + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+            val h = blockHeight + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+            val fit = min(1f, min(rect.width / (w + h * 0.2f), rect.height / (h + w * 0.2f)))
+            val rightmostColCenterX = blockWidth * 0.5f - colUnitW * 0.5f
+            val topCenterY = -blockHeight * 0.5f + charStepY * 0.5f
+
+            canvas.save()
+            canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
+            canvas.translate(rect.centerX, rect.centerY)
+            canvas.scale(fit, fit)
+            canvas.rotate(-11f)
+            for (colIdx in visibleCols.indices) {
+                val colText = visibleCols[colIdx]
+                val colX = rightmostColCenterX - colIdx * colStepX
+                for (rowIdx in colText.indices) {
+                    val glyph = String(Character.toChars(colText[rowIdx]))
+                    val ch = glyph.first()
+                    val charCenterY = topCenterY + rowIdx * charStepY
+                    when {
+                        ch in VERTICAL_ROTATE_CHARS -> {
+                            canvas.save()
+                            canvas.translate(colX, charCenterY)
+                            canvas.rotate(90f)
+                            canvas.drawText(glyph, 0f, baselineOffset, outlinePaint)
+                            canvas.drawText(glyph, 0f, baselineOffset, fillPaint)
+                            canvas.restore()
+                        }
+
+                        ch in VERTICAL_OFFSET_PUNCTUATION -> {
+                            val px = colX + textSize * 0.22f
+                            val py = charCenterY - textSize * 0.18f + baselineOffset
+                            canvas.drawText(glyph, px, py, outlinePaint)
+                            canvas.drawText(glyph, px, py, fillPaint)
+                        }
+
+                        else -> {
+                            canvas.drawText(glyph, colX, charCenterY + baselineOffset, outlinePaint)
+                            canvas.drawText(glyph, colX, charCenterY + baselineOffset, fillPaint)
+                        }
+                    }
+                }
+            }
+            canvas.restore()
+            return
         }
 
         val outlineLayout = StaticLayout.Builder
@@ -1787,7 +1856,9 @@ class ComicPageRenderer {
         var colStepX = currentSize * 1.24f
 
         for (step in 0..5) {
-            charStepY = currentSize * 1.12f
+            paint.textSize = currentSize
+            val loopFm = paint.fontMetrics
+            charStepY = max(currentSize * 1.12f, loopFm.bottom - loopFm.top)
             colStepX = currentSize * 1.24f
             val maxCharsPerCol = max(1, (innerH / charStepY).toInt())
             columns = ComicLayoutEngine.layoutVerticalColumns(text, maxCharsPerCol)
@@ -1805,8 +1876,9 @@ class ComicPageRenderer {
         val glyphWidth = visibleCols.maxOf { col -> col.maxOfOrNull { paint.measureText(String(Character.toChars(it))) } ?: 0f }
         colStepX = max(colStepX, glyphWidth)
         charStepY = max(charStepY, fm.bottom - fm.top)
-        val blockWidth = (visibleCols.size - 1) * colStepX + currentSize
-        val rightmostColCenterX = rect.centerX + blockWidth * 0.5f - currentSize * 0.5f
+        val colUnitW = max(currentSize, glyphWidth)
+        val blockWidth = (visibleCols.size - 1) * colStepX + colUnitW
+        val rightmostColCenterX = rect.centerX + blockWidth * 0.5f - colUnitW * 0.5f
 
         val maxCharsInVisible = visibleCols.maxOfOrNull { it.size } ?: 1
         val blockHeight = maxCharsInVisible * charStepY
@@ -1814,8 +1886,7 @@ class ComicPageRenderer {
 
         canvas.save()
         canvas.clipRect(rect.left + insetX * 0.5f, rect.top + insetY * 0.5f, rect.right - insetX * 0.5f, rect.bottom - insetY * 0.5f)
-        val fit = min(1f, min((rect.width - insetX * 2).coerceAtLeast(1f) / (visibleCols.size * colStepX),
-            (rect.height - insetY * 2).coerceAtLeast(1f) / max(1f, blockHeight)))
+        val fit = min(1f, min(innerW / max(1f, blockWidth), innerH / max(1f, blockHeight)))
         canvas.scale(fit, fit, rect.centerX, rect.centerY)
         for (colIdx in visibleCols.indices) {
             val colText = visibleCols[colIdx]
@@ -2819,12 +2890,13 @@ object ComicExporter {
                 override fun write(bytes: ByteArray, off: Int, len: Int) = rawOut.write(bytes, off, len)
             }).use { zip ->
                 val buffer = ByteArray(16_384)
+                val pageDigits = maxOf(3, validFiles.size.toString().length)
                 for (index in validFiles.indices) {
                     checkRenderActive()
                     val file = validFiles[index]
                     if (!isDecodableImage(file)) throw IOException("漫画缺页或损坏：${file.name}")
                     val ext = imageExtension(file) ?: throw IOException("图片格式错误：${file.name}")
-                    val entryName = String.format(Locale.ROOT, "%03d.%s", index + 1, ext)
+                    val entryName = String.format(Locale.ROOT, "%0${pageDigits}d.%s", index + 1, ext)
                     zip.putNextEntry(ZipEntry(entryName))
                     FileInputStream(file).use { input ->
                         while (true) {
@@ -2878,7 +2950,7 @@ object ComicExporter {
         val blackAndWhite = if (chapter.artStyle.isMonochrome) "Yes" else "No"
         val formatTag = if (isManga) "Manga Page" else "Webtoon Strip"
         val mangaTag = if (rightToLeft) "YesAndRightToLeft" else "Yes"
-        val baseNotes = "Generated by Huangguo Drama Studio | Style: $styleLabel | Format: $formatTag"
+        val baseNotes = "Generated by Huangguo Comic Studio | Style: $styleLabel | Format: $formatTag"
         val notes = escapeXml(
             if (config != null) {
                 listOfNotNull(

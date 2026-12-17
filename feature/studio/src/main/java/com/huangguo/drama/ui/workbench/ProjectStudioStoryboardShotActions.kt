@@ -8,8 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
-import com.huangguo.drama.media.SfxCueType
-import com.huangguo.drama.media.ShotTransitionType
 
 internal fun storyboardWiringOnGenerateShot(
     onGenerateShotVideo: suspend (String) -> Result<StoryboardShot>,
@@ -126,7 +124,7 @@ internal fun storyboardWiringOnGenerateShotAudio(
                     try {
                         val res = onGenerateShotAudio(shotId)
                         session.statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 配音已生成 (${it.audioDurationMs}ms)！" },
+                            onSuccess = { "镜 #${it.shotIndex} 已更新" },
                             onFailure = { "配音失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
@@ -167,33 +165,6 @@ internal fun storyboardWiringOnApplyLipSync(
             }
         }
 
-internal fun storyboardWiringOnUpdateShotLastFrame(
-    onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-): (shotId: String, lastFrameUrl: String) -> Unit = { shotId, lastFrameUrl ->
-            val lockKey = "lastframe:$shotId"
-            if (lockKey !in session.busyShotActions) {
-                scope.launch {
-                    session.busyShotActions = session.busyShotActions + lockKey
-                    try {
-                        onUpdateShotLastFrame(shotId, lastFrameUrl)
-                        session.statusBanner = if (lastFrameUrl.isNotBlank()) {
-                            "已锁定分镜尾帧参考图"
-                        } else {
-                            "已清除分镜尾帧锁定"
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "锁定尾帧失败：${e.message}"
-                    } finally {
-                        session.busyShotActions = session.busyShotActions - lockKey
-                    }
-                }
-            }
-        }
-
 internal fun storyboardWiringOnReorderShot(
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean,
     scope: CoroutineScope,
@@ -214,43 +185,6 @@ internal fun storyboardWiringOnReorderShot(
                     } finally {
                         session.isReorderingShots = false
                     }
-                }
-            }
-        }
-
-internal fun storyboardWiringOnUpdateShotTimeline(
-    onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-): (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
-            scope.launch {
-                try {
-                    onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
-                    val offsetStr = if (audioOffsetMs >= 0L) "+${audioOffsetMs}ms" else "${audioOffsetMs}ms"
-                    session.statusBanner = "已更新分镜时间轴：入点 ${trimStartMs}ms · 口型偏移 $offsetStr"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    session.statusBanner = "更新时间轴失败：${e.message}"
-                }
-            }
-        }
-
-internal fun storyboardWiringOnUpdateShotSfxTransition(
-    onUpdateShotSfxTransition: suspend (shotId: String, sfxCue: String, transitionType: String) -> Unit,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-): (shotId: String, sfxCue: String, transitionType: String) -> Unit = { shotId, sfxCue, transitionType ->
-            scope.launch {
-                try {
-                    onUpdateShotSfxTransition(shotId, sfxCue, transitionType)
-                    val sfxLabel = if (sfxCue.isBlank()) "自动" else SfxCueType.fromId(sfxCue).label
-                    val transLabel = ShotTransitionType.fromId(transitionType).label
-                    session.statusBanner = "已更新分镜音效($sfxLabel)与转场($transLabel)"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    session.statusBanner = "更新音效/转场失败：${e.message}"
                 }
             }
         }
@@ -558,6 +492,4 @@ internal fun storyboardWiringOnExtractShotFrameAtMs(
 
 internal fun storyboardWiringOnPreviewShot(
     episodeState: ProjectStudioEpisodeState,
-): (shotId: String, shotNumber: Int, videoPath: String) -> Unit = { shotId, shotNumber, path ->
-            episodeState.preview = StudioPreview(listOf(PreviewClip(shotId, shotNumber, path)))
-        }
+): (shotId: String, shotNumber: Int, videoPath: String) -> Unit = { _, _, _ -> }

@@ -224,86 +224,7 @@ class Wave3UiIntegrationTest {
     }
 
     @Test
-    fun proExportAndPublishPanelTriggersSupportedExportsAndShowsStatusFeedback() {
-        var exportStatus by mutableStateOf(ProExportStatusUi())
-        val triggeredActions = mutableListOf<ProExportActionUi>()
-
-        composeRule.setContent {
-            HuangguoTheme {
-                ProExportAndPublishPanel(
-                    status = exportStatus,
-                    canExport = true,
-                    onExportFcpxml = {
-                        triggeredActions += ProExportActionUi.FCPXML_1_10
-                        exportStatus = ProExportStatusUi(
-                            lastMessage = "FCPXML 1.10 工程已导出",
-                            lastOutputPath = "/exports/ep01_timeline.fcpxml"
-                        )
-                    },
-                    onExportAssSubtitle = {
-                        triggeredActions += ProExportActionUi.ASS_SUBTITLE
-                        exportStatus = ProExportStatusUi(
-                            lastMessage = "ASS 样式字幕已导出",
-                            lastOutputPath = "/exports/ep01_styled.ass"
-                        )
-                    },
-                    onGeneratePublishPack = {
-                        triggeredActions += ProExportActionUi.MULTI_PLATFORM_PUBLISH_PACK
-                        exportStatus = ProExportStatusUi(
-                            lastMessage = "多平台发行包已生成（B站/YouTube/抖音/小红书）",
-                            lastOutputPath = "/exports/ep01_publish_pack.zip"
-                        )
-                    }
-                )
-            }
-        }
-
-        // 折叠与展开
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_CONTENT).assertIsDisplayed()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_HEADER).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_CONTENT).assertDoesNotExist()
-
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_HEADER).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_CONTENT).assertIsDisplayed()
-
-        composeRule.onNodeWithText("双语", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_FCPXML_BTN).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_STATUS_BANNER).assertIsDisplayed()
-        composeRule.onNodeWithText("FCPXML 1.10 工程已导出").assertIsDisplayed()
-
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_ASS_BTN).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("ASS 样式字幕已导出").assertIsDisplayed()
-
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_PUBLISH_PACK_BTN).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("多平台发行包已生成（B站/YouTube/抖音/小红书）").assertIsDisplayed()
-
-        assertEquals(
-            listOf(
-                ProExportActionUi.FCPXML_1_10,
-                ProExportActionUi.ASS_SUBTITLE,
-                ProExportActionUi.MULTI_PLATFORM_PUBLISH_PACK
-            ),
-            triggeredActions
-        )
-
-        // 忙碌状态下按钮自动禁用并展示处理中回显
-        exportStatus = ProExportStatusUi(
-            isBusy = true,
-            activeAction = ProExportActionUi.FCPXML_1_10
-        )
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_FCPXML_BTN).assertIsNotEnabled()
-        composeRule.onNodeWithText("正在执行：导出 FCPXML 1.10（达芬奇/FCP）...").assertIsDisplayed()
-    }
-
-    @Test
     fun allThreePanelsMountInsideLazyColumnWithoutNestedScrollException() {
-        var fcpxmlClicked = false
         composeRule.setContent {
             HuangguoTheme {
                 LazyColumn(
@@ -347,18 +268,11 @@ class Wave3UiIntegrationTest {
                             onSaveCustomPreset = { _, _, _ -> }
                         )
                     }
-                    item(key = "export") {
-                        ProExportAndPublishPanel(
-                            onExportFcpxml = { fcpxmlClicked = true },
-                            onExportAssSubtitle = {},
-                            onGeneratePublishPack = {}
-                        )
-                    }
                 }
             }
         }
 
-        // 依次滚动至三个面板并验证可正常布局与交互，无无限高度嵌套滚动异常
+        // 依次滚动至面板并验证可正常布局与交互，无无限高度嵌套滚动异常
         composeRule.onNodeWithTag("wave3_host_lazy_column")
             .performScrollToNode(hasTestTag(Wave3TestTags.CONTINUITY_PANEL))
         composeRule.onNodeWithTag(Wave3TestTags.CONTINUITY_PANEL).assertIsDisplayed()
@@ -366,15 +280,5 @@ class Wave3UiIntegrationTest {
         composeRule.onNodeWithTag("wave3_host_lazy_column")
             .performScrollToNode(hasTestTag(Wave3TestTags.PRESET_PANEL))
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_PANEL).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("wave3_host_lazy_column")
-            .performScrollToNode(hasTestTag(Wave3TestTags.EXPORT_PANEL))
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_PANEL).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("wave3_host_lazy_column")
-            .performScrollToNode(hasTestTag(Wave3TestTags.EXPORT_FCPXML_BTN))
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_FCPXML_BTN).performClick()
-        composeRule.waitForIdle()
-        assertTrue(fcpxmlClicked)
     }
 }

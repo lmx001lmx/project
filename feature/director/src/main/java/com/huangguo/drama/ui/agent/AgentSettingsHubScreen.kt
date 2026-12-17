@@ -74,8 +74,8 @@ fun AgentSettingsHubScreen(
         }
         buildString {
             append("总导演：${slotLabel(AgentModelSlot.DIRECTOR)}\n")
-            append("视频：${slotLabel(AgentModelSlot.VIDEO)} · 绘图：${slotLabel(AgentModelSlot.IMAGE)}\n")
-            append("配音：${slotLabel(AgentModelSlot.VOICE)}")
+            append("编剧：${slotLabel(AgentModelSlot.SCRIPT)} · 绘图：${slotLabel(AgentModelSlot.IMAGE)}\n")
+            append("质检：${slotLabel(AgentModelSlot.VISION)}")
         }
     }
 
@@ -146,7 +146,7 @@ fun AgentSettingsHubScreen(
         ) {
             WarmPaperSettingRow(
                 title = "模型与密钥",
-                subtitle = "总导演负责拆解与调度，绘图负责定妆与分镜图，视频负责出片，配音负责旁白对白；可分槽位独立配置。",
+                subtitle = "总导演负责拆解与调度，编剧负责分镜改编，绘图负责定妆与漫画面板，视觉负责质检；可分槽位独立配置。",
                 value = modelSummary,
                 onClick = onOpenModelSettings
             )
@@ -154,7 +154,7 @@ fun AgentSettingsHubScreen(
             if (onOpenSkills != null) {
                 WarmPaperSettingRow(
                     title = "Agent 技能（Skills）",
-                    subtitle = "自定义可复用导演与质检工作流指令，总脑 Agent 按需加载并调度生图/生视频/检查工具。",
+                    subtitle = "自定义可复用导演与质检工作流指令，总脑 Agent 按需加载并调度生图/排版/检查工具。",
                     value = if (totalSkillCount > 0) "已启用 $enabledSkillCount / $totalSkillCount 个技能 · 管理技能" else "管理技能",
                     onClick = onOpenSkills
                 )
@@ -179,7 +179,7 @@ fun AgentSettingsHubScreen(
             if (onOpenLegacyStudio != null) {
                 WarmPaperSettingRow(
                     title = "专业精细工作台",
-                    subtitle = "进入多轨时间轴、逐镜重绘、角色圣经、音画合成与 FCPXML / 剪映专业导出。",
+                    subtitle = "进入分格排版、逐镜重绘、角色设定集与 PDF / CBZ 漫画导出。",
                     value = if (projectCount > 0) "共 $projectCount 部作品 · 进入工作台" else "进入工作台",
                     onClick = onOpenLegacyStudio
                 )

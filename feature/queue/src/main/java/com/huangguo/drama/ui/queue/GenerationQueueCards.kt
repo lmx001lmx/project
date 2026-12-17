@@ -38,18 +38,6 @@ private data class QueueModeBadgeStyle(
 
 private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = ""): QueueModeBadgeStyle {
     return when (workMode.trim().lowercase(Locale.ROOT)) {
-        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> QueueModeBadgeStyle(
-            accentColor = HuangguoColors.MangoGold,
-            softBg = HuangguoColors.AccentSoftBg
-        )
-        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> QueueModeBadgeStyle(
-            accentColor = HuangguoColors.EmeraldDone,
-            softBg = HuangguoColors.SuccessSoftBg
-        )
-        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> QueueModeBadgeStyle(
-            accentColor = HuangguoColors.MangoAmber,
-            softBg = HuangguoColors.AccentSoftBg
-        )
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> QueueModeBadgeStyle(
             accentColor = HuangguoColors.FlameOrange,
             softBg = HuangguoColors.WarningSoftBg
@@ -179,10 +167,6 @@ internal fun QueueActiveTaskCard(
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
-                    }
-                    if (task.lipSyncWarning.isNotBlank()) {
-                        Text(task.lipSyncWarning, color = HuangguoColors.MangoGold, fontSize = 11.sp,
-                            modifier = Modifier.testTag("queue_lip_sync_warning_${task.id}"))
                     }
                     if (isFailedTask && task.errorMessage.isNotBlank()) {
                         Text(

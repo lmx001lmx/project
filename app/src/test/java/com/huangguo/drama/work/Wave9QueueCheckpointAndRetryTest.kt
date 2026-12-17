@@ -2,8 +2,6 @@ package com.huangguo.drama.work
 
 import androidx.work.ListenableWorker
 import com.huangguo.drama.data.remote.BudgetExceededException
-import com.huangguo.drama.data.remote.EpisodeBatchItemResult
-import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
 import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.queue.extractActiveRunningWorkNames
@@ -21,24 +19,6 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 
 class Wave9QueueCheckpointAndRetryTest {
-    @Test
-    fun batchReportsWithTerminalErrorsDoNotRetryPaidWork() = runTest {
-        for ((message, category) in listOf(
-            "HTTP 401" to BatchGenerationWorker.ERROR_CATEGORY_AUTH,
-            "HTTP 402" to BatchGenerationWorker.ERROR_CATEGORY_QUOTA,
-            "预算已超限" to BatchGenerationWorker.ERROR_CATEGORY_BUDGET
-        )) {
-            val result = BatchGenerationWorker.executeAutoProduceProjectWork("project", runAttemptCount = 0) { _, _, _, _, _ ->
-                Result.success(MultiEpisodeProductionReport(1, 0, 1, 0, 1,
-                    listOf(EpisodeBatchItemResult("ep", false, errorMessage = message))))
-            }
-            assertTrue(result is ListenableWorker.Result.Failure)
-            assertEquals(category, (result as ListenableWorker.Result.Failure).outputData
-                .getString(BatchGenerationWorker.KEY_ERROR_CATEGORY))
-        }
-    }
-
-
     @Test
     fun classifyWorkerError_marksAuthQuotaBudgetAndInvalidInputAsNonRetryable() {
         val (cat401, retry401) = BatchGenerationWorker.classifyWorkerError(
@@ -243,78 +223,4 @@ class Wave9QueueCheckpointAndRetryTest {
         assertTrue(retryableResult is ListenableWorker.Result.Retry)
     }
 
-    @Test
-    fun queueTaskItem_workNameDeduplicationAndCheckpointFiltering() {
-        val runningWithWorkName = QueueTaskItem(
-            id = "uuid-0001",
-            title = "全书后台多章连制",
-            stateLabel = "运行中",
-            progressPercent = 40,
-            isRunning = true,
-            workName = "auto_produce_project_p1"
-        )
-        val duplicateWorkNameRunning = QueueTaskItem(
-            id = "uuid-0002",
-            title = "全书后台多章连制 (副本)",
-            stateLabel = "运行中",
-            progressPercent = 40,
-            isRunning = true,
-            workName = "auto_produce_project_p1"
-        )
-        val runningBlankWorkName = QueueTaskItem(
-            id = "batch_adapt_p2",
-            title = "后台批量改编",
-            stateLabel = "运行中",
-            progressPercent = 25,
-            isRunning = true
-        )
-        val failedTask = QueueTaskItem(
-            id = "uuid-0003",
-            title = "失败任务",
-            stateLabel = "失败",
-            progressPercent = 10,
-            isRunning = false,
-            workName = "auto_produce_project_p3",
-            errorCategory = BatchGenerationWorker.ERROR_CATEGORY_AUTH,
-            errorMessage = "HTTP 401 Unauthorized"
-        )
-
-        assertEquals("", runningBlankWorkName.workName)
-        assertEquals("", runningBlankWorkName.errorMessage)
-        assertEquals("", runningBlankWorkName.errorCategory)
-
-        val activeNames = extractActiveRunningWorkNames(
-            listOf(runningWithWorkName, duplicateWorkNameRunning, runningBlankWorkName, failedTask)
-        )
-        assertEquals(setOf("auto_produce_project_p1", "batch_adapt_p2"), activeNames)
-
-        val cpRunningByWorkName = BatchCheckpointUiItem(
-            workName = "auto_produce_project_p1",
-            mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
-            completedCount = 1,
-            totalCount = 4,
-            progressPercent = 25,
-            paused = true
-        )
-        val cpRunningByFallbackId = BatchCheckpointUiItem(
-            workName = "batch_adapt_p2",
-            mode = BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS,
-            completedCount = 1,
-            totalCount = 4,
-            progressPercent = 25,
-            paused = true
-        )
-        val cpIdle = BatchCheckpointUiItem(
-            workName = "auto_produce_project_p3",
-            mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
-            completedCount = 1,
-            totalCount = 4,
-            progressPercent = 25,
-            paused = true
-        )
-
-        assertFalse(isResumableCheckpoint(cpRunningByWorkName, activeNames))
-        assertFalse(isResumableCheckpoint(cpRunningByFallbackId, activeNames))
-        assertTrue(isResumableCheckpoint(cpIdle, activeNames))
-    }
 }

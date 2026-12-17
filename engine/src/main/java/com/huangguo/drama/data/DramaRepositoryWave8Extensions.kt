@@ -1,17 +1,11 @@
 package com.huangguo.drama.data
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import android.content.Context
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.ExportDeliveryHelper
-import com.huangguo.drama.media.FcpXmlExportOptions
-import com.huangguo.drama.media.FcpXmlTimelineExporter
-import com.huangguo.drama.media.GainAndFadeAudioProcessor
-import com.huangguo.drama.media.ReframeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -113,106 +107,6 @@ suspend fun DramaRepository.reorderStoryboardShot(
  * - [ShotAudioImportKind.VOICEOVER] -> 更新 `localAudioPath`（若为 WAV 则同步更新 `audioDurationMs`）
  * - [ShotAudioImportKind.SFX] -> 更新 `sfxCue` 为本地托管音效路径（兼容 FCPXML 导出识别）
  */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-suspend fun DramaRepository.importCustomAudioForShot(
-    shotId: String,
-    sourceFile: File,
-    targetKind: ShotAudioImportKind
-): Result<File> = runWave8Catching {
-    val cleanShotId = shotId.trim()
-    require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
-
-    val ext = withContext(Dispatchers.IO) {
-        validateCustomAudioFile(sourceFile).getOrThrow()
-    }
-
-    val shot = dao.getShot(cleanShotId)?.toDomain()
-        ?: error("未找到指定分镜: $cleanShotId")
-    require(!isShotLocked(shot.id)) { "已锁定的分镜不支持导入自定义音频，请先解锁" }
-    requireNoVideoWork(shot)
-
-    val baseAudioDir = readPrivateFileFieldWave8("audioDir")
-        ?: File(
-            readPrivateFileFieldWave8("sidecarRootDir")
-                ?: readPrivateFileFieldWave8("exportsDir")?.parentFile
-                ?: sourceFile.parentFile
-                ?: File("."),
-            "audio"
-        )
-    val managedDir = File(baseAudioDir, "custom_shots")
-    val safeShotToken = sanitizeWave8FilenameToken(cleanShotId, "shot")
-    val destFile = File(managedDir, "${targetKind.filePrefix}_${safeShotToken}_${java.util.UUID.randomUUID()}.$ext")
-
-    val copiedFile = withContext(Dispatchers.IO) {
-        if (!managedDir.exists()) {
-            managedDir.mkdirs()
-        }
-        val sameFile = runCatching {
-            sourceFile.canonicalFile == destFile.canonicalFile
-        }.getOrDefault(false)
-        if (!sameFile) {
-            val tmpFile = File(managedDir, ".tmp_${System.nanoTime()}_${destFile.name}")
-            try {
-                sourceFile.copyTo(tmpFile, overwrite = true)
-                check(tmpFile.exists() && tmpFile.length() > 0L) { "复制音频文件失败，目标文件为空" }
-                if (destFile.exists()) {
-                    destFile.delete()
-                }
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    runCatching { tmpFile.delete() }
-                }
-            } finally {
-                if (tmpFile.exists()) {
-                    runCatching { tmpFile.delete() }
-                }
-            }
-        }
-        check(destFile.exists() && destFile.isFile && destFile.length() > 0L) {
-            "导入后的音频文件缺失或为空: ${destFile.absolutePath}"
-        }
-        destFile
-    }
-
-    val now = System.currentTimeMillis()
-    val updatedShot = when (targetKind) {
-        ShotAudioImportKind.VOICEOVER -> {
-            val durationMs = if (ext == "wav") {
-                withContext(Dispatchers.IO) {
-                    runCatching { GainAndFadeAudioProcessor.readWavDurationMs(copiedFile) }
-                        .getOrDefault(0L)
-                        .coerceAtLeast(0L)
-                }
-            } else {
-                0L
-            }
-            shot.copy(
-                localAudioPath = copiedFile.absolutePath,
-                audioDurationMs = durationMs,
-                updatedAt = now
-            )
-        }
-        ShotAudioImportKind.SFX -> {
-            shot.copy(
-                sfxCue = copiedFile.absolutePath,
-                updatedAt = now
-            )
-        }
-    }
-
-    saveProducedMedia(copiedFile, "导入期间分镜已修改或锁定，请刷新后重试") {
-        if (dao.getShot(shot.id)?.toDomain() != shot || isShotLocked(shot.id) ||
-            shot.hasActiveVideoWork() || isVideoGenerating(shot.id)) return@saveProducedMedia null
-        if (targetKind == ShotAudioImportKind.VOICEOVER) {
-            persistReplacementVoice(shot, copiedFile, updatedShot.audioDurationMs)
-        } else {
-            dao.updateShotSfxAtomic(shot.id, updatedShot.sfxCue, now)
-            dao.invalidateEpisodeExport(shot.episodeId)
-        }
-        copiedFile
-    }
-}
-
 /**
  * 将 AI 单分镜改写提案应用至指定未锁定分镜并持久化。
  */
@@ -232,12 +126,10 @@ suspend fun DramaRepository.applySingleShotRewrite(
     require(!isShotLocked(existing.id)) { "已锁定的分镜不支持改写，请先解锁" }
 
     val resolvedVisualPrompt = visualPrompt.trim().ifEmpty { existing.visualPrompt }
-    val resolvedCameraMovement = resolveCameraMovementOrFallback(cameraMovement, existing.cameraMovement)
     val resolvedDialogue = dialogue.trim()
 
     val updated = existing.copy(
         visualPrompt = resolvedVisualPrompt,
-        cameraMovement = resolvedCameraMovement,
         dialogue = resolvedDialogue,
         updatedAt = System.currentTimeMillis()
     )
@@ -248,102 +140,7 @@ suspend fun DramaRepository.applySingleShotRewrite(
 }
 
 /**
- * 调用 [EpisodeMediaComposer.reframeVideo] 对已合成的单集成片执行免重绘跨画幅重构图。
  */
-suspend fun DramaRepository.reframeEpisodeVideo(
-    episodeId: String,
-    targetAspectRatio: String,
-    mode: ReframeMode = ReframeMode.BLUR_PILLARBOX,
-    horizontalOffsetFraction: Float = 0f,
-    onProgress: (Int) -> Unit = {}
-): Result<File> = runWave8Catching {
-    val cleanEpisodeId = episodeId.trim()
-    val cleanRatio = targetAspectRatio.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
-    require(cleanRatio.isNotEmpty()) { "目标画幅比例不能为空" }
-
-    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-        ?: error("未找到指定剧集: $cleanEpisodeId")
-    val sourcePath = episode.exportedVideoPath.trim()
-    require(sourcePath.isNotEmpty()) { "该剧集尚未合成成片，无法进行画幅转换" }
-
-    val sourceFile = File(sourcePath)
-    val sourceValid = withContext(Dispatchers.IO) {
-        sourceFile.exists() && sourceFile.isFile && sourceFile.canRead() && sourceFile.length() > 0L
-    }
-    require(sourceValid) { "该剧集成片文件不存在或为空: $sourcePath" }
-
-    val appContext = readPrivateFieldWave8<Context>("appContext")
-        ?: error("缺少 Android Context，无法执行跨画幅重构图")
-    val composer = readPrivateFieldWave8<EpisodeMediaComposer>("mediaComposer")
-        ?: EpisodeMediaComposer(appContext)
-
-    val (targetWidth, targetHeight) = resolveReframeTargetDimensions(cleanRatio)
-    val exportsRoot = readPrivateFileFieldWave8("exportsDir")
-        ?: sourceFile.parentFile
-        ?: appContext.cacheDir
-    val ratioToken = sanitizeWave8FilenameToken(cleanRatio.replace(':', 'x'), "reframe")
-    val epToken = sanitizeWave8FilenameToken(cleanEpisodeId, "episode")
-    val outputFile = File(exportsRoot, "reframe_${epToken}_${ratioToken}_${System.currentTimeMillis()}.mp4")
-
-    composer.reframeVideo(
-        context = appContext,
-        sourceFile = sourceFile,
-        outputFile = outputFile,
-        targetWidth = targetWidth,
-        targetHeight = targetHeight,
-        mode = mode,
-        horizontalOffsetFraction = horizontalOffsetFraction,
-        onProgress = onProgress
-    ).getOrThrow()
-}
-
-/**
- * 调用 [FcpXmlTimelineExporter.exportFcpXmlPackageZip] 导出单集自包含 FCPXML 1.10 工程 ZIP 包。
- */
-suspend fun DramaRepository.exportEpisodeFcpXmlZip(
-    episodeId: String
-): Result<File> = runWave8Catching {
-    val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
-
-    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-        ?: error("未找到指定剧集: $cleanEpisodeId")
-    val project = dao.getProject(episode.projectId)?.toDomain()
-        ?: error("未找到所属项目: ${episode.projectId}")
-    val shots = observeEpisodeShots(cleanEpisodeId).first()
-        .sortedBy { it.shotIndex }
-    val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
-    val bgmFile = deliveryBgm(cleanEpisodeId)
-
-    val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
-    val options = FcpXmlExportOptions(
-        width = aspect.width,
-        height = aspect.height,
-        sfxMixSpecs = loadShotSfxMixSpecs(shots.mapTo(hashSetOf()) { it.id })
-    )
-    val exportsRoot = readPrivateFileFieldWave8("exportsDir")
-        ?: File(readPrivateFileFieldWave8("sidecarRootDir") ?: File("."), "exports")
-    val safeProjectName = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
-    val epCode = formatEpisodeCode(episode.episodeNumber)
-    val outputZipFile = File(fcpPackageDirectory(exportsRoot, project.id, episode.id), "${safeProjectName}_${epCode}_fcpxml.zip")
-    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
-
-    withContext(Dispatchers.IO) {
-        FcpXmlTimelineExporter().exportFcpXmlPackageZip(
-            project = project.toEntity(),
-            episode = episode.toEntity(),
-            shots = timeline.selectShots(shots).map { it.toEntity() },
-            reviewNotes = reviewNotes,
-            outputZipFile = outputZipFile,
-            options = options,
-            bgmFile = bgmFile,
-            shotPlans = timeline.shotPlans,
-            boundaries = timeline.boundaries
-        ).also { check(it.missingMediaCount == 0) { "自包含包有 ${it.missingMediaCount} 项素材缺失" } }.xmlFile
-    }
-}
-
 fun fcpPackageDirectory(root: File, projectId: String, episodeId: String): File {
     fun key(id: String) = java.util.UUID.nameUUIDFromBytes(id.toByteArray(Charsets.UTF_8))
     return File(root, "fcpxml/${key(projectId)}/${key(episodeId)}")
@@ -391,28 +188,12 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
 
         for (epId in requestedIds) {
             currentCoroutineContext().ensureActive()
-            var episode = episodesById[epId]
+            val episode = episodesById[epId]
             if (episode == null) {
                 missing += epId
                 continue
             }
-            val originalFile = File(episode.exportedVideoPath)
-            val originalTime = episode.exportedAt
-            if (!originalFile.isFile || originalFile.length() == 0L ||
-                (originalTime > 0L && dao.getEpisodeShots(epId).any { it.updatedAt > originalTime })) {
-                val rendered = assembleEpisodeVideo(epId, exportToGallery = false,
-                    burnSubtitles = episode.burnSubtitles, requireVoiceover = true)
-                if (rendered.isFailure) {
-                    failed[epId] = "第${episode.episodeNumber}集：${rendered.exceptionOrNull()?.message ?: "自动成片失败"}"
-                    continue
-                }
-                episode = dao.getEpisode(epId)?.toDomain()?.takeIf { it.projectId == project.id }
-                if (episode == null) {
-                    missing += epId
-                    continue
-                }
-            }
-            val rawVideoPath = episode.exportedVideoPath.trim()
+            val rawVideoPath = episode.exportedComicPath.trim()
             if (rawVideoPath.isEmpty()) {
                 missing += epId
                 continue
@@ -577,34 +358,6 @@ fun validateCustomAudioFile(file: File): Result<String> {
     return Result.success(ext)
 }
 
-fun resolveCameraMovementOrFallback(
-    raw: String,
-    fallback: CameraMovement
-): CameraMovement {
-    val cleaned = raw.trim()
-    if (cleaned.isEmpty()) return fallback
-
-    val normalizedEnumName = cleaned
-        .replace('-', '_')
-        .replace(' ', '_')
-        .uppercase(Locale.ROOT)
-
-    CameraMovement.entries.firstOrNull {
-        it.name.equals(normalizedEnumName, ignoreCase = true) ||
-            it.label.equals(cleaned, ignoreCase = true)
-    }?.let { return it }
-
-    return when {
-        cleaned.contains("推进") || cleaned.contains("push", ignoreCase = true) -> CameraMovement.PUSH_IN
-        cleaned.contains("拉远") || cleaned.contains("pull", ignoreCase = true) -> CameraMovement.PULL_OUT
-        cleaned.contains("环绕") || cleaned.contains("orbit", ignoreCase = true) -> CameraMovement.ORBIT
-        cleaned.contains("跟拍") || cleaned.contains("follow", ignoreCase = true) -> CameraMovement.FOLLOW
-        cleaned.contains("仰拍") || cleaned.contains("pan", ignoreCase = true) -> CameraMovement.PAN_UP
-        cleaned.contains("固定") || cleaned.contains("fixed", ignoreCase = true) -> CameraMovement.FIXED
-        else -> fallback
-    }
-}
-
 fun resolveReframeTargetDimensions(targetAspectRatio: String): Pair<Int, Int> {
     val cleaned = targetAspectRatio.trim().lowercase(Locale.ROOT)
     return when (cleaned) {
@@ -612,8 +365,9 @@ fun resolveReframeTargetDimensions(targetAspectRatio: String): Pair<Int, Int> {
         "4:3" -> 1280 to 960
         "3:4" -> 960 to 1280
         "4:5" -> 1080 to 1350
+        "21:9" -> 1280 to 540
         else -> {
-            val preset = VideoAspectRatio.fromRatio(targetAspectRatio)
+            val preset = ComicAspectRatio.fromRatio(targetAspectRatio)
             preset.width to preset.height
         }
     }

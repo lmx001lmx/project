@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,8 +50,6 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -97,10 +97,11 @@ internal fun ProjectStudioTopChrome(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val defaultBadge = VideoProviderType.entries
-                .firstOrNull { it.id == project.defaultProviderId }?.displayName ?: project.defaultProviderId
+            val defaultBadge = com.huangguo.drama.domain.model.ImageProviderType.entries
+                .firstOrNull { it.id == project.defaultProviderId }?.displayName
+                ?: project.defaultProviderId
             Text(
-                text = "${project.genre.label} · ${VideoAspectRatio.fromRatio(project.aspectRatio).displayName} · $defaultBadge",
+                text = "${project.genre.label} · ${ComicAspectRatio.fromRatio(project.aspectRatio).displayName} · $defaultBadge",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1
@@ -252,68 +253,6 @@ internal fun ProjectStudioPreviewOverlay(
     onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
     onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
 ) {
-    episodeState.preview?.let { preview ->
-        VideoSequencePreviewDialog(
-            preview = preview,
-            aspectRatio = project.aspectRatio,
-            onAddQuickReviewNote = onAddShotReviewNote?.let { addReviewNote ->
-                { shotId, tag, comment ->
-                    if (selectedEpisodeId.isNotBlank()) {
-                        scope.launch {
-                            try {
-                                val created = addReviewNote(project.id, selectedEpisodeId, shotId, tag, comment)
-                                episodeState.episodeReviewNotes = listOf(created) + episodeState.episodeReviewNotes.filterNot { it.id == created.id }
-                                session.statusBanner = "已添加审片批注（${tag.label}）"
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                session.statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
-                            }
-                        }
-                    }
-                }
-            },
-            reviewNotes = episodeState.episodeReviewNotes,
-            onAddQuickReviewNoteWithTimestamp = onAddShotReviewNoteWithTimestamp?.let { addReviewNoteWithTs ->
-                { shotId, tag, comment, timestampMs ->
-                    if (selectedEpisodeId.isNotBlank()) {
-                        scope.launch {
-                            try {
-                                val created = addReviewNoteWithTs(project.id, selectedEpisodeId, shotId, tag, comment, timestampMs)
-                                episodeState.episodeReviewNotes = listOf(created) + episodeState.episodeReviewNotes.filterNot { it.id == created.id }
-                                session.statusBanner = "已添加审片批注（${tag.label} · ${timestampMs}ms）"
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                session.statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
-                            }
-                        }
-                    }
-                }
-            },
-            onCaptureCurrentFrameAsNextFirstFrame = onExtractShotFrameAtMs?.let { extractFrame ->
-                { shotId, sourceTimestampMs ->
-                    scope.launch {
-                        try {
-                            extractFrame(shotId, sourceTimestampMs, true).fold(
-                                onSuccess = { file ->
-                                    session.statusBanner = "已截取当前帧设为下一镜首帧：${file.name}"
-                                },
-                                onFailure = { err ->
-                                    session.statusBanner = "截帧设为下一镜首帧失败：${err.message ?: "未知错误"}"
-                                }
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            session.statusBanner = "截帧设为下一镜首帧失败：${e.message ?: "未知错误"}"
-                        }
-                    }
-                }
-            },
-            onDismiss = { episodeState.preview = null }
-        )
-    }
 }
 
 @Composable
@@ -339,7 +278,7 @@ internal fun EpisodeQuickNavigatorBar(
         }
     }
     val firstUnexportedEp = remember(episodes) {
-        episodes.firstOrNull { it.exportedVideoPath.isBlank() }
+        episodes.firstOrNull { it.exportedComicPath.isBlank() }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(

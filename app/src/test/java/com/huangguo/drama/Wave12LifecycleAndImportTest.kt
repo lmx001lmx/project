@@ -168,9 +168,6 @@ class Wave12LifecycleAndImportTest {
     @Test
     fun routeBuilders_encodeIdsAndOptionalEpisodeQuery() {
         assertEquals("studio/proj_123", buildStudioRoute("  proj_123  "))
-        assertEquals("player/drama_1", buildPlayerRoute("drama_1"))
-        assertEquals("player/drama_1", buildPlayerRoute("drama_1", episodeNumber = 0))
-        assertEquals("player/drama_1?episode=3", buildPlayerRoute("drama_1", episodeNumber = 3))
     }
 
     // --- StudioRouteHost: pure route/state helpers ---

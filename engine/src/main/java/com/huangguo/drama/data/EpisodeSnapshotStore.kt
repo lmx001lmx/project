@@ -1,9 +1,7 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.coroutines.CancellationException
@@ -30,28 +28,19 @@ data class SnapshotShotRecord(
     val projectId: String,
     val shotIndex: Int,
     val scale: String = ShotScale.MS.name,
-    val cameraMovement: String = CameraMovement.PUSH_IN.name,
     val characterIds: List<String> = emptyList(),
     val visualPrompt: String = "",
     val dialogue: String = "",
     val emotionMood: String = "紧张悬念",
-    val durationSeconds: Int = 5,
-    val firstFrameUrl: String = "",
-    val lastFrameUrl: String = "",
-    val providerId: String = "local_demo",
+    val providerId: String = "local_keyframe",
     val modelName: String = "",
     val status: String = ShotStatus.DRAFT.name,
     val progressPercent: Int = 0,
     val remoteTaskId: String = "",
-    val remoteVideoUrl: String = "",
-    val localVideoPath: String = "",
+    val keyframeLocalPath: String = "",
     val errorMessage: String = "",
     val updatedAt: Long = 0L,
     val sceneId: String = "",
-    val keyframeLocalPath: String = "",
-    val localAudioPath: String = "",
-    val audioDurationMs: Long = 0L,
-    val lipSyncedVideoPath: String = "",
     val remotePollEndpoint: String = "",
     val sfxCue: String = "",
     val transitionType: String = "cut",
@@ -66,34 +55,20 @@ data class SnapshotShotRecord(
         projectId = projectId,
         shotIndex = shotIndex,
         scale = ShotScale.entries.firstOrNull { it.name == scale } ?: ShotScale.MS,
-        cameraMovement = CameraMovement.entries.firstOrNull { it.name == cameraMovement } ?: CameraMovement.PUSH_IN,
         characterIds = characterIds,
         visualPrompt = visualPrompt,
         dialogue = dialogue,
         emotionMood = emotionMood,
-        durationSeconds = durationSeconds,
-        firstFrameUrl = firstFrameUrl,
-        lastFrameUrl = lastFrameUrl,
         providerId = providerId,
         modelName = modelName,
         status = ShotStatus.entries.firstOrNull { it.name == status } ?: ShotStatus.DRAFT,
         progressPercent = progressPercent,
         remoteTaskId = remoteTaskId,
-        remoteVideoUrl = remoteVideoUrl,
-        localVideoPath = localVideoPath,
+        keyframeLocalPath = keyframeLocalPath,
         errorMessage = errorMessage,
         updatedAt = updatedAt,
         sceneId = sceneId,
-        keyframeLocalPath = keyframeLocalPath,
-        localAudioPath = localAudioPath,
-        audioDurationMs = audioDurationMs,
-        lipSyncedVideoPath = lipSyncedVideoPath,
         remotePollEndpoint = remotePollEndpoint,
-        sfxCue = sfxCue,
-        transitionType = transitionType,
-        trimStartMs = trimStartMs,
-        trimEndMs = trimEndMs,
-        audioOffsetMs = audioOffsetMs,
         narration = narration
     )
 
@@ -104,34 +79,20 @@ data class SnapshotShotRecord(
             projectId = shot.projectId,
             shotIndex = shot.shotIndex,
             scale = shot.scale.name,
-            cameraMovement = shot.cameraMovement.name,
             characterIds = shot.characterIds,
             visualPrompt = shot.visualPrompt,
             dialogue = shot.dialogue,
             emotionMood = shot.emotionMood,
-            durationSeconds = shot.durationSeconds,
-            firstFrameUrl = shot.firstFrameUrl,
-            lastFrameUrl = shot.lastFrameUrl,
             providerId = shot.providerId,
             modelName = shot.modelName,
             status = shot.status.name,
             progressPercent = shot.progressPercent,
             remoteTaskId = shot.remoteTaskId,
-            remoteVideoUrl = shot.remoteVideoUrl,
-            localVideoPath = shot.localVideoPath,
+            keyframeLocalPath = shot.keyframeLocalPath,
             errorMessage = shot.errorMessage,
             updatedAt = shot.updatedAt,
             sceneId = shot.sceneId,
-            keyframeLocalPath = shot.keyframeLocalPath,
-            localAudioPath = shot.localAudioPath,
-            audioDurationMs = shot.audioDurationMs,
-            lipSyncedVideoPath = shot.lipSyncedVideoPath,
             remotePollEndpoint = shot.remotePollEndpoint,
-            sfxCue = shot.sfxCue,
-            transitionType = shot.transitionType,
-            trimStartMs = shot.trimStartMs,
-            trimEndMs = shot.trimEndMs,
-            audioOffsetMs = shot.audioOffsetMs,
             narration = shot.narration
         )
     }
@@ -149,21 +110,8 @@ data class EpisodeSnapshot(
     val shotCount: Int,
     val totalDurationSeconds: Int,
     val createdAt: Long = System.currentTimeMillis(),
-    val shots: List<SnapshotShotRecord> = emptyList(),
-    // null denotes snapshots written before Take history was recorded.
-    val takes: List<ShotTake>? = null
-) {
-    internal fun hasValidTakes(): Boolean {
-        val records = takes ?: return true
-        val shotIds = shots.mapTo(hashSetOf()) { it.id }
-        val ids = hashSetOf<String>()
-        val selected = hashSetOf<String>()
-        return records.all { take ->
-            take.projectId == projectId && take.shotId in shotIds && take.id.isNotBlank() &&
-                ids.add(take.id) && (!take.isSelected || selected.add(take.shotId))
-        }
-    }
-}
+    val shots: List<SnapshotShotRecord> = emptyList()
+)
 
 /**
  * 「章节分镜版本快照与一键回滚」端侧原子存储引擎。
@@ -185,7 +133,6 @@ class EpisodeSnapshotStore(
         label: String,
         shots: List<StoryboardShot>,
         preserveHistory: Boolean = false,
-        takes: List<ShotTake>? = null,
         deferRetention: Boolean = false
     ): EpisodeSnapshot = withContext(Dispatchers.IO) {
         val normalizedProjectId = projectId.trim()
@@ -210,12 +157,10 @@ class EpisodeSnapshotStore(
                 episodeId = normalizedEpisodeId,
                 label = normalizedLabel,
                 shotCount = shots.size,
-                totalDurationSeconds = shots.sumOf { it.durationSeconds.coerceAtLeast(0) },
+                totalDurationSeconds = 0,
                 createdAt = createdAt,
-                shots = shots.map { SnapshotShotRecord.fromShot(it) },
-                takes = takes
+                shots = shots.map { SnapshotShotRecord.fromShot(it) }
             )
-            require(snapshot.hasValidTakes()) { "快照中的分镜版本归属或定稿异常" }
 
             val retained = (existing + snapshot)
                 .sortedByDescending { it.createdAt }
@@ -265,7 +210,7 @@ class EpisodeSnapshotStore(
                 "章节快照已变更，请重试"
             }
             require(updated.all { snapshot ->
-                snapshot.projectId == projectId && snapshot.episodeId == episodeId && snapshot.hasValidTakes() &&
+                snapshot.projectId == projectId && snapshot.episodeId == episodeId &&
                     snapshot.shotCount == snapshot.shots.size && snapshot.shots.all {
                         it.projectId == projectId && it.episodeId == episodeId
                     } && snapshot.shots.distinctBy { it.id }.size == snapshot.shots.size
@@ -284,7 +229,7 @@ class EpisodeSnapshotStore(
         val snapshots = snapshotJson.decodeFromString(snapshotListSerializer, file.readText())
         check(snapshots.all { snapshot ->
             snapshot.projectId == projectId && snapshot.episodeId == episodeId &&
-                snapshot.shotCount == snapshot.shots.size && snapshot.hasValidTakes() &&
+                snapshot.shotCount == snapshot.shots.size &&
                 snapshot.shots.all { it.projectId == projectId && it.episodeId == episodeId }
         }) { "章节快照不完整或归属异常，无法核对素材引用" }
         return snapshots

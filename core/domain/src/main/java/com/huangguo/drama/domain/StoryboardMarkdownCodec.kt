@@ -1,6 +1,5 @@
 package com.huangguo.drama.domain
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -15,14 +14,12 @@ data class ParsedMarkdownShotRow(
     val shotId: String? = null,
     val shotIndex: Int? = null,
     val scaleRaw: String = "",
-    val cameraMovementRaw: String = "",
     val characterNames: List<String> = emptyList(),
     val sceneName: String = "",
     val emotionMood: String = "",
     val visualPrompt: String = "",
     val narration: String = "",
     val dialogue: String = "",
-    val durationSeconds: Int? = null,
     val isLegacySixColumn: Boolean = false
 )
 
@@ -84,7 +81,6 @@ object StoryboardMarkdownCodec {
             appendLine("- **题材类型**：${project.genre.label}")
             appendLine("- **画幅比例**：${project.aspectRatio}")
             appendLine("- **视觉风格**：${project.visualStyle}")
-            appendLine("- **旁白音色**：${project.narratorVoiceId}")
             appendLine("- **核心梗概**：${project.logline}")
             appendLine()
 
@@ -115,16 +111,16 @@ object StoryboardMarkdownCodec {
                     appendLine("> 尾钩悬念：${ep.hookEnding.trim()}")
                     appendLine()
                 }
-                appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |")
-                appendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+                appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |")
+                appendLine("| --- | --- | --- | --- | --- | --- | --- | --- |")
 
                 val shots = shotsByEpisodeId[ep.id].orEmpty().sortedBy { it.shotIndex }
                 if (shots.isEmpty()) {
-                    appendLine("| - | - | - | - | - | （本章节暂无分镜） | - | - | 0s |")
+                    appendLine("| - | - | - | - | - | （本章节暂无分镜） | - | - |")
                 } else {
                     shots.forEach { shot ->
                         val shotNumCell = "#${shot.shotIndex} <!-- shot:${shot.id} -->"
-                        val scaleCamCell = "${shot.scale.label}/${shot.cameraMovement.label}"
+                        val scaleCamCell = shot.scale.label
                         val charCell = shot.characterIds
                             .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
                             .distinct()
@@ -144,7 +140,7 @@ object StoryboardMarkdownCodec {
                         appendLine(
                             "| $shotNumCell | ${escapeCell(scaleCamCell)} | ${escapeCell(charCell)} | " +
                                 "${escapeCell(sceneCell)} | ${escapeCell(moodCell)} | $visualCell | " +
-                                "$narrationCell | $dialogueCell | ${shot.durationSeconds}s |"
+                                "$narrationCell | $dialogueCell |"
                         )
                     }
                 }
@@ -248,7 +244,7 @@ object StoryboardMarkdownCodec {
             // Detect header row
             val firstCellPlain = ANY_HTML_COMMENT_REGEX.replace(rawCells[0], "").trim()
             if (isHeaderRow(firstCellPlain, rawCells)) {
-                tableColumnMode = if (rawCells.size >= 9) 9 else 6
+                tableColumnMode = if (rawCells.size >= 8) 8 else 6
                 if (!hasStartedBlock) {
                     hasStartedBlock = true
                     currentEpisodeId = pendingEpisodeId
@@ -265,11 +261,11 @@ object StoryboardMarkdownCodec {
             }
 
             val effectiveMode = when {
-                tableColumnMode == 9 || rawCells.size >= 9 -> 9
+                tableColumnMode == 8 || rawCells.size >= 8 -> 8
                 else -> 6
             }
 
-            val parsedRow = if (effectiveMode == 9) {
+            val parsedRow = if (effectiveMode == 8) {
                 parseNineColumnRow(rawCells)
             } else {
                 parseLegacySixColumnRow(rawCells)
@@ -283,6 +279,22 @@ object StoryboardMarkdownCodec {
         return blocks
     }
 
+    fun resolveTargetEpisodeBlock(
+        blocks: List<ParsedMarkdownEpisodeBlock>,
+        episodeId: String,
+        episodeNumber: Int? = null
+    ): ParsedMarkdownEpisodeBlock? {
+        blocks.firstOrNull { it.episodeId == episodeId && it.rows.isNotEmpty() }?.let { return it }
+        // If the Markdown explicitly declares episode IDs, never silently fall back to another episode (e.g. Episode 1).
+        if (blocks.any { !it.episodeId.isNullOrBlank() }) return null
+        val nonEmptyBlocks = blocks.filter { it.rows.isNotEmpty() }
+        if (episodeNumber != null) {
+            nonEmptyBlocks.firstOrNull { it.episodeNumber == episodeNumber }?.let { return it }
+            if (nonEmptyBlocks.any { it.episodeNumber != null }) return null
+        }
+        return if (nonEmptyBlocks.size == 1) nonEmptyBlocks.first() else null
+    }
+
     fun mergeIntoExistingShots(
         projectId: String,
         episodeId: String,
@@ -292,12 +304,11 @@ object StoryboardMarkdownCodec {
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
         foreignShotIds: Set<String> = emptySet(),
-        defaultProviderId: String = "local_demo",
+        defaultProviderId: String = "local_keyframe",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val blocks = decode(markdown)
-        val targetBlock = blocks.firstOrNull { it.episodeId == episodeId && it.rows.isNotEmpty() }
-            ?: blocks.firstOrNull { it.rows.isNotEmpty() }
+        val targetBlock = resolveTargetEpisodeBlock(blocks, episodeId)
         val rows = targetBlock?.rows.orEmpty()
         return mergeIntoExistingShots(
             projectId = projectId,
@@ -322,7 +333,7 @@ object StoryboardMarkdownCodec {
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
         foreignShotIds: Set<String> = emptySet(),
-        defaultProviderId: String = "local_demo",
+        defaultProviderId: String = "local_keyframe",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val sortedExisting = existingShots.sortedBy { it.shotIndex }
@@ -370,7 +381,6 @@ object StoryboardMarkdownCodec {
                 }
 
                 val newScale = parseShotScale(row.scaleRaw) ?: matchedExisting.scale
-                val newCamera = parseCameraMovement(row.cameraMovementRaw) ?: matchedExisting.cameraMovement
                 val newCharacterIds = if (!row.isLegacySixColumn) {
                     if (row.characterNames.isEmpty()) {
                         emptyList()
@@ -384,8 +394,9 @@ object StoryboardMarkdownCodec {
                                 unresolvedAssets.add(name)
                             }
                         }
-                        // A misspelled asset is not an instruction to drop an existing binding.
-                        if (resolved.size == row.characterNames.size) resolved.distinct() else matchedExisting.characterIds
+                        // Keep resolved character edits even if one name on the row is unresolved;
+                        // only preserve existing bindings when none of the names resolve.
+                        if (resolved.isNotEmpty()) resolved.distinct() else matchedExisting.characterIds
                     }
                 } else {
                     matchedExisting.characterIds
@@ -415,30 +426,25 @@ object StoryboardMarkdownCodec {
                 val newVisualPrompt = row.visualPrompt.ifBlank { matchedExisting.visualPrompt }
                 val newNarration = row.narration
                 val newDialogue = row.dialogue
-                val newDuration = row.durationSeconds?.coerceIn(1, 60) ?: matchedExisting.durationSeconds
 
                 val hasEditorialChange = newScale != matchedExisting.scale ||
-                    newCamera != matchedExisting.cameraMovement ||
                     newCharacterIds != matchedExisting.characterIds ||
                     newSceneId != matchedExisting.sceneId ||
                     newEmotion != matchedExisting.emotionMood ||
                     newVisualPrompt != matchedExisting.visualPrompt ||
                     newNarration != matchedExisting.narration ||
-                    newDialogue != matchedExisting.dialogue ||
-                    newDuration != matchedExisting.durationSeconds
+                    newDialogue != matchedExisting.dialogue
 
                 val updatedShot = if (hasEditorialChange) {
                     updatedCount++
                     matchedExisting.copy(
                         scale = newScale,
-                        cameraMovement = newCamera,
                         characterIds = newCharacterIds,
                         sceneId = newSceneId,
                         emotionMood = newEmotion,
                         visualPrompt = newVisualPrompt,
                         narration = newNarration,
                         dialogue = newDialogue,
-                        durationSeconds = newDuration,
                         updatedAt = nowMs
                     )
                 } else {
@@ -489,12 +495,10 @@ object StoryboardMarkdownCodec {
                         projectId = projectId,
                         shotIndex = mergedList.size + 1,
                         scale = parseShotScale(row.scaleRaw) ?: ShotScale.MS,
-                        cameraMovement = parseCameraMovement(row.cameraMovementRaw) ?: CameraMovement.PUSH_IN,
                         characterIds = resolvedCharacterIds.distinct(),
                         visualPrompt = row.visualPrompt,
                         dialogue = row.dialogue,
                         emotionMood = row.emotionMood.ifBlank { "紧张悬念" },
-                        durationSeconds = (row.durationSeconds ?: 5).coerceIn(1, 60),
                         providerId = defaultProviderId,
                         status = ShotStatus.DRAFT,
                         updatedAt = nowMs,
@@ -597,20 +601,18 @@ object StoryboardMarkdownCodec {
         val emotionMood = normalizeOptionalCell(unescapeCell(cells[4]))
         val narration = normalizeOptionalCell(unescapeCell(cells[6]))
         val dialogue = normalizeOptionalCell(unescapeCell(cells[7]))
-        val durationSec = DURATION_REGEX.find(unescapeCell(cells[8]))?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val durationSec = DURATION_REGEX.find(unescapeCell(cells.getOrNull(8).orEmpty()))?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         return ParsedMarkdownShotRow(
             shotId = shotId,
             shotIndex = shotIndex,
             scaleRaw = scaleRaw,
-            cameraMovementRaw = cameraRaw,
             characterNames = characterNames,
             sceneName = sceneName,
             emotionMood = emotionMood,
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            durationSeconds = durationSec,
             isLegacySixColumn = false
         )
     }
@@ -635,11 +637,9 @@ object StoryboardMarkdownCodec {
             shotId = shotId,
             shotIndex = shotIndex,
             scaleRaw = scaleRaw,
-            cameraMovementRaw = cameraRaw,
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            durationSeconds = durationSec,
             isLegacySixColumn = true
         )
     }
@@ -659,14 +659,6 @@ object StoryboardMarkdownCodec {
         val clean = raw.trim()
         if (clean.isEmpty()) return null
         return ShotScale.entries.firstOrNull {
-            it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
-        }
-    }
-
-    private fun parseCameraMovement(raw: String): CameraMovement? {
-        val clean = raw.trim()
-        if (clean.isEmpty()) return null
-        return CameraMovement.entries.firstOrNull {
             it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
         }
     }

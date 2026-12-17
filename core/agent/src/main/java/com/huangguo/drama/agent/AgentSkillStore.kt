@@ -20,7 +20,7 @@ data class AgentSkill(
 )
 
 /**
- * 小说转视频总脑 Agent 的技能仓库（SKILL.md 文件持久化 + 内置默认技能管理）。
+ * 小说转漫画总脑 Agent 的技能仓库（SKILL.md 文件持久化 + 内置默认技能管理）。
  *
  * 目录结构：`<skillsRootDir>/<skill-name>/SKILL.md`，采用 YAML frontmatter + Markdown 正文格式。
  * 所有读写操作通过对象锁串行化，并通过临时文件 + 原子重命名防止并发写入损坏。
@@ -30,7 +30,11 @@ class AgentSkillStore(
 ) {
     private val lock = Any()
 
-    init {
+    @Volatile
+    private var initialized = false
+
+    fun ensureInitialized() {
+        if (initialized) return
         synchronized(lock) {
             ensureBuiltInSkillsInitializedLocked()
         }
@@ -158,6 +162,7 @@ class AgentSkillStore(
     fun resetBuiltInSkill(name: String): Result<AgentSkill> = synchronized(lock) {
         runCatching {
             validateSkillNameOrThrow(name)
+            ensureBuiltInSkillsInitializedLocked()
             val defaultSkill = BUILT_IN_SKILL_MAP[name]
                 ?: throw IllegalArgumentException("「$name」不是内置技能，无法恢复默认")
             val skillFile = resolveSkillFileLocked(name)
@@ -220,6 +225,11 @@ class AgentSkillStore(
     }
 
     private fun ensureBuiltInSkillsInitializedLocked() {
+        if (initialized) return
+        DEPRECATED_CINEMA_SKILLS.forEach { legacyName ->
+            val legacyDir = File(skillsRootDir, legacyName)
+            if (legacyDir.exists()) runCatching { legacyDir.deleteRecursively() }
+        }
         if (!skillsRootDir.exists()) {
             skillsRootDir.mkdirs()
         }
@@ -232,6 +242,7 @@ class AgentSkillStore(
                 )
             }
         }
+        initialized = true
     }
 
     private fun resolveSkillDirLocked(name: String): File? {
@@ -421,112 +432,28 @@ class AgentSkillStore(
         }
 
     companion object {
+        private const val FRONTMATTER_DELIMITER = "---"
+        private const val TRUNCATION_NOTICE = "\n...（技能目录已截断）"
         const val SKILL_FILE_NAME = "SKILL.md"
         const val DEFAULT_CATALOG_MAX_CHARS = 3200
 
-        const val SKILL_NOVEL_TO_CINEMA_PIPELINE = "novel-to-cinema-pipeline"
-        const val SKILL_CHARACTER_CONSISTENCY_AUDIT = "character-consistency-audit"
-        const val SKILL_CINEMATIC_STORYBOARD_POLISH = "cinematic-storyboard-polish"
-        const val SKILL_EPISODE_QUALITY_GATE = "episode-quality-gate"
         const val SKILL_NOVEL_TO_COMIC_PIPELINE = "novel-to-comic-pipeline"
+        const val SKILL_CHARACTER_CONSISTENCY_AUDIT = "character-consistency-audit"
 
-        private const val FRONTMATTER_DELIMITER = "---"
-        private const val TRUNCATION_NOTICE = "...（更多技能已省略，请按需检索）"
+        private val DEPRECATED_CINEMA_SKILLS = setOf(
+            "novel-to-cinema-pipeline",
+            "cinematic-storyboard-polish",
+            "episode-quality-gate"
+        )
 
         private val SKILL_NAME_REGEX = Regex("^[a-z0-9_-]{2,64}$")
 
         private val BUILT_IN_SKILL_ORDER = listOf(
-            SKILL_NOVEL_TO_CINEMA_PIPELINE,
-            SKILL_CHARACTER_CONSISTENCY_AUDIT,
-            SKILL_CINEMATIC_STORYBOARD_POLISH,
-            SKILL_EPISODE_QUALITY_GATE,
-            SKILL_NOVEL_TO_COMIC_PIPELINE
+            SKILL_NOVEL_TO_COMIC_PIPELINE,
+            SKILL_CHARACTER_CONSISTENCY_AUDIT
         )
 
         private val BUILT_IN_SKILLS: List<AgentSkill> = listOf(
-            AgentSkill(
-                name = SKILL_NOVEL_TO_CINEMA_PIPELINE,
-                title = "全自动小说转电影流水线",
-                description = "从原著解析、故事圣经与角色定妆、视觉一致性核验、项目画幅电影分镜、首尾帧生图、视频渲染、情感配音到成片合成与质检的端到端标准作业流。",
-                body = """
-                    # 全自动小说转电影流水线
-
-                    执行长篇小说影视化任务时，严格按以下 8 阶段顺序推进，每阶段确认产物就绪后再进入下一阶段：
-
-                    1. **工程盘点与原著解析**：先调用 `get_project_status` 盘点当前章节、角色与资产进度；新文本先调用 `import_novel_text` 导入，再通过 `read_chapter_source` 通读目标章节原文，禁止凭空脑补剧情。
-                    2. **设定集与角色定妆**：调用 `build_story_bible` 增量采样并报告未覆盖章节，按需继续提炼世界观、人物档案、服装道具与美术基调；随后调用 `generate_character_portraits` 生成主要角色定妆照，并在触发人物审批门控时等待用户确认。
-                    3. **视觉一致性前置检查**：对关键角色定妆照与核心场景概念图调用 `inspect_visual_consistency`，确保五官、发型、服饰与年代设定严格一致，不合格立即重绘。
-                    4. **项目画幅电影分镜与忠实度校验**：调用 `adapt_chapter_storyboard` 按项目画幅拆解并自动核验分镜。若仍有遗漏请暂停制作并让用户复核；已审稿不得再次改编。
-                    5. **首尾帧关键画面生成**：调用 `generate_chapter_keyframes` 生成各镜关键首帧/尾帧，保持同一场景内色调、光线方向与服装连贯。
-                    6. **视频镜头渲染**：调用 `generate_chapter_videos` 执行图生视频/首尾帧渲染，优先保障主角特写与动作镜头的运动自然度与物理连贯性。
-                    7. **情感配音与声画对齐**：调用 `generate_chapter_voiceover` 生成分角色情感对白与旁白音轨，核对语速、停顿与镜头时长匹配。
-                    8. **成片合成与最终质检**：调用 `compose_chapter_video` 合成单集（多集连播时再调用 `merge_long_film`），并配合 `episode-quality-gate` 技能完成坏帧排查与定点自愈。
-                """.trimIndent(),
-                enabled = true,
-                builtIn = true
-            ),
-            AgentSkill(
-                name = SKILL_CHARACTER_CONSISTENCY_AUDIT,
-                title = "角色定妆与多镜一致性核验规范",
-                description = "利用视觉质检工具核查角色定妆照与跨镜头外观一致性，并制定分级重绘与提示词收敛策略。",
-                body = """
-                    # 角色定妆与多镜一致性核验规范
-
-                    在定妆照生成与分镜首帧产出后，按以下规则执行视觉一致性审计：
-
-                    1. **核验维度清单**：调用 `inspect_visual_consistency` 时，在 `expected_description` 中明确列出：性别与年龄段、面部特征与发型发色、核心服饰款式与主配色、标志性配饰/伤疤/道具、时代与画风基调。
-                    2. **定妆照基准锁定**：每个核心角色必须先通过定妆照审核，再进入批量分镜生图；若角色存在多套换装，需在设定集中按场景拆分独立造型锚点。
-                    3. **失败分级与重试策略**：
-                       - **轻度偏差**（光影偏色、构图略偏）：保持主体描述不变，强化环境光与构图约束后重绘 1 次。
-                       - **中度偏差**（服饰细节错乱、配饰缺失）：精简冗余背景修饰词，把服饰与标志道具前移到提示词前 30% 后重绘，最多重试 2 次。
-                       - **重度穿帮**（换脸、性别/年龄错乱、多肢体、画风崩坏）：回退检查角色定妆设定描述是否存在矛盾词，修正锚点后再重绘；连续 3 次仍不达标时向用户汇报具体冲突并请求人工裁定。
-                    4. **严禁整批无脑重跑**：仅针对质检未通过的单个角色或单个镜头执行定点重绘，保留已达标资产。
-                """.trimIndent(),
-                enabled = true,
-                builtIn = true
-            ),
-            AgentSkill(
-                name = SKILL_CINEMATIC_STORYBOARD_POLISH,
-                title = "项目画幅影视级分镜与运镜润色规范",
-                description = "规范项目画幅下的电影构图、景别切换节奏、轴线逻辑与图生视频运镜提示词润色标准。",
-                body = """
-                    # 项目画幅影视级分镜与运镜润色规范
-
-                    编写或润色 `adapt_chapter_storyboard` 产出的分镜脚本时，遵守以下影视工业准则：
-
-                    1. **电影画幅思维**：以项目实际画幅构图安排前景遮挡、中景主体与远景纵深，利用三分法与负空间交代环境关系，杜绝大头贴与静态 PPT 感。
-                    2. **景别节奏设计**：
-                       - 场景开场以「大远景/全景」建立空间与时间氛围；
-                       - 对话与情绪推进交替使用「中景 → 过肩镜头 → 近景/特写」，关键台词或微表情落点给特写；
-                       - 动作冲突段缩短单镜时长（2~4 秒）加快剪辑呼吸感，抒情/悬疑段适当拉长（5~8 秒）。
-                    3. **180 度轴线与视线匹配**：双人对话镜头严格保持人物左右站位与视线方向一致，切镜不跳轴。
-                    4. **可拍可渲染的提示词写法**：
-                       - 画面提示词只写「镜头可见的物理元素」（主体动作、光线质感、35mm/50mm 景深、材质细节），禁止出现抽象心理独白或不可视比喻；
-                       - 运镜指令单镜聚焦 1 个主运动（如缓慢推镜、跟拍横移、微仰起幅），避免同时叠加多种剧烈运镜导致视频渲染畸变。
-                """.trimIndent(),
-                enabled = true,
-                builtIn = true
-            ),
-            AgentSkill(
-                name = SKILL_EPISODE_QUALITY_GATE,
-                title = "成片质检与单镜自愈重绘闭环",
-                description = "成片合成前后的完整性巡检、坏文件识别与单镜定点自愈重绘闭环，杜绝因局部缺陷重跑整集。",
-                body = """
-                    # 成片质检与单镜自愈重绘闭环
-
-                    在执行 `compose_chapter_video` 前后，按以下闭环完成质量把关与低成本自愈：
-
-                    1. **资产完整性预检**：先调用 `get_project_status` 核对目标章节的分镜数量、关键帧图片路径、视频片段路径与配音音轨路径，标出缺失、空路径或零字节坏文件。
-                    2. **抽检与异常定位**：对首镜、情绪高潮镜、人物首次出场镜以及时长异常镜头调用 `inspect_visual_consistency` 核查画面穿帮、黑屏、静态冻结或人物漂移。
-                    3. **单镜定点自愈（禁止整集重跑）**：
-                       - 仅缺关键帧或首帧穿帮：只对故障镜号重跑生图，通过一致性核验后再补渲染该镜视频；
-                       - 仅视频渲染失败或运动畸变：保留已达标首帧，收窄运镜幅度后仅重渲染该单镜；
-                       - 仅配音缺失或断句异常：使用 `regenerate_shot_media`（shot_id、media_type=voiceover）单独重新生成对应台词音轨，不触碰视频资产。
-                    4. **回归验证与放行**：所有故障镜修复完毕后重新执行 `compose_chapter_video`，确认最终成片文件存在、非空且音画完整，再向用户交付结果并如实列出本次自愈修复的镜号。
-                """.trimIndent(),
-                enabled = true,
-                builtIn = true
-            ),
             AgentSkill(
                 name = SKILL_NOVEL_TO_COMIC_PIPELINE,
                 title = "全自动小说转漫画流水线",
@@ -547,6 +474,23 @@ class AgentSkillStore(
                     6. **漫画结构零重绘编辑与章节清理**：需要调整话名或分格结构时，调用 `edit_comic_structure` 执行 `rename_chapter`、`delete_panel`、`reorder_panels` 或 `update_page_layout`，所有结构调整均复用已有底图、无需重绘图片；当用户明确要求移除废弃漫画话时，指定准确的 `chapter_id` 调用 `delete_comic_chapter` 并等待用户审批。改编默认新建版本，禁止擅自覆盖。删除或覆盖仅限已获批准的版本；预算审批后按原参数继续一次，禁止重复付费生产。
                     7. **成稿复核与 PDF/CBZ 导出**：确认全话分格画面、矢量气泡与排版结构无误后，调用 `export_comic_chapter` 合成并导出目标格式的成品漫画（PDF 或 CBZ），核对导出文件存在且非空后再向用户交付。
                     用户要求补格时，使用 `edit_comic_structure` 的 `insert_panel` 创建待绘制分格，再按需单格生图；要求恢复旧图时，先用 `get_comic_chapter` 查询历史图片及编号，再执行 `restore_panel_image`，恢复后重新质检。禁止用重新生图代替历史回退。封面与署名通过 `update_publication` 保存，阅读方向通过 `update_reading_direction`（`LTR`/`RTL`）切换，随后重新导出。多话装订时调用 `export_comic_omnibus`，使用准确且不重复的 `chapter_ids` 按用户指定顺序导出（可选开启 `include_cover_and_toc` 生成封面与目录页）；合集只做本地排版，不额外生图。
+                """.trimIndent(),
+                enabled = true,
+                builtIn = true
+            ),
+            AgentSkill(
+                name = SKILL_CHARACTER_CONSISTENCY_AUDIT,
+                title = "角色与场景视觉一致性核验",
+                description = "漫画角色与场景视觉一致性核验规范，防止多格/跨话换脸、换装与画风漂移",
+                body = """
+# 漫画角色与场景视觉一致性核验规范
+
+1. 先通过 `generate_character_portraits` 生成并锁定主角设定图与核心场景参考图。
+2. 绘制分格后调用 `inspect_comic_quality` 或 `inspect_visual_consistency`，重点核查：
+   - 角色发型、发色、脸型、服饰与配饰是否与视觉圣经一致；
+   - 画风、线稿粗细与色调是否在整话内保持统一；
+   - 是否存在多指、五官错位、乱码文字或水印。
+3. 发现不合格分格时，调用 `regenerate_comic_panel` 补充针对性修正提示词重绘。
                 """.trimIndent(),
                 enabled = true,
                 builtIn = true

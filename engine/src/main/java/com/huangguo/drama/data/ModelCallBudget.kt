@@ -2,27 +2,18 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.data.remote.HttpCallResult
-import com.huangguo.drama.data.remote.videoInputDigest
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import okio.HashingSource
-import okio.blackholeSink
-import okio.buffer
-import okio.source
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -32,8 +23,6 @@ import kotlin.coroutines.CoroutineContext
 class MediaGenerationPlan(
     val shots: List<StoryboardShot> = emptyList(),
     val image: ImageModelConfig? = null,
-    val voice: TtsModelConfig? = null,
-    val videos: List<VideoModelConfig>? = null,
     val routing: ProjectModelRoutingConfig? = null,
     val verifyInputs: suspend () -> Unit
 ) : AbstractCoroutineContextElement(Key) {
@@ -48,7 +37,7 @@ internal suspend fun <T> withCommittedShot(original: StoryboardShot, saved: Stor
     plan.requireOriginal(original)
     check(original.id == saved.id && original.episodeId == saved.episodeId && original.projectId == saved.projectId)
     if (original == saved) return block()
-    return withContext(MediaGenerationPlan(listOf(saved), plan.image, plan.voice, plan.videos, plan.routing, plan.verifyInputs)) {
+    return withContext(MediaGenerationPlan(listOf(saved), plan.image, plan.routing, plan.verifyInputs)) {
         block()
     }
 }
@@ -60,12 +49,6 @@ internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConf
     }
 }
 
-internal suspend fun DramaRepository.verifyMediaPlanTts(config: TtsModelConfig) {
-    currentCoroutineContext()[MediaGenerationPlan]?.let { plan ->
-        check(plan.voice == config) { "配音模型已变化，请重新核价" }
-        plan.verifyInputs()
-    }
-}
 
 /** Child calls inherit this operation; unrelated work against the same ledger does not. */
 class OperationCosts(
@@ -129,17 +112,6 @@ suspend fun DramaRepository.pendingModelCharges(): List<BudgetReservation> = Bud
     pending.outstandingAfter(readActualCostLedgerEntriesImpl(strict = true)).filter { item ->
         if (item.amountCny <= 1e-9) BudgetLedgerCoordinator.releaseReservation(item)
         item.amountCny > 1e-9
-    }.map { item ->
-        if (item.videoShotId.isBlank() || item.acceptedTaskId.isNotBlank()) return@map item
-        val shot = dao.getShot(item.videoShotId)?.toDomain()
-        val resolvedTaskId = when {
-            shot != null && shot.projectId == item.projectId && (shot.hasPendingRemoteTask() ||
-                (item.videoProviderId.isBlank() && shot.remoteTaskId.isNotBlank())) -> shot.remoteTaskId
-            else -> BudgetLedgerCoordinator.findAcceptedVideoTask(costLedgerFile, item.projectId, item.videoShotId)?.taskId.orEmpty()
-        }
-        if (resolvedTaskId.isNotBlank()) {
-            item.copy(acceptedTaskId = resolvedTaskId)
-        } else item
     }.sortedByDescending { it.createdAtMs }
 }
 
@@ -162,7 +134,6 @@ suspend fun DramaRepository.reconcileModelCharge(
             if (video) {
                 check(charged || taskId.isBlank()) { "服务商已接单，请续接原任务，不能按未接单释放" }
                 check(supplied.isBlank() || supplied == taskId) { "原任务 ID 已变化，请刷新核对" }
-                if (supplied.isNotEmpty()) bindOriginalVideoTask(item, supplied)
             }
             val stage = when {
                 video -> "VIDEO"
@@ -188,22 +159,6 @@ suspend fun DramaRepository.reconcileModelCharge(
     }
 }
 
-private suspend fun DramaRepository.bindOriginalVideoTask(item: BudgetReservation, taskId: String) {
-    val row = checkNotNull(dao.getShot(item.videoShotId)) { "原分镜不存在" }
-    val shot = row.toDomain()
-    check(shot.projectId == item.projectId && !isShotLocked(shot.id)) { "原分镜已变更或锁定" }
-    if (shot.hasPendingRemoteTask() && shot.remoteTaskId == taskId) return
-    check(!shot.hasPendingRemoteTask() && shot.status != ShotStatus.COMPLETED) { "已存在任务或成片，请勿覆盖" }
-    check(item.videoInputDigest == shot.videoInputDigest()) { "原分镜内容已变更，无法绑定旧任务" }
-    val provider = VideoProviderType.entries.singleOrNull { it.id == item.videoProviderId && it != VideoProviderType.LOCAL_DEMO }
-        ?: error("缺少原供应商信息，无法绑定任务")
-    val resumed = shot.copy(providerId = provider.id, modelName = item.videoModel, status = ShotStatus.POLLING,
-        remoteTaskId = taskId, remotePollEndpoint = "", remoteVideoUrl = "", progressPercent = 25,
-        errorMessage = "", updatedAt = System.currentTimeMillis())
-    check(dao.updateShotGeneration(resumed.toEntity(), expected = row) != null) { "分镜已变更，请刷新核对" }
-    runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, shot.id, taskId) }
-}
-
 /** Approval checks include outstanding calls across operations. The actual-cost view stays settled-only. */
 suspend fun DramaRepository.projectBudgetUsageCny(projectId: String): Double = BudgetLedgerCoordinator.withLedgerLock {
     val id = projectId.trim()
@@ -222,22 +177,6 @@ suspend fun DramaRepository.batchCostCny(operationId: String): Double = BudgetLe
         .filter { it.operationId == operationId || it.batchOperationId == operationId }
         .outstandingAfter(entries).sumOf { it.amountCny }
     entries.sumOf { it.amountCny } + pending
-}
-
-/** A fresh file-host URL must not turn a replay of the same local audio into a new paid job. */
-internal class LocalLipSyncInput(val videoUrl: String, val audioHash: String) : AbstractCoroutineContextElement(Key) {
-    companion object Key : CoroutineContext.Key<LocalLipSyncInput>
-}
-
-internal suspend fun <T> withLipSyncInputIdentity(shot: StoryboardShot, audioPublicUrl: String, block: suspend () -> T): T {
-    // Explicit URLs are themselves part of the original model request, independent of any local file.
-    if (audioPublicUrl.isNotBlank()) return block()
-    val hash = withContext(Dispatchers.IO) {
-        val digest = HashingSource.sha256(File(shot.localAudioPath).source())
-        digest.buffer().use { check(it.readAll(blackholeSink()) > 0L) { "本地配音文件为空" } }
-        digest.hash.hex()
-    }
-    return withContext(LocalLipSyncInput(shot.remoteVideoUrl.trim(), hash)) { block() }
 }
 
 class ScriptRequestBudget(

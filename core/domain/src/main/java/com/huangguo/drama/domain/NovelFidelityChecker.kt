@@ -19,7 +19,6 @@ data class DialogueCheck(
 data class NovelFidelityReport(
     val dialogueCoveragePercent: Int,
     val missingCharacterNames: List<String>,
-    val estimatedTotalDurationSec: Int,
     val shotCount: Int,
     val suggestions: List<String>,
     val summary: String,
@@ -59,7 +58,6 @@ object NovelFidelityChecker {
     ): NovelFidelityReport {
         val sourceText = episode.sourceNovelText.ifBlank { episode.synopsis }
         val shotCount = shots.size
-        val estimatedTotalDurationSec = shots.sumOf { it.durationSeconds }
 
         val extractedQuotes = checkDialogues(sourceText, shots.sortedBy { it.shotIndex }, projectCharacters)
         val extractedNarrations = extractKeyNarrationSentences(sourceText)
@@ -125,7 +123,6 @@ object NovelFidelityChecker {
             dialogueCoveragePercent = dialogueCoveragePercent,
             narrationCoveragePercent = narrationCoveragePercent,
             missingCharacterNames = missingCharacterNames,
-            estimatedTotalDurationSec = estimatedTotalDurationSec,
             shotCount = shotCount
         )
 
@@ -148,12 +145,11 @@ object NovelFidelityChecker {
         } else {
             "原著叙事覆盖率 ${narrationCoveragePercent}%"
         }
-        val summary = "共 ${shotCount} 个分镜（预计 ${estimatedTotalDurationSec} 秒），${coverageSummary}，${characterSummary}。"
+        val summary = "共 ${shotCount} 个分镜，${coverageSummary}，${characterSummary}。"
 
         return NovelFidelityReport(
             dialogueCoveragePercent = dialogueCoveragePercent,
             missingCharacterNames = missingCharacterNames,
-            estimatedTotalDurationSec = estimatedTotalDurationSec,
             shotCount = shotCount,
             suggestions = if (differences.isEmpty()) suggestions else differences + suggestions.filterNot { "可直接进入" in it },
             summary = summary,
@@ -393,7 +389,6 @@ object NovelFidelityChecker {
         dialogueCoveragePercent: Int,
         narrationCoveragePercent: Int,
         missingCharacterNames: List<String>,
-        estimatedTotalDurationSec: Int,
         shotCount: Int
     ): List<String> {
         val list = mutableListOf<String>()
@@ -413,9 +408,6 @@ object NovelFidelityChecker {
         }
         if (missingCharacterNames.isNotEmpty()) {
             list.add("原著中出现的角色「${missingCharacterNames.joinToString("、")}」尚未绑定到任何分镜，建议补充角色关联以保持形象一致。")
-        }
-        if (shotCount > 0 && estimatedTotalDurationSec < 15) {
-            list.add("当前预计总时长较短（${estimatedTotalDurationSec}秒），建议适当增加环境空镜或情绪停顿。")
         }
         if (list.isEmpty()) {
             list.add("分镜对白、叙事旁白与角色绑定整体忠实于原著，可直接进入下一步生成。")

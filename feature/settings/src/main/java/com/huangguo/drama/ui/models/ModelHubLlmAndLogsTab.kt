@@ -13,12 +13,8 @@ import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
-import com.huangguo.drama.data.local.WatchHistoryEntity
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.domain.model.TheaterDramaItem
-import com.huangguo.drama.domain.model.TtsModelConfig
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -26,27 +22,16 @@ import java.util.Locale
 @Composable
 internal fun LlmAndLogsTab(
     llmConfig: LlmModelConfig,
-    ttsConfig: TtsModelConfig,
-    lipSyncConfig: LipSyncModelConfig,
     taskLogs: List<TaskLogEntry>,
-    followedDramas: List<TheaterDramaItem>,
-    allDramas: List<TheaterDramaItem>,
-    watchHistory: List<WatchHistoryEntity>,
-    onPlayDrama: ((TheaterDramaItem) -> Unit)? = null,
-    onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
     onSaveLlm: (LlmModelConfig) -> Unit,
-    onSaveTts: (TtsModelConfig) -> Unit,
-    onSaveLipSync: (LipSyncModelConfig) -> Unit,
     onNotice: (String) -> Unit,
     onClearLogs: () -> Unit,
     onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null,
     onClearModelLogs: (suspend () -> Int)? = null,
-    onProbeTtsConnectivity: (suspend (TtsModelConfig) -> Result<String>)? = null,
     onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
     onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
-    onProbeLipSyncConnectivity: (suspend (LipSyncModelConfig) -> Result<String>)? = null,
     modelCallStats: ModelCallStats? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
     ledgerRepository: DramaRepository? = null,
@@ -54,9 +39,6 @@ internal fun LlmAndLogsTab(
     onExportLedgerCsv: (suspend () -> Result<File>)? = null,
     onClearLedger: (suspend () -> Int)? = null
 ) {
-    val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
-    val validHistory = remember(watchHistory, dramaMap) { watchHistory.filter { it.dramaId in dramaMap } }
-    val hasLegacyHistory = followedDramas.isNotEmpty() || validHistory.isNotEmpty()
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     LazyColumn(
@@ -70,24 +52,6 @@ internal fun LlmAndLogsTab(
                 onSaveLlm = onSaveLlm,
                 onNotice = onNotice,
                 onProbeLlmConnectivity = onProbeLlmConnectivity
-            )
-        }
-
-        item(key = "tts_provider_card") {
-            TtsProviderConfigCard(
-                ttsConfig = ttsConfig,
-                onSaveTts = onSaveTts,
-                onNotice = onNotice,
-                onProbeTtsConnectivity = onProbeTtsConnectivity
-            )
-        }
-
-        item(key = "lipsync_provider_card") {
-            LipSyncProviderConfigCard(
-                lipSyncConfig = lipSyncConfig,
-                onSaveLipSync = onSaveLipSync,
-                onNotice = onNotice,
-                onProbeLipSyncConnectivity = onProbeLipSyncConnectivity
             )
         }
 
@@ -119,18 +83,6 @@ internal fun LlmAndLogsTab(
 
         items(taskLogs, key = { it.id }) { log ->
             TaskLogItemCard(log = log, timeFormat = fmt)
-        }
-
-        if (hasLegacyHistory) {
-            item(key = "collapsed_legacy_history") {
-                LegacyWatchHistoryArchiveCard(
-                    followedDramas = followedDramas,
-                    validHistory = validHistory,
-                    dramaMap = dramaMap,
-                    onPlayDrama = onPlayDrama,
-                    onResumeDrama = onResumeDrama
-                )
-            }
         }
 
         item(key = "local_storage_management_card") {

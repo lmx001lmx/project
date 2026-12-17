@@ -369,10 +369,11 @@ private fun CharacterLockControls(
                 onClick = { onSelectedCharacterSetChange(emptySet()) }
             )
         }
+        val distinctCharacters = remember(characterOptions) { characterOptions.distinct() }
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(characterOptions, key = { it }) { name ->
+            items(distinctCharacters, key = { it }) { name ->
                 val selected = name in selectedCharacterSet
                 Row(
                     modifier = Modifier

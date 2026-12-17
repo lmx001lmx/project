@@ -2,9 +2,6 @@ package com.huangguo.drama.agent
 
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 import java.net.URI
@@ -15,17 +12,12 @@ import kotlin.coroutines.CoroutineContext
 internal class AgentExecutionConfig(
     val script: LlmModelConfig?,
     val image: ImageModelConfig?,
-    val video: VideoModelConfig?,
     val concurrency: Int?,
-    val voice: TtsModelConfig?,
     val scriptProfile: AgentModelProfile? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<AgentExecutionConfig>
 
-    // Only callers outside an Agent execution inherit the workbench's default route.
-    val selectedVideo = video ?: VideoModelConfig(VideoProviderType.LOCAL_DEMO)
     val selectedImage = image ?: ImageModelConfig()
-    val selectedVoice = voice ?: TtsModelConfig()
 }
 
 internal fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelProfile) {
@@ -59,13 +51,6 @@ fun AgentModelProfile.supportsSlot(slot: AgentModelSlot): Boolean = when (slot) 
     )
     AgentModelSlot.IMAGE -> providerKind in setOf(
         AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.DASHSCOPE_WANX, AgentProviderKind.LOCAL_BUILTIN
-    )
-    AgentModelSlot.VIDEO -> providerKind !in setOf(
-        AgentProviderKind.GEMINI, AgentProviderKind.ANTHROPIC, AgentProviderKind.CLOUD_TTS
-    )
-    AgentModelSlot.VOICE -> providerKind in setOf(
-        AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.CLOUD_TTS, AgentProviderKind.DASHSCOPE_WANX,
-        AgentProviderKind.MINIMAX_HAILUO, AgentProviderKind.LOCAL_BUILTIN
     )
 }
 

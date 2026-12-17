@@ -29,8 +29,8 @@ class Wave13UiStrictModeAndDialogTest {
         var trimmedArg = ""
         val expected = ShotRewriteProposal(
             visualPrompt = "雨夜逆光特写",
-            cameraMovement = "DOLLY_IN",
             dialogue = "别回头。",
+            cameraMovement = "STATIC",
             rationale = "增强悬疑张力"
         )
 
@@ -111,27 +111,6 @@ class Wave13UiStrictModeAndDialogTest {
     }
 
     @Test
-    fun resolveTakeFileStatusOnIoClassifiesPathsWithoutMainThreadDiskIo() = runBlocking {
-        val existingFile = tempFolder.newFile("take_01.mp4").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val missingPath = File(tempFolder.root, "missing_take.mp4").absolutePath
-
-        assertEquals("路径为空", resolveTakeFileStatusOnIo("   "))
-        assertEquals("云端视频", resolveTakeFileStatusOnIo("https://cdn.example.com/take.mp4"))
-        assertEquals("云端视频", resolveTakeFileStatusOnIo("http://cdn.example.com/take.mp4"))
-        assertEquals("本地就绪", resolveTakeFileStatusOnIo(existingFile.absolutePath))
-        assertEquals("本地文件缺失", resolveTakeFileStatusOnIo(missingPath))
-        assertEquals("本地文件缺失", resolveTakeFileStatusOnIo(tempFolder.root.absolutePath))
-    }
-
-    @Test
-    fun computeDownscaledDimensionsPrevents4kOomAndPreservesAspectRatio() {
-        assertEquals(480 to 270, computeDownscaledDimensions(3840, 2160, 480))
-        assertEquals(270 to 480, computeDownscaledDimensions(2160, 3840, 480))
-        assertEquals(320 to 240, computeDownscaledDimensions(320, 240, 480))
-        assertEquals(0 to 0, computeDownscaledDimensions(0, 0, 480))
-    }
-
-    @Test
     fun resolveValidCoverModelOnIoHandlesLocalAndRemoteUris() = runBlocking {
         val nonEmptyCover = tempFolder.newFile("cover.jpg").apply { writeBytes(byteArrayOf(9, 8, 7)) }
         val emptyCover = tempFolder.newFile("empty_cover.jpg")
@@ -179,31 +158,5 @@ class Wave13UiStrictModeAndDialogTest {
             "https://cdn.example.com/linmo.png",
             resolveTurnaroundImageModel(filesDir, otherChar, null)
         )
-    }
-
-    @Test
-    fun resolveExistingOutputFileOnIoReturnsOnlyExistingFiles() = runBlocking {
-        val exportFile = tempFolder.newFile("episode_01.fcpxml").apply { writeText("<fcpxml/>") }
-        val missing = File(tempFolder.root, "missing.fcpxml")
-
-        assertEquals(exportFile, resolveExistingOutputFileOnIo(exportFile.absolutePath))
-        assertNull(resolveExistingOutputFileOnIo(missing.absolutePath))
-        assertNull(resolveExistingOutputFileOnIo(tempFolder.root.absolutePath))
-        assertNull(resolveExistingOutputFileOnIo("   "))
-    }
-
-    @Test
-    fun sampleWaveformAmplitudesIsNullSafeAndHandlesEmptyOrValidArrays() {
-        assertNull(sampleWaveformAmplitudes(null, 12))
-        assertNull(sampleWaveformAmplitudes(FloatArray(0), 12))
-
-        val source = floatArrayOf(0.1f, 0.5f, 0.9f, 0.3f)
-        val sampled = sampleWaveformAmplitudes(source, 8)
-        assertNotNull(sampled)
-        assertEquals(8, sampled!!.size)
-
-        val zeroBars = sampleWaveformAmplitudes(source, 0)
-        assertNotNull(zeroBars)
-        assertEquals(0, zeroBars!!.size)
     }
 }

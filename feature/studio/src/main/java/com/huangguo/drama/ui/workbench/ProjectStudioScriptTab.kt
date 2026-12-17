@@ -33,18 +33,16 @@ internal fun ProjectStudioScriptTabHost(
     onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
-    onUpdateProjectSettings: ((projectId: String, aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
-    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
-    onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
+    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> String)? = null,
     bookRemainingCost: ProductionCostEstimate?,
     projectActualCostCny: Double?,
     longFormReadinessItems: List<PreflightCheckItem>,
     onSplitEpisodeInHalf: (suspend (episodeId: String) -> Result<Pair<Episode, Episode>>)? = null,
     onMergeEpisodeWithNext: (suspend (episodeId: String) -> Result<Episode>)? = null,
-    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
+    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> String)? = null,
     onAnalyzeNovelFidelity: (suspend (episodeId: String) -> Result<NovelFidelityReport>)? = null,
     onUpdateEpisodeStoryMemory: (suspend (episodeId: String, summary: String) -> Result<Episode>)? = null,
     onBatchDeleteEpisodes: (suspend (projectId: String, episodeIds: List<String>) -> Result<Int>)? = null,
@@ -63,7 +61,8 @@ internal fun ProjectStudioScriptTabHost(
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
-    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     var cutRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterCutRequired?>(null) }
     var musicRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterMusicRequired?>(null) }
@@ -118,6 +117,7 @@ internal fun ProjectStudioScriptTabHost(
         project = project,
         episodes = episodes,
         selectedEpisodeId = selectedEpisodeId,
+        onUpdateProjectSettings = onUpdateProjectSettings,
         isGenerating = session.isGeneratingScript,
         isImportingNovel = session.isImportingNovel,
         isImportingNovelFile = session.isImportingNovelFile,
@@ -209,12 +209,6 @@ internal fun ProjectStudioScriptTabHost(
                 }.invokeOnCompletion { runCatching { file.delete() } }
             } else {
                 runCatching { file.delete() }
-            }
-        },
-        onUpdateProjectSettings = { aspectRatio, narratorVoiceId, storyBibleNotes ->
-            val updater = onUpdateProjectSettings
-            if (updater != null) {
-                updater(project.id, aspectRatio, narratorVoiceId, storyBibleNotes)
             }
         },
         onStatusMessage = { msg -> session.statusBanner = msg },
@@ -394,29 +388,27 @@ internal fun ProjectStudioScriptTabHost(
             scope.enqueueStudioWork(session) {
                 require(targetEpisodeIds.isNotEmpty()) { "当前没有可制作的章节" }
                 if (budgetEnqueuer != null) {
-                    budgetEnqueuer(project.id, targetEpisodeIds, maxBudgetCny)
-                    val budgetHint = if (maxBudgetCny > 0.0) {
-                        "（预算熔断上限 ¥${String.format(Locale.US, "%.2f", maxBudgetCny)}）"
+                    val workId = budgetEnqueuer(project.id, targetEpisodeIds, maxBudgetCny)
+                    if (workId.isBlank()) {
+                        "当前环境不支持此后台多章连制任务"
                     } else {
-                        "（预算不限）"
+                        val budgetHint = if (maxBudgetCny > 0.0) {
+                            "（预算熔断上限 ¥${String.format(Locale.US, "%.2f", maxBudgetCny)}）"
+                        } else {
+                            "（预算不限）"
+                        }
+                        "已加入后台多章连制队列$budgetHint"
                     }
-                    "已加入后台多章连制队列$budgetHint"
                 } else if (legacyEnqueuer != null && maxBudgetCny == 0.0) {
-                    legacyEnqueuer(project.id, targetEpisodeIds)
-                    "已加入后台多章连制队列"
+                    val workId = legacyEnqueuer(project.id, targetEpisodeIds)
+                    if (workId.isBlank()) {
+                        "当前环境不支持此后台多章连制任务"
+                    } else {
+                        "已加入后台多章连制队列"
+                    }
                 } else {
                     "当前环境不支持此后台多章连制任务"
                 }
-            }
-        },
-        onPreviewNarratorVoice = { sampleText, voiceId ->
-            val previewer = onPreviewNarratorVoice
-            if (previewer != null) {
-                previewer(sampleText, voiceId)
-                session.statusBanner = "系统朗读预览，非云端配音；实际使用音色见提示"
-            } else {
-                onSpeakDialogue(sampleText)
-                session.statusBanner = "正在使用系统朗读试听旁白..."
             }
         },
         isAnalyzingFidelity = session.isAnalyzingFidelity,

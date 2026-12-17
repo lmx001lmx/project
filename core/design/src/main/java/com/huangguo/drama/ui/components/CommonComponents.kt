@@ -66,9 +66,9 @@ fun ShotStatusBadge(status: ShotStatus, progressPercent: Int) {
         ShotStatus.DRAFT -> Triple(HuangguoColors.SurfaceElevated, HuangguoColors.TextSecondary, "待生成")
         ShotStatus.QUEUED -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "排队中")
         ShotStatus.SUBMITTING -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "提交任务")
-        ShotStatus.POLLING -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "渲染中 ${clampedProgress}%")
-        ShotStatus.DOWNLOADING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "下载成片")
-        ShotStatus.COMPLETED -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已成片")
+        ShotStatus.POLLING -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "绘图中 ${clampedProgress}%")
+        ShotStatus.DOWNLOADING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "下载画稿")
+        ShotStatus.COMPLETED -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已出图")
         ShotStatus.FAILED -> Triple(HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk, "失败")
     }
     Text(

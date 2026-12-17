@@ -42,13 +42,40 @@ data class ComicRegionCompositeResult(
  */
 object ComicRegionMaskCompositor {
     private const val MAX_SIDE = 8192
-    private const val MAX_PIXELS = 40_000_000L
+    private const val MAX_PIXELS = 12_000_000L
 
-    private data class DecodedPixels(
-        val width: Int,
-        val height: Int,
-        val pixels: IntArray
-    )
+    private interface PixelSource : AutoCloseable {
+        val width: Int
+        val height: Int
+        fun readRow(y: Int, dst: IntArray)
+    }
+
+    private class AndroidBitmapSource(
+        val bitmap: Bitmap,
+        override val width: Int,
+        override val height: Int
+    ) : PixelSource {
+        override fun readRow(y: Int, dst: IntArray) {
+            bitmap.getPixels(dst, 0, width, 0, y, width, 1)
+        }
+
+        override fun close() {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private class ImageIoSource(
+        private val image: Any,
+        private val getRgb: java.lang.reflect.Method,
+        override val width: Int,
+        override val height: Int
+    ) : PixelSource {
+        override fun readRow(y: Int, dst: IntArray) {
+            getRgb.invoke(image, 0, y, width, 1, dst, 0, width)
+        }
+
+        override fun close() = Unit
+    }
 
     /**
      * Returns the painted/selected ratio of [maskFile], or null when the mask cannot be decoded.
@@ -56,14 +83,20 @@ object ComicRegionMaskCompositor {
      */
     fun maskSelectionRatio(maskFile: File): Float? {
         if (!maskFile.isFile || maskFile.length() <= 0L) return null
-        val mask = decodePixels(maskFile) ?: return null
-        val total = mask.width.toLong() * mask.height.toLong()
-        if (total <= 0L) return null
-        var selected = 0L
-        for (pixel in mask.pixels) {
-            if (isMaskSelected(pixel)) selected++
+        val mask = openPixelSource(maskFile) ?: return null
+        return mask.use { source ->
+            val total = source.width.toLong() * source.height.toLong()
+            if (total <= 0L) return@use null
+            val row = IntArray(source.width)
+            var selected = 0L
+            for (y in 0 until source.height) {
+                source.readRow(y, row)
+                for (x in 0 until source.width) {
+                    if (isMaskSelected(row[x])) selected++
+                }
+            }
+            selected.toDouble().toFloat() / total.toDouble().toFloat()
         }
-        return selected.toDouble().toFloat() / total.toDouble().toFloat()
     }
 
     /**
@@ -76,42 +109,134 @@ object ComicRegionMaskCompositor {
         maskFile: File,
         outputFile: File
     ): ComicRegionCompositeResult {
-        val original = decodePixels(originalFile)
+        val original = openPixelSource(originalFile, mutableAndroid = true)
             ?: return failed("无法解码原图，未执行选区外像素合成")
-        val generated = decodePixels(generatedFile)
-            ?: return failed("无法解码重绘结果，未执行选区外像素合成")
-        val mask = decodePixels(maskFile)
-            ?: return failed("无法解码涂抹蒙版，未执行选区外像素合成")
-
-        val width = original.width
-        val height = original.height
-        val total = width.toLong() * height.toLong()
-        val output = IntArray(original.pixels.size)
-        var selectedCount = 0L
-        for (y in 0 until height) {
-            val rowStart = y * width
-            for (x in 0 until width) {
-                val originalPixel = original.pixels[rowStart + x]
-                if (sampleMask(mask, x, y, width, height)) {
-                    selectedCount++
-                    output[rowStart + x] = sampleGenerated(generated, x, y, width, height, originalPixel)
-                } else {
-                    output[rowStart + x] = originalPixel
+        return original.use { orig ->
+            val generated = openPixelSource(generatedFile)
+                ?: return@use failed("无法解码重绘结果，未执行选区外像素合成")
+            generated.use { gen ->
+                val mask = openPixelSource(maskFile)
+                    ?: return@use failed("无法解码涂抹蒙版，未执行选区外像素合成")
+                mask.use { msk ->
+                    compositeStreaming(orig, gen, msk, outputFile)
                 }
             }
         }
-        val ratio = if (total > 0L) selectedCount.toDouble().toFloat() / total.toDouble().toFloat() else 0f
-        if (selectedCount == 0L) {
-            return ComicRegionCompositeResult(
-                applied = false,
-                outsideMaskPreserved = false,
-                fullFrameRefinement = true,
-                maskedPixelRatio = 0f,
-                reason = "未检测到有效涂抹选区，按整图重绘处理"
-            )
+    }
+
+    private fun compositeStreaming(
+        original: PixelSource,
+        generated: PixelSource,
+        mask: PixelSource,
+        outputFile: File
+    ): ComicRegionCompositeResult {
+        val width = original.width
+        val height = original.height
+        val total = width.toLong() * height.toLong()
+        val origRow = IntArray(width)
+        val genRow = IntArray(generated.width)
+        val maskRow = IntArray(mask.width)
+        var lastGenY = -1
+        var lastMaskY = -1
+        var selectedCount = 0L
+
+        if (original is AndroidBitmapSource && original.bitmap.isMutable) {
+            for (y in 0 until height) {
+                val sy = mapCoord(y, height, mask.height)
+                if (sy != lastMaskY) {
+                    mask.readRow(sy, maskRow)
+                    lastMaskY = sy
+                }
+                var rowModified = false
+                for (x in 0 until width) {
+                    val sx = mapCoord(x, width, mask.width)
+                    if (isMaskSelected(maskRow[sx])) {
+                        if (!rowModified) {
+                            original.readRow(y, origRow)
+                            rowModified = true
+                        }
+                        selectedCount++
+                        val gy = mapCoord(y, height, generated.height)
+                        if (gy != lastGenY) {
+                            generated.readRow(gy, genRow)
+                            lastGenY = gy
+                        }
+                        val gx = mapCoord(x, width, generated.width)
+                        val sampled = genRow[gx]
+                        origRow[x] = if (((sampled ushr 24) and 0xFF) <= 8) origRow[x] else sampled
+                    }
+                }
+                if (rowModified) {
+                    original.bitmap.setPixels(origRow, 0, width, 0, y, width, 1)
+                }
+            }
+            if (selectedCount == 0L) {
+                return ComicRegionCompositeResult(
+                    applied = false,
+                    outsideMaskPreserved = false,
+                    fullFrameRefinement = true,
+                    maskedPixelRatio = 0f,
+                    reason = "未检测到有效涂抹选区，按整图重绘处理"
+                )
+            }
+            val ratio = if (total > 0L) selectedCount.toDouble().toFloat() / total.toDouble().toFloat() else 0f
+            return try {
+                writeBitmapPngAtomically(outputFile, original.bitmap)
+                ComicRegionCompositeResult(
+                    applied = true,
+                    outsideMaskPreserved = true,
+                    fullFrameRefinement = false,
+                    maskedPixelRatio = ratio,
+                    reason = "已按蒙版在本地合成，选区外像素保持原图"
+                )
+            } catch (error: Exception) {
+                failed("写入选区合成结果失败：${error.message.orEmpty().take(80)}")
+            }
         }
+
         return try {
-            writePngAtomically(outputFile, width, height, output)
+            val wrote = writePngStreamAtomically(outputFile, width, height) { y, rowBytes ->
+                original.readRow(y, origRow)
+                val sy = mapCoord(y, height, mask.height)
+                if (sy != lastMaskY) {
+                    mask.readRow(sy, maskRow)
+                    lastMaskY = sy
+                }
+                rowBytes[0] = 0
+                var cursor = 1
+                for (x in 0 until width) {
+                    val sx = mapCoord(x, width, mask.width)
+                    val originalPixel = origRow[x]
+                    val outPixel = if (isMaskSelected(maskRow[sx])) {
+                        selectedCount++
+                        val gy = mapCoord(y, height, generated.height)
+                        if (gy != lastGenY) {
+                            generated.readRow(gy, genRow)
+                            lastGenY = gy
+                        }
+                        val gx = mapCoord(x, width, generated.width)
+                        val sampled = genRow[gx]
+                        if (((sampled ushr 24) and 0xFF) <= 8) originalPixel else sampled
+                    } else {
+                        originalPixel
+                    }
+                    rowBytes[cursor++] = ((outPixel ushr 16) and 0xFF).toByte()
+                    rowBytes[cursor++] = ((outPixel ushr 8) and 0xFF).toByte()
+                    rowBytes[cursor++] = (outPixel and 0xFF).toByte()
+                    rowBytes[cursor++] = ((outPixel ushr 24) and 0xFF).toByte()
+                }
+            }
+            if (selectedCount == 0L) {
+                if (wrote && outputFile.exists()) runCatching { outputFile.delete() }
+                return ComicRegionCompositeResult(
+                    applied = false,
+                    outsideMaskPreserved = false,
+                    fullFrameRefinement = true,
+                    maskedPixelRatio = 0f,
+                    reason = "未检测到有效涂抹选区，按整图重绘处理"
+                )
+            }
+            val ratio = if (total > 0L) selectedCount.toDouble().toFloat() / total.toDouble().toFloat() else 0f
             ComicRegionCompositeResult(
                 applied = true,
                 outsideMaskPreserved = true,
@@ -130,21 +255,72 @@ object ComicRegionMaskCompositor {
      * Returns null when the files cannot be decoded or normalized.
      */
     fun prepareOpenAiMask(originalFile: File, maskFile: File, outputFile: File): File? {
-        val original = decodePixels(originalFile) ?: return null
-        val mask = decodePixels(maskFile) ?: return null
-        val out = IntArray(original.width * original.height)
-        for (y in 0 until original.height) {
-            val rowStart = y * original.width
-            for (x in 0 until original.width) {
-                val masked = sampleMask(mask, x, y, original.width, original.height)
-                out[rowStart + x] = if (masked) 0x00000000 else 0xFF000000.toInt()
+        val (dstWidth, dstHeight) = readImageDimensions(originalFile) ?: return null
+        val mask = openPixelSource(maskFile) ?: return null
+        return mask.use { msk ->
+            val maskRow = IntArray(msk.width)
+            var lastMaskY = -1
+            if (tryWriteAndroidOpenAiMask(dstWidth, dstHeight, msk, maskRow, outputFile)) {
+                return@use outputFile
+            }
+            try {
+                writePngStreamAtomically(outputFile, dstWidth, dstHeight) { y, rowBytes ->
+                    val sy = mapCoord(y, dstHeight, msk.height)
+                    if (sy != lastMaskY) {
+                        msk.readRow(sy, maskRow)
+                        lastMaskY = sy
+                    }
+                    rowBytes[0] = 0
+                    var cursor = 1
+                    for (x in 0 until dstWidth) {
+                        val sx = mapCoord(x, dstWidth, msk.width)
+                        val alpha = if (isMaskSelected(maskRow[sx])) 0x00.toByte() else 0xFF.toByte()
+                        rowBytes[cursor++] = 0
+                        rowBytes[cursor++] = 0
+                        rowBytes[cursor++] = 0
+                        rowBytes[cursor++] = alpha
+                    }
+                }
+                outputFile
+            } catch (_: Exception) {
+                null
             }
         }
+    }
+
+    private fun tryWriteAndroidOpenAiMask(
+        dstWidth: Int,
+        dstHeight: Int,
+        mask: PixelSource,
+        maskRow: IntArray,
+        outputFile: File
+    ): Boolean {
+        val bitmap = try {
+            Bitmap.createBitmap(dstWidth, dstHeight, Bitmap.Config.ARGB_8888) ?: return false
+        } catch (_: Throwable) {
+            return false
+        }
         return try {
-            writePngAtomically(outputFile, original.width, original.height, out)
-            outputFile
-        } catch (_: Exception) {
-            null
+            val outRow = IntArray(dstWidth)
+            var lastMaskY = -1
+            for (y in 0 until dstHeight) {
+                val sy = mapCoord(y, dstHeight, mask.height)
+                if (sy != lastMaskY) {
+                    mask.readRow(sy, maskRow)
+                    lastMaskY = sy
+                }
+                for (x in 0 until dstWidth) {
+                    val sx = mapCoord(x, dstWidth, mask.width)
+                    outRow[x] = if (isMaskSelected(maskRow[sx])) 0x00000000 else 0xFF000000.toInt()
+                }
+                bitmap.setPixels(outRow, 0, dstWidth, 0, y, dstWidth, 1)
+            }
+            writeBitmapPngAtomically(outputFile, bitmap)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
@@ -165,75 +341,68 @@ object ComicRegionMaskCompositor {
         return (r + g + b) >= 192
     }
 
-    /** Nearest-center resampling keeps hard mask edges aligned when mask and image dimensions differ. */
-    private fun sampleMask(mask: DecodedPixels, x: Int, y: Int, dstWidth: Int, dstHeight: Int): Boolean {
-        if (mask.width == dstWidth && mask.height == dstHeight) {
-            return isMaskSelected(mask.pixels[y * mask.width + x])
-        }
-        val sx = (((x + 0.5f) * mask.width) / dstWidth).toInt().coerceIn(0, mask.width - 1)
-        val sy = (((y + 0.5f) * mask.height) / dstHeight).toInt().coerceIn(0, mask.height - 1)
-        return isMaskSelected(mask.pixels[sy * mask.width + sx])
+    private fun mapCoord(coord: Int, dstSize: Int, srcSize: Int): Int {
+        if (dstSize == srcSize) return coord
+        return (((coord + 0.5f) * srcSize) / dstSize).toInt().coerceIn(0, srcSize - 1)
     }
 
-    private fun sampleGenerated(
-        generated: DecodedPixels,
-        x: Int,
-        y: Int,
-        dstWidth: Int,
-        dstHeight: Int,
-        fallback: Int
-    ): Int {
-        if (generated.width == dstWidth && generated.height == dstHeight) {
-            return generated.pixels[y * generated.width + x]
-        }
-        val gx = (((x + 0.5f) * generated.width) / dstWidth).toInt().coerceIn(0, generated.width - 1)
-        val gy = (((y + 0.5f) * generated.height) / dstHeight).toInt().coerceIn(0, generated.height - 1)
-        val sampled = generated.pixels[gy * generated.width + gx]
-        return if (((sampled ushr 24) and 0xFF) <= 8) fallback else sampled
-    }
+    private fun isValidDimensions(width: Int, height: Int): Boolean =
+        width in 1..MAX_SIDE && height in 1..MAX_SIDE && width.toLong() * height <= MAX_PIXELS
 
-    private fun decodePixels(file: File): DecodedPixels? {
+    private fun readImageDimensions(file: File): Pair<Int, Int>? {
         if (!file.isFile || file.length() <= 0L) return null
-        decodeWithAndroid(file)?.let { return it }
-        return decodeWithImageIo(file)
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            file.inputStream().use { input -> BitmapFactory.decodeStream(input, null, bounds) }
+            if (isValidDimensions(bounds.outWidth, bounds.outHeight)) {
+                return bounds.outWidth to bounds.outHeight
+            }
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) return null
+        } catch (_: Throwable) {
+            // Fall through to ImageIO in plain JVM unit tests.
+        }
+        return openImageIoSource(file)?.use { it.width to it.height }
     }
 
-    private fun decodeWithAndroid(file: File): DecodedPixels? {
+    private fun openPixelSource(file: File, mutableAndroid: Boolean = false): PixelSource? {
+        if (!file.isFile || file.length() <= 0L) return null
+        openAndroidBitmapSource(file, mutableAndroid)?.let { return it }
+        return openImageIoSource(file)
+    }
+
+    private fun openAndroidBitmapSource(file: File, mutable: Boolean): AndroidBitmapSource? {
         return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            file.inputStream().use { input -> BitmapFactory.decodeStream(input, null, bounds) }
+            if (!isValidDimensions(bounds.outWidth, bounds.outHeight)) return null
+
             val opts = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = mutable
             }
             val bitmap = file.inputStream().use { input ->
                 BitmapFactory.decodeStream(input, null, opts)
             } ?: return null
-            try {
-                val width = bitmap.width
-                val height = bitmap.height
-                if (width !in 1..MAX_SIDE || height !in 1..MAX_SIDE || width.toLong() * height > MAX_PIXELS) {
-                    return null
-                }
-                val pixels = IntArray(width * height)
-                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                DecodedPixels(width, height, pixels)
-            } finally {
+            val width = bitmap.width
+            val height = bitmap.height
+            if (!isValidDimensions(width, height)) {
                 if (!bitmap.isRecycled) bitmap.recycle()
+                return null
             }
+            AndroidBitmapSource(bitmap, width, height)
         } catch (_: Throwable) {
             null
         }
     }
 
     // Avoid compile-time java.desktop references in Android production code.
-    private fun decodeWithImageIo(file: File): DecodedPixels? {
+    private fun openImageIoSource(file: File): ImageIoSource? {
         return try {
             val imageIo = Class.forName("javax.imageio.ImageIO")
             val image = imageIo.getMethod("read", File::class.java).invoke(null, file) ?: return null
             val width = image.javaClass.getMethod("getWidth").invoke(image) as? Int ?: return null
             val height = image.javaClass.getMethod("getHeight").invoke(image) as? Int ?: return null
-            if (width !in 1..MAX_SIDE || height !in 1..MAX_SIDE || width.toLong() * height > MAX_PIXELS) {
-                return null
-            }
-            val pixels = IntArray(width * height)
+            if (!isValidDimensions(width, height)) return null
             val getRgb = image.javaClass.getMethod(
                 "getRGB",
                 Int::class.javaPrimitiveType,
@@ -244,14 +413,33 @@ object ComicRegionMaskCompositor {
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType
             )
-            getRgb.invoke(image, 0, 0, width, height, pixels, 0, width)
-            DecodedPixels(width, height, pixels)
+            ImageIoSource(image, getRgb, width, height)
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun writePngAtomically(outputFile: File, width: Int, height: Int, pixels: IntArray) {
+    private fun writeBitmapPngAtomically(outputFile: File, bitmap: Bitmap) {
+        val parent = outputFile.parentFile ?: File(".")
+        if (!parent.exists()) parent.mkdirs()
+        val temp = File.createTempFile(".region-composite-", ".tmp", parent)
+        try {
+            FileOutputStream(temp).buffered().use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG 压缩失败" }
+                out.flush()
+            }
+            moveAtomically(temp, outputFile)
+        } finally {
+            runCatching { if (temp.exists()) temp.delete() }
+        }
+    }
+
+    private fun writePngStreamAtomically(
+        outputFile: File,
+        width: Int,
+        height: Int,
+        fillRow: (y: Int, rowBytes: ByteArray) -> Unit
+    ): Boolean {
         val parent = outputFile.parentFile ?: File(".")
         if (!parent.exists()) parent.mkdirs()
         val temp = File.createTempFile(".region-composite-", ".tmp", parent)
@@ -279,25 +467,20 @@ object ComicRegionMaskCompositor {
                 ihdr[12] = 0
                 writeChunk("IHDR", ihdr)
 
-                val scanlines = ByteArray((width * 4 + 1) * height)
-                var cursor = 0
-                for (y in 0 until height) {
-                    scanlines[cursor++] = 0
-                    val rowStart = y * width
-                    for (x in 0 until width) {
-                        val color = pixels[rowStart + x]
-                        scanlines[cursor++] = ((color ushr 16) and 0xFF).toByte()
-                        scanlines[cursor++] = ((color ushr 8) and 0xFF).toByte()
-                        scanlines[cursor++] = (color and 0xFF).toByte()
-                        scanlines[cursor++] = ((color ushr 24) and 0xFF).toByte()
-                    }
-                }
+                val rowBytes = ByteArray(width * 4 + 1)
                 val compressed = ByteArrayOutputStream()
                 val deflater = Deflater(Deflater.BEST_SPEED)
+                val buffer = ByteArray(16 * 1024)
                 try {
-                    deflater.setInput(scanlines)
+                    for (y in 0 until height) {
+                        fillRow(y, rowBytes)
+                        deflater.setInput(rowBytes)
+                        while (!deflater.needsInput()) {
+                            val count = deflater.deflate(buffer)
+                            if (count > 0) compressed.write(buffer, 0, count)
+                        }
+                    }
                     deflater.finish()
-                    val buffer = ByteArray(16 * 1024)
                     while (!deflater.finished()) {
                         val count = deflater.deflate(buffer)
                         if (count > 0) compressed.write(buffer, 0, count)
@@ -309,21 +492,23 @@ object ComicRegionMaskCompositor {
                 writeChunk("IEND", ByteArray(0))
                 out.flush()
             }
-            try {
-                Files.move(
-                    temp.toPath(),
-                    outputFile.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temp.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        } catch (error: Throwable) {
-            runCatching { if (temp.exists()) temp.delete() }
-            throw error
+            moveAtomically(temp, outputFile)
+            return true
         } finally {
             runCatching { if (temp.exists()) temp.delete() }
+        }
+    }
+
+    private fun moveAtomically(temp: File, outputFile: File) {
+        try {
+            Files.move(
+                temp.toPath(),
+                outputFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temp.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 

@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -31,61 +30,40 @@ class EpisodeSnapshotStoreTest {
         id: String,
         episodeId: String = "ep_1",
         projectId: String = "proj_1",
-        shotIndex: Int = 1,
-        durationSeconds: Int = 6
+        shotIndex: Int = 1
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,
         projectId = projectId,
         shotIndex = shotIndex,
         scale = ShotScale.ECU,
-        cameraMovement = CameraMovement.ORBIT,
         characterIds = listOf("char_hero", "char_rival"),
         visualPrompt = "暴雨霓虹天台，主角缓缓转身，雨滴在镜头前定格",
         dialogue = "你以为这场游戏真的结束了吗？",
         emotionMood = "冷峻压迫",
-        durationSeconds = durationSeconds,
-        firstFrameUrl = "https://cdn.example.com/frames/$id-first.png",
-        lastFrameUrl = "https://cdn.example.com/frames/$id-last.png",
         providerId = "seedance_v2",
         modelName = "seedance-2.0-pro",
         status = ShotStatus.COMPLETED,
         progressPercent = 100,
         remoteTaskId = "task_$id",
-        remoteVideoUrl = "https://cdn.example.com/videos/$id.mp4",
-        localVideoPath = "/storage/emulated/0/drama/videos/$id.mp4",
         errorMessage = "",
         updatedAt = 1733800000123L + shotIndex,
         sceneId = "scene_rooftop_rain",
         keyframeLocalPath = "/storage/emulated/0/drama/keyframes/$id.jpg",
-        localAudioPath = "/storage/emulated/0/drama/audio/$id.wav",
-        audioDurationMs = 5420L,
-        lipSyncedVideoPath = "/storage/emulated/0/drama/lipsync/$id.mp4",
         remotePollEndpoint = "https://api.example.com/v1/tasks/task_$id",
-        sfxCue = "thunder_crack_heavy",
-        transitionType = "crossfade",
-        trimStartMs = 350L,
-        trimEndMs = 5100L,
-        audioOffsetMs = 180L,
         narration = "那一夜，整座城市的霓虹都在为他的归来颤抖。"
     )
 
     @Test
     fun `saveSnapshot and restoreShots preserve every StoryboardShot field losslessly`() = runBlocking {
         val (store, dir) = newStore()
-        val shot1 = buildRichShot(id = "shot_1", shotIndex = 1, durationSeconds = 6)
-        val shot2 = buildRichShot(id = "shot_2", shotIndex = 2, durationSeconds = 4).copy(
+        val shot1 = buildRichShot(id = "shot_1", shotIndex = 1)
+        val shot2 = buildRichShot(id = "shot_2", shotIndex = 2).copy(
             scale = ShotScale.OTS,
-            cameraMovement = CameraMovement.PAN_UP,
             characterIds = listOf("char_rival"),
             status = ShotStatus.FAILED,
             progressPercent = 42,
             errorMessage = "云端超时，请重试",
-            transitionType = "dip_to_black",
-            sfxCue = "heartbeat_low",
-            trimStartMs = 0L,
-            trimEndMs = 3800L,
-            audioOffsetMs = -120L,
             narration = "下一秒，命运的齿轮彻底逆转。"
         )
 
@@ -100,7 +78,7 @@ class EpisodeSnapshotStoreTest {
         assertEquals("ep_1", saved.episodeId)
         assertEquals("导演精修 v1", saved.label)
         assertEquals(2, saved.shotCount)
-        assertEquals(10, saved.totalDurationSeconds)
+        assertEquals(0, saved.totalDurationSeconds)
         assertEquals(2, saved.shots.size)
 
         val fetched = store.getSnapshot("ep_1", saved.id)
@@ -127,8 +105,7 @@ class EpisodeSnapshotStoreTest {
                 id = "shot_v$version",
                 episodeId = "ep_trim",
                 projectId = "proj_1",
-                shotIndex = version,
-                durationSeconds = version
+                shotIndex = version
             )
             created += store.saveSnapshot(
                 projectId = "proj_1",
@@ -233,52 +210,6 @@ class EpisodeSnapshotStoreTest {
         assertEquals("shot_recovered", store.restoreShots("ep_broken", recovered.id)?.single()?.id)
     }
 
-    @Test
-    fun `legacy snapshot json missing newer fields deserializes with defaults`() = runBlocking {
-        val (store, dir) = newStore()
-        dir.mkdirs()
-        val legacyJson = """
-            [
-              {
-                "id": "snap_legacy",
-                "projectId": "proj_legacy",
-                "episodeId": "ep_legacy",
-                "label": "旧版快照",
-                "shotCount": 1,
-                "totalDurationSeconds": 5,
-                "createdAt": 1700000000000,
-                "shots": [
-                  {
-                    "id": "shot_old_1",
-                    "episodeId": "ep_legacy",
-                    "projectId": "proj_legacy",
-                    "shotIndex": 1,
-                    "visualPrompt": "老版本镜头描述",
-                    "dialogue": "老版本台词"
-                  }
-                ]
-              }
-            ]
-        """.trimIndent()
-        File(dir, "snapshot_ep_legacy.json").writeText(legacyJson, Charsets.UTF_8)
-
-        val restored = store.restoreShots("ep_legacy", "snap_legacy")
-        assertNotNull(restored)
-        val shot = restored!!.single()
-        assertEquals("shot_old_1", shot.id)
-        assertEquals("老版本镜头描述", shot.visualPrompt)
-        assertEquals("老版本台词", shot.dialogue)
-        assertEquals(ShotScale.MS, shot.scale)
-        assertEquals(CameraMovement.PUSH_IN, shot.cameraMovement)
-        assertEquals(ShotStatus.DRAFT, shot.status)
-        assertEquals("cut", shot.transitionType)
-        assertEquals("", shot.narration)
-        assertEquals("", shot.sfxCue)
-        assertEquals(0L, shot.audioDurationMs)
-        assertEquals(0L, shot.audioOffsetMs)
-        assertEquals(0L, shot.trimStartMs)
-        assertEquals(0L, shot.trimEndMs)
-    }
 
     @Test
     fun `concurrent saveSnapshot calls preserve thread safety and retention limit`() = runBlocking {

@@ -63,7 +63,7 @@ fun resolveNovelImport(path: String?, inline: String, title: String): ParsedNove
     }
     val text = file?.readText() ?: inline
     require(text.isNotBlank()) { "缺少原著正文" }
-    return NovelChapterParser.parseRawText(text, fallbackTitle = title.ifBlank { "长篇小说影视化项目" })
+    return NovelChapterParser.parseRawText(text, fallbackTitle = title.ifBlank { "长篇小说漫画创作项目" })
 }
 
 fun verifyImportedBook(book: ParsedNovelBook, rows: List<Episode>) {

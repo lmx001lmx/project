@@ -16,9 +16,6 @@ internal fun StudioSessionEffects(
     characterCount: Int,
     wave2Actions: ProjectStudioWave2Actions
 ) {
-    BackHandler(enabled = episodeState.preview != null) {
-        episodeState.preview = null
-    }
     DisposableEffect(session) {
         onDispose {
             runCatching { session.activeVoicePlayer?.release() }
@@ -54,7 +51,6 @@ internal fun StudioSessionEffects(
     LaunchedEffect(projectId, characterCount, wave2Actions.onLoadCharacterVoiceSpeeds) {
         val loader = wave2Actions.onLoadCharacterVoiceSpeeds
         if (loader != null) {
-            session.characterVoiceSpeeds = runCatchingCancellable { loader() }.getOrElse { emptyMap() }
         }
     }
 }

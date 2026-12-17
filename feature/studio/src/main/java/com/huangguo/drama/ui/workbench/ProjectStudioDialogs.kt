@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +54,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
@@ -71,7 +71,7 @@ internal fun StudioDeleteButton(
     targetName: String,
     onDelete: (String) -> Unit
 ) {
-    var confirming by remember(targetType, targetId) { mutableStateOf(false) }
+    var confirming by rememberSaveable(targetType, targetId) { mutableStateOf(false) }
     IconButton(onClick = { confirming = true }) {
         Icon(Icons.Rounded.Delete, contentDescription = "删除$targetType", tint = HuangguoColors.TextMuted)
     }
@@ -102,18 +102,15 @@ internal fun EditShotDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var visualPrompt by remember(shot.id) { mutableStateOf(shot.visualPrompt) }
-    var dialogue by remember(shot.id) { mutableStateOf(shot.dialogue) }
-    var narration by remember(shot.id) { mutableStateOf(shot.narration) }
-    var firstFrameUrl by remember(shot.id) { mutableStateOf(shot.firstFrameUrl) }
-    var keyframeLocalPath by remember(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
-    var uploadNotice by remember(shot.id) { mutableStateOf<String?>(null) }
+    var visualPrompt by rememberSaveable(shot.id) { mutableStateOf(shot.visualPrompt) }
+    var dialogue by rememberSaveable(shot.id) { mutableStateOf(shot.dialogue) }
+    var narration by rememberSaveable(shot.id) { mutableStateOf(shot.narration) }
+    var keyframeLocalPath by rememberSaveable(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
+    var uploadNotice by rememberSaveable(shot.id) { mutableStateOf<String?>(null) }
     var isUploadingImage by remember(shot.id) { mutableStateOf(false) }
-    var camera by remember(shot.id) { mutableStateOf(shot.cameraMovement) }
     var scale by remember(shot.id) { mutableStateOf(shot.scale) }
-    var duration by remember(shot.id) { mutableIntStateOf(shot.durationSeconds) }
     var selectedCharIds by remember(shot.id) { mutableStateOf(shot.characterIds.toSet()) }
-    var selectedSceneId by remember(shot.id) { mutableStateOf(shot.sceneId) }
+    var selectedSceneId by rememberSaveable(shot.id) { mutableStateOf(shot.sceneId) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && !isUploadingImage) {
@@ -126,7 +123,6 @@ internal fun EditShotDialog(
                     uploadNotice = "已选相册图片，正在上传图床..."
                     uploadNotice = onUploadLocalImage(copied).fold(
                         onSuccess = { url ->
-                            firstFrameUrl = url
                             "图床上传成功，已填入首帧 URL"
                         },
                         onFailure = { "已保存本地预览（${it.message}）" }
@@ -183,7 +179,6 @@ internal fun EditShotDialog(
                 OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("角色台词 (Dialogue)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = narration, onValueChange = { narration = it }, label = { Text("旁白 (Narration)") }, minLines = 2, maxLines = 4, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChipButton(
                         label = if (isUploadingImage) "上传中..." else "从相册选首帧图并上传",
@@ -203,14 +198,6 @@ internal fun EditShotDialog(
                 ) {
                     ShotScale.entries.forEach { s ->
                         ChipButton(s.label, scale == s) { scale = s }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CameraMovement.entries.forEach { c ->
-                        ChipButton(c.label, camera == c) { camera = c }
                     }
                 }
                 if (characters.isNotEmpty()) {
@@ -239,12 +226,6 @@ internal fun EditShotDialog(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("时长：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    listOf(5, 6, 8, 10).forEach { sec ->
-                        ChipButton("${sec}s", duration == sec) { duration = sec }
-                    }
-                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -258,12 +239,9 @@ internal fun EditShotDialog(
                         visualPrompt = visualPrompt,
                         dialogue = dialogue,
                         narration = narration,
-                        firstFrameUrl = firstFrameUrl,
                         keyframeLocalPath = keyframeLocalPath,
                         sceneId = selectedSceneId,
-                        cameraMovement = camera,
                         scale = scale,
-                        durationSeconds = duration,
                         characterIds = selectedCharIds.toList()
                     )
                 )
@@ -277,98 +255,6 @@ internal fun EditShotDialog(
 }
 
 @Composable
-fun ProjectTheaterDialog(
-    episodes: List<com.huangguo.drama.domain.model.TheaterEpisodeItem>,
-    initialId: String,
-    aspectRatio: String,
-    onDismiss: () -> Unit
-) {
-    var selected by androidx.compose.runtime.saveable.rememberSaveable(initialId) { mutableStateOf(initialId) }
-    val current = episodes.firstOrNull { it.id == selected } ?: episodes.firstOrNull()
-    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.fillMaxSize().background(HuangguoColors.SurfaceCard).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("本机影视剧场", color = HuangguoColors.TextPrimary, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("返回工作台", color = HuangguoColors.MangoGold) }
-            }
-            if (current == null) {
-                Text("本项目还没有发布的剧集。请先合成并发布一集。", color = HuangguoColors.TextSecondary)
-            } else {
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(episodes.size, key = { episodes[it].id }) { index ->
-                        val episode = episodes[index]
-                        ChipButton("第 ${episode.episodeNumber} 集", current.id == episode.id) { selected = episode.id }
-                    }
-                }
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    androidx.compose.runtime.key(current.id, current.videoUri) {
-                        InlineCinemaPreviewPlayer(current.videoUri, aspectRatio, "第 ${current.episodeNumber} 集 · ${current.title}")
-                    }
-                    Text(current.synopsis, color = HuangguoColors.TextSecondary)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VideoSequencePreviewDialog(
-    preview: StudioPreview,
-    aspectRatio: String,
-    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
-    reviewNotes: List<ShotReviewNote> = emptyList(),
-    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
-    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
-    onDismiss: () -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(HuangguoColors.SurfaceDark)
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            val renderedVideoPath = preview.renderedVideoPath
-            if (renderedVideoPath != null) {
-                InlineCinemaPreviewPlayer(
-                    videoPath = renderedVideoPath,
-                    film = preview.film,
-                    aspectRatio = aspectRatio,
-                    title = "成片审片台",
-                    clips = preview.clips,
-                    onAddQuickReviewNote = onAddQuickReviewNote,
-                    onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
-                    reviewNotes = reviewNotes,
-                    onCaptureFilmFrame = preview.captureFilmFrame
-                )
-            } else {
-                InlineCinemaPreviewPlaylist(
-                    clips = preview.clips,
-                    aspectRatio = aspectRatio,
-                    title = "未渲染整集预演",
-                    bgmPath = preview.bgmPath,
-                    bgmVolume = preview.bgmVolume,
-                    onAddQuickReviewNote = onAddQuickReviewNote,
-                    onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
-                    reviewNotes = reviewNotes,
-                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onDismiss) {
-                Text("关闭预演", color = HuangguoColors.TextPrimary)
-            }
-        }
-    }
-}
-
-@Composable
 fun ProjectStyleTemplateDialog(
     templates: List<Pair<String, String>>,
     currentProjectTitle: String = "",
@@ -377,10 +263,10 @@ fun ProjectStyleTemplateDialog(
     onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    var activeId by remember(selectedTemplateId, templates) {
+    var activeId by rememberSaveable(selectedTemplateId, templates) {
         mutableStateOf(selectedTemplateId ?: templates.firstOrNull()?.first)
     }
-    var exportName by remember(currentProjectTitle) {
+    var exportName by rememberSaveable(currentProjectTitle) {
         mutableStateOf(
             if (currentProjectTitle.isNotBlank()) "${currentProjectTitle}风格模板" else "我的风格模板"
         )

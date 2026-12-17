@@ -30,9 +30,6 @@ import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
-import com.huangguo.drama.data.TakeCandidateInfo
-import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -40,9 +37,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -63,14 +58,12 @@ internal fun StoryboardPipelineTab(
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     shots: List<StoryboardShot>,
     characters: List<CharacterAsset>,
-    videoConfigs: List<VideoModelConfig>,
     busyShotActions: Set<String>,
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
     onGenerateShot: (String) -> Unit,
     isBatchGenerating: Boolean,
     onBatchGenerate: (String) -> Unit,
-    takes: List<ShotTake>,
     scenes: List<SceneAsset>,
     onGenerateKeyframe: (String) -> Unit,
     onExtractPrevTailFrame: (String) -> Unit,
@@ -78,14 +71,10 @@ internal fun StoryboardPipelineTab(
     onApplyLipSync: (String) -> Unit,
     onUploadLocalImage: suspend (File) -> Result<String>,
     onAutoProduceEpisode: (String, Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onEnqueueBackgroundBatch: (String) -> Unit,
     onEnqueueBackgroundProduction: (String) -> Unit = {},
-    onUpdateShotLastFrame: (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
-    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
-    onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     isOptimizingPacing: Boolean = false,
     isEstimatingCost: Boolean = false,
     productionCostEstimate: ProductionCostEstimate? = null,
@@ -101,7 +90,7 @@ internal fun StoryboardPipelineTab(
     onDuplicateShot: (shotId: String) -> Unit = {},
     onBindLocalShotVideo: suspend (shotId: String, videoFile: File) -> Unit = { _, _ -> },
     onApplyPrevShotLastFrame: (shotId: String) -> Unit = {},
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord> = { emptyList() },
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit = { _, _ -> },
     compiledPromptsByShot: Map<String, CompiledPromptPreview> = emptyMap(),
     onPreviewCompiledPrompt: (shotId: String) -> Unit = {},
@@ -132,9 +121,9 @@ internal fun StoryboardPipelineTab(
     onApplyPresetToEpisode: (preset: PromptPresetUiItem) -> Unit = {},
     onSaveCustomPresetFromShot: (name: String, category: String, promptSnippet: String) -> Unit = { _, _, _ -> },
     onDeleteCustomPreset: ((presetId: String) -> Unit)? = null,
-    onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)? = null,
+    onLoadShotTakes: (suspend (shotId: String) -> List<Any>)? = null,
     onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
-    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
+    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<Any>)? = null,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
     undoCount: Int = 0,
@@ -181,12 +170,6 @@ internal fun StoryboardPipelineTab(
     var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val audioPlayback = remember { StoryboardShotAudioPlaybackController(scope) }
-    DisposableEffect(selectedEpisodeId) {
-        onDispose {
-            audioPlayback.dispose()
-        }
-    }
     val listState = rememberLazyListState()
     var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var pendingAudioShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
@@ -233,7 +216,7 @@ internal fun StoryboardPipelineTab(
     var pendingVideoShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var isCopyingShotVideo by remember(selectedEpisodeId) { mutableStateOf(false) }
     var abCompareShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
-    var abCompareCandidates by remember(selectedEpisodeId) { mutableStateOf<List<TakeCandidateInfo>>(emptyList()) }
+    var abCompareCandidates by remember(selectedEpisodeId) { mutableStateOf<List<Any>>(emptyList()) }
     var isLoadingAbTakes by remember(selectedEpisodeId) { mutableStateOf(false) }
     var selectedPresetShotId by remember(selectedEpisodeId) { mutableStateOf(shots.firstOrNull()?.id) }
     val clipboardManager = LocalClipboardManager.current
@@ -420,7 +403,6 @@ internal fun StoryboardPipelineTab(
                         selectedEpisodeId = selectedEpisodeId,
                         shots = shots,
                         filteredShots = filteredShots,
-                        videoConfigs = videoConfigs,
                         projectVideoOverride = projectVideoOverride,
                         projectModelOverride = projectModelOverride,
                         lockedShotIds = lockedShotIds,
@@ -508,8 +490,6 @@ internal fun StoryboardPipelineTab(
                     selectedEpisodeId = selectedEpisodeId,
                     characters = characters,
                     scenes = scenes,
-                    videoConfigs = videoConfigs,
-                    takes = takes,
                     busyShotActions = busyShotActions,
                     lockedShotIds = lockedShotIds,
                     episodeReviewNotes = episodeReviewNotes,
@@ -547,8 +527,8 @@ internal fun StoryboardPipelineTab(
                     },
                     extractFrameMsDraft = extractFrameMsDraft,
                     onExtractFrameMsDraftChange = { extractFrameMsDraft = it },
-                    playingAudioShotId = audioPlayback.playingAudioShotId,
-                    onTogglePlayShotAudio = { shot -> audioPlayback.toggle(shot, onStatusMessage) },
+                    playingAudioShotId = null,
+                    onTogglePlayShotAudio = { _ -> onStatusMessage("当前版本专注 AI 漫画创作，已移除配音试听") },
                     wave8MultiSelectMode = wave8MultiSelectMode,
                     wave8Selection = wave8Selection,
                     onToggleWave8SelectShot = { id -> wave8Selection = wave8Selection.toggle(id) },
@@ -596,10 +576,7 @@ internal fun StoryboardPipelineTab(
                     onExtractPrevTailFrame = onExtractPrevTailFrame,
                     onGenerateShotAudio = onGenerateShotAudio,
                     onApplyLipSync = onApplyLipSync,
-                    onUpdateShotLastFrame = onUpdateShotLastFrame,
                     onReorderShot = onReorderShot,
-                    onUpdateShotTimeline = onUpdateShotTimeline,
-                    onUpdateShotSfxTransition = onUpdateShotSfxTransition,
                     onUpdateShotAssetBindings = onUpdateShotAssetBindings,
                     onToggleShotLocked = onToggleShotLocked,
                     onDuplicateShot = onDuplicateShot,
@@ -610,7 +587,6 @@ internal fun StoryboardPipelineTab(
                     onToggleReviewNoteResolved = onToggleReviewNoteResolved,
                     onDeleteReviewNote = onDeleteReviewNote,
                     onExtractShotFrameAtMs = onExtractShotFrameAtMs,
-                    onSelectTake = onSelectTake,
                     onPreviewShot = onPreviewShot,
                     onSpeakDialogue = onSpeakDialogue,
                     onCopyCompiledPrompt = { text, msg ->

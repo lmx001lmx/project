@@ -5,25 +5,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
-import com.huangguo.drama.data.ShotAudioImportKind
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchArchiveAssembledEpisodes
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
-import com.huangguo.drama.data.batchUpdateShotsDuration
 import com.huangguo.drama.data.batchUpdateShotsProvider
-import com.huangguo.drama.data.exportEpisodeFcpXmlZip
-import com.huangguo.drama.data.importCustomAudioForShot
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.projectModelRoutingStore
-import com.huangguo.drama.data.reframeEpisodeVideo
 import com.huangguo.drama.data.remote.ShotRewriteContext
 import com.huangguo.drama.data.remote.ShotRewriteProposal
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
-import com.huangguo.drama.data.renderEpisode
 import com.huangguo.drama.data.reorderStoryboardShot
-import com.huangguo.drama.data.rollbackLipSyncToOriginal
 import com.huangguo.drama.data.splitStoryboardShot
 import com.huangguo.drama.data.withScriptBilling
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -34,7 +27,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.work.BackgroundWorkPolicy
-import com.huangguo.drama.work.BatchGenerationScheduler
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,66 +75,22 @@ fun buildStudioWave8Actions(
             runCatchingCancellable { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
         }
     },
-    onBatchChangeDuration = { episodeId, shotIds, durationSeconds ->
-        withContext(Dispatchers.IO) {
-            runCatchingCancellable { repo.batchUpdateShotsDuration(episodeId, shotIds, durationSeconds) }
-        }
-    },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.batchDeleteShots(episodeId, shotIds) }
         }
     },
-    onRollbackLipSync = { shotId ->
-        withContext(Dispatchers.IO) { repo.rollbackLipSyncToOriginal(shotId) }
-    },
-    onImportShotAudio = { shotId, audioFile ->
-        withContext(Dispatchers.IO) {
-            repo.importCustomAudioForShot(shotId, audioFile, ShotAudioImportKind.VOICEOVER).mapCatching {
-                allShotsProvider().firstOrNull { it.id == shotId }
-                    ?: throw IllegalStateException("导入音频成功但未找到更新后的分镜")
-            }
-        }
-    },
     onOpenGlobalSearch = onOpenGlobalSearch,
     onOpenSingleShotRewrite = onOpenSingleShotRewrite,
     onOpenProjectModelRouting = onOpenProjectModelRouting,
-    onReframeEpisodeVideo = { episodeId, targetWidth, targetHeight, mode, horizontalOffsetFraction ->
-        withContext(Dispatchers.IO) {
-            val aspect = if (targetHeight > targetWidth) "9:16" else "16:9"
-            repo.reframeEpisodeVideo(
-                episodeId = episodeId,
-                targetAspectRatio = aspect,
-                mode = mode,
-                horizontalOffsetFraction = horizontalOffsetFraction
-            )
-        }
+    onReframeEpisodeVideo = { _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持视频画幅重裁"))
     },
-    onExportFcpXmlZip = { episodeId ->
-        withContext(Dispatchers.IO) { repo.exportEpisodeFcpXmlZip(episodeId) }
+    onExportFcpXmlZip = { _ ->
+        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，请使用 PDF/CBZ 导出"))
     },
-    onRenderEpisode = { episodeId, burn, options, bgm, progress ->
-        repo.renderEpisode(episodeId, burn, options, bgm, progress)
-    },
-    onQueueEpisodeRender = { episodeId, burn, options ->
-        BatchGenerationScheduler.enqueueAssembleEpisode(context, episodeId, burn, backgroundPolicy, assembly = options)
-    },
-    onEnqueueBackgroundAssemble = { episodeId, burnSubtitles ->
-        BatchGenerationScheduler.enqueueAssembleEpisode(
-            context = context,
-            episodeId = episodeId,
-            burnSubtitles = burnSubtitles,
-            policy = backgroundPolicy
-        )
-    },
-    onEnqueueBackgroundMergeLongFilm = { projectId, episodeIds ->
-        BatchGenerationScheduler.enqueueMergeLongFilm(
-            context = context,
-            projectId = projectId,
-            episodeIds = episodeIds,
-            policy = backgroundPolicy
-        )
-    },
+    onEnqueueBackgroundAssemble = { _, _ -> "" },
+    onEnqueueBackgroundMergeLongFilm = { _, _ -> "" },
     onBatchArchiveEpisodes = { projectId, episodeIds, _ ->
         withContext(Dispatchers.IO) {
             val outDir = File(context.filesDir, "exports/batch_archive_${System.currentTimeMillis()}")
@@ -178,7 +126,7 @@ fun Wave8StudioModalHost(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     llmConfig: LlmModelConfig,
-    globalDefaultVideoProviderId: String,
+    globalDefaultVideoProviderId: String = "",
     globalDefaultImageModel: String,
     showGlobalSearch: Boolean,
     onDismissGlobalSearch: () -> Unit,
@@ -251,7 +199,7 @@ fun Wave8StudioModalHost(
                             repo.applySingleShotRewrite(
                                 shotId = targetShot.id,
                                 visualPrompt = proposal.visualPrompt,
-                                cameraMovement = proposal.cameraMovement,
+                                cameraMovement = "",
                                 dialogue = proposal.dialogue,
                                 expectedShot = targetShot
                             )

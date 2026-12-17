@@ -39,7 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -59,7 +59,6 @@ fun Wave8StoryboardBatchBar(
     onBatchDelete: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
     lockedShotIds: Set<String> = emptySet(),
-    availableProviders: List<VideoProviderType> = VideoProviderType.entries,
     isBusy: Boolean = false,
     onExitSelectionMode: () -> Unit = {}
 ) {
@@ -181,6 +180,7 @@ fun Wave8StoryboardBatchBar(
                 onClick = { onBatchLock(orderedSelectedIds, false) }
             )
 
+            val availableProviders = ImageProviderType.entries
             Box {
                 Wave8CompactPillButton(
                     label = "切换厂商",
@@ -200,13 +200,13 @@ fun Wave8StoryboardBatchBar(
                             text = {
                                 Column {
                                     Text(
-                                        text = provider.shortBadge,
+                                        text = provider.displayName,
                                         color = HuangguoColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = provider.displayName,
+                                        text = provider.defaultModel,
                                         color = HuangguoColors.TextMuted,
                                         fontSize = 10.sp,
                                         maxLines = 1,
@@ -353,7 +353,7 @@ private fun Wave8BatchDurationDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WAVE8_PRESET_DURATIONS_SECONDS.forEach { preset ->
-                val isPicked = validation.durationSeconds == preset
+                val isPicked = durationInput.trim().toIntOrNull() == preset
                 Wave8CompactPillButton(
                     label = "${preset}s",
                     selected = isPicked,
@@ -399,7 +399,10 @@ private fun Wave8BatchDurationDialog(
                 enabled = validation.isValid,
                 modifier = Modifier.testTag(WAVE8_BATCH_DURATION_CONFIRM_TAG),
                 onClick = {
-                    validation.durationSeconds?.let(onConfirm)
+                    val parsed = durationInput.trim().toIntOrNull()
+                    if (parsed != null && validateWave8BatchDuration(parsed).isValid) {
+                        onConfirm(parsed)
+                    }
                 }
             ) {
                 Text(

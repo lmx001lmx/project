@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.StoryboardShot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -222,16 +221,6 @@ class DramaRepositoryWave8ExtensionsTest {
 
     // ==================== 4. Camera movement & reframe dimensions ====================
 
-    @Test
-    fun resolveCameraMovementOrFallback_parsesEnumChineseAndKeywords() {
-        assertEquals(CameraMovement.PULL_OUT, resolveCameraMovementOrFallback("pull_out", CameraMovement.FIXED))
-        assertEquals(CameraMovement.PUSH_IN, resolveCameraMovementOrFallback("push-in", CameraMovement.FIXED))
-        assertEquals(CameraMovement.ORBIT, resolveCameraMovementOrFallback("环绕运镜", CameraMovement.FIXED))
-        assertEquals(CameraMovement.FOLLOW, resolveCameraMovementOrFallback("手持跟拍", CameraMovement.FIXED))
-        assertEquals(CameraMovement.PAN_UP, resolveCameraMovementOrFallback("低角度仰拍", CameraMovement.FIXED))
-        assertEquals(CameraMovement.FIXED, resolveCameraMovementOrFallback("unknown_move", CameraMovement.FIXED))
-        assertEquals(CameraMovement.ORBIT, resolveCameraMovementOrFallback("   ", CameraMovement.ORBIT))
-    }
 
     @Test
     fun resolveReframeTargetDimensions_mapsCommonRatios() {

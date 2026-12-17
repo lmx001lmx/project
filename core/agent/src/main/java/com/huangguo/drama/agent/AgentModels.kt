@@ -56,33 +56,23 @@ enum class AgentModelSlot(
     val isRequired: Boolean
 ) {
     DIRECTOR(
-        label = "总控导演",
-        subtitle = "意图理解、长篇统筹规划与工具编排（需支持 Function Calling）",
+        label = "总控漫画主编",
+        subtitle = "意图理解、长篇统筹规划与漫画工具编排（需支持 Function Calling）",
         isRequired = true
     ),
     SCRIPT(
-        label = "编剧改编",
-        subtitle = "原著忠实拆解、故事圣经提取与项目画幅电影分镜脚本生成",
+        label = "漫改编剧",
+        subtitle = "原著忠实拆解、故事圣经提取与漫画分格脚本及气泡对白改编",
         isRequired = true
     ),
     IMAGE(
-        label = "美术绘图",
-        subtitle = "角色定妆照、场景概念图与分镜关键首帧生成",
-        isRequired = false
-    ),
-    VIDEO(
-        label = "视频渲染",
-        subtitle = "图生视频 / 文生视频与首尾帧电影级镜头渲染",
-        isRequired = false
-    ),
-    VOICE(
-        label = "配音合成",
-        subtitle = "角色情感对白、旁白配音与多音色语音合成",
+        label = "漫画绘图",
+        subtitle = "角色设定图、场景参考图与漫画分格画稿生成",
         isRequired = false
     ),
     VISION(
         label = "视觉质检",
-        subtitle = "多模态画面一致性审核、人物造型核验与穿帮检测",
+        subtitle = "多模态漫画一致性审核、人物造型核验与画稿瑕疵检测",
         isRequired = false
     )
 }
@@ -92,12 +82,7 @@ enum class AgentProviderKind(val label: String) {
     OPENAI_COMPATIBLE("OpenAI 兼容"),
     GEMINI("Google Gemini"),
     ANTHROPIC("Anthropic Claude"),
-    KLING("可灵 AI (Kling)"),
-    SEEDANCE("即梦 / 火山方舟 Seedance"),
     DASHSCOPE_WANX("通义万相 / 阿里百炼"),
-    MINIMAX_HAILUO("海螺 AI / MiniMax"),
-    RUNWAY("Runway Gen-3 / Gen-4"),
-    CLOUD_TTS("云端情感配音 TTS"),
     LOCAL_BUILTIN("本地内置引擎 (免Key)")
 }
 
@@ -114,20 +99,14 @@ data class AgentModelProfile(
     val timeoutSec: Int = 120,
     val temperature: Double = 0.2,
     val maxTokens: Int = 8192,
-    val voiceProvider: com.huangguo.drama.domain.model.TtsProviderType? = null,
     val thinkingEnabled: Boolean = false,
     val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.MEDIUM
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
 
-    val allowsKeylessVoice: Boolean
-        get() = providerKind == AgentProviderKind.CLOUD_TTS &&
-            voiceProvider == com.huangguo.drama.domain.model.TtsProviderType.FISH_SPEECH &&
-            com.huangguo.drama.LanOnlyCleartextInterceptor.isLanOrLocalUrl(baseUrl.trim())
-
     fun credentialsReady(aliases: Set<String>): Boolean =
-        !requiresApiKey || allowsKeylessVoice || (apiKeyAlias.isNotBlank() && apiKeyAlias.trim() in aliases)
+        !requiresApiKey || (apiKeyAlias.isNotBlank() && apiKeyAlias.trim() in aliases)
 
     fun sameConnection(kind: AgentProviderKind, url: String): Boolean = providerKind == kind &&
         AgentProviderCatalog.normalizeConnectionUrl(baseUrl) == AgentProviderCatalog.normalizeConnectionUrl(url)
@@ -198,7 +177,6 @@ enum class ToolCallStatus {
 enum class ApprovalKind {
     CHARACTER_PORTRAITS,
     BUDGET_LIMIT,
-    STORYBOARD_REVIEW,
     COMIC_MUTATION
 }
 
@@ -212,7 +190,6 @@ data class AgentToolInvocation(
     val summary: String = "",
     val payloadJson: String = "",
     val artifactPaths: List<String> = emptyList(),
-    val previewVideoPath: String? = null,
     val costDeltaCny: Double = 0.0,
     val startedAtMs: Long = System.currentTimeMillis(),
     val finishedAtMs: Long = 0L
@@ -230,8 +207,7 @@ data class AgentApprovalRequest(
     val currentSpentCny: Double = 0.0,
     val budgetCapCny: Double = 0.0,
     val metadataJson: String = "{}",
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val storyboard: StoryboardReview? = null
+    val createdAtMs: Long = System.currentTimeMillis()
 ) {
     fun sanitized() = copy(
         estimatedCostCny = estimatedCostCny.safeCny(),
@@ -255,7 +231,6 @@ data class AgentChatMessage(
     val content: String,
     val reasoningContent: String = "",
     val toolInvocations: List<AgentToolInvocation> = emptyList(),
-    val previewVideoPath: String? = null,
     val artifactPaths: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val nativeReplay: AgentNativeReplay? = null
@@ -272,9 +247,8 @@ data class AgentSessionState(
     val pendingApproval: AgentApprovalRequest? = null,
     val approvalPolicy: AgentApprovalPolicy = AgentApprovalPolicy(),
     val spentCny: Double = 0.0,
-    val latestPreviewVideoPath: String? = null,
     val attachedNovelFilePath: String? = null,
-    val projectAspectRatio: String = "16:9",
+    val projectAspectRatio: String = "3:4",
     val approvedStoryboards: Map<String, String> = emptyMap(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val settledOperationIds: Set<String> = emptySet()
@@ -300,6 +274,5 @@ data class AgentSessionSummary(
     val messageCount: Int = 0,
     val lastMessagePreview: String = "",
     val hasPendingApproval: Boolean = false,
-    val latestPreviewVideoPath: String? = null,
     val updatedAtMs: Long = 0L
 )

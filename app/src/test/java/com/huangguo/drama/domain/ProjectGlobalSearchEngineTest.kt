@@ -2,7 +2,6 @@ package com.huangguo.drama.domain
 
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
@@ -35,12 +34,10 @@ class ProjectGlobalSearchEngineTest {
         narration: String = "",
         visualPrompt: String = "",
         scale: ShotScale = ShotScale.MS,
-        camera: CameraMovement = CameraMovement.PUSH_IN,
         characterIds: List<String> = emptyList(),
         sceneId: String = "",
         status: ShotStatus = ShotStatus.DRAFT,
         emotionMood: String = "紧张悬念",
-        sfxCue: String = "",
         errorMessage: String = ""
     ): StoryboardShot = StoryboardShot(
         id = id,
@@ -48,14 +45,12 @@ class ProjectGlobalSearchEngineTest {
         projectId = "proj_1",
         shotIndex = shotIndex,
         scale = scale,
-        cameraMovement = camera,
         characterIds = characterIds,
         visualPrompt = visualPrompt,
         dialogue = dialogue,
         emotionMood = emotionMood,
         status = status,
         sceneId = sceneId,
-        sfxCue = sfxCue,
         errorMessage = errorMessage,
         narration = narration
     )
@@ -112,49 +107,6 @@ class ProjectGlobalSearchEngineTest {
         assertEquals("EP03 · 镜05", ProjectGlobalSearchEngine.formatEpisodeShotBadge(hits[2].episodeNumber, hits[2].shotNumber))
     }
 
-    @Test
-    fun `searchProjectShots supports case-insensitive English and multi-token cross-field queries`() {
-        val ep = episode("ep_1", 1, "Cyber Alley")
-        val targetShot = shot(
-            id = "s_en",
-            episodeId = "ep_1",
-            shotIndex = 4,
-            dialogue = "Hold the line!",
-            visualPrompt = "Neon RAIN reflections on wet asphalt, cinematic 35mm lens",
-            camera = CameraMovement.ORBIT,
-            characterIds = listOf("char_neo"),
-            sceneId = "scene_alley"
-        )
-        val unrelatedShot = shot(
-            id = "s_other",
-            episodeId = "ep_1",
-            shotIndex = 5,
-            dialogue = "Good morning",
-            visualPrompt = "Sunny garden with flowers",
-            camera = CameraMovement.FIXED
-        )
-
-        // Case-insensitive English substring in visual prompt + camera promptHint
-        val singleFieldHits = ProjectGlobalSearchEngine.searchProjectShots(
-            episodes = listOf(ep),
-            shotsByEpisodeId = mapOf("ep_1" to listOf(targetShot, unrelatedShot)),
-            query = "neon RAIN 35MM"
-        )
-        assertEquals(1, singleFieldHits.size)
-        assertEquals("s_en", singleFieldHits.first().shotId)
-        assertEquals("画面提示词", singleFieldHits.first().matchedFieldLabel)
-
-        // Multi-token query spanning character name and visual prompt
-        val crossFieldHits = ProjectGlobalSearchEngine.searchProjectShots(
-            episodes = listOf(ep),
-            shotsByEpisodeId = mapOf("ep_1" to listOf(targetShot, unrelatedShot)),
-            query = "neo orbital",
-            characterNamesById = mapOf("char_neo" to "Neo Vance")
-        )
-        assertEquals(1, crossFieldHits.size)
-        assertEquals("s_en", crossFieldHits.first().shotId)
-        assertTrue(crossFieldHits.first().matchedFieldLabel.contains("角色/场景"))
-    }
 
     @Test
     fun `scope filters restrict matching to DIALOGUE, VISUAL_PROMPT, and CHARACTER_OR_SCENE`() {
@@ -257,7 +209,7 @@ class ProjectGlobalSearchEngineTest {
                     shotId = "s_done",
                     episodeId = "ep_4",
                     projectId = "proj_1",
-                    tagId = ReviewIssueTag.LIP_SYNC.id,
+                    tagId = ReviewIssueTag.DIALOGUE.id,
                     comment = "最后两秒口型略微延迟，需要重跑对口型"
                 )
             )

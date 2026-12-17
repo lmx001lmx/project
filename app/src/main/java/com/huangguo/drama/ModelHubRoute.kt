@@ -22,21 +22,15 @@ import com.huangguo.drama.data.cleanupOrphanedStorage
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.data.inspectOrphanedStorage
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
-import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
-import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
-import com.huangguo.drama.domain.model.TheaterDramaItem
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.media.ExportDeliveryHelper
+import com.huangguo.drama.comic.ComicShareHelper
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
 import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
@@ -50,27 +44,21 @@ import kotlinx.coroutines.withContext
 private const val MAX_ENCRYPTED_CONFIG_BYTES = 8L * 1024 * 1024
 
 internal data class ModelHubInputs(
-    val dramas: List<TheaterDramaItem>,
-    val followedDramas: List<TheaterDramaItem>,
-    val watchHistory: List<WatchHistoryEntity>,
     val llmConfig: LlmModelConfig,
     val imageConfig: ImageModelConfig,
-    val ttsConfig: TtsModelConfig,
-    val lipSyncConfig: LipSyncModelConfig,
     val imageHostConfig: ImageHostConfig
 )
 
 @Composable
 internal fun collectModelHubInputs(repository: DramaRepository): ModelHubInputs {
-    val dramas by repository.theaterDramasFlow.collectAsState(initial = emptyList())
-    val followedDramas by repository.followedDramasFlow.collectAsState(initial = emptyList())
-    val watchHistory by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val llmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
     val imageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
-    val ttsConfig by repository.ttsConfigFlow.collectAsState(initial = TtsModelConfig())
-    val lipSyncConfig by repository.lipSyncConfigFlow.collectAsState(initial = LipSyncModelConfig())
     val imageHostConfig by repository.imageHostConfigFlow.collectAsState(initial = ImageHostConfig())
-    return ModelHubInputs(dramas, followedDramas, watchHistory, llmConfig, imageConfig, ttsConfig, lipSyncConfig, imageHostConfig)
+    return ModelHubInputs(
+        llmConfig = llmConfig,
+        imageConfig = imageConfig,
+        imageHostConfig = imageHostConfig
+    )
 }
 
 @Composable
@@ -78,8 +66,6 @@ internal fun ModelHubRoute(
     repository: DramaRepository,
     scope: CoroutineScope,
     inputs: ModelHubInputs,
-    videoConfigs: List<VideoModelConfig>,
-    activeProviderId: String,
     taskLogs: List<TaskLogEntry>,
     preflightProject: DramaProject?,
     onBack: (() -> Unit)?
@@ -93,9 +79,7 @@ internal fun ModelHubRoute(
     }
     var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
     var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
-    var maxVideoConcurrency by remember { mutableIntStateOf(2) }
     val wave8ConfigStore = repository.configStore
-    val audioHostConfig by repository.audioHostConfigFlow.collectAsState(initial = AudioHostConfig())
     val costGovernanceConfig by repository.costGovernanceConfigFlow.collectAsState(initial = CostGovernanceConfig())
     var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
     var storageDiagnosticsState by remember { mutableStateOf(Wave8StorageAndDiagnosticsUiState()) }
@@ -164,7 +148,6 @@ internal fun ModelHubRoute(
         providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
     }
     LaunchedEffect(Unit) {
-        maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(2)
     }
     var preflightEpisodes by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.Episode>>(emptyList()) }
     var preflightShots by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.StoryboardShot>>(emptyList()) }
@@ -177,43 +160,42 @@ internal fun ModelHubRoute(
         val pid = preflightProject?.id ?: return@LaunchedEffect
         repository.observeEpisodes(pid).collect { episodes ->
             preflightEpisodes = episodes
+            val episodesByNumber = episodes.associateBy { it.episodeNumber }
             preflightContinuityWarnings = withContext(Dispatchers.IO) {
                 runCatchingCancellable { repository.continuityStore(context.filesDir)
                     .detectContinuityWarnings(pid, episodes.map { it.toEntity() })
-                    .map { "${it.title}：${it.detail}" } }.getOrElse { listOf("连续性记录读取失败") }
+                    .map { warning ->
+                        val target = episodesByNumber[warning.episodeIndex]?.id
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: warning.episodeIndex.takeIf { it > 0 }?.let { "第${it}集" }
+                            ?: "跨集状态连续性"
+                        "$target|${warning.title}：${warning.detail}"
+                    }
+                }.getOrElse { listOf("跨集状态连续性|连续性记录读取失败") }
             }
         }
     }
+    val activeDefaultProviderId by repository.activeProviderIdFlow.collectAsState(
+        initial = inputs.imageConfig.providerType.id
+    )
     ModelHubAndProfileScreen(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,
         ledgerRepository = repository,
-        videoConfigs = videoConfigs,
-        activeDefaultProviderId = activeProviderId,
+        activeDefaultProviderId = activeDefaultProviderId,
         llmConfig = inputs.llmConfig,
         taskLogs = taskLogs,
-        followedDramas = inputs.followedDramas,
-        allDramas = inputs.dramas,
-        watchHistory = inputs.watchHistory,
-        onSaveVideoConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveVideoModelConfig(cfg) } },
         onSetDefaultProvider = { id -> withContext(Dispatchers.IO) { repository.setActiveDefaultProvider(id) } },
-        onTestProvider = { cfg -> repository.testProviderConnection(cfg) },
         onSaveLlmConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveLlmConfig(cfg) } },
         onClearLogs = { scope.launch { repository.clearTaskLogs() } },
-        onPlayDrama = null,
-        onResumeDrama = null,
         imageConfig = inputs.imageConfig,
-        ttsConfig = inputs.ttsConfig,
-        lipSyncConfig = inputs.lipSyncConfig,
         imageHostConfig = inputs.imageHostConfig,
         onSaveImageConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveImageConfig(cfg) } },
-        onSaveTtsConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveTtsConfig(cfg) } },
-        onSaveLipSyncConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveLipSyncConfig(cfg) } },
         onSaveImageHostConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveImageHostConfig(cfg) } },
         onProbeLlmConnectivity = { repository.probeLlmConnectivity(it) },
         onProbeImageConnectivity = { repository.probeImageConnectivity(it) },
         onClearModelLogs = { repository.clearModelCallLogs() },
-        onProbeTtsConnectivity = { repository.probeTtsConnectivity(it) },
         onProbeImageHostConnectivity = { repository.probeImageHostConnectivity(it) },
         onInspectStorageUsage = { repository.inspectStorageUsage() },
         onCleanupOrphanedTempFiles = { repository.cleanupOrphanedTempFiles() },
@@ -224,17 +206,12 @@ internal fun ModelHubRoute(
                 runCatchingCancellable { HuangguoApp.clearLastCrashLog(context) }
             }
         },
-        onProbeVideoConnectivity = { repository.probeVideoConnectivity() },
-        onProbeLipSyncConnectivity = { repository.probeLipSyncConnectivity(it) },
         modelCallStats = modelCallStats,
-        maxVideoConcurrency = maxVideoConcurrency,
         onSaveMaxVideoConcurrency = { limit ->
             repository.setMaxVideoConcurrency(limit)
-            maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(limit)
         },
         onApplyProfilePreset = { preset ->
             repository.applyProductionProfilePreset(preset).also {
-                maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(maxVideoConcurrency)
             }
         },
         onExportSanitizedConfig = {
@@ -256,10 +233,6 @@ internal fun ModelHubRoute(
         activeEpisodes = preflightEpisodes,
         activeShots = preflightShots,
         activeContinuityWarnings = preflightContinuityWarnings,
-        audioHostConfig = audioHostConfig,
-        onSaveAudioHostConfig = { cfg ->
-            withContext(Dispatchers.IO) { repository.saveAudioHostConfig(cfg) }
-        },
         costGovernanceConfig = costGovernanceConfig,
         onSaveCostGovernanceConfig = { cfg ->
             withContext(Dispatchers.IO) { repository.saveCostGovernanceConfig(cfg) }
@@ -283,7 +256,9 @@ internal fun ModelHubRoute(
                 }
                 encryptedBackupState = result.fold(
                     onSuccess = { f ->
-                        ExportDeliveryHelper.shareFile(context, f, "分享加密配置备份")
+                        withContext(Dispatchers.IO) {
+                            ComicShareHelper.buildShareIntent(context = context, files = listOf(f), chooserTitle = "分享加密配置备份")
+                        }.onSuccess { context.startActivity(it) }
                         encryptedBackupState.copy(
                             isExporting = false,
                             isError = false,
@@ -374,7 +349,9 @@ internal fun ModelHubRoute(
                 }
                 storageDiagnosticsState = res.fold(
                     onSuccess = { bundle ->
-                        ExportDeliveryHelper.shareFile(context, bundle.zipFile, "分享脱敏诊断包")
+                        withContext(Dispatchers.IO) {
+                            ComicShareHelper.buildShareIntent(context = context, files = listOf(bundle.zipFile), chooserTitle = "分享脱敏诊断包")
+                        }.onSuccess { context.startActivity(it) }
                         storageDiagnosticsState.copy(
                             isExportingDiagnostics = false,
                             lastDiagnosticResult = bundle,

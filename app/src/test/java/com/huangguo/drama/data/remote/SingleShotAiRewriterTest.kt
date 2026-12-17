@@ -1,6 +1,5 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -20,7 +19,6 @@ class SingleShotAiRewriterTest {
         projectId = "proj_1",
         shotIndex = 1,
         scale = ShotScale.WS,
-        cameraMovement = CameraMovement.PULL_OUT,
         visualPrompt = "暴雨倾盆的摩天大厦门口，林深撑黑伞走下迈巴赫",
         dialogue = "「今晚这场局，谁也别想先离场。」",
         emotionMood = "悬疑开场"
@@ -32,7 +30,6 @@ class SingleShotAiRewriterTest {
         projectId = "proj_1",
         shotIndex = 2,
         scale = ShotScale.MS,
-        cameraMovement = CameraMovement.FIXED,
         visualPrompt = "宴会厅走廊里，林深与顾清浅擦肩而过，气氛紧张",
         dialogue = "「你居然真的敢一个人来这里？」",
         emotionMood = "高压对峙"
@@ -44,7 +41,6 @@ class SingleShotAiRewriterTest {
         projectId = "proj_1",
         shotIndex = 3,
         scale = ShotScale.ECU,
-        cameraMovement = CameraMovement.PUSH_IN,
         visualPrompt = "林深指尖轻叩桌面，亮出烫金股权转让协议",
         dialogue = "「从现在起，这里换主人了。」",
         emotionMood = "强反转"
@@ -102,27 +98,6 @@ class SingleShotAiRewriterTest {
         assertTrue(prompt.contains(ShotRewritePreset.TIGHTEN_DIALOGUE.label))
     }
 
-    @Test
-    fun parseRewriteResponse_parsesRawJsonSuccessfully() {
-        val raw = """
-            {
-              "visualPrompt": "冷青走廊霓虹逆光下，镜头贴近林深肩线慢推，顾清浅侧身回眸眼神凌厉",
-              "cameraMovement": "PUSH_IN",
-              "dialogue": "「你敢独身赴约，倒是比我想的更有胆量。」",
-              "rationale": "强化逆光剪影与推进压迫感，衔接下一镜亮出协议的爆发节点。"
-            }
-        """.trimIndent()
-
-        val result = rewriter.parseRewriteResponse(raw, currentShot)
-
-        assertTrue(result.isSuccess)
-        val proposal = result.getOrThrow()
-        assertEquals("冷青走廊霓虹逆光下，镜头贴近林深肩线慢推，顾清浅侧身回眸眼神凌厉", proposal.visualPrompt)
-        assertEquals("PUSH_IN", proposal.cameraMovement)
-        assertEquals("「你敢独身赴约，倒是比我想的更有胆量。」", proposal.dialogue)
-        assertEquals("强化逆光剪影与推进压迫感，衔接下一镜亮出协议的爆发节点。", proposal.rationale)
-        assertEquals(CameraMovement.PUSH_IN, proposal.resolvedCameraMovement(CameraMovement.FIXED))
-    }
 
     @Test
     fun parseRewriteResponse_parsesMarkdownFencedJsonWithThinkBlock() {
@@ -143,7 +118,6 @@ class SingleShotAiRewriterTest {
 
         assertTrue(result.isSuccess)
         val proposal = result.getOrThrow()
-        assertEquals("ORBIT", proposal.cameraMovement)
         assertEquals("「一个人来？你未免太自信了。」", proposal.dialogue)
         assertTrue(proposal.visualPrompt.contains("环绕跟拍"))
     }
@@ -163,7 +137,6 @@ class SingleShotAiRewriterTest {
         assertTrue(result.isSuccess)
         val proposal = result.getOrThrow()
         assertEquals("特写推进，顾清浅睫毛微颤，指节攥紧手包扣环", proposal.visualPrompt)
-        assertEquals(currentShot.cameraMovement.name, proposal.cameraMovement)
         assertEquals(currentShot.dialogue, proposal.dialogue)
         assertTrue(proposal.rationale.isNotBlank())
     }
@@ -250,7 +223,6 @@ class SingleShotAiRewriterTest {
             assertTrue(result.isSuccess)
             val proposal = result.getOrThrow()
             assertEquals("低角度仰拍推进，林深步步紧逼", proposal.visualPrompt)
-            assertEquals("PAN_UP", proposal.cameraMovement)
             assertEquals("「游戏现在才开始。」", proposal.dialogue)
             assertEquals("仰拍强化主角压迫感", proposal.rationale)
 

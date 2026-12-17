@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.remote.ShotRewriteContext
 import com.huangguo.drama.data.remote.ShotRewriteProposal
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
@@ -104,14 +103,6 @@ internal fun RewriteComparisonCard(
             HorizontalDivider(color = HuangguoColors.BorderSubtle)
 
             BeforeAfterFieldBlock(
-                fieldTitle = "运镜方式 (Camera)",
-                beforeText = formatCameraDisplay(context.currentShot.cameraMovement.name),
-                afterText = formatCameraDisplay(proposal.cameraMovement)
-            )
-
-            HorizontalDivider(color = HuangguoColors.BorderSubtle)
-
-            BeforeAfterFieldBlock(
                 fieldTitle = "分镜台词 (Dialogue)",
                 beforeText = context.currentShot.dialogue.ifBlank { "（无台词）" },
                 afterText = proposal.dialogue.ifBlank { "（无台词）" }
@@ -178,14 +169,5 @@ internal fun BeforeAfterFieldBlock(
     }
 }
 
-private fun formatCameraDisplay(rawCamera: String): String {
-    val trimmed = rawCamera.trim()
-    val matched = CameraMovement.entries.firstOrNull {
-        it.name.equals(trimmed, ignoreCase = true) || it.label == trimmed
-    }
-    return if (matched != null) {
-        "${matched.label} (${matched.name})"
-    } else {
-        trimmed.ifBlank { "未指定" }
-    }
-}
+private fun formatCameraDisplay(rawCamera: String): String =
+    rawCamera.trim().ifBlank { "未指定" }

@@ -71,10 +71,9 @@ fun AgentToolDetailDialog(
     val prettyPayload = remember(invocation.payloadJson) {
         prettyFormatJsonOrText(invocation.payloadJson)
     }
-    val assetItems = remember(invocation.artifactPaths, invocation.previewVideoPath) {
+    val assetItems = remember(invocation.artifactPaths) {
         buildAssetEntries(
-            artifactPaths = invocation.artifactPaths,
-            previewVideoPath = invocation.previewVideoPath
+            artifactPaths = invocation.artifactPaths
         )
     }
     val copyableText = remember(invocation, displayTitle, statusStyle, durationLabel, costLabel, prettyArguments, prettyPayload, assetItems) {

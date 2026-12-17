@@ -48,77 +48,59 @@ class AgentQualityInspectorTest {
         return file
     }
 
+
     private fun buildSampleProject(title: String = "逆天剑尊"): DramaProject = DramaProject(
         id = "proj_01",
         title = title,
         genre = DramaGenre.XIANXIA_FANTASY,
-        logline = "废柴少年觉醒剑骨，逆伐九重天。"
+        logline = "暴雨夜断剑重逢。",
+        visualStyle = "精致国漫厚涂质感",
+        aspectRatio = "3:4"
     )
 
     private fun buildFullReadyRegistry(): Pair<AgentModelRegistryState, Set<String>> {
-        val profiles = listOf(
-            AgentModelProfile(
-                id = "p_director",
-                name = "Gemini Director",
-                providerKind = AgentProviderKind.GEMINI,
-                baseUrl = "https://generativelanguage.googleapis.com",
-                modelName = "gemini-2.5-pro",
-                apiKeyAlias = "key_gemini"
-            ),
-            AgentModelProfile(
-                id = "p_script",
-                name = "Claude Script",
-                providerKind = AgentProviderKind.ANTHROPIC,
-                baseUrl = "https://api.anthropic.com",
-                modelName = "claude-3-7-sonnet",
-                apiKeyAlias = "key_claude"
-            ),
-            AgentModelProfile(
-                id = "p_image",
-                name = "Wanx Image",
-                providerKind = AgentProviderKind.DASHSCOPE_WANX,
-                baseUrl = "https://dashscope.aliyuncs.com",
-                modelName = "wanx2.1-t2i-turbo",
-                apiKeyAlias = "key_wanx"
-            ),
-            AgentModelProfile(
-                id = "p_video",
-                name = "Kling Video",
-                providerKind = AgentProviderKind.KLING,
-                baseUrl = "https://api.klingai.com",
-                modelName = "kling-v2",
-                apiKeyAlias = "key_kling"
-            ),
-            AgentModelProfile(
-                id = "p_voice",
-                name = "Local TTS",
-                providerKind = AgentProviderKind.LOCAL_BUILTIN,
-                baseUrl = "",
-                modelName = "builtin-tts-v1",
-                apiKeyAlias = ""
-            ),
-            AgentModelProfile(
-                id = "p_vision",
-                name = "Gemini Vision",
-                providerKind = AgentProviderKind.GEMINI,
-                baseUrl = "https://generativelanguage.googleapis.com",
-                modelName = "gemini-2.5-flash",
-                apiKeyAlias = "key_gemini"
-            )
+        val director = AgentModelProfile(
+            id = "p_dir",
+            name = "总脑模型",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o",
+            apiKeyAlias = "k_dir"
+        )
+        val script = AgentModelProfile(
+            id = "p_scr",
+            name = "编剧模型",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o-mini",
+            apiKeyAlias = "k_scr"
+        )
+        val image = AgentModelProfile(
+            id = "p_img",
+            name = "生图模型",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-image-1",
+            apiKeyAlias = "k_img"
+        )
+        val vision = AgentModelProfile(
+            id = "p_vis",
+            name = "视觉质检模型",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o-mini",
+            apiKeyAlias = "k_vis"
         )
         val registry = AgentModelRegistryState(
-            profiles = profiles,
+            profiles = listOf(director, script, image, vision),
             assignments = mapOf(
-                AgentModelSlot.DIRECTOR to "p_director",
-                AgentModelSlot.SCRIPT to "p_script",
-                AgentModelSlot.IMAGE to "p_image",
-                AgentModelSlot.VIDEO to "p_video",
-                AgentModelSlot.VOICE to "p_voice",
-                AgentModelSlot.VISION to "p_vision"
+                AgentModelSlot.DIRECTOR to director.id,
+                AgentModelSlot.SCRIPT to script.id,
+                AgentModelSlot.IMAGE to image.id,
+                AgentModelSlot.VISION to vision.id
             )
         )
-        val keys = setOf("key_gemini", "key_claude", "key_wanx", "key_kling")
-        return registry to keys
+        return registry to setOf("k_dir", "k_scr", "k_img", "k_vis")
     }
 
     private fun buildSampleEpisode(): Episode = Episode(
@@ -163,8 +145,8 @@ class AgentQualityInspectorTest {
         )
 
         assertTrue(report.ready)
-        assertEquals(6, report.totalSlots)
-        assertEquals(6, report.readySlotCount)
+        assertEquals(4, report.totalSlots)
+        assertEquals(4, report.readySlotCount)
         assertTrue(report.issues.isEmpty())
         assertTrue(report.summary.contains("通过"))
 
@@ -200,7 +182,7 @@ class AgentQualityInspectorTest {
 
         assertFalse(report.ready)
         assertEquals(0, report.readySlotCount)
-        assertEquals(6, report.totalSlots)
+        assertEquals(4, report.totalSlots)
         assertTrue(report.issues.any { it.severity == "BLOCKER" && it.code == "SLOT_KEY_MISSING" && it.targetId == "DIRECTOR" })
         assertTrue(report.issues.any { it.severity == "BLOCKER" && it.code == "SLOT_UNBOUND" && it.targetId == "SCRIPT" })
         assertTrue(report.issues.any { it.severity == "WARNING" && it.code == "OPTIONAL_SLOT_UNBOUND" && it.targetId == "IMAGE" })
@@ -335,11 +317,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "暴雨中少年拔剑",
                 dialogue = "今日谁也别想走！",
-                durationSeconds = 5,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = kf1.absolutePath,
-                localVideoPath = vid1.absolutePath,
-                localAudioPath = aud1.absolutePath
+                keyframeLocalPath = kf1.absolutePath
             ),
             StoryboardShot(
                 id = "shot_2",
@@ -348,10 +327,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 2,
                 visualPrompt = "闪电劈落空镜",
                 dialogue = "",
-                durationSeconds = 4,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = kf2.absolutePath,
-                localVideoPath = vid2.absolutePath
+                keyframeLocalPath = kf2.absolutePath
             )
         )
 
@@ -365,7 +342,7 @@ class AgentQualityInspectorTest {
         assertEquals(2, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
         assertEquals(2, report.shotsWithVideo)
-        assertEquals(1, report.shotsWithAudio)
+        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.missingKeyframeShotIds.isEmpty())
         assertTrue(report.missingVideoShotIds.isEmpty())
         assertTrue(report.failedShotIds.isEmpty())
@@ -389,7 +366,7 @@ class AgentQualityInspectorTest {
 
         val nowMs = 1_700_000_000_000L
         val shots = listOf(
-            // Missing keyframe & video & audio
+            // Missing keyframe
             StoryboardShot(
                 id = "shot_missing",
                 episodeId = "ep_01",
@@ -397,10 +374,9 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "镜头一",
                 dialogue = "台词一",
-                durationSeconds = 5,
                 status = ShotStatus.DRAFT
             ),
-            // Tiny keyframe (< 1KB), HTML error video, empty audio
+            // Tiny keyframe (< 1KB)
             StoryboardShot(
                 id = "shot_corrupt",
                 episodeId = "ep_01",
@@ -408,13 +384,10 @@ class AgentQualityInspectorTest {
                 shotIndex = 2,
                 visualPrompt = "镜头二",
                 dialogue = "台词二",
-                durationSeconds = 6,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = tinyFile.absolutePath,
-                localVideoPath = htmlVideoFile.absolutePath,
-                localAudioPath = emptyAudioFile.absolutePath
+                keyframeLocalPath = tinyFile.absolutePath
             ),
-            // Failed shot with invalid duration (0s)
+            // Failed shot
             StoryboardShot(
                 id = "shot_failed",
                 episodeId = "ep_01",
@@ -422,12 +395,11 @@ class AgentQualityInspectorTest {
                 shotIndex = 3,
                 visualPrompt = "镜头三",
                 dialogue = "",
-                durationSeconds = 0,
                 status = ShotStatus.FAILED,
                 errorMessage = "API 限流 429",
                 keyframeLocalPath = validKf.absolutePath
             ),
-            // Stuck shot (polling > 10 minutes) with excessive duration (> 30s)
+            // Stuck shot (polling > 10 minutes)
             StoryboardShot(
                 id = "shot_stuck",
                 episodeId = "ep_01",
@@ -435,11 +407,9 @@ class AgentQualityInspectorTest {
                 shotIndex = 4,
                 visualPrompt = "镜头四",
                 dialogue = "",
-                durationSeconds = 45,
                 status = ShotStatus.POLLING,
                 updatedAt = nowMs - (15L * 60L * 1000L),
-                keyframeLocalPath = validKf.absolutePath,
-                localVideoPath = validVid.absolutePath
+                keyframeLocalPath = validKf.absolutePath
             )
         )
 
@@ -453,25 +423,16 @@ class AgentQualityInspectorTest {
         assertFalse(report.readyToAssemble)
         assertEquals(4, report.totalShots)
         assertEquals(2, report.shotsWithKeyframe)
-        assertEquals(1, report.shotsWithVideo)
+        assertEquals(2, report.shotsWithVideo)
         assertEquals(0, report.shotsWithAudio)
         assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingKeyframeShotIds)
-        assertEquals(listOf("shot_missing", "shot_corrupt", "shot_failed"), report.missingVideoShotIds)
+        assertEquals(listOf("shot_missing", "shot_corrupt"), report.missingVideoShotIds)
         assertEquals(listOf("shot_failed"), report.failedShotIds)
 
         assertTrue(report.issues.any { it.code == "SHOT_KEYFRAME_MISSING" && it.targetId == "shot_missing" })
-        assertTrue(report.issues.any { it.code == "SHOT_VIDEO_MISSING" && it.targetId == "shot_missing" })
-        assertTrue(report.issues.any { it.code == "SHOT_AUDIO_MISSING" && it.targetId == "shot_missing" })
-
         assertTrue(report.issues.any { it.code == "SHOT_KEYFRAME_INVALID" && it.targetId == "shot_corrupt" })
-        assertTrue(report.issues.any { it.code == "SHOT_VIDEO_INVALID" && it.targetId == "shot_corrupt" })
-        assertTrue(report.issues.any { it.code == "SHOT_AUDIO_INVALID" && it.targetId == "shot_corrupt" })
-
         assertTrue(report.issues.any { it.code == "SHOT_GENERATION_FAILED" && it.targetId == "shot_failed" })
-        assertTrue(report.issues.any { it.code == "SHOT_DURATION_INVALID" && it.targetId == "shot_failed" })
-
         assertTrue(report.issues.any { it.code == "SHOT_STUCK_TIMEOUT" && it.targetId == "shot_stuck" })
-        assertTrue(report.issues.any { it.code == "SHOT_DURATION_EXCESSIVE" && it.targetId == "shot_stuck" })
     }
 
     @Test
@@ -484,11 +445,8 @@ class AgentQualityInspectorTest {
                 shotIndex = 1,
                 visualPrompt = "虚拟路径测试",
                 dialogue = "测试台词",
-                durationSeconds = 5,
                 status = ShotStatus.COMPLETED,
-                keyframeLocalPath = "/nonexistent/kf.png",
-                localVideoPath = "/nonexistent/vid.mp4",
-                localAudioPath = "/nonexistent/aud.wav"
+                keyframeLocalPath = "/nonexistent/kf.png"
             )
         )
 
@@ -501,7 +459,7 @@ class AgentQualityInspectorTest {
         assertTrue(report.readyToAssemble)
         assertEquals(1, report.shotsWithKeyframe)
         assertEquals(1, report.shotsWithVideo)
-        assertEquals(1, report.shotsWithAudio)
+        assertEquals(0, report.shotsWithAudio)
         assertTrue(report.issues.isEmpty())
     }
 }

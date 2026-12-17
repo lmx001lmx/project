@@ -3,7 +3,6 @@ package com.huangguo.drama.data.remote
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -11,7 +10,6 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -277,84 +275,6 @@ class CharacterTurnaroundEngineTest {
         )
     }
 
-    @Test
-    fun `prompt compiler preserves backward compatibility and injects turnaround hint when requested`() {
-        val shot = StoryboardShot(
-            id = "shot_01",
-            episodeId = "ep_01",
-            projectId = "proj_01",
-            shotIndex = 1,
-            scale = ShotScale.MS,
-            cameraMovement = CameraMovement.PUSH_IN,
-            characterIds = listOf("char_hero"),
-            visualPrompt = "沈砚在霓虹雨巷中缓缓转身回望镜头",
-            dialogue = "你还是来了。"
-        )
-        val chars = listOf(heroCharacter, heroineCharacter)
-
-        // Backward-compatible calls without turnaroundCharacterIds
-        val legacyShotCompiled = PromptCompiler.compileShotPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = shot,
-            characters = chars
-        )
-        assertFalse(legacyShotCompiled.prompt.contains("多角度三视图一致性锚定"))
-
-        val legacyVideoPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = sampleProject,
-            shot = shot,
-            characters = chars
-        )
-        assertFalse(legacyVideoPrompt.contains("Turnaround Consistency:"))
-
-        val legacyKeyframePrompt = PromptCompiler.compileKeyframePrompt(
-            project = sampleProject,
-            shot = shot,
-            characters = chars
-        )
-        assertFalse(legacyKeyframePrompt.contains("多角度三视图一致性锚定"))
-
-        // Calls with matching turnaroundCharacterIds
-        val anchoredShotCompiled = PromptCompiler.compileShotPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = shot,
-            characters = chars,
-            turnaroundCharacterIds = setOf("char_hero")
-        )
-        assertTrue(anchoredShotCompiled.prompt.contains("【角色三视图多角度锚定】"))
-        assertTrue(anchoredShotCompiled.prompt.contains("沈砚"))
-
-        val anchoredRunwayPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = sampleProject,
-            shot = shot,
-            characters = chars,
-            turnaroundCharacterIds = setOf("char_hero")
-        )
-        assertTrue(anchoredRunwayPrompt.contains("Turnaround Consistency:"))
-        assertTrue(anchoredRunwayPrompt.contains("Multi-angle turnaround consistency lock"))
-
-        val anchoredKeyframePrompt = PromptCompiler.compileKeyframePrompt(
-            project = sampleProject,
-            shot = shot,
-            characters = chars,
-            turnaroundCharacterIds = setOf("char_hero")
-        )
-        assertTrue(anchoredKeyframePrompt.contains("多角度三视图一致性锚定"))
-
-        // Active shot character is char_hero only, so passing char_heroine should NOT inject hint
-        val unmatchedShotCompiled = PromptCompiler.compileShotPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = shot,
-            characters = chars,
-            turnaroundCharacterIds = setOf("char_heroine")
-        )
-        assertFalse(unmatchedShotCompiled.prompt.contains("【角色三视图多角度锚定】"))
-    }
 
     companion object {
         private val PNG_MAGIC_HEADER = byteArrayOf(

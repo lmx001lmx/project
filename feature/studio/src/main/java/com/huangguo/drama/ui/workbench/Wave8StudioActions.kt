@@ -1,8 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
-import com.huangguo.drama.data.EpisodeAssemblyOptions
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.ReframeMode
 import java.io.File
 
 /**
@@ -19,9 +17,7 @@ data class StudioWave8Actions(
     val onMoveShot: suspend (episodeId: String, shotId: String, targetIndex: Int) -> Result<Unit> = NOOP_MOVE_SHOT,
     val onBatchLockShots: suspend (shotIds: Collection<String>, locked: Boolean) -> Result<Int> = NOOP_BATCH_LOCK_SHOTS,
     val onBatchChangeProvider: suspend (episodeId: String, shotIds: Collection<String>, providerId: String, modelName: String) -> Result<Int> = NOOP_BATCH_CHANGE_PROVIDER,
-    val onBatchChangeDuration: suspend (episodeId: String, shotIds: Collection<String>, durationSeconds: Int) -> Result<Int> = NOOP_BATCH_CHANGE_DURATION,
     val onBatchDeleteShots: suspend (episodeId: String, shotIds: Collection<String>) -> Result<Int> = NOOP_BATCH_DELETE_SHOTS,
-    val onRollbackLipSync: suspend (shotId: String) -> Result<StoryboardShot> = NOOP_ROLLBACK_LIP_SYNC,
     val onImportShotAudio: suspend (shotId: String, audioFile: File) -> Result<StoryboardShot> = NOOP_IMPORT_SHOT_AUDIO,
     val onOpenGlobalSearch: () -> Unit = NOOP_OPEN_GLOBAL_SEARCH,
     val onOpenSingleShotRewrite: (shotId: String) -> Unit = NOOP_OPEN_SINGLE_SHOT_REWRITE,
@@ -30,15 +26,13 @@ data class StudioWave8Actions(
         episodeId: String,
         targetWidth: Int,
         targetHeight: Int,
-        mode: ReframeMode,
+        mode: String,
         horizontalOffsetFraction: Float
     ) -> Result<File> = NOOP_REFRAME_EPISODE_VIDEO,
     val onExportFcpXmlZip: suspend (episodeId: String) -> Result<File> = NOOP_EXPORT_FCPXML_ZIP,
     val onEnqueueBackgroundAssemble: suspend (episodeId: String, burnSubtitles: Boolean) -> String = NOOP_ENQUEUE_BACKGROUND_ASSEMBLE,
     val onEnqueueBackgroundMergeLongFilm: suspend (projectId: String, episodeIds: List<String>) -> String = NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM,
     val onBatchArchiveEpisodes: suspend (projectId: String, episodeIds: List<String>, archiveFormat: String) -> Result<File> = NOOP_BATCH_ARCHIVE_EPISODES,
-    val onRenderEpisode: (suspend (String, Boolean, EpisodeAssemblyOptions, File?, (Int) -> Unit) -> Result<String>)? = null,
-    val onQueueEpisodeRender: (suspend (String, Boolean, EpisodeAssemblyOptions) -> String)? = null
 ) {
 
     /**
@@ -50,9 +44,7 @@ data class StudioWave8Actions(
             onMoveShot !== NOOP_MOVE_SHOT ||
             onBatchLockShots !== NOOP_BATCH_LOCK_SHOTS ||
             onBatchChangeProvider !== NOOP_BATCH_CHANGE_PROVIDER ||
-            onBatchChangeDuration !== NOOP_BATCH_CHANGE_DURATION ||
             onBatchDeleteShots !== NOOP_BATCH_DELETE_SHOTS ||
-            onRollbackLipSync !== NOOP_ROLLBACK_LIP_SYNC ||
             onImportShotAudio !== NOOP_IMPORT_SHOT_AUDIO ||
             onOpenGlobalSearch !== NOOP_OPEN_GLOBAL_SEARCH ||
             onOpenSingleShotRewrite !== NOOP_OPEN_SINGLE_SHOT_REWRITE ||
@@ -61,7 +53,7 @@ data class StudioWave8Actions(
             onExportFcpXmlZip !== NOOP_EXPORT_FCPXML_ZIP ||
             onEnqueueBackgroundAssemble !== NOOP_ENQUEUE_BACKGROUND_ASSEMBLE ||
             onEnqueueBackgroundMergeLongFilm !== NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM ||
-            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES || onRenderEpisode != null || onQueueEpisodeRender != null
+            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES
 
     companion object {
         private val NOOP_SPLIT_SHOT: suspend (String) -> Result<Pair<StoryboardShot, StoryboardShot>> = {
@@ -106,7 +98,7 @@ data class StudioWave8Actions(
 
         private val NOOP_OPEN_PROJECT_MODEL_ROUTING: (String) -> Unit = {}
 
-        private val NOOP_REFRAME_EPISODE_VIDEO: suspend (String, Int, Int, ReframeMode, Float) -> Result<File> = { _, _, _, _, _ ->
+        private val NOOP_REFRAME_EPISODE_VIDEO: suspend (String, Int, Int, String, Float) -> Result<File> = { _, _, _, _, _ ->
             Result.failure(UnsupportedOperationException("未配置剧集视频重构图回调"))
         }
 

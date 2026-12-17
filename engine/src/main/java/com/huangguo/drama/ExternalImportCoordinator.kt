@@ -10,9 +10,9 @@ import android.provider.OpenableColumns
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -134,7 +134,6 @@ suspend fun importNovelFileCreatingProject(
     defaultTitle: String,
     genre: DramaGenre,
     aspectRatio: String,
-    narratorVoiceId: String,
     providerId: String
 ): Result<DramaProject> {
     return runCatchingCancellable {
@@ -143,22 +142,23 @@ suspend fun importNovelFileCreatingProject(
             title = safeTitle,
             genre = genre,
             logline = "从本地小说文件《$safeTitle》导入的长篇影视项目",
-            visualStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图",
+            visualStyle = "精致国漫厚涂质感，35mm自然光影，漫画分镜叙事构图",
             providerId = providerId
         )
         try {
-            val resolvedRatio = VideoAspectRatio.fromRatio(aspectRatio).ratio
-            val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
-            if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
+            val resolvedRatio = ComicAspectRatio.fromRatio(aspectRatio).ratio
+            if (resolvedRatio != created.aspectRatio) {
                 repository.updateProjectProductionSettings(
                     projectId = created.id,
                     aspectRatio = resolvedRatio,
-                    narratorVoiceId = resolvedVoice,
                     storyBibleNotes = created.storyBibleNotes
                 )
             }
             val book = repository.importNovelFile(created.id, file).getOrThrow()
-            val finalTitle = book.bookTitle.trim().ifBlank { safeTitle }
+            val tempStem = file.nameWithoutExtension.trim()
+            val finalTitle = book.bookTitle.trim()
+                .takeIf { it.isNotBlank() && it != tempStem && it != "未命名小说" }
+                ?: safeTitle
             if (finalTitle != created.title) {
                 repository.updateProjectMetadata(created.id, finalTitle, genre, resolvedRatio).getOrThrow()
             } else {
@@ -238,11 +238,23 @@ suspend fun importExternalDocument(
 ): DramaProject = withExternalFile(context, document) { file ->
     when (document.extension) {
         "zip" -> repository.importPortableProjectZip(file)
-        "docx" -> file.inputStream().use { repository.importNovelDocxAsProject(it, document.title) }
-        "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
+        "docx" -> file.inputStream().use {
+            repository.importNovelDocxAsProject(
+                inputStream = it,
+                defaultTitle = document.title,
+                genre = DramaGenre.NOVEL_GENERAL,
+                aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
+            )
+        }
+        "md", "markdown" -> repository.importNovelMarkdownAsProject(
+            rawText = NovelChapterParser.decodeTextBytes(file.readBytes()),
+            defaultTitle = document.title,
+            genre = DramaGenre.NOVEL_GENERAL,
+            aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
+        )
         else -> importNovelFileCreatingProject(
             repository, file, document.title, DramaGenre.NOVEL_GENERAL,
-            VideoAspectRatio.LANDSCAPE_16_9.ratio, "zh_male_narrator_warm", activeProviderId
+            ComicAspectRatio.PORTRAIT_3_4.ratio, activeProviderId
         )
     }.getOrThrow()
 }

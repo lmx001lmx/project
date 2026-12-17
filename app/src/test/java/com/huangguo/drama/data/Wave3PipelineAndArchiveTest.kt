@@ -4,7 +4,6 @@ import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.remote.PreflightStatus
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
 import com.huangguo.drama.data.remote.PromptCompiler
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -13,16 +12,10 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
-import com.huangguo.drama.domain.model.LipSyncModelConfig
-import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -82,13 +75,11 @@ class Wave3PipelineAndArchiveTest {
         projectId = sampleProject.id,
         shotIndex = 1,
         scale = ShotScale.CU,
-        cameraMovement = CameraMovement.PUSH_IN,
         characterIds = listOf(sampleCharacter.id),
         sceneId = sampleScene.id,
         visualPrompt = "沈砚持灯缓步穿过雨巷，回眸凝视暗处",
         dialogue = "玉佩既已碎裂，便再无回头路。",
-        emotionMood = "肃杀凝重",
-        durationSeconds = 5
+        emotionMood = "肃杀凝重"
     )
 
     @Before
@@ -120,93 +111,7 @@ class Wave3PipelineAndArchiveTest {
         assertFalse(hint.contains("\n"))
     }
 
-    @Test
-    fun `compile prompts with blank continuityDirectives are zero-intrusion identical to baseline`() {
-        val baselineCn = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene
-        )
-        val blankCn = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = "   "
-        )
-        assertEquals(baselineCn, blankCn)
 
-        val baselineRunway = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene
-        )
-        val blankRunway = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = ""
-        )
-        assertEquals(baselineRunway, blankRunway)
-
-        val baselineKeyframe = PromptCompiler.compileKeyframePrompt(
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene
-        )
-        val blankKeyframe = PromptCompiler.compileKeyframePrompt(
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = ""
-        )
-        assertEquals(baselineKeyframe, blankKeyframe)
-    }
-
-    @Test
-    fun `compile prompts inject continuity directives cleanly across Seedance Runway and Keyframe`() {
-        val directives = "沈砚右手虎口包扎白纱布\n佩剑鞘尾铜环缺失"
-
-        val compiledShot = PromptCompiler.compileShotPrompt(
-            providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = directives
-        )
-        assertTrue(compiledShot.prompt.contains("【跨集连续性约束】"))
-        assertTrue(compiledShot.prompt.contains("沈砚右手虎口包扎白纱布；佩剑鞘尾铜环缺失"))
-
-        val runwayPrompt = PromptCompiler.compileVideoPrompt(
-            providerType = VideoProviderType.RUNWAY,
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = directives
-        )
-        assertTrue(runwayPrompt.contains("Cross-Episode Continuity Lock:"))
-        assertTrue(runwayPrompt.contains("沈砚右手虎口包扎白纱布") && runwayPrompt.contains("佩剑鞘尾铜环缺失"))
-
-        val keyframePrompt = PromptCompiler.compileKeyframePrompt(
-            project = sampleProject,
-            shot = sampleShot,
-            characters = listOf(sampleCharacter),
-            scene = sampleScene,
-            continuityDirectives = directives
-        )
-        assertTrue(keyframePrompt.contains("跨集服化道与状态连续性约束：沈砚右手虎口包扎白纱布；佩剑鞘尾铜环缺失"))
-    }
 
     // ==================== 2. ProductionPreflightChecker 连续性预警 ====================
 
@@ -221,7 +126,7 @@ class Wave3PipelineAndArchiveTest {
                 title = "雨夜惊变",
                 synopsis = "沈砚受伤",
                 hookEnding = "玉佩碎裂",
-                exportedVideoPath = "",
+                exportedComicPath = "",
                 exportedAt = 0L
             ),
             EpisodeEntity(
@@ -231,7 +136,7 @@ class Wave3PipelineAndArchiveTest {
                 title = "暗巷追凶",
                 synopsis = "追踪幕后黑手",
                 hookEnding = "密信现身",
-                exportedVideoPath = "",
+                exportedComicPath = "",
                 exportedAt = 0L
             )
         )
@@ -262,50 +167,6 @@ class Wave3PipelineAndArchiveTest {
         assertTrue(propIssue.detail.contains("完好道具"))
     }
 
-    @Test
-    fun `runPreflightCheck preserves existing signature and integrates optional continuity warnings`() = runTest {
-        val checker = ProductionPreflightChecker()
-        val baseReport = checker.runPreflightCheck(
-            videoConfig = VideoModelConfig(providerType = VideoProviderType.LOCAL_DEMO),
-            backupVideoConfigs = emptyList(),
-            imageConfig = ImageModelConfig(providerType = ImageProviderType.LOCAL_KEYFRAME),
-            ttsConfig = TtsModelConfig(providerType = TtsProviderType.LOCAL_SYNTH_TTS),
-            lipSyncConfig = LipSyncModelConfig(providerType = LipSyncProviderType.DISABLED),
-            imageHostConfig = ImageHostConfig(mode = ImageHostMode.CUSTOM_MULTIPART, uploadUrl = ""),
-            llmConfig = LlmModelConfig(apiKey = ""),
-            probeRemote = false
-        )
-        assertEquals(6, baseReport.items.size)
-
-        val epEntity = EpisodeEntity(
-            id = "ep_wave3_02",
-            projectId = sampleProject.id,
-            episodeNumber = 2,
-            title = "暗巷追凶",
-            synopsis = "",
-            hookEnding = "",
-            exportedVideoPath = "",
-            exportedAt = 0L
-        )
-        val reportWithContinuity = checker.runPreflightCheck(
-            videoConfig = VideoModelConfig(providerType = VideoProviderType.LOCAL_DEMO),
-            backupVideoConfigs = emptyList(),
-            imageConfig = ImageModelConfig(providerType = ImageProviderType.LOCAL_KEYFRAME),
-            ttsConfig = TtsModelConfig(providerType = TtsProviderType.LOCAL_SYNTH_TTS),
-            lipSyncConfig = LipSyncModelConfig(providerType = LipSyncProviderType.DISABLED),
-            imageHostConfig = ImageHostConfig(mode = ImageHostMode.CUSTOM_MULTIPART, uploadUrl = ""),
-            llmConfig = LlmModelConfig(apiKey = ""),
-            probeRemote = false,
-            episodes = listOf(epEntity),
-            continuityWarnings = listOf("ep_wave3_02" to "服装颜色与第1集结尾冲突")
-        )
-        assertEquals(7, reportWithContinuity.items.size)
-        val continuityItem = reportWithContinuity.items.first {
-            it.stage == ProductionPreflightChecker.STAGE_CONTINUITY
-        }
-        assertEquals(PreflightStatus.WARN, continuityItem.status)
-        assertEquals("第2集《暗巷追凶》", continuityItem.providerName)
-    }
 
     // ==================== 3. ProjectBackupManager Archive v2 Sidecar 迁移 ====================
 

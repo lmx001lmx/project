@@ -140,15 +140,15 @@ internal fun BookBudgetAndReadinessCard(
             }
         }
         if (bookRemainingCost != null) {
-            val formattedCost = formatProductionCostCny(bookRemainingCost.estimatedCostCny)
-            val formattedDuration = formatEstimatedDuration(bookRemainingCost.estimatedDurationSeconds)
+            val formattedCost = formatProductionCostCny(bookRemainingCost.totalCostCny)
+            val formattedDuration = formatEstimatedDuration(bookRemainingCost.estimatedSeconds)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "全书剩余预估：剩 ${bookRemainingCost.episodeCount} 章 · ${bookRemainingCost.pendingVideoShots} 镜",
+                    text = "全书剩余预估：剩 ${bookRemainingCost.remainingEpisodes} 章 · ${bookRemainingCost.pendingPanelShots} 格",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -163,8 +163,8 @@ internal fun BookBudgetAndReadinessCard(
                     fontWeight = FontWeight.Bold
                 )
             }
-            bookRemainingCost.breakdown.filter { it.startsWith("全书剩余进度") || it.startsWith("对口型渲染") }.forEach {
-                Text(it, color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+            if (bookRemainingCost.summary.isNotBlank()) {
+                Text(bookRemainingCost.summary, color = HuangguoColors.TextSecondary, fontSize = 11.sp)
             }
         }
         if (longFormReadinessItems.isNotEmpty()) {

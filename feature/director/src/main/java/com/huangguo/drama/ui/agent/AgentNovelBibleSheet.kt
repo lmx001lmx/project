@@ -50,7 +50,6 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,8 +94,8 @@ fun AgentNovelBibleSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = activeProject?.visualStyle?.ifBlank { "全书角色定妆、场景资产与章节出片进度" }
-                            ?: "全书角色定妆、场景资产与章节出片进度",
+                        text = activeProject?.visualStyle?.ifBlank { "全书角色设定、场景资产与漫画章节进度" }
+                            ?: "全书角色设定、场景资产与漫画章节进度",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -163,7 +162,7 @@ fun AgentNovelBibleSheet(
                             item(key = "empty_chars") {
                                 BibleEmptyPlaceholder(
                                     title = "暂未提取角色定妆",
-                                    subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与声线。"
+                                    subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与画风设定。"
                                 )
                             }
                         } else {
@@ -193,7 +192,7 @@ fun AgentNovelBibleSheet(
                             item(key = "empty_episodes") {
                                 BibleEmptyPlaceholder(
                                     title = "暂无章节进度",
-                                    subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与成片状态。"
+                                    subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与漫画导出状态。"
                                 )
                             }
                         } else {
@@ -300,31 +299,6 @@ private fun CharacterBibleCard(character: CharacterAsset) {
                 }
             }
 
-            if (character.voiceStyle.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(HuangguoColors.InsetSurface)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Icon(
-                        imageVector = HuangguoIcons.RecordVoiceOver,
-                        contentDescription = null,
-                        tint = HuangguoColors.SkyProcessing,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = character.voiceStyle,
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
 
             if (character.appearancePrompt.isNotBlank()) {
                 Text(
@@ -428,10 +402,10 @@ private fun EpisodeBibleCard(
     episode: Episode,
     onPlayVideo: (String) -> Unit
 ) {
-    val isExported = episode.exportedVideoPath.isNotBlank()
+    val isExported = episode.exportedComicPath.isNotBlank()
     val hasSource = episode.sourceNovelText.isNotBlank()
     val (badgeBg, badgeFg, badgeText) = when {
-        isExported -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已成片")
+        isExported -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已导出")
         hasSource -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "原著已载入")
         else -> Triple(HuangguoColors.SurfaceElevated, HuangguoColors.TextSecondary, "待编排")
     }
@@ -511,7 +485,7 @@ private fun EpisodeBibleCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(HuangguoColors.SuccessSoftBg)
-                        .clickable { onPlayVideo(episode.exportedVideoPath) }
+                        .clickable { onPlayVideo(episode.exportedComicPath) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -523,7 +497,7 @@ private fun EpisodeBibleCard(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "播放成片",
+                        text = "查看漫画",
                         color = HuangguoColors.EmeraldDone,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold

@@ -52,14 +52,4 @@ class ComicLibraryRefreshTest {
         assertEquals("draft", latestComicResultCard(listOf(draft, partial.copy(status = ToolCallStatus.RUNNING)))?.chapterId)
     }
 
-    @Test
-    fun onlyFinishedComicJobsInThisProjectRefreshTheLibrary() {
-        fun work(state: WorkInfo.State, projectId: String = "book", mode: String = BatchGenerationWorker.MODE_BATCH_COMIC) =
-            WorkInfo(UUID.randomUUID(), state, BackgroundJobSpec(mode, projectId = projectId).toTags())
-        val finished = listOf(work(WorkInfo.State.SUCCEEDED), work(WorkInfo.State.FAILED), work(WorkInfo.State.CANCELLED))
-        val ignored = listOf(work(WorkInfo.State.RUNNING), work(WorkInfo.State.ENQUEUED),
-            work(WorkInfo.State.SUCCEEDED, "another"),
-            work(WorkInfo.State.SUCCEEDED, mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT))
-        assertEquals(finished.map { it.id }.toSet(), finishedComicBatchIds("book", finished + ignored))
-    }
 }

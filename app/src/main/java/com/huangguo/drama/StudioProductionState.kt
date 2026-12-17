@@ -19,9 +19,6 @@ import com.huangguo.drama.data.presetStore
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.PublishPlatformPreset
-import com.huangguo.drama.media.SubtitleBurnInConfig
 import com.huangguo.drama.ui.workbench.ContinuityStateUiItem
 import com.huangguo.drama.ui.workbench.ProjectStudioWave3Actions
 import com.huangguo.drama.ui.workbench.PromptPresetUiItem
@@ -41,11 +38,8 @@ internal fun studioProductionActions(
     episodeState: StudioEpisodeState,
     activeEpisodeId: String,
     availableStyleTemplates: List<Pair<String, String>>,
-    selectedPublishPlatform: PublishPlatformPreset,
-    finishingCoverAspect: CoverAspectPreset,
-    onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
+    finishingCoverAspect: String = "3:4",
     onTemplateRefresh: () -> Unit,
-    finishingSubtitleConfig: SubtitleBurnInConfig
 ): ProjectStudioWave3Actions {
     var wave3RefreshTick by remember(projectId) { mutableIntStateOf(0) }
     var wave3ContinuityItems by remember(projectId) { mutableStateOf<List<ContinuityStateUiItem>>(emptyList()) }
@@ -114,9 +108,6 @@ internal fun studioProductionActions(
         wave3PromptPresets = wave3PromptPresets,
         wave3CharAnalyticsSummary = wave3CharAnalyticsSummary,
         availableStyleTemplates = availableStyleTemplates,
-        selectedPublishPlatform = selectedPublishPlatform,
-        preferredCoverAspect = finishingCoverAspect,
-        onSelectPublishPlatform = onSelectPublishPlatform,
         onWave3Refresh = { wave3RefreshTick++ },
         onTemplateRefresh = onTemplateRefresh,
         onUndoStateBump = { episodeState.undoVersion++ },
@@ -127,7 +118,6 @@ internal fun studioProductionActions(
         wave5PacingSummary = episodeState.pacingSummary,
         beginAnalysis = { kind, episode -> episodeState.beginAnalysis(kind, episode, activeEpisodeId) },
         onUpdatePromptLint = episodeState::updatePromptLint,
-        onUpdatePacing = episodeState::updatePacing,
-        finishingSubtitleConfig = finishingSubtitleConfig
+        onUpdatePacing = episodeState::updatePacing
     )
 }

@@ -240,12 +240,8 @@ object ComicBookPlanner {
         }
     }
 
-    // ComicMotionBridge appends a provenance line to generated episodes. A supplied novel takes precedence.
-    private fun Episode.isMotionDerivative(): Boolean = sourceNovelText.isBlank() &&
-        synopsis.trimEnd().substringAfterLast('\n').let { it.startsWith("[sourceComicChapterId=") && it.endsWith(']') }
-
     fun sourceText(episode: Episode): String =
-        if (episode.isMotionDerivative()) "" else episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
+        episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
 
     private fun partsForEpisode(
         episode: Episode,
@@ -373,7 +369,7 @@ object ComicBookPlanner {
         maxBudgetCny: Double = 0.0,
         requireVision: Boolean = false
     ): ComicBookProductionPlan {
-        val sortedEps = episodes.filter { it.projectId == projectId && !it.isMotionDerivative() }.sortedBy { it.episodeNumber }
+        val sortedEps = episodes.filter { it.projectId == projectId }.sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)
         val safeCostPerPanel = costPerPanelCny.coerceAtLeast(0.0)
@@ -503,7 +499,7 @@ object ComicBookPlanner {
         val requested = chapterNumbers.toSet()
         if (requested.isEmpty()) return emptyList()
         val sortedEps = episodes
-            .filter { it.projectId == projectId && it.episodeNumber in requested && !it.isMotionDerivative() }
+            .filter { it.projectId == projectId && it.episodeNumber in requested }
             .sortedBy { it.episodeNumber }
         val scopedExisting = existingChapters.filter { it.projectId == projectId }
         val settings = resolveProductionSettings(projectId, scopedExisting, productionSettings, maxBudgetCny)
@@ -614,7 +610,7 @@ data class ComicPreflightFinding(
 data class ComicBookPublishConfig(
     val seriesTitle: String = "",
     val authorName: String = "",
-    val publisher: String = "黄果短剧漫画工作室",
+    val publisher: String = "黄果漫画工作室",
     val volumeNumber: Int = 1,
     val synopsis: String = "",
     val copyrightNotice: String = "",
@@ -845,7 +841,7 @@ object ComicPublishExporter {
         val title = esc(config.seriesTitle.ifBlank { "Huangguo Comic Release" })
         val notes = esc(listOfNotNull(
             config.copyrightNotice.trim().takeIf { it.isNotEmpty() },
-            "Published by ${config.publisher.ifBlank { "Huangguo Drama Studio" }}"
+            "Published by ${config.publisher.ifBlank { "Huangguo Comic Studio" }}"
         ).joinToString(" | "))
         val mangaTag = if (rightToLeft) "YesAndRightToLeft" else "Yes"
 
@@ -885,9 +881,10 @@ object ComicPublishExporter {
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val entries = linkedMapOf<String, File>()
+            val chDigits = maxOf(3, sorted.size.toString().length)
             sorted.forEachIndexed { index, ch ->
                 val seq = index + 1
-                val seqTag = String.format(Locale.ROOT, "ch%03d", seq)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", seq)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rawFiles = pageRenderer.exportUnletteredPanels(
                     chapter = ch,
@@ -931,9 +928,10 @@ object ComicPublishExporter {
             val entries = linkedMapOf<String, File>()
             val textEntries = linkedMapOf<String, ByteArray>()
             val layeredChapters = mutableListOf<ComicLayeredChapterExport>()
+            val chDigits = maxOf(3, sorted.size.toString().length)
 
             sorted.forEachIndexed { index, ch ->
-                val seqTag = String.format(Locale.ROOT, "ch%03d", index + 1)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rawDir = File(chDir, "raw").apply { mkdirs() }
                 val rawFiles = pageRenderer.exportUnletteredPanels(
@@ -1031,8 +1029,9 @@ object ComicPublishExporter {
                 val ext = ComicExporter.imageExtension(cover) ?: "png"
                 addZipFileEntry(entries, "ch000_cover.$ext", cover)
             }
+            val chDigits = maxOf(3, sorted.size.toString().length)
             sorted.forEachIndexed { index, ch ->
-                val seqTag = String.format(Locale.ROOT, "ch%03d", index + 1)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rendered = if (ch.format == ComicFormat.WEBTOON_STRIP) {
                     pageRenderer.renderWebtoonStrips(
@@ -1055,10 +1054,11 @@ object ComicPublishExporter {
                         authorWatermark = config.authorName
                     )
                 }
+                val pageDigits = maxOf(3, rendered.size.toString().length)
                 rendered.forEachIndexed { idx, file ->
                     val name = String.format(
                         Locale.ROOT,
-                        "%s_p%03d.%s",
+                        "%s_p%0${pageDigits}d.%s",
                         seqTag,
                         idx + 1,
                         file.extension.ifBlank { config.exportFormat.extension }

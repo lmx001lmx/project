@@ -1,6 +1,5 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.media.PublishPlatformPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,7 +28,7 @@ class ProjectTemplateManagerTest {
             moodboardPrompt = "Rainy noir street, sodium streetlamp glow, wet reflections",
             globalSeed = 987654321L,
             customPresetsJson = """[{"id":"custom_1","name":"雨夜逆光"}]""",
-            defaultPlatformName = PublishPlatformPreset.YOUTUBE_4K_READY.name,
+            defaultPlatformName = "COMIC_PAGE",
             assFontName = "Source Han Sans CN",
             assFontSize = 48,
             createdAtMs = 1_710_000_123_456L

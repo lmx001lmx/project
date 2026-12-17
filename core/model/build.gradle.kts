@@ -7,6 +7,7 @@ plugins {
 android { namespace = "com.huangguo.drama.core.model" }
 
 dependencies {
+    implementation(libs.androidx.core.ktx)
     api(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 }

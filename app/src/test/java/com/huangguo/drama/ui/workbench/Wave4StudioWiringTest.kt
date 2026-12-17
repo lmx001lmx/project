@@ -17,8 +17,6 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -64,98 +62,7 @@ class Wave4StudioWiringTest {
         dialogue = "今夜之事，不可外传。"
     )
 
-    private fun sampleCharacter(projectId: String) = CharacterAsset(
-        id = "char_w4_1",
-        projectId = projectId,
-        name = "林渊",
-        roleTag = "男主",
-        appearancePrompt = "剑眉星目，玄色长袍",
-        wardrobePrompt = "玄色织金锦袍"
-    )
 
-    @Test
-    fun projectStudioScreen_defaultCallWithoutWave3Actions_rendersCleanly() {
-        val project = sampleProject()
-        val episode = sampleEpisode(project.id)
-        val shot = sampleShot(project.id, episode.id)
-        val character = sampleCharacter(project.id)
-
-        composeRule.setContent {
-            HuangguoTheme {
-                ProjectStudioScreen(
-                    project = project,
-                    characters = listOf(character),
-                    episodes = listOf(episode),
-                    allShots = listOf(shot),
-                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
-                    onBack = {},
-                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
-                    onSaveCharacter = {},
-                    onDeleteCharacter = {},
-                    onSaveShot = {},
-                    onDeleteShot = {},
-                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
-                    onBatchGenerateEpisode = { 0 to 0 },
-                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
-                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
-                    onSpeakDialogue = {},
-                    onGoToModelHub = {},
-                    onOpenTheater = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Wave4 全链路接线测试").assertIsDisplayed()
-        composeRule.onNodeWithText("剧本拆解").assertIsDisplayed()
-        composeRule.onNodeWithText("角色场景").assertIsDisplayed()
-        composeRule.onNodeWithText("分镜出片").assertIsDisplayed()
-        composeRule.onNodeWithText("合成发布").assertIsDisplayed()
-    }
-
-    @Test
-    fun projectStudioScreen_withCustomWave3Actions_rendersAndSwitchesTabsCleanly() {
-        val project = sampleProject()
-        val episode = sampleEpisode(project.id)
-        val shot = sampleShot(project.id, episode.id)
-        val character = sampleCharacter(project.id)
-        val customWave3Actions = ProjectStudioWave3Actions()
-
-        composeRule.setContent {
-            HuangguoTheme {
-                ProjectStudioScreen(
-                    project = project,
-                    characters = listOf(character),
-                    episodes = listOf(episode),
-                    allShots = listOf(shot),
-                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
-                    onBack = {},
-                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
-                    onSaveCharacter = {},
-                    onDeleteCharacter = {},
-                    onSaveShot = {},
-                    onDeleteShot = {},
-                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
-                    onBatchGenerateEpisode = { 0 to 0 },
-                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
-                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
-                    onSpeakDialogue = {},
-                    onGoToModelHub = {},
-                    onOpenTheater = {},
-                    wave2Actions = ProjectStudioWave2Actions(),
-                    wave3Actions = customWave3Actions
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Wave4 全链路接线测试").assertIsDisplayed()
-        composeRule.onNodeWithText("剧本拆解").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("合成发布").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("分镜出片").performClick()
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithText("分镜出片").onFirst().assertIsDisplayed()
-    }
 
     @Test
     fun projectStyleTemplateDialog_expandsSelectsTemplateAndTriggersCallback() {

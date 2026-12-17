@@ -255,17 +255,3 @@ internal fun AgentComicRuntime.onAssetPickerResult(pickedUri: Uri?) {
     }
 }
 
-internal fun AgentComicRuntime.convertMotionRequest(request: MotionRequest, overwrite: Boolean) {
-    motionRequest = null
-    launchComicTask("转换动态漫") {
-        val conflict = if (overwrite) checkNotNull(request.conflict) else null
-        repository.importComicMotion(
-            chapter = request.chapter,
-            overwrite = conflict,
-            allowStaleArtwork = request.allowStaleArtwork
-        ) {
-            checkNotNull(currentCoroutineContext()[ComicCallBudget]).verify()
-        }
-        Toast.makeText(context, "已导入动态漫分镜", Toast.LENGTH_SHORT).show()
-    }
-}

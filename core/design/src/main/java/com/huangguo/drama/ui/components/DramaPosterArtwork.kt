@@ -120,8 +120,8 @@ fun DramaPosterArtwork(
     LaunchedEffect(coverUri) {
         validCoverModel = resolveValidCoverModelOnIo(coverUri)
     }
-    val safeTitle = title.ifBlank { "未命名短剧" }
-    val safeModelBadge = modelBadge.ifBlank { "AI短剧" }
+    val safeTitle = title.ifBlank { "未命名漫画" }
+    val safeModelBadge = modelBadge.ifBlank { "AI漫画" }
     val safeRating = if (rating.isFinite()) rating.coerceIn(0f, 10f) else 0f
     val ratingText = String.format(Locale.US, "%.1f分", safeRating)
 
@@ -257,30 +257,12 @@ fun DramaPosterArtwork(
                 ) {
                     Icon(
                         imageVector = if (isFollowed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "追剧",
+                        contentDescription = "追更",
                         tint = if (isFollowed) HuangguoColors.CrimsonHot else Color.White,
                         modifier = Modifier.size(15.dp)
                     )
                 }
             }
-        }
-
-        // Center subtle play emblem
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color(0x66000000))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-            )
         }
 
         // Bottom metadata

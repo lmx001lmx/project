@@ -64,7 +64,6 @@ internal fun ComicReaderChapterMenu(
     isRightToLeft: Boolean,
     onCreateNewChapter: () -> Unit,
     onShareChapter: () -> Unit,
-    onConvertToMotionComic: () -> Unit,
     onToggleReadingDirection: (ComicReadingDirection) -> Unit,
     onInspectChapterQuality: (autoHeal: Boolean, panelId: String?) -> Unit,
     hasChapters: Boolean,
@@ -370,7 +369,7 @@ internal fun ComicReaderChapterMenu(
                     // 作品与发布（低频，默认收起）
                     ReaderMenuSectionHeader(
                         title = "作品与发布",
-                        summary = "作品架 · 发布预检 · 视觉圣经 · 封面署名 · 动态漫",
+                        summary = "作品架 · 发布预检 · 视觉圣经 · 封面署名",
                         expanded = worksExpanded,
                         onToggle = { worksExpanded = !worksExpanded }
                     )
@@ -398,15 +397,6 @@ internal fun ComicReaderChapterMenu(
                                 subtitle = "设置作品封面、作者署名与发行信息",
                                 enabled = !isBusy,
                                 onClick = { onOpen(ReaderDialog.Cover) }
-                            )
-                            ReaderMenuOption(
-                                title = "转动态漫…",
-                                subtitle = "把本话转为带运镜与配音的动态漫",
-                                enabled = !isBusy,
-                                onClick = {
-                                    onDismiss()
-                                    onConvertToMotionComic()
-                                }
                             )
                         }
                     }

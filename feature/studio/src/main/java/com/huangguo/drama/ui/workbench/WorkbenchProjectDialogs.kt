@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,8 +41,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectLifecycleStore
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -50,14 +50,14 @@ internal fun CreateDramaProjectDialog(
     draftTitle: String,
     draftGenre: DramaGenre,
     draftLogline: String,
-    draftAspectRatio: VideoAspectRatio,
+    draftAspectRatio: ComicAspectRatio,
     draftProviderId: String,
     selectedTemplateId: String?,
     availableTemplates: List<Pair<String, String>>,
     onDraftTitleChange: (String) -> Unit,
     onDraftGenreChange: (DramaGenre) -> Unit,
     onDraftLoglineChange: (String) -> Unit,
-    onDraftAspectRatioChange: (VideoAspectRatio) -> Unit,
+    onDraftAspectRatioChange: (ComicAspectRatio) -> Unit,
     onDraftProviderIdChange: (String) -> Unit,
     onSelectedTemplateIdChange: (String?) -> Unit,
     onDismiss: () -> Unit,
@@ -155,7 +155,7 @@ internal fun CreateDramaProjectDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                VideoAspectRatio.entries.forEach { ratio ->
+                ComicAspectRatio.entries.forEach { ratio ->
                     val selected = ratio == draftAspectRatio
                     Text(
                         text = ratio.displayName,
@@ -176,20 +176,6 @@ internal fun CreateDramaProjectDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                VideoProviderType.entries.forEach { p ->
-                    val selected = p.id == draftProviderId
-                    Text(
-                        text = p.shortBadge,
-                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                            .clickable { onDraftProviderIdChange(p.id) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

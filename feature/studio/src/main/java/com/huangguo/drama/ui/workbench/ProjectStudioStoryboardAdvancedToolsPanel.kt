@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -48,7 +47,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     selectedEpisodeId: String,
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
-    videoConfigs: List<VideoModelConfig>,
     projectVideoOverride: String = "",
     projectModelOverride: String = "",
     lockedShotIds: Set<String>,
@@ -249,9 +247,7 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                                     }
                                     onWave8BusyChange(true)
                                     try {
-                                        val modelName = projectModelOverride.ifBlank {
-                                            videoConfigs.firstOrNull { it.providerType.id == providerId }?.modelName.orEmpty()
-                                        }
+                                        val modelName = projectModelOverride.ifBlank { "" }
                                         wave8Actions.onBatchChangeProvider(selectedEpisodeId, ids, providerId, modelName)
                                             .onSuccess { n -> onStatusMessage("已更新 $n 个分镜的首选模型：$providerId · $modelName") }
                                             .onFailure { onStatusMessage("批量切换厂商失败：${it.message ?: "未知错误"}") }
@@ -260,17 +256,8 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                                     }
                                 }
                             },
-                            onBatchChangeDuration = { ids, durationSec ->
-                                scope.launch {
-                                    onWave8BusyChange(true)
-                                    try {
-                                        wave8Actions.onBatchChangeDuration(selectedEpisodeId, ids, durationSec)
-                                            .onSuccess { n -> onStatusMessage("已将 $n 个分镜时长设为 ${durationSec}s") }
-                                            .onFailure { onStatusMessage("批量改时长失败：${it.message ?: "未知错误"}") }
-                                    } finally {
-                                        onWave8BusyChange(false)
-                                    }
-                                }
+                            onBatchChangeDuration = { _, _ ->
+                                onStatusMessage("纯漫画工作台模式暂不支持批量改时长")
                             },
                             onBatchDelete = { ids ->
                                 scope.launch {

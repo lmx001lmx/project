@@ -162,8 +162,7 @@ class AgentContextCompactorTest {
                 id = "m_ep1_done",
                 role = AgentMessageRole.ASSISTANT,
                 content = "第1章成片已合成完成。$filler",
-                previewVideoPath = "/storage/drama/proj_night_01/ep01_final.mp4",
-                artifactPaths = listOf("/storage/drama/proj_night_01/ep01_poster.png"),
+                artifactPaths = listOf("/storage/drama/proj_night_01/ep01_final.mp4", "/storage/drama/proj_night_01/ep01_poster.png"),
                 toolInvocations = listOf(
                     AgentToolInvocation(
                         id = "tc_compose_1",
@@ -173,7 +172,7 @@ class AgentContextCompactorTest {
                         status = ToolCallStatus.SUCCEEDED,
                         summary = "第1章 16:9 成片导出成功",
                         payloadJson = """{"episode_id":"ep_01","chapter_number":1,"chapter_title":"雪夜启程","output_path":"/storage/drama/proj_night_01/ep01_final.mp4"}""",
-                        previewVideoPath = "/storage/drama/proj_night_01/ep01_final.mp4"
+                        artifactPaths = listOf("/storage/drama/proj_night_01/ep01_final.mp4")
                     )
                 ),
                 createdAtMs = 5_000L
@@ -324,7 +323,7 @@ class AgentContextCompactorTest {
 
         val config = CompactionConfig(
             maxTotalChars = 48_000,
-            preserveRecentMessages = 10,
+            preserveRecentMessages = 0,
             maxSingleToolSummaryChars = 400,
             maxCompactedDigestChars = 2_000
         )
@@ -365,7 +364,7 @@ class AgentContextCompactorTest {
                     id = "a_$idx",
                     role = AgentMessageRole.ASSISTANT,
                     content = "第 $idx 轮已完成。$padding",
-                    previewVideoPath = if (idx == 2) "/storage/ep01_v1.mp4" else null,
+                    artifactPaths = if (idx == 2) listOf("/storage/ep01_v1.mp4") else emptyList(),
                     createdAtMs = idx * 1_000L
                 )
             }
@@ -397,7 +396,7 @@ class AgentContextCompactorTest {
                 id = "m_next_$idx",
                 role = if (idx % 2 == 1) AgentMessageRole.USER else AgentMessageRole.ASSISTANT,
                 content = "后续轮次 $idx 对话推进。$padding",
-                previewVideoPath = if (idx == 16) "/storage/ep02_v1.mp4" else null,
+                artifactPaths = if (idx == 16) listOf("/storage/ep02_v1.mp4") else emptyList(),
                 createdAtMs = idx * 1_000L
             )
         }

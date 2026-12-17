@@ -5,7 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.BatchReplacePreview
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeSnapshot
@@ -13,11 +12,6 @@ import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.NovelFidelityReport
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.EpisodeQaReport
-import com.huangguo.drama.media.SubtitleBurnInConfig
-import com.huangguo.drama.media.TransitionDurationPreset
-import com.huangguo.drama.media.WatermarkConfig
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -84,7 +78,7 @@ internal class ProjectStudioSessionState {
     var isCleaningCache by mutableStateOf(false)
     var isContinuingNextEpisode by mutableStateOf(false)
     var isInspectingQa by mutableStateOf(false)
-    var qaReportsByEpisode by mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap())
+    var qaReportsByEpisode by mutableStateOf<Map<String, String>>(emptyMap())
     var isExportingBackup by mutableStateOf(false)
     var lastProjectBackup by mutableStateOf<ProjectBackupSummary?>(null)
     var isSplittingEpisode by mutableStateOf(false)
@@ -116,7 +110,6 @@ internal class ProjectStudioSessionState {
     var compiledPromptsByShot by mutableStateOf<Map<String, CompiledPromptPreview>>(emptyMap())
     var isInspectingSync by mutableStateOf(false)
     var isCalibratingDurations by mutableStateOf(false)
-    var syncIssuesByEpisode by mutableStateOf<Map<String, List<AudioVideoSyncIssue>>>(emptyMap())
     var isExportingAudiobook by mutableStateOf(false)
     var isExportingWebVtt by mutableStateOf(false)
     var isImportingEditedSrt by mutableStateOf(false)
@@ -126,7 +119,6 @@ internal class ProjectStudioSessionState {
     var isBuildingPublishKit by mutableStateOf(false)
     var turnaroundCharacterIds by mutableStateOf<Set<String>>(emptySet())
     var styleControls by mutableStateOf(ProjectStyleControls())
-    var characterVoiceSpeeds by mutableStateOf<Map<String, Float>>(emptyMap())
     var isSavingSnapshot by mutableStateOf(false)
     var isRestoringSnapshot by mutableStateOf(false)
     var isBatchReplacing by mutableStateOf(false)
@@ -143,14 +135,9 @@ internal class ProjectStudioSessionState {
     var lastWave8ExportFile by mutableStateOf<File?>(null)
     var lastWave8ExportLabel by mutableStateOf("")
     val exportJobTracker = StudioExportJobTracker()
-    var lastFinishingSubtitleConfig by mutableStateOf(SubtitleBurnInConfig())
-    var lastFinishingTransitionPreset by mutableStateOf(TransitionDurationPreset.STANDARD)
-    var lastFinishingWatermarkConfig by mutableStateOf(WatermarkConfig())
-    var lastFinishingCoverAspect by mutableStateOf(CoverAspectPreset.LANDSCAPE_16_9)
 }
 
 internal class ProjectStudioEpisodeState {
-    var preview by mutableStateOf<StudioPreview?>(null)
     var lastExportedSrtFile by mutableStateOf<File?>(null)
     var lastCoverPosterFile by mutableStateOf<File?>(null)
     var lastJianyingZipFile by mutableStateOf<File?>(null)

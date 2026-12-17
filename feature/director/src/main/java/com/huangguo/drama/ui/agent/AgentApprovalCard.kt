@@ -56,6 +56,10 @@ import com.huangguo.drama.agent.AgentApprovalRequest
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import java.util.Locale
 
 @Composable
@@ -266,7 +270,7 @@ internal fun AgentApprovalCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (isSubmittingApproval) "正在提交…" else "确认定妆，继续全自动出片",
+                            text = if (isSubmittingApproval) "正在提交…" else "确认角色设定，继续生成漫画",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -318,12 +322,28 @@ internal fun AgentApprovalCard(
                 }
 
                 ApprovalKind.BUDGET_LIMIT -> {
+                    val meta = remember(approval.metadataJson) {
+                        runCatching { Json.parseToJsonElement(approval.metadataJson).jsonObject }.getOrNull()
+                    }
+                    val metaSpent = (meta?.get("current_spent_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.currentSpentCny
+                    val metaCap = (meta?.get("budget_cap_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.budgetCapCny
+                    val metaEstimated = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.estimatedCostCny
+                    val metaAllowance = (meta?.get("requested_allowance_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it > 0.0 }
                     val baseCap = maxOf(
-                        approval.budgetCapCny,
+                        metaCap,
                         sessionState.approvalPolicy.budgetCapCny,
-                        sessionState.spentCny
+                        sessionState.spentCny,
+                        metaSpent
                     )
-                    val nextCap = maxOf(baseCap, approval.currentSpentCny + approval.estimatedCostCny) + 200.0
+                    val nextCap = if (metaAllowance != null) {
+                        maxOf(baseCap, metaSpent + metaEstimated, metaSpent + metaAllowance)
+                    } else {
+                        maxOf(baseCap, metaSpent + metaEstimated) + 200.0
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -344,8 +364,7 @@ internal fun AgentApprovalCard(
                         Button(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    val newPolicy = sessionState.approvalPolicy.copy(budgetCapCny = nextCap)
-                                    onUpdatePolicyAndRespondApproval(newPolicy, approval.id, true, "")
+                                    onRespondApproval(approval.id, true, "")
                                 }
                             },
                             enabled = !isSubmittingApproval,
@@ -357,7 +376,13 @@ internal fun AgentApprovalCard(
                             modifier = Modifier.weight(1.5f)
                         ) {
                             Text(
-                                text = if (isSubmittingApproval) "正在提交…" else "提高至 ¥${String.format(java.util.Locale.ROOT, "%.2f", nextCap)} 并继续",
+                                text = if (isSubmittingApproval) {
+                                    "正在提交…"
+                                } else if (sessionState.approvalPolicy.budgetCapCny <= 0.0) {
+                                    "本次放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
+                                } else {
+                                    "本会话放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -370,81 +395,6 @@ internal fun AgentApprovalCard(
                     }
                     TextButton(onClick = { onRespondApproval(approval.id, false, "") }, enabled = !isSubmittingApproval) {
                         Text("取消，保留原稿")
-                    }
-                }
-                ApprovalKind.STORYBOARD_REVIEW -> {
-                    val review = approval.storyboard
-                    var expanded by remember(approval.id) { mutableStateOf(false) }
-                    if (review != null) {
-                        TextButton(onClick = { expanded = true }) { Text("逐镜审阅 · 对照章节原文") }
-                        if (expanded) AlertDialog(
-                            onDismissRequest = { expanded = false },
-                            title = { Text("${review.title} · ${review.ratio}") },
-                            text = {
-                                Column {
-                                    Text("原文")
-                                    Text(review.source, Modifier.heightIn(max = 156.dp).verticalScroll(rememberScrollState()))
-                                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                                        itemsIndexed(review.shots) { _, shot ->
-                                            Text("\n#${shot.shotIndex} · ${shot.id} · ${shot.durationSeconds} 秒 · ${shot.scale} / ${shot.cameraMovement}\n" +
-                                                "${shot.visualPrompt}\n角色：${shot.characterIds.joinToString()} · 场景：${shot.sceneId}\n" +
-                                                "对白：${shot.dialogue}\n旁白：${shot.narration}\n情绪：${shot.emotionMood} · 音效：${shot.sfxCue}")
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = { TextButton(onClick = { expanded = false }) { Text("返回审批") } }
-                        )
-                    } else Text("旧审批未绑定分镜版本，请重新核验。")
-                    Button(
-                        onClick = {
-                            if (!isSubmittingApproval) {
-                                onRespondApproval(approval.id, true, "")
-                            }
-                        },
-                        enabled = review != null && !isSubmittingApproval,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HuangguoColors.MangoGold,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isSubmittingApproval) "正在提交…" else "确认分镜，继续渲染成片",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = feedbackText,
-                            onValueChange = { feedbackText = it },
-                            enabled = !isSubmittingApproval,
-                            placeholder = { Text("输入分镜修改意见…", fontSize = 12.5.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                if (!isSubmittingApproval) {
-                                    onRespondApproval(
-                                        approval.id,
-                                        false,
-                                        feedbackText.trim().ifBlank { "请调整本章分镜节奏" }
-                                    )
-                                }
-                            },
-                            enabled = !isSubmittingApproval,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
-                        ) {
-                            Text("修改", color = HuangguoColors.TextPrimary)
-                        }
                     }
                 }
             }

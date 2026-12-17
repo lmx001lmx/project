@@ -1,8 +1,8 @@
 package com.huangguo.drama.ui.agent
 
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.Color
 import com.huangguo.drama.agent.AgentToolInvocation
+import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -76,14 +76,13 @@ internal fun buildPipelineStages(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     isSessionRunning: Boolean,
-    latestPreviewVideoPath: String?
 ): List<PipelineStageItem> {
     val portraitReadyCount = characters.count { it.referenceImageUrl.isNotBlank() }
     val sceneImageReadyCount = scenes.count {
         it.localImagePath.isNotBlank() || it.referenceImageUrl.isNotBlank()
     }
-    val exportedEpisodeCount = episodes.count { it.exportedVideoPath.isNotBlank() }
-    val hasExportedVideo = exportedEpisodeCount > 0 || !latestPreviewVideoPath.isNullOrBlank()
+    val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
+    val hasExportedComic = exportedEpisodeCount > 0
 
     val parseStatus = resolveStageStatus(
         matching = invocations.filter {
@@ -104,8 +103,7 @@ internal fun buildPipelineStages(
     )
     val inspectStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY ||
-                it.toolName == RepositoryNovelToolExecutor.TOOL_CHECK_AND_REPAIR_FIDELITY
+            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY
         },
         assetCompleted = false,
         isSessionRunning = isSessionRunning
@@ -114,29 +112,29 @@ internal fun buildPipelineStages(
         matching = invocations.filter {
             it.toolName == RepositoryNovelToolExecutor.TOOL_ADAPT_CHAPTER_STORYBOARD
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic || episodes.any { it.synopsis.isNotBlank() },
         isSessionRunning = isSessionRunning
     )
-    val videoStatus = resolveStageStatus(
+    val panelStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VIDEOS
+            it.toolName == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
-    val voiceStatus = resolveStageStatus(
+    val bubbleStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VOICEOVER
+            it.toolName == NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
     val composeStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_COMPOSE_CHAPTER_VIDEO ||
-                it.toolName == RepositoryNovelToolExecutor.TOOL_MERGE_LONG_FILM
+            it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER ||
+                it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_OMNIBUS
         },
-        assetCompleted = hasExportedVideo,
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
 
@@ -171,21 +169,21 @@ internal fun buildPipelineStages(
         ),
         PipelineStageItem(
             stepIndex = 5,
-            title = "视频渲染",
-            detail = stageFallbackLabel(videoStatus),
-            status = videoStatus
+            title = "分格绘制",
+            detail = stageFallbackLabel(panelStatus),
+            status = panelStatus
         ),
         PipelineStageItem(
             stepIndex = 6,
-            title = "情感配音",
-            detail = stageFallbackLabel(voiceStatus),
-            status = voiceStatus
+            title = "气泡对白",
+            detail = stageFallbackLabel(bubbleStatus),
+            status = bubbleStatus
         ),
         PipelineStageItem(
             stepIndex = 7,
-            title = "合成成片",
+            title = "导出成书",
             detail = if (exportedEpisodeCount > 0) {
-                "$exportedEpisodeCount 集已成片"
+                "$exportedEpisodeCount 章已导出"
             } else {
                 stageFallbackLabel(composeStatus)
             },

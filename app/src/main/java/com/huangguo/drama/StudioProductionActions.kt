@@ -14,30 +14,17 @@ import com.huangguo.drama.data.UndoRedoState
 import com.huangguo.drama.data.analyzeEpisodePacing
 import com.huangguo.drama.data.applyProjectStyleTemplate
 import com.huangguo.drama.data.applyPromptPresetToEpisodeShots
-import com.huangguo.drama.data.autoCastProjectVoices
 import com.huangguo.drama.data.autoOptimizeEpisodePacing
 import com.huangguo.drama.data.autoSanitizeEpisodePrompts
-import com.huangguo.drama.data.buildProjectPublishPackage
-import com.huangguo.drama.data.cleanupObsoleteShotTakes
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportCurrentProjectAsTemplate
 import com.huangguo.drama.data.exportEpisodeAssSubtitles
-import com.huangguo.drama.data.exportEpisodeFcpXmlBundle
-import com.huangguo.drama.data.exportEpisodeStoryboardPdfBundle
-import com.huangguo.drama.data.exportProjectFcpXmlBundle
 import com.huangguo.drama.data.lintEpisodePrompts
-import com.huangguo.drama.data.listShotTakeCandidates
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.presetStore
-import com.huangguo.drama.data.selectPublishSubtitles
-import com.huangguo.drama.data.selectShotFinalTake
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.media.AssStyleConfig
-import com.huangguo.drama.media.CoverAspectPreset
-import com.huangguo.drama.media.PublishPlatformPreset
-import com.huangguo.drama.media.SubtitleBurnInConfig
 import com.huangguo.drama.ui.workbench.ContinuityCategoryUi
 import com.huangguo.drama.ui.workbench.ContinuityStateUiItem
 import com.huangguo.drama.ui.workbench.ProjectStudioWave3Actions
@@ -63,8 +50,6 @@ internal fun buildStudioWave3Actions(
     wave3PromptPresets: List<PromptPresetUiItem>,
     wave3CharAnalyticsSummary: String,
     availableStyleTemplates: List<Pair<String, String>>,
-    selectedPublishPlatform: PublishPlatformPreset,
-    onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
     onWave3Refresh: () -> Unit,
     onTemplateRefresh: () -> Unit,
     onUndoStateBump: () -> Unit,
@@ -75,8 +60,6 @@ internal fun buildStudioWave3Actions(
     wave5PacingSummary: String,
     onUpdatePromptLint: (String, Int, Int) -> Unit,
     onUpdatePacing: (Int?, String) -> Unit,
-    finishingSubtitleConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
-    preferredCoverAspect: CoverAspectPreset? = null,
     beginAnalysis: (String, String) -> (() -> Unit) = { _, _ -> {} }
 ): ProjectStudioWave3Actions {
     return ProjectStudioWave3Actions(
@@ -246,112 +229,12 @@ internal fun buildStudioWave3Actions(
                 Result.failure(e)
             }
         },
-        onLoadShotTakes = { shotId ->
-            repository.listShotTakeCandidates(shotId)
-        },
-        onSelectFinalTake = { shotId, takeId ->
-            try {
-                check(repository.selectShotFinalTake(shotId, takeId)) { "未能切换定稿 Take" }
-                Result.success(Unit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onCleanupObsoleteTakes = { shotId, keepTakeId ->
-            try {
-                Result.success(repository.cleanupObsoleteShotTakes(shotId, keepTakeId))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onExportFcpXml = { epId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val out = File(exportDir, "fcpxml_${epId}.fcpxml")
-                Result.success(repository.exportEpisodeFcpXmlBundle(projectId, epId, out).xmlFile)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onExportProjectFcpXml = { projId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val out = File(exportDir, "fcpxml_project_${projId}.fcpxml")
-                val res = repository.exportProjectFcpXmlBundle(projId, out)
-                Result.success(res.xmlFile.absolutePath)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onExportAssSubtitles = { epId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val out = File(exportDir, "subtitles_${epId}.ass")
-                val assConfig = AssStyleConfig.fromBurnInConfig(AssStyleConfig(), finishingSubtitleConfig)
-                Result.success(repository.exportEpisodeAssSubtitles(projectId, epId, out, config = assConfig))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onGeneratePublishPack = { projId, epId ->
-            runCatchingCancellable { withContext(Dispatchers.IO) {
-                val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
-                val ep = eps.firstOrNull { it.id == epId }
-                val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                val ratios = selectedPublishPlatform.coverAspectRatio.split('/').map { it.trim() }
-                val candidates = CoverAspectPreset.entries.map { it.ratio }
-                val supported = if ("ORIGINAL" in ratios) candidates else ratios.filter { it in candidates }
-                val coverFile = supported.sortedByDescending { it == preferredCoverAspect?.ratio }.firstNotNullOfOrNull { ratio ->
-                    com.huangguo.drama.data.episodeCoverFile(repository.exportsDir, projId, epId, ratio)
-                        .takeIf { it.isFile && it.canRead() && it.length() > 0L }
-                } ?: error("请先生成本集 ${supported.joinToString(" 或 ")} 封面")
-                val (subtitleFiles, skipped) = selectPublishSubtitles(
-                    repository.findEpisodeSubtitleFiles(projId, epId), requireNotNull(ep) { "剧集不存在" }.exportedAt
-                )
-                if (skipped.isNotEmpty()) withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "已跳过过期字幕，需随包交付请重新导出：${skipped.joinToString { it.name }}", Toast.LENGTH_LONG).show()
-                }
-                val res = repository.buildProjectPublishPackage(
-                    projectId = projId,
-                    platform = selectedPublishPlatform,
-                    videoFile = videoFile,
-                    coverFile = coverFile,
-                    subtitleFiles = subtitleFiles,
-                    outputRootDir = exportDir,
-                    episodeId = epId
-                )
-                res.zipFile ?: res.packageDir
-            } }
-        },
-        onExportStoryboardPdf = { epId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val out = File(exportDir, "storyboard_${epId}.pdf")
-                Result.success(repository.exportEpisodeStoryboardPdfBundle(projectId, epId, out).pdfFile)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onAutoCastVoices = { projId ->
-            try {
-                Result.success(repository.autoCastProjectVoices(projId).assignedCount)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        onLoadShotTakes = null,
+        onSelectFinalTake = null,
+        onCleanupObsoleteTakes = null,
+        onGeneratePublishPack = { _, _ -> Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频发行包打包")) },
+        onExportStoryboardPdf = { _ ->
+            Result.failure(UnsupportedOperationException("纯漫画工作台请使用漫画导出 PDF"))
         },
         characterAnalyticsSummary = wave3CharAnalyticsSummary,
         availableTemplates = availableStyleTemplates,
@@ -392,10 +275,6 @@ internal fun buildStudioWave3Actions(
             } catch (e: Exception) {
                 Result.failure(e)
             }
-        },
-        selectedPublishPlatform = selectedPublishPlatform,
-        onSelectPublishPlatform = { preset ->
-            onSelectPublishPlatform(preset)
         },
         canUndo = undoRedoState.canUndo,
         canRedo = undoRedoState.canRedo,

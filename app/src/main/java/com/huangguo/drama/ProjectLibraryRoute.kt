@@ -17,7 +17,6 @@ import com.huangguo.drama.data.purgeTrashedProjectIfUnchanged
 import com.huangguo.drama.data.restoreTrashedProject
 import com.huangguo.drama.data.trashLock
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import com.huangguo.drama.work.BatchGenerationScheduler
 import java.io.File
@@ -34,8 +33,6 @@ internal fun ProjectLibraryRoute(
     repository: DramaRepository,
     scope: CoroutineScope,
     projects: List<DramaProject>,
-    videoConfigs: List<VideoModelConfig>,
-    activeProviderId: String,
     availableStyleTemplates: List<Pair<String, String>>,
     projectProgressMap: Map<String, Pair<Int, Int>>,
     projectShotProgress: Map<String, ProjectShotProgressRow>,
@@ -93,7 +90,8 @@ internal fun ProjectLibraryRoute(
                 var stage = "生产设置保存"
                 runCatchingCancellable {
                     if (ratio.isNotBlank() && ratio != created.aspectRatio) repository.updateProjectProductionSettings(
-                        created.id, ratio, created.narratorVoiceId, created.storyBibleNotes)
+                        created.id, ratio, created.storyBibleNotes
+                    )
                     stage = "首次剧本生成"
                     repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
                 }.onFailure { backgroundNotice = "《${created.title}》已创建，${stage}失败：${it.message ?: "请在本项目重试"}" }
@@ -111,8 +109,6 @@ internal fun ProjectLibraryRoute(
 
     WorkbenchProjectsScreen(
         projects = projects,
-        videoConfigs = videoConfigs,
-        activeDefaultProviderId = activeProviderId,
         onOpenProject = { projectId ->
             if (projectId.isNotBlank()) onOpenProject(projectId)
         },
@@ -139,35 +135,6 @@ internal fun ProjectLibraryRoute(
         onUpdateProjectMetadata = { projectId, title, genre, aspectRatio ->
             repository.updateProjectMetadata(projectId, title, genre, aspectRatio)
         },
-        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId ->
-            repository.importNovelDocxAsProject(
-                inputStream = inputStream,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-                narratorVoiceId = narratorVoiceId
-            )
-        },
-        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio, narratorVoiceId ->
-            repository.importNovelMarkdownAsProject(
-                rawText = rawText,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-                narratorVoiceId = narratorVoiceId
-            )
-        },
-        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio, narratorVoiceId ->
-            importNovelFileCreatingProject(
-                repository = repository,
-                file = file,
-                defaultTitle = defaultTitle,
-                genre = genre,
-                aspectRatio = aspectRatio,
-                narratorVoiceId = narratorVoiceId,
-                providerId = activeProviderId
-            )
-        },
         projectShotProgress = projectShotProgress,
         availableTemplates = availableStyleTemplates,
         onCreateProjectWithTemplate = { title, templateId ->
@@ -186,7 +153,6 @@ internal fun ProjectLibraryRoute(
                             title = title,
                             template = matchedTemplate,
                             baseDir = context.filesDir,
-                            providerId = activeProviderId
                         )
                         onOpenProject(created.id)
                     } catch (e: CancellationException) {
@@ -226,6 +192,22 @@ internal fun ProjectLibraryRoute(
         },
         onUpdateProjectTags = { projectId, tags ->
             updateLifecycleRecord("标签保存失败，请重试") { setTags(projectId, tags) }
+        },
+        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+            repository.importNovelDocxAsProject(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        },
+        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+            repository.importNovelMarkdownAsProject(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        },
+        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio, _ ->
+            importNovelFileCreatingProject(
+                repository = repository,
+                file = file,
+                defaultTitle = defaultTitle,
+                genre = genre,
+                aspectRatio = aspectRatio,
+                providerId = ""
+            )
         },
     )
 }

@@ -135,7 +135,7 @@ class NovelAgentSkillAndCheckToolsTest {
             ?.get("enum")?.jsonArray
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
             .orEmpty()
-        assertEquals(listOf("image", "video", "voiceover"), mediaTypeEnum)
+        assertEquals(listOf("image"), mediaTypeEnum)
     }
 
     @Test
@@ -283,7 +283,6 @@ class NovelAgentSkillAndCheckToolsTest {
                     missingVideoShotIds = listOf("shot_3", "shot_7"),
                     missingAudioShotIds = listOf("shot_7"),
                     failedShotIds = listOf("shot_7"),
-                    exportedVideoPath = "/tmp/ep1.mp4",
                     exportedVideoValid = false,
                     summary = "第 1 章尚有 2 个镜头未就绪，成片文件待重新合成",
                     issues = listOf("shot_3 缺失首帧图与视频", "shot_7 渲染失败"),
@@ -311,7 +310,7 @@ class NovelAgentSkillAndCheckToolsTest {
         )
         assertTrue(inspectRes.succeeded)
         assertEquals(Triple("proj_snow", null, 1), capturedInspectArgs)
-        assertNull(inspectRes.previewVideoPath)
+        assertTrue(inspectRes.artifactPaths.isEmpty())
 
         val inspectJson = json.parseToJsonElement(inspectRes.payloadJson).jsonObject
         assertEquals(false, inspectJson["passed"]?.jsonPrimitive?.booleanOrNull)
@@ -370,7 +369,6 @@ class NovelAgentSkillAndCheckToolsTest {
         assertEquals("雪夜古城门特写，35mm 胶片冷色调", lastPromptOverride)
         assertEquals(true, lastForceNewSubmit)
         assertEquals(listOf("/tmp/keyframes/shot_3.png"), imgRes.artifactPaths)
-        assertNull(imgRes.previewVideoPath)
 
         val videoRes = tools.executeTool(
             toolName = NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA,
@@ -381,16 +379,12 @@ class NovelAgentSkillAndCheckToolsTest {
             },
             projectId = "proj_snow"
         )
-        assertTrue(videoRes.succeeded)
-        assertNull(lastPromptOverride)
-        assertEquals(false, lastForceNewSubmit)
-        assertEquals(listOf("/tmp/shots/shot_7.mp4"), videoRes.artifactPaths)
-        assertEquals("/tmp/shots/shot_7.mp4", videoRes.previewVideoPath)
+        assertFalse(videoRes.succeeded)
+        assertTrue(videoRes.summary.contains("image"))
 
-        val converted = videoRes.toAgentToolExecutionResult()
+        val converted = imgRes.toAgentToolExecutionResult()
         assertTrue(converted.ok)
-        assertEquals(videoRes.previewVideoPath, converted.previewVideoPath)
-        assertEquals(videoRes.artifactPaths, converted.artifactPaths)
+        assertEquals(imgRes.artifactPaths, converted.artifactPaths)
     }
 
     @Test
@@ -490,7 +484,7 @@ class NovelAgentSkillAndCheckToolsTest {
             "regenerate_shot_media",
             buildJsonObject {
                 put("shot_id", "shot_1")
-                put("media_type", "video")
+                put("media_type", "image")
             },
             "proj_1"
         )

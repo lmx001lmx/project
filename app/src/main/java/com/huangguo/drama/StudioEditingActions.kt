@@ -1,8 +1,6 @@
 package com.huangguo.drama
 
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.extractShotFrameAtMsImpl
-import com.huangguo.drama.data.loadFilmPlayback
 import com.huangguo.drama.ui.workbench.ProjectStudioWave2Actions
 
 internal fun buildStudioWave2Actions(
@@ -60,10 +58,10 @@ internal fun buildStudioWave2Actions(
         onUpdateCharacterVoiceSpeed = { charId, speed ->
             repository.updateCharacterVoiceSpeed(charId, speed)
         },
-        loadFilmPlayback = { id, version -> repository.loadFilmPlayback(id, version) },
-        captureFilmFrame = { film, shotId, filmMs -> repository.extractShotFrameAtMsImpl(shotId, filmMs, true, film) },
-        onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
-            repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
+        loadFilmPlayback = null,
+        captureFilmFrame = null,
+        onExtractShotFrameAtMs = { _, _, _ ->
+            Result.failure(UnsupportedOperationException("纯漫画工作台模式不支持视频抽帧"))
         }
     )
 }

@@ -1,4 +1,5 @@
 package com.huangguo.drama.data.remote
+import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.media.moveFileAtomically
 import com.huangguo.drama.lanOnlyCleartext
@@ -18,7 +19,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.huangguo.drama.comic.ComicRegionEditMode
 import com.huangguo.drama.comic.ComicRegionMaskCompositor
-import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -26,10 +26,10 @@ import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -47,7 +47,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
 import java.util.Base64
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class GeneratedKeyframeResult(
@@ -145,34 +147,37 @@ class ImageGenerationService(
                         it.startsWith("https://", ignoreCase = true)
                 }
             )
-            val resolvedSize = resolveEffectiveSize(config, VideoAspectRatio.LANDSCAPE_16_9.ratio)
+            val resolvedSize = resolveEffectiveSize(config, ComicAspectRatio.LANDSCAPE_16_9.ratio)
             val effectiveSize = if (isSquareOrPortraitSize(resolvedSize)) {
-                VideoAspectRatio.LANDSCAPE_16_9.imageSize
+                ComicAspectRatio.LANDSCAPE_16_9.imageSize
             } else {
                 resolvedSize
             }
             val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
-            when (effectiveConfig.providerType) {
-                ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                    config = effectiveConfig,
-                    prompt = prompt,
-                    outputFile = outputFile,
-                    referenceImageUrls = refUrls,
-                    seed = seed
-                )
-                ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
-                    config = effectiveConfig,
-                    prompt = prompt,
-                    outputFile = outputFile,
-                    referenceImageUrls = refUrls,
-                    seed = seed
-                )
-                ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
-                    outputFile = outputFile,
-                    character = character,
-                    projectStyle = projectStyle,
-                    storyBibleNotes = storyBibleNotes
-                )
+            withRedactedErrors(effectiveConfig.apiKey) {
+                when (effectiveConfig.providerType) {
+                    ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
+                        config = effectiveConfig,
+                        prompt = prompt,
+                        outputFile = outputFile,
+                        referenceImageUrls = refUrls,
+                        seed = seed
+                    )
+                    ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
+                        config = effectiveConfig,
+                        prompt = prompt,
+                        outputFile = outputFile,
+                        referenceImageUrls = refUrls,
+                        seed = seed,
+                        negativePrompt = customNegativePrompt
+                    )
+                    ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
+                        outputFile = outputFile,
+                        character = character,
+                        projectStyle = projectStyle,
+                        storyBibleNotes = storyBibleNotes
+                    )
+                }
             }
             Result.success(outputFile)
         }
@@ -259,7 +264,7 @@ class ImageGenerationService(
         customNegativePrompt: String = ""
     ): String {
         val isSquare = project.aspectRatio.trim() == "1:1"
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val ratio = if (isSquare) "1:1" else aspect.ratio
         val framingLabel = when {
             isSquare -> "方画幅${ratio}电影感构图"
@@ -296,7 +301,7 @@ class ImageGenerationService(
         customNegativePrompt: String = ""
     ): String {
         val isSquare = project.aspectRatio.trim() == "1:1"
-        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val ratio = if (isSquare) "1:1" else aspect.ratio
         val orientationLabel = when {
             isSquare -> "方画幅"
@@ -354,13 +359,15 @@ class ImageGenerationService(
         val isDefaultOrBlank = rawSize.isBlank() ||
             rawSize.equals(DEFAULT_IMAGE_SIZE, ignoreCase = true) ||
             rawSize.equals(LEGACY_PORTRAIT_IMAGE_SIZE, ignoreCase = true) ||
+            rawSize.equals("960x1280", ignoreCase = true) ||
+            rawSize.equals("960*1280", ignoreCase = true) ||
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
         if (ratioTrimmed.isEmpty()) {
             return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
         }
         return if (isDefaultOrBlank) {
-            comicImageSize(ratioTrimmed) ?: VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
+            comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
         } else {
             rawSize
         }
@@ -395,12 +402,12 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
-        val effectiveSize = if (comicStaging) requireNotNull(comicImageSize(aspectRatio.orEmpty()))
+        val effectiveSize = if (comicStaging) (comicImageSize(aspectRatio.orEmpty()) ?: ComicAspectRatio.fromRatio(aspectRatio.orEmpty()).imageSize)
             else resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
             ?.let { ratio -> comicImageSize(ratio)?.let { !isSquareOrPortraitSize(it) }
-                ?: VideoAspectRatio.fromRatio(ratio).isLandscape }
+                ?: ComicAspectRatio.fromRatio(ratio).isLandscape }
             ?: true
 
         if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
@@ -845,7 +852,7 @@ class ImageGenerationService(
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
         var resp = try {
-            support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
+            postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
         }
@@ -854,20 +861,20 @@ class ImageGenerationService(
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
-                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             resp = try {
-                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
 
         val respJson = resp.parsedJson as? JsonObject
@@ -1070,6 +1077,30 @@ class ImageGenerationService(
         throw AdapterException(408, "通义万相文生图轮询超时 (taskId=$taskId)")
     }
 
+    private suspend fun postOpenAiImageWithRetry(
+        endpoint: String,
+        bodyJson: String,
+        headers: Map<String, String>
+    ): HttpCallResult {
+        val submission = coroutineContext[ModelSubmission]
+        var attempt = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            val resp = support.postJson(endpoint, bodyJson, headers)
+            if ((resp.code == 429 || resp.code == 503) && attempt < MAX_OPENAI_IMAGE_RETRIES && submission?.unresolved != true) {
+                submission?.prepareRetry()
+                val backoffMs = resp.retryAfterMs
+                    ?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                    ?: (DASH_POLL_INTERVAL_MS * (1L shl attempt.coerceIn(0, 4)))
+                        .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                attempt++
+                delay(backoffMs)
+                continue
+            }
+            return resp
+        }
+    }
+
     private suspend fun getDashScopePollWithRateLimitRetry(
         pollUrl: String,
         pollHeaders: Map<String, String>
@@ -1084,11 +1115,11 @@ class ImageGenerationService(
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "通义万相文生图轮询地址无效: ${redactSensitiveText(e.message ?: pollUrl)}")
             }
-            if (resp.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+            if ((resp.code == 429 || resp.code == 503) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
                 rateLimitRetries++
                 val backoffMs = resp.retryAfterMs
                     ?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
-                    ?: (DASH_POLL_INTERVAL_MS * (1L shl (rateLimitRetries - 1).coerceIn(0, 4)))
+                    ?: (DASH_POLL_INTERVAL_MS * (1L shl (rateLimitRetries - 1).coerceIn(0, 5)))
                         .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
                 delay(backoffMs)
                 continue
@@ -1099,7 +1130,7 @@ class ImageGenerationService(
 
     private suspend fun downloadImageToFile(url: String, outputFile: File, providerBase: String) = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
-        if (!isValidPublicHttpUrl(trimmedUrl)) {
+        if (!isValidDownloadUrl(trimmedUrl, providerBase)) {
             throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
         }
         val request = try {
@@ -1586,7 +1617,8 @@ class ImageGenerationService(
         private const val MAX_TURNAROUND_STORY_BIBLE_CHARS = 180
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
-        private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val MAX_RATE_LIMIT_RETRIES = 6
+        private const val MAX_OPENAI_IMAGE_RETRIES = 3
     }
 }
 
@@ -1594,106 +1626,6 @@ class ImageHostUploader(
     private val httpClient: OkHttpClient
 ) {
 
-    suspend fun uploadAudio(config: AudioHostConfig, audioFile: File): String = withContext(Dispatchers.IO) {
-        if (!coroutineContext.isActive) {
-            throw CancellationException("Audio upload cancelled")
-        }
-        if (!audioFile.exists() || !audioFile.isFile) {
-            throw AdapterException(0, "待上传音频文件不存在: ${audioFile.absolutePath}")
-        }
-
-        val overrideUrl = config.publicUrlOverride.trim()
-        if (overrideUrl.isNotBlank()) {
-            if (!isValidPublicHttpUrl(overrideUrl)) {
-                throw AdapterException(0, "音频托管公网访问地址覆盖项无效: ${overrideUrl.take(240)}")
-            }
-            return@withContext overrideUrl
-        }
-
-        val uploadUrl = config.uploadUrl.trim()
-        if (uploadUrl.isBlank()) {
-            throw AdapterException(0, "音频托管上传地址未配置")
-        }
-        if (!isValidPublicHttpUrl(uploadUrl)) {
-            throw AdapterException(0, "音频托管上传地址无效: ${uploadUrl.take(240)}")
-        }
-
-        val resolvedMime = when (audioFile.extension.lowercase()) {
-            "wav" -> "audio/wav"
-            "mp3" -> "audio/mpeg"
-            "m4a", "aac" -> "audio/mp4"
-            "ogg" -> "audio/ogg"
-            "flac" -> "audio/flac"
-            else -> "application/octet-stream"
-        }
-        val mediaType = resolvedMime.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-        val fieldName = config.formFieldName.trim().ifBlank { "file" }
-        val multipartBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart(
-                fieldName,
-                audioFile.name,
-                audioFile.asRequestBody(mediaType)
-            )
-            .build()
-
-        val request = try {
-            val builder = Request.Builder()
-                .url(uploadUrl)
-                .post(multipartBody)
-            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-                builder.header(
-                    config.authHeaderName.trim(),
-                    "${config.authValuePrefix}${config.apiKey.trim()}"
-                )
-            }
-            builder.build()
-        } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）")
-        }
-
-        try {
-            executeUploadCall(request, config.apiKey) { resp, raw ->
-                if (!resp.isSuccessful) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                if (raw.isBlank()) {
-                    throw AdapterException(resp.code, "音频托管上传返回空响应", raw)
-                }
-                val parsed = JsonPathExtractor.parseOrNull(raw)
-                if (parsed !is JsonObject && parsed !is JsonArray) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管上传返回非 JSON 响应: ${redactSensitiveText(raw).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
-                val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath).trim()
-                if (publicUrl.isBlank()) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管响应未能按路径 '$jsonPath' 提取公网 URL",
-                        raw
-                    )
-                }
-                if (!isValidPublicHttpUrl(publicUrl)) {
-                    throw AdapterException(
-                        resp.code,
-                        "音频托管响应返回的公网 URL 非法: ${redactSensitiveText(publicUrl).take(240)}",
-                        redactSensitiveText(raw)
-                    )
-                }
-                publicUrl
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        }
-    }
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         return uploadFile(config, imageFile, imageUploadMime(imageFile))
@@ -1782,22 +1714,16 @@ class ImageHostUploader(
         }
 
         val request = try {
-            val builder = Request.Builder()
+            Request.Builder()
                 .url(uploadUrl)
                 .put(file.asRequestBody(mediaType))
                 .header("Content-Type", mediaType.toString())
-            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-                builder.header(
-                    config.authHeaderName.trim(),
-                    "${config.authValuePrefix}${config.apiKey.trim()}"
-                )
-            }
-            builder.build()
+                .build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）")
+            throw AdapterException(0, "图床上传地址无效")
         }
 
-        return executeUploadCall(request, config.apiKey) { resp, raw ->
+        return executeUploadCall(request, "") { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -1805,7 +1731,14 @@ class ImageHostUploader(
                     redactSensitiveText(raw)
                 )
             }
-            overrideUrl.ifBlank { uploadUrl.substringBefore("?") }
+            val fallbackPublicUrl = uploadUrl.substringBefore("?")
+            if (overrideUrl.isBlank() && !isValidPublicHttpUrl(fallbackPublicUrl)) {
+                throw AdapterException(
+                    resp.code,
+                    "预签名直传公网地址无效: ${fallbackPublicUrl.take(240)}"
+                )
+            }
+            overrideUrl.ifBlank { fallbackPublicUrl }
         }
     }
 
@@ -1903,11 +1836,73 @@ class ImageHostUploader(
     }
 }
 
+private fun isValidDownloadUrl(url: String, providerBase: String): Boolean {
+    if (isValidPublicHttpUrl(url)) return true
+    val parsedUrl = url.trim().toHttpUrlOrNull() ?: return false
+    val parsedBase = providerBase.trim().toHttpUrlOrNull() ?: return false
+    if (!parsedUrl.scheme.equals("http", ignoreCase = true) && !parsedUrl.scheme.equals("https", ignoreCase = true)) {
+        return false
+    }
+    val urlHost = parsedUrl.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
+    val baseHost = parsedBase.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
+    val isLoopback = urlHost == "localhost" || urlHost == "127.0.0.1" || urlHost == "::1"
+    return isLoopback && urlHost == baseHost
+}
+
 private fun isValidPublicHttpUrl(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isBlank() || trimmed.any { it.isWhitespace() }) return false
     val parsed = trimmed.toHttpUrlOrNull() ?: return false
-    return (parsed.scheme.equals("http", ignoreCase = true) ||
-        parsed.scheme.equals("https", ignoreCase = true)) &&
-        parsed.host.isNotBlank()
+    if (!parsed.scheme.equals("http", ignoreCase = true) &&
+        !parsed.scheme.equals("https", ignoreCase = true)
+    ) {
+        return false
+    }
+    val host = parsed.host.trim()
+        .lowercase(Locale.ROOT)
+        .removePrefix("[")
+        .removeSuffix("]")
+        .trimEnd('.')
+    if (host.isBlank()) return false
+    if (host == "localhost" ||
+        host.endsWith(".localhost") ||
+        host == "metadata.google.internal" ||
+        host.endsWith(".metadata.google.internal")
+    ) {
+        return false
+    }
+    val isIpv4Literal = host.split('.').let { parts ->
+        parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } }
+    }
+    if (isIpv4Literal || host.contains(':')) {
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xFF
+            val b = bytes[1].toInt() and 0xFF
+            if (a == 0 ||
+                a == 10 ||
+                a == 127 ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168)
+            ) {
+                return false
+            }
+        } else if (bytes.size == 16) {
+            // Reject IPv6 ULA (fc00::/7)
+            if ((bytes[0].toInt() and 0xfe) == 0xfc) {
+                return false
+            }
+        }
+    }
+    return true
 }

@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,8 +49,6 @@ import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.VideoAspectRatio
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -84,9 +84,7 @@ internal fun WorkbenchProjectCard(
     onCancelEdit: () -> Unit,
     onSaveMetadata: () -> Unit
 ) {
-    val providerName = VideoProviderType.entries
-        .firstOrNull { it.id == proj.defaultProviderId }?.displayName ?: proj.defaultProviderId
-    val aspectRatioPreset = VideoAspectRatio.fromRatio(proj.aspectRatio)
+    val aspectRatioPreset = ComicAspectRatio.fromRatio(proj.aspectRatio)
     val doneChapters = progressPair?.first ?: 0
     val totalChapters = progressPair?.second ?: 0
     val totalShotCount = shotProgressRow?.totalShots ?: 0
@@ -220,29 +218,6 @@ internal fun WorkbenchProjectCard(
                             .background(HuangguoColors.InfoSoftBg)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
-                    if (proj.isPublishedToTheater) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(HuangguoColors.SuccessSoftBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = HuangguoColors.EmeraldDone,
-                                modifier = Modifier.size(10.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "已导出成片",
-                                color = HuangguoColors.EmeraldDone,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -263,7 +238,7 @@ internal fun WorkbenchProjectCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "默认出片：$providerName · ${proj.aspectRatio}",
+                    text = "画幅：${proj.aspectRatio} · ${aspectRatioPreset.displayName}",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -639,7 +614,7 @@ internal fun ProjectInlineMetadataEditor(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            VideoAspectRatio.entries.forEach { ratio ->
+            ComicAspectRatio.entries.forEach { ratio ->
                 val selected = ratio.ratio == editAspectRatio
                 Text(
                     text = ratio.displayName,

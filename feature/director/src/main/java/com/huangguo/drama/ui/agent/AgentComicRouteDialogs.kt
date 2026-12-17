@@ -61,31 +61,6 @@ internal fun AgentComicRuntime.AgentComicRouteDialogs(payment: ComicPaymentGate.
                 dismissButton = { TextButton(onClick = { prompt.respond(false) }) { Text("取消") } })
         }
     }
-    motionRequest?.let { request ->
-        val stalePanels = request.chapter.panels.count { it.needsRedraw }
-        val canConfirm = stalePanels == 0 || request.allowStaleArtwork
-        AlertDialog(onDismissRequest = { motionRequest = null }, title = { Text("转为动态漫 · ${request.chapter.title}") },
-            text = {
-                Column {
-                    Text("新建独立分集可保留已有视频和分镜。")
-                    if (stalePanels > 0) {
-                        Text("注意：有 $stalePanels 格修改了分镜描述但尚未重绘，建议先重绘后再转。")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = request.allowStaleArtwork,
-                                onCheckedChange = { motionRequest = request.copy(allowStaleArtwork = it) }
-                            )
-                            Text("明确确认沿用未重绘旧底图转动态漫")
-                        }
-                    }
-                    request.conflict?.let { (ep, shots, takes) ->
-                        Text("覆盖第 ${ep.episodeNumber} 集《${ep.title}》将删除原有 ${shots.size} 个分镜、${takes.size} 条拍摄素材，并使原导出失效。")
-                        TextButton(enabled = canConfirm, onClick = { convertMotionRequest(request, true) }) { Text("确认覆盖第 ${ep.episodeNumber} 集") }
-                    }
-                }
-            }, confirmButton = { TextButton(enabled = canConfirm, onClick = { convertMotionRequest(request, false) }) { Text("新建独立分集") } },
-            dismissButton = { TextButton(onClick = { motionRequest = null }) { Text("取消") } })
-    }
     shareChapter?.let { chapter ->
         AlertDialog(onDismissRequest = { shareChapter = null }, title = { Text("选择分享格式") },
             text = { Column {

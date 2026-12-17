@@ -45,7 +45,7 @@ object AgentContextCompactor {
     private const val COMPACTED_SUMMARY_MESSAGE_ID = "sys_compacted_context_digest"
 
     private const val SECTION_USER_GOALS = "## 1. 用户核心要求"
-    private const val SECTION_ASSETS = "## 2. 项目/角色/章节与成片路径"
+    private const val SECTION_ASSETS = "## 2. 项目/角色/章节与漫画产物路径"
     private const val SECTION_APPROVALS = "## 3. 关键审批决定"
     private const val SECTION_FAILURES = "## 4. 失败教训"
     private const val SECTION_TOOLS = "## 5. 已执行工具概览"
@@ -65,12 +65,17 @@ object AgentContextCompactor {
         "audio_path",
         "image_path",
         "portrait_path",
-        "keyframe_path",
+        "keyframe_path", "exported_pdf_path", "exported_cbz_path", "exported_cover_path", "rendered_path", "rendered_page_path",
         "path"
     )
 
     private val mediaPathRegex = Regex(
-        """(?:/[^\s"'`,;)}\]]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|wav|mp3|m4a|srt|ass|json))""",
+        """(?:/[^\s"'`,;)}\]]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|pdf|cbz|wav|mp3|m4a|srt|ass|json))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val uriRegex = Regex(
+        """(?:content|file)://[^\s"'`,;)}\]]+""",
         RegexOption.IGNORE_CASE
     )
 
@@ -118,8 +123,9 @@ object AgentContextCompactor {
         if (messages.isEmpty()) return false
         val safeMaxTotal = config.maxTotalChars.coerceAtLeast(0)
         val safeMaxToolChars = config.maxSingleToolSummaryChars.coerceAtLeast(0)
+        val safePreserveRecent = config.preserveRecentMessages.coerceAtLeast(0)
         if (estimateChars(messages) > safeMaxTotal) return true
-        return hasOversizedToolInvocation(messages, safeMaxToolChars)
+        return hasOversizedToolInvocation(messages, safeMaxToolChars, safePreserveRecent)
     }
 
     /**
@@ -156,8 +162,13 @@ object AgentContextCompactor {
             )
         }
 
-        // 阶段 1：对超长单条 toolInvocations.summary / payloadJson 执行头尾保留式安全截断
-        val toolTrimmedMessages = truncateOversizedToolInvocations(messages, safeMaxToolChars)
+        // 阶段 1：对较早消息的超长单条 toolInvocations.summary / payloadJson 执行头尾保留式安全截断，
+        // 最近 preserveRecentMessages 条消息的完整工具输出保持原样。
+        val toolTrimmedMessages = truncateOversizedToolInvocations(
+            messages = messages,
+            maxSingleToolChars = safeMaxToolChars,
+            preserveRecent = safePreserveRecent
+        )
         val afterToolTrimChars = estimateChars(toolTrimmedMessages)
         if (afterToolTrimChars <= safeMaxTotal) {
             return CompactionResult(
@@ -245,10 +256,12 @@ object AgentContextCompactor {
 
     private fun hasOversizedToolInvocation(
         messages: List<AgentChatMessage>,
-        maxSingleToolChars: Int
+        maxSingleToolChars: Int,
+        preserveRecent: Int
     ): Boolean {
-        for (message in messages) {
-            for (inv in message.toolInvocations) {
+        val protectedFromIndex = (messages.size - preserveRecent).coerceAtLeast(0)
+        for (index in 0 until protectedFromIndex) {
+            for (inv in messages[index].toolInvocations) {
                 if (inv.summary.length > maxSingleToolChars || inv.payloadJson.length > maxSingleToolChars) {
                     return true
                 }
@@ -259,10 +272,12 @@ object AgentContextCompactor {
 
     private fun truncateOversizedToolInvocations(
         messages: List<AgentChatMessage>,
-        maxSingleToolChars: Int
+        maxSingleToolChars: Int,
+        preserveRecent: Int
     ): List<AgentChatMessage> {
-        return messages.map { message ->
-            if (message.toolInvocations.none {
+        val protectedFromIndex = (messages.size - preserveRecent).coerceAtLeast(0)
+        return messages.mapIndexed { index, message ->
+            if (index >= protectedFromIndex || message.toolInvocations.none {
                     it.summary.length > maxSingleToolChars || it.payloadJson.length > maxSingleToolChars
                 }
             ) {
@@ -426,7 +441,7 @@ object AgentContextCompactor {
                     appendLine("- 章节/分集：${chapterInfos.take(12).joinToString("；")}")
                 }
                 if (artifactPaths.isNotEmpty()) {
-                    appendLine("- 成片与产物路径：${artifactPaths.take(16).joinToString(" | ")}")
+                    appendLine("- 漫画与产物路径：${artifactPaths.take(16).joinToString(" | ")}")
                 }
             }
 
@@ -493,8 +508,8 @@ object AgentContextCompactor {
                         item.removePrefix("章节/分集：").split("；").map { it.trim() }
                             .filter { it.isNotEmpty() }.forEach { chapterInfos.add(it) }
                     }
-                    item.startsWith("成片与产物路径：") -> {
-                        item.removePrefix("成片与产物路径：").split("|").map { it.trim() }
+                    item.startsWith("漫画与产物路径：") || item.startsWith("成片与产物路径：") -> {
+                        item.removePrefix("漫画与产物路径：").removePrefix("成片与产物路径：").split("|").map { it.trim() }
                             .filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
                     }
                     else -> projectInfos.add(item)
@@ -510,11 +525,9 @@ object AgentContextCompactor {
         msg: AgentChatMessage,
         artifactPaths: MutableSet<String>
     ) {
-        msg.previewVideoPath?.trim()?.takeIf { it.isNotEmpty() }?.let { artifactPaths.add(it) }
         msg.artifactPaths.map { it.trim() }.filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
         extractRegexPaths(msg.content, artifactPaths)
         for (inv in msg.toolInvocations) {
-            inv.previewVideoPath?.trim()?.takeIf { it.isNotEmpty() }?.let { artifactPaths.add(it) }
             inv.artifactPaths.map { it.trim() }.filter { it.isNotEmpty() }.forEach { artifactPaths.add(it) }
             extractRegexPaths(inv.summary, artifactPaths)
             extractRegexPaths(inv.payloadJson, artifactPaths)
@@ -556,7 +569,7 @@ object AgentContextCompactor {
         if (payloadObj != null) {
             val projectId = payloadObj.stringField("project_id")
             val explicitTitle = payloadObj.stringField("project_title")
-            val isEpisodeScoped = payloadObj.containsKey("episode_id") || payloadObj.containsKey("chapter_number")
+            val isEpisodeScoped = (payloadObj.containsKey("episode_id") || payloadObj.containsKey("chapter_id")) || payloadObj.containsKey("chapter_number")
             val fallbackTitle = if (!isEpisodeScoped) payloadObj.stringField("title") else ""
             val title = explicitTitle.ifBlank { fallbackTitle }
             if (title.isNotBlank()) {
@@ -608,7 +621,7 @@ object AgentContextCompactor {
 
     private fun extractChapterInfo(obj: JsonObject, out: MutableSet<String>) {
         val chapterNo = obj.stringField("chapter_number")
-        val episodeId = obj.stringField("episode_id")
+        val episodeId = obj.stringField("episode_id").ifBlank { obj.stringField("chapter_id") }
         val chapterTitle = obj.stringField("chapter_title")
             .ifBlank { obj.stringField("episode_title") }
             .ifBlank {
@@ -621,6 +634,36 @@ object AgentContextCompactor {
             if (episodeId.isNotBlank()) parts.add("ep=$episodeId")
             out.add(parts.joinToString(" "))
         }
+        when (val chapterIdsElem = obj["chapter_ids"]) {
+            is JsonArray -> {
+                val ids = chapterIdsElem.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                if (ids.isNotEmpty()) {
+                    out.add("chapter_ids=[${ids.take(16).joinToString(", ")}]")
+                }
+            }
+            is JsonPrimitive -> {
+                val raw = chapterIdsElem.contentOrNull?.trim().orEmpty()
+                if (raw.isNotEmpty()) out.add("chapter_ids=$raw")
+            }
+            else -> Unit
+        }
+        val panelId = obj.stringField("panel_id")
+        if (panelId.isNotBlank()) {
+            out.add("panel_id=$panelId")
+        }
+        when (val panelIdsElem = obj["panel_ids"]) {
+            is JsonArray -> {
+                val ids = panelIdsElem.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                if (ids.isNotEmpty()) {
+                    out.add("panel_ids=[${ids.take(16).joinToString(", ")}]")
+                }
+            }
+            is JsonPrimitive -> {
+                val raw = panelIdsElem.contentOrNull?.trim().orEmpty()
+                if (raw.isNotEmpty()) out.add("panel_ids=$raw")
+            }
+            else -> Unit
+        }
         val chapterCount = obj.stringField("chapter_count")
         if (chapterCount.isNotBlank()) {
             out.add("共 $chapterCount 章")
@@ -631,8 +674,11 @@ object AgentContextCompactor {
         when (element) {
             is JsonObject -> {
                 for ((key, value) in element) {
-                    if (key in pathKeys && value is JsonPrimitive) {
-                        value.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+                    if (value is JsonPrimitive) {
+                        val text = value.contentOrNull?.trim().orEmpty()
+                        if (text.isNotEmpty() && (key in pathKeys || uriRegex.containsMatchIn(text))) {
+                            out.add(text)
+                        }
                     } else if (value is JsonObject || value is JsonArray) {
                         extractJsonPaths(value, out)
                     }
@@ -642,7 +688,7 @@ object AgentContextCompactor {
                 for (item in element) {
                     if (item is JsonPrimitive) {
                         val text = item.contentOrNull?.trim().orEmpty()
-                        if (mediaPathRegex.containsMatchIn(text)) {
+                        if (mediaPathRegex.containsMatchIn(text) || uriRegex.containsMatchIn(text)) {
                             out.add(text)
                         }
                     } else {
@@ -664,6 +710,9 @@ object AgentContextCompactor {
     private fun extractRegexPaths(text: String, out: MutableSet<String>) {
         if (text.isBlank()) return
         for (match in mediaPathRegex.findAll(text)) {
+            out.add(match.value)
+        }
+        for (match in uriRegex.findAll(text)) {
             out.add(match.value)
         }
     }

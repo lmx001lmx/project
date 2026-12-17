@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
+
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,7 +32,6 @@ import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
-import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,7 +53,6 @@ internal fun ScriptAndAiSplitTab(
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit = { _, _ -> },
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit = {},
     onImportNovelFile: (File) -> Unit = {},
-    onUpdateProjectSettings: (aspectRatio: String, narratorVoiceId: String, storyBibleNotes: String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit = {},
     onApplyLiveActionPreset: () -> Unit,
     onContinueNext: () -> Unit,
@@ -68,7 +68,6 @@ internal fun ScriptAndAiSplitTab(
     onSplitEpisodeInHalf: (episodeId: String) -> Unit = {},
     onMergeEpisodeWithNext: (episodeId: String) -> Unit = {},
     onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit = {},
-    onPreviewNarratorVoice: (sampleText: String, voiceId: String) -> Unit = { _, _ -> },
     isAnalyzingFidelity: Boolean = false,
     fidelityReport: NovelFidelityReport? = null,
     fidelityReportsByEpisode: Map<String, NovelFidelityReport> = emptyMap(),
@@ -96,7 +95,8 @@ internal fun ScriptAndAiSplitTab(
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
-    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -111,7 +111,7 @@ internal fun ScriptAndAiSplitTab(
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     var maxBudgetCny by remember(project.id) { mutableStateOf(0.0) }
-    val activeAspectRatio = VideoAspectRatio.fromRatio(project.aspectRatio)
+    val activeAspectRatio = ComicAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
     var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
     var isEditingNovelSource by remember(currentEp?.id) { mutableStateOf(false) }
@@ -159,7 +159,7 @@ internal fun ScriptAndAiSplitTab(
     var outroVideoPathDraft by remember(project.id, projectGlossary) {
         mutableStateOf(projectGlossary?.outroVideoPath.orEmpty())
     }
-    val exportedEpisodeCount = episodes.count { it.exportedVideoPath.isNotBlank() }
+    val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
     val bookProgress = if (episodes.isNotEmpty()) {
         (exportedEpisodeCount.toFloat() / episodes.size.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -188,13 +188,26 @@ internal fun ScriptAndAiSplitTab(
                             if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                         }
                     }.getOrNull()?.trim().orEmpty()
-                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+                    val mime = context.contentResolver.getType(uri)
+                        .orEmpty()
+                        .substringBefore(';')
+                        .trim()
+                        .lowercase(Locale.US)
                     val nameHint = displayName.ifBlank { uri.lastPathSegment.orEmpty() }.lowercase(Locale.US)
                     val ext = when {
-                        nameHint.endsWith(".docx") || mime.contains("wordprocessingml.document") -> "docx"
-                        nameHint.endsWith(".epub") || mime.contains("epub+zip") || mime.contains("epub") -> "epub"
-                        nameHint.endsWith(".md") || nameHint.endsWith(".markdown") || mime.contains("markdown") -> "md"
-                        nameHint.endsWith(".txt") || mime.contains("text/plain") -> "txt"
+                        nameHint.endsWith(".docx") ||
+                            mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+                            mime.contains("wordprocessingml.document") -> "docx"
+                        nameHint.endsWith(".epub") ||
+                            mime == "application/epub+zip" ||
+                            mime.contains("epub") -> "epub"
+                        nameHint.endsWith(".md") ||
+                            nameHint.endsWith(".markdown") ||
+                            mime in setOf("text/markdown", "text/x-markdown") ||
+                            mime.contains("markdown") -> "md"
+                        nameHint.endsWith(".txt") ||
+                            mime == "text/plain" ||
+                            mime.contains("text/plain") -> "txt"
                         else -> "txt"
                     }
                     val dest = File.createTempFile("novel_import_", ".$ext", context.cacheDir)
@@ -369,7 +382,6 @@ internal fun ScriptAndAiSplitTab(
                 },
                 onUpdateProjectSettings = onUpdateProjectSettings,
                 onStatusMessage = onStatusMessage,
-                onPreviewNarratorVoice = onPreviewNarratorVoice,
                 onAdaptChapterFaithfully = onAdaptChapterFaithfully,
                 onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
                 onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,

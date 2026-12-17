@@ -18,8 +18,7 @@ class ActualCostLedgerAnalyzerTest {
         amountCny: Double,
         outcome: String = "SUCCEEDED",
         providerId: String = "seedance",
-        providerName: String = "即梦 Seedance",
-        durationSeconds: Int = 5
+        providerName: String = "即梦 Seedance"
     ) = ActualCostLedgerEntry(
         id = id,
         timestamp = timestamp,
@@ -28,7 +27,6 @@ class ActualCostLedgerAnalyzerTest {
         providerName = providerName,
         modelName = "seedance-v1",
         action = "SUBMIT",
-        durationSeconds = durationSeconds,
         amountCny = amountCny,
         outcome = outcome,
         costBasis = if (outcome == "SUCCEEDED") "provider_rate_estimate" else "rejected_before_task_acceptance"
@@ -70,7 +68,7 @@ class ActualCostLedgerAnalyzerTest {
         assertEquals(3, summary.succeededCount)
         assertEquals(1, summary.rejectedCount)
         assertEquals(5.1, summary.totalAmountCny, 0.0001)
-        assertEquals(20, summary.totalDurationSeconds)
+        assertEquals(0, summary.totalDurationSeconds)
         assertEquals(1_000L, summary.firstTimestamp)
         assertEquals(4_000L, summary.lastTimestamp)
         assertEquals(2, summary.recentEntries.size)

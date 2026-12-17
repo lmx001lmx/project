@@ -1,0 +1,113 @@
+package com.huangguo.drama.domain.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ImageProviderType(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String
+) {
+    OPENAI_COMPAT(
+        id = "openai_compat_img",
+        displayName = "OpenAI 兼容文生图 (Flux / 即梦 / Seedream)",
+        defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+        defaultModel = "doubao-seedream-3-0-t2i-250415"
+    ),
+    DASHSCOPE_WANX_IMG(
+        id = "dashscope_wanx_img",
+        displayName = "通义万相文生图 (DashScope)",
+        defaultBaseUrl = "https://dashscope.aliyuncs.com",
+        defaultModel = "wanx2.1-t2i-turbo"
+    ),
+    LOCAL_KEYFRAME(
+        id = "local_keyframe",
+        displayName = "本地演练漫画画稿 (免Key)",
+        defaultBaseUrl = "local://canvas-keyframe",
+        defaultModel = "huangguo-keyframe-v1"
+    )
+}
+
+@Serializable
+data class ImageModelConfig(
+    val providerType: ImageProviderType = ImageProviderType.LOCAL_KEYFRAME,
+    val baseUrl: String = providerType.defaultBaseUrl,
+    val modelName: String = providerType.defaultModel,
+    val apiKey: String = "",
+    val size: String = "960x1280"
+) {
+    fun isReadyForRemote(): Boolean =
+        providerType == ImageProviderType.LOCAL_KEYFRAME || (apiKey.isNotBlank() && baseUrl.isNotBlank())
+}
+
+@Serializable
+enum class ImageHostMode(val id: String, val displayName: String) {
+    CUSTOM_MULTIPART("custom_multipart", "自定义 Multipart 图床"),
+    PRESIGNED_PUT("presigned_put", "OSS / COS 预签名直传 (PUT)"),
+    LITTERBOX_FREE("litterbox_free", "免配置免费临时图床 (24h)")
+}
+
+@Serializable
+data class ImageHostConfig(
+    val uploadUrl: String = "",
+    val apiKey: String = "",
+    val authHeaderName: String = "Authorization",
+    val authValuePrefix: String = "Bearer ",
+    val formFieldName: String = "file",
+    val responseUrlJsonPath: String = "data.url",
+    val mode: ImageHostMode = ImageHostMode.CUSTOM_MULTIPART,
+    val publicUrlOverride: String = ""
+)
+
+@Serializable
+data class LlmModelConfig(
+    val providerLabel: String = "DeepSeek / OpenAI 兼容漫改编剧模型",
+    val baseUrl: String = "https://api.deepseek.com/v1",
+    val modelName: String = "deepseek-chat",
+    val apiKey: String = "",
+    val temperature: Float = 0.8f
+)
+
+@Serializable
+data class TaskLogEntry(
+    val id: String,
+    val timestamp: Long,
+    val providerName: String,
+    val shotId: String,
+    val action: String, // e.g. "SUBMIT", "POLL", "DOWNLOAD", "TEST"
+    val httpCode: Int = 0,
+    val success: Boolean,
+    val message: String,
+    val rawSnippet: String = ""
+)
+
+@Serializable
+data class ActualCostLedgerEntry(
+    val id: String,
+    val timestamp: Long,
+    val shotId: String,
+    val providerId: String,
+    val providerName: String,
+    val modelName: String,
+    val action: String,
+    val durationSeconds: Int = 0,
+    val amountCny: Double,
+    val attempt: Int = 1,
+    val outcome: String = "SUCCEEDED",
+    val httpCode: Int = 0,
+    val taskId: String = "",
+    val errorMessage: String = "",
+    val costBasis: String = "provider_rate_estimate",
+    val stage: String = "IMAGE",
+    val projectId: String = "",
+    val episodeId: String = "",
+    val quantity: Double = 1.0,
+    val unit: String = "image",
+    val reservationId: String = "",
+    val operationId: String = "",
+    // Batch ledger identity, independent from the per-step operation that produced the entry.
+    val batchOperationId: String = "",
+    // A project copy retains its own remapped history, but shares the original payment.
+    val historicalCopy: Boolean = false
+)

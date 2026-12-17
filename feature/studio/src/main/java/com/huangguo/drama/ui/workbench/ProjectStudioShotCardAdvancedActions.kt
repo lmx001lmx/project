@@ -43,10 +43,8 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.hasPendingRemoteTask
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -70,7 +68,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     shots: List<StoryboardShot>,
     fullIndex: Int,
     selectedEpisodeId: String,
-    takes: List<ShotTake>,
     busyShotActions: Set<String>,
     lockedShotIds: Set<String>,
     shotReviewNotes: List<ShotReviewNote>,
@@ -111,13 +108,12 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     onExtractFrameMsDraftChange: (String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
     onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<ShotTakeRecord>,
+    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
     onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onSelectTake: (String, ShotTake) -> Unit,
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onGenerateShot: (String) -> Unit,
     onEditShot: (StoryboardShot) -> Unit,
@@ -137,14 +133,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (shot.localAudioPath.isNotBlank()) {
-            ChipButton(
-                label = if (isPlayingThisShotAudio) "停止" else "试听配音",
-                selected = isPlayingThisShotAudio
-            ) {
-                onTogglePlayShotAudio(shot)
-            }
-        }
         if (wave8MultiSelectMode) {
             ChipButton(
                 label = if (wave8Selection.isSelected(shot.id)) "已选中" else "勾选",
@@ -168,7 +156,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 shots[fullIndex + 1].id !in lockedShotIds,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
-            hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot, takes),
+            hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
             onSplitShot = { id ->
                 scope.launch {
                     onWave8BusyChange(true)
@@ -218,7 +206,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 scope.launch {
                     onWave8BusyChange(true)
                     try {
-                        wave8Actions.onRollbackLipSync(id)
+                        Result.failure<Unit>(UnsupportedOperationException("漫画工作台暂不支持对口型回滚"))
                             .onSuccess { onStatusMessage("已回滚到口型同步前原片") }
                             .onFailure { onStatusMessage("回滚失败：${it.message ?: "未知错误"}") }
                     } finally {
@@ -275,7 +263,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             onToggleExpandedReview(shot.id)
         }
         val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
-        if (shot.localVideoPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
+        if (shot.keyframeLocalPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
             ChipButton(
                 label = if (extractFrameBusy) "抽帧中..." else "精准抽帧",
                 selected = expandedExtractFrameShotId == shot.id,
@@ -433,76 +421,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         }
     }
 
-    val isTakesExpanded = expandedTakesShotId == shot.id
-    val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
-    var takeRecords by remember(shot.id) { mutableStateOf<List<ShotTakeRecord>>(emptyList()) }
-    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.localVideoPath, takes, shotHasBusyAction) {
-        if (isTakesExpanded) {
-            takeRecords = withContext(Dispatchers.IO) {
-                runCatchingCancellable { onListShotTakes(shot.id) }.getOrElse { emptyList() }
-            }
-        }
-    }
-    if (isTakesExpanded) {
-        val restoreBusy = "restore_take:${shot.id}" in busyShotActions
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(HuangguoColors.InsetSurface)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "历史版本记录 (${takeRecords.size})",
-                color = HuangguoColors.TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            if (takeRecords.isEmpty()) {
-                Text(
-                    text = "暂无历史版本记录",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.sp
-                )
-            } else {
-                takeRecords.forEach { record ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = record.label.ifBlank { File(record.filePath).name },
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = File(record.filePath).name,
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        ChipButton(
-                            label = if (restoreBusy) "恢复中..." else "恢复此版",
-                            selected = false,
-                            enabled = !restoreBusy
-                        ) {
-                            onRestoreShotTake(shot.id, record.filePath)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if (expandedPromptShotId == shot.id) {
         val compiled = compiledPromptsByShot[shot.id]
         Column(
@@ -567,21 +485,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         }
     }
 
-    // Multi-version Gacha Takes Pool
-    val shotTakes = takes.filter { it.shotId == shot.id }
-    if (shotTakes.size > 1) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(shotTakes.withIndex().toList(), key = { it.value.id }) { (idx, take) ->
-                val current = take.isSelected && shot.status == ShotStatus.COMPLETED &&
-                    take.localVideoPath.isNotBlank() && take.localVideoPath == shot.localVideoPath
-                ChipButton(
-                    label = "版本#${shotTakes.size - idx}" + if (current) "✓" else "",
-                    selected = current
-                ) { onSelectTake(shot.id, take) }
-            }
-        }
-    }
-
     // Bottom Primary Action Row
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -593,7 +496,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(HuangguoColors.SuccessSoftBg)
-                    .clickable { onPreviewShot(shot.id, shot.shotIndex, shot.localVideoPath) }
+                    .clickable { onPreviewShot(shot.id, shot.shotIndex, shot.keyframeLocalPath) }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

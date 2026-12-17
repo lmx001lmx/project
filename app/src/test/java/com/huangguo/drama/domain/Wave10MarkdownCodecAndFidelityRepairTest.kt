@@ -5,7 +5,6 @@ import com.huangguo.drama.data.local.ProjectArcStore
 import com.huangguo.drama.data.local.StoryArcGroup
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -99,154 +98,6 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         )
     )
 
-    @Test
-    fun nineColumnMarkdownRoundtripPreservesMediaFieldsAndSkipsLockedShots() {
-        val project = sampleProject()
-        val episode = sampleEpisode()
-        val characters = sampleCharacters()
-        val scenes = sampleScenes()
-
-        val shot1 = StoryboardShot(
-            id = "shot_a1",
-            episodeId = episode.id,
-            projectId = project.id,
-            shotIndex = 1,
-            scale = ShotScale.WS,
-            cameraMovement = CameraMovement.PULL_OUT,
-            characterIds = listOf("char_linshen"),
-            sceneId = "scene_rooftop",
-            emotionMood = "压迫感",
-            visualPrompt = "暴雨倾盆，天台霓虹闪烁",
-            narration = "夜色沉沉。",
-            dialogue = "旧台词一",
-            durationSeconds = 5,
-            firstFrameUrl = "https://cdn.example.com/f1.png",
-            lastFrameUrl = "https://cdn.example.com/l1.png",
-            providerId = "kling",
-            modelName = "kling-v2-master",
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            remoteTaskId = "task_1001",
-            remoteVideoUrl = "https://cdn.example.com/v1.mp4",
-            localVideoPath = "/local/shots/shot_a1.mp4",
-            keyframeLocalPath = "/local/keyframes/shot_a1.png",
-            localAudioPath = "/local/audio/shot_a1.wav",
-            audioDurationMs = 4800L,
-            lipSyncedVideoPath = "/local/shots/shot_a1_lip.mp4",
-            sfxCue = "rain_thunder",
-            transitionType = "dissolve",
-            trimStartMs = 200L,
-            trimEndMs = 4600L,
-            audioOffsetMs = 150L
-        )
-        val shot2Locked = StoryboardShot(
-            id = "shot_a2",
-            episodeId = episode.id,
-            projectId = project.id,
-            shotIndex = 2,
-            scale = ShotScale.CU,
-            cameraMovement = CameraMovement.PUSH_IN,
-            characterIds = listOf("char_guchen"),
-            sceneId = "scene_rooftop",
-            emotionMood = "杀意",
-            visualPrompt = "顾沉特写冷笑",
-            narration = "",
-            dialogue = "锁定台词不可改",
-            durationSeconds = 4,
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            localVideoPath = "/local/shots/shot_a2.mp4"
-        )
-
-        val encoded = StoryboardMarkdownCodec.encodeEpisode(
-            project = project,
-            episode = episode,
-            shots = listOf(shot1, shot2Locked),
-            characters = characters,
-            scenes = scenes
-        )
-
-        assertTrue(encoded.contains("<!-- ep:${episode.id} -->"))
-        assertTrue(encoded.contains("<!-- shot:${shot1.id} -->"))
-        assertTrue(encoded.contains("<!-- shot:${shot2Locked.id} -->"))
-        assertTrue(encoded.contains("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |"))
-
-        // Simulate user editing shot1 (editorial fields + pipe char), attempting to edit locked shot2, and adding shot3 with unresolved character
-        val editedMarkdown = encoded
-            .replace(
-                "全景/拉远全景 | 林深 | 暴雨天台 | 压迫感 | 暴雨倾盆，天台霓虹闪烁 | 夜色沉沉。 | 旧台词一 | 5s",
-                "特写/推进特写 | 林深、苏晚 | 审讯大厅 | 爆发 | 镜头急推\\|雨滴飞溅<br>灯光骤亮 | 新旁白 | 「账本早就送到警局了。」 | 7s"
-            )
-            .replace("锁定台词不可改", "试图篡改锁定台词")
-            .trimEnd() + "\n| #3 | 中景/固定机位 | 林深、神秘路人 | 未知地窖 | 悬疑 | 新补增镜头画面 | - | 「新台词」 | 6s |\n"
-
-        val blocks = StoryboardMarkdownCodec.decode(editedMarkdown)
-        assertEquals(1, blocks.size)
-        assertEquals(episode.id, blocks.first().episodeId)
-        assertEquals(3, blocks.first().rows.size)
-
-        val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
-            projectId = project.id,
-            episodeId = episode.id,
-            existingShots = listOf(shot1, shot2Locked),
-            markdown = editedMarkdown,
-            characters = characters,
-            scenes = scenes,
-            lockedShotIds = setOf(shot2Locked.id),
-            defaultProviderId = project.defaultProviderId
-        )
-
-        assertEquals(1, preview.updatedCount)
-        assertEquals(1, preview.addedCount)
-        assertEquals(1, preview.skippedLockedCount)
-        assertEquals(3, preview.updatedShots.size)
-        assertTrue("神秘路人" in preview.unresolvedAssetNames)
-        assertTrue("未知地窖" in preview.unresolvedAssetNames)
-
-        // Verify shot1 editorial updates & strict media preservation
-        val merged1 = preview.updatedShots[0]
-        assertEquals(shot1.id, merged1.id)
-        assertEquals(ShotScale.CU, merged1.scale)
-        assertEquals(CameraMovement.PUSH_IN, merged1.cameraMovement)
-        assertEquals(listOf("char_linshen", "char_suwan"), merged1.characterIds)
-        assertEquals("scene_hall", merged1.sceneId)
-        assertEquals("爆发", merged1.emotionMood)
-        assertEquals("镜头急推|雨滴飞溅\n灯光骤亮", merged1.visualPrompt)
-        assertEquals("新旁白", merged1.narration)
-        assertEquals("「账本早就送到警局了。」", merged1.dialogue)
-        assertEquals(7, merged1.durationSeconds)
-        // Media/audio/lip-sync/trim/status MUST be strictly preserved
-        assertEquals(ShotStatus.COMPLETED, merged1.status)
-        assertEquals(100, merged1.progressPercent)
-        assertEquals(shot1.firstFrameUrl, merged1.firstFrameUrl)
-        assertEquals(shot1.lastFrameUrl, merged1.lastFrameUrl)
-        assertEquals(shot1.providerId, merged1.providerId)
-        assertEquals(shot1.modelName, merged1.modelName)
-        assertEquals(shot1.remoteTaskId, merged1.remoteTaskId)
-        assertEquals(shot1.remoteVideoUrl, merged1.remoteVideoUrl)
-        assertEquals(shot1.localVideoPath, merged1.localVideoPath)
-        assertEquals(shot1.keyframeLocalPath, merged1.keyframeLocalPath)
-        assertEquals(shot1.localAudioPath, merged1.localAudioPath)
-        assertEquals(shot1.audioDurationMs, merged1.audioDurationMs)
-        assertEquals(shot1.lipSyncedVideoPath, merged1.lipSyncedVideoPath)
-        assertEquals(shot1.sfxCue, merged1.sfxCue)
-        assertEquals(shot1.transitionType, merged1.transitionType)
-        assertEquals(shot1.trimStartMs, merged1.trimStartMs)
-        assertEquals(shot1.trimEndMs, merged1.trimEndMs)
-        assertEquals(shot1.audioOffsetMs, merged1.audioOffsetMs)
-
-        // Verify locked shot2 is completely untouched
-        val merged2 = preview.updatedShots[1]
-        assertEquals(shot2Locked, merged2)
-
-        // Verify newly added shot3
-        val merged3 = preview.updatedShots[2]
-        assertEquals(3, merged3.shotIndex)
-        assertEquals(ShotStatus.DRAFT, merged3.status)
-        assertEquals(listOf("char_linshen"), merged3.characterIds)
-        assertEquals("「新台词」", merged3.dialogue)
-        assertEquals(6, merged3.durationSeconds)
-    }
 
     @Test
     fun specialCharactersAndOmittedLocksSurviveMarkdownImport() {
@@ -255,8 +106,8 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         val actor = sampleCharacters().first().copy(name = "林、深/A&B；C")
         val shot = StoryboardShot(
             id = "shot_escape", episodeId = ep.id, projectId = project.id, shotIndex = 2,
-            scale = ShotScale.MS, cameraMovement = CameraMovement.FIXED,
-            characterIds = listOf(actor.id), visualPrompt = "", dialogue = "a\\|b|c\\", durationSeconds = 5
+            scale = ShotScale.MS,
+            characterIds = listOf(actor.id), visualPrompt = "", dialogue = "a\\|b|c\\"
         )
         val locked = shot.copy(id = "shot_locked", shotIndex = 1)
         val markdown = StoryboardMarkdownCodec.encodeEpisode(project, ep, listOf(shot), listOf(actor))
@@ -274,68 +125,6 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         assertEquals(listOf(actor.name), result.unresolvedAssetNames.toList())
     }
 
-    @Test
-    fun legacySixColumnMarkdownAlignsByShotIndexAndPreservesCharactersScenesAndMedia() {
-        val existing = listOf(
-            StoryboardShot(
-                id = "shot_legacy_1",
-                episodeId = "ep_1",
-                projectId = "proj_w10",
-                shotIndex = 1,
-                scale = ShotScale.MS,
-                cameraMovement = CameraMovement.FIXED,
-                characterIds = listOf("char_linshen"),
-                sceneId = "scene_rooftop",
-                emotionMood = "悬疑",
-                visualPrompt = "旧画面",
-                narration = "旧旁白",
-                dialogue = "旧对白",
-                durationSeconds = 5,
-                status = ShotStatus.COMPLETED,
-                localVideoPath = "/local/legacy_1.mp4",
-                localAudioPath = "/local/legacy_1.wav",
-                trimStartMs = 100L,
-                trimEndMs = 4500L
-            )
-        )
-
-        val legacyMd = """
-            ## 第1章：旧版格式
-            | 镜号 | 景别 | 画面描述 | 旁白 | 对白 | 时长 |
-            | --- | --- | --- | --- | --- | --- |
-            | #1 | 大特写/仰拍压迫 | 更新后的旧版画面描述 | 更新后的旁白 | 「更新后的对白」 | 8s |
-        """.trimIndent()
-
-        val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
-            projectId = "proj_w10",
-            episodeId = "ep_1",
-            existingShots = existing,
-            markdown = legacyMd,
-            characters = sampleCharacters(),
-            scenes = sampleScenes()
-        )
-
-        assertEquals(1, preview.updatedCount)
-        assertEquals(0, preview.addedCount)
-        assertEquals(0, preview.skippedLockedCount)
-        val merged = preview.updatedShots.single()
-        assertEquals("shot_legacy_1", merged.id)
-        assertEquals(ShotScale.ECU, merged.scale)
-        assertEquals(CameraMovement.PAN_UP, merged.cameraMovement)
-        assertEquals("更新后的旧版画面描述", merged.visualPrompt)
-        assertEquals("更新后的旁白", merged.narration)
-        assertEquals("「更新后的对白」", merged.dialogue)
-        assertEquals(8, merged.durationSeconds)
-        // Legacy 6-column format must not wipe characterIds / sceneId / emotionMood / media
-        assertEquals(listOf("char_linshen"), merged.characterIds)
-        assertEquals("scene_rooftop", merged.sceneId)
-        assertEquals("悬疑", merged.emotionMood)
-        assertEquals(ShotStatus.COMPLETED, merged.status)
-        assertEquals("/local/legacy_1.mp4", merged.localVideoPath)
-        assertEquals("/local/legacy_1.wav", merged.localAudioPath)
-        assertEquals(100L, merged.trimStartMs)
-        assertEquals(4500L, merged.trimEndMs)
-    }
 
     @Test
     fun projectArcStorePersistsAndSyncsSplitAndDelete() {
@@ -513,7 +302,6 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
             projectId = project.id,
             shotIndex = 1,
             scale = ShotScale.MS,
-            cameraMovement = CameraMovement.FIXED,
             visualPrompt = "书房门口",
             dialogue = "「第一句早就在开篇说过。」"
         )
@@ -523,7 +311,6 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
             projectId = project.id,
             shotIndex = 2,
             scale = ShotScale.WS,
-            cameraMovement = CameraMovement.PULL_OUT,
             visualPrompt = "书房窗边",
             dialogue = "「第三句留在章节末尾。」"
         )

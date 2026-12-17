@@ -1176,10 +1176,37 @@ object NovelChapterParser {
                 val chapterTitle: String
                 val chapterBody: String
 
-                if (isChapterHeading(firstLine)) {
-                    chapterTitle = firstLine
-                    val rest = trimBlankEdgeLines(lines.subList(firstNonBlankIdx + 1, lines.size))
-                    chapterBody = rest.ifBlank { firstLine }
+                if (headingCount == 1) {
+                    val headingIdx = lines.indexOfFirst { isChapterHeading(it) }
+                    if (headingIdx == firstNonBlankIdx) {
+                        chapterTitle = firstLine
+                        val rest = trimBlankEdgeLines(lines.subList(firstNonBlankIdx + 1, lines.size))
+                        chapterBody = rest.ifBlank { firstLine }
+                    } else {
+                        val preambleLines = lines.subList(0, headingIdx)
+                        val preambleBody = trimBlankEdgeLines(preambleLines)
+                        val extractedTitle = extractTitleFromPreamble(preambleLines)
+                        val headingLine = lines[headingIdx].trim()
+                        val rest = trimBlankEdgeLines(lines.subList(headingIdx + 1, lines.size))
+                        if (rest.isNotBlank() && shouldKeepPreambleAsChapter(preambleBody, extractedTitle)) {
+                            val preambleWc = countWordChars(preambleBody)
+                            if (preambleWc > 0) {
+                                val preambleTitle = htmlTitle
+                                    ?.takeIf { it.isNotBlank() && it != headingLine }
+                                    ?: "序章"
+                                chapters.add(
+                                    ParsedNovelChapter(
+                                        chapterNumber = chapters.size + 1,
+                                        title = preambleTitle,
+                                        content = preambleBody,
+                                        wordCount = preambleWc
+                                    )
+                                )
+                            }
+                        }
+                        chapterTitle = headingLine
+                        chapterBody = rest.ifBlank { preambleBody.ifBlank { headingLine } }
+                    }
                 } else if (!htmlTitle.isNullOrBlank()) {
                     chapterTitle = htmlTitle
                     chapterBody = if (firstLine == htmlTitle) {
@@ -1194,6 +1221,31 @@ object NovelChapterParser {
                 }
 
                 val wc = countWordChars(chapterBody)
+                if (headingCount == 0 && wc > DEFAULT_AUTO_SPLIT_TARGET_CHARS) {
+                    val splitParts = splitByParagraphBoundary(chapterBody, DEFAULT_AUTO_SPLIT_TARGET_CHARS)
+                    if (splitParts.size > 1) {
+                        splitParts.forEachIndexed { idx, part ->
+                            val partWc = countWordChars(part)
+                            if (partWc > 0) {
+                                val partTitle = if (!htmlTitle.isNullOrBlank()) {
+                                    "$htmlTitle (${idx + 1})"
+                                } else {
+                                    "第${chapters.size + 1}章"
+                                }
+                                chapters.add(
+                                    ParsedNovelChapter(
+                                        chapterNumber = chapters.size + 1,
+                                        title = partTitle,
+                                        content = part,
+                                        wordCount = partWc
+                                    )
+                                )
+                            }
+                        }
+                        continue
+                    }
+                }
+
                 if (wc > 0) {
                     chapters.add(
                         ParsedNovelChapter(
@@ -1686,6 +1738,8 @@ object NovelChapterParser {
         fun openXml() = InputStreamReader(
             ByteArrayInputStream(xmlBytes, encoding.bomSkipBytes, xmlBytes.size - encoding.bomSkipBytes),
             encoding.charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
         )
         openXml().use { reader ->
             val buffer = CharArray(8192)

@@ -14,9 +14,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,10 +37,7 @@ class Wave8StoryboardControlsTest {
         id: String,
         index: Int,
         episodeId: String = "ep_1",
-        projectId: String = "proj_1",
-        durationSeconds: Int = 5,
-        localVideoPath: String = "",
-        lipSyncedVideoPath: String = ""
+        projectId: String = "proj_1"
     ): StoryboardShot = StoryboardShot(
         id = id,
         episodeId = episodeId,
@@ -50,10 +45,7 @@ class Wave8StoryboardControlsTest {
         shotIndex = index,
         visualPrompt = "测试画面 #$index",
         dialogue = "测试台词 #$index",
-        durationSeconds = durationSeconds,
-        status = ShotStatus.COMPLETED,
-        localVideoPath = localVideoPath,
-        lipSyncedVideoPath = lipSyncedVideoPath
+        status = ShotStatus.COMPLETED
     )
 
     // ==================== Wave8StoryboardSelectionState ====================
@@ -186,63 +178,6 @@ class Wave8StoryboardControlsTest {
         assertFalse(canMergeShotWithNext(crossEpisode, "a1"))
     }
 
-    @Test
-    fun splitAndLipSyncBackupAndCompositeEligibilityWorkCorrectly() {
-        val shotWithBackupTake = sampleShot(
-            id = "s1",
-            index = 1,
-            localVideoPath = "/tmp/lipsync_s1.mp4",
-            lipSyncedVideoPath = "/tmp/lipsync_s1.mp4"
-        )
-        val shotWithOriginalLocal = sampleShot(
-            id = "s2",
-            index = 2,
-            localVideoPath = "/tmp/orig_s2.mp4",
-            lipSyncedVideoPath = "/tmp/lipsync_s2.mp4"
-        )
-        val shotWithoutLipSync = sampleShot(
-            id = "s3",
-            index = 3,
-            localVideoPath = "/tmp/orig_s3.mp4",
-            lipSyncedVideoPath = ""
-        )
-        val takes = listOf(
-            ShotTake(
-                id = "take_pre_lipsync_1",
-                shotId = "s1",
-                projectId = "proj_1",
-                providerId = "local_demo",
-                localVideoPath = "/tmp/orig_s1.mp4",
-                note = "对口型前备份"
-            )
-        )
-
-        assertTrue(canSplitShot("s1"))
-        assertFalse(canSplitShot("s1", lockedShotIds = setOf("s1")))
-        assertFalse(canSplitShot("s1", isBusy = true))
-        assertFalse(canSplitShot("  "))
-
-        assertTrue(hasPreLipSyncBackupForShot(shotWithBackupTake, takes))
-        assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, listOf(takes.single().copy(remoteVideoUrl = "other"))))
-        assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, listOf(takes.single().copy(id = "old", note = ""))))
-        assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, emptyList()))
-        assertTrue(hasPreLipSyncBackupForShot(shotWithOriginalLocal, emptyList()))
-        assertFalse(hasPreLipSyncBackupForShot(shotWithoutLipSync, takes))
-
-        val allShots = listOf(shotWithBackupTake, shotWithOriginalLocal, shotWithoutLipSync)
-        val eligibility = resolveWave8ShotActionEligibility(
-            shots = allShots,
-            shot = shotWithBackupTake,
-            lockedShotIds = setOf("s2"),
-            takes = takes
-        )
-        assertTrue(eligibility.canSplit)
-        assertFalse(eligibility.canMergeNext) // s2 被锁定
-        assertFalse(eligibility.canMoveUp)    // s1 是首镜
-        assertTrue(eligibility.canMoveDown)
-        assertTrue(eligibility.hasPreLipSyncBackup)
-        assertFalse(eligibility.isLocked)
-    }
 
     // ==================== Duration Validation ====================
 
@@ -254,12 +189,10 @@ class Wave8StoryboardControlsTest {
 
         val minValid = validateWave8BatchDuration(1)
         assertTrue(minValid.isValid)
-        assertEquals(1, minValid.durationSeconds)
         assertNull(minValid.errorMessage)
 
         val maxValid = validateWave8BatchDuration(30)
         assertTrue(maxValid.isValid)
-        assertEquals(30, maxValid.durationSeconds)
 
         // 字符串校验
         assertFalse(validateWave8BatchDuration("").isValid)
@@ -271,95 +204,11 @@ class Wave8StoryboardControlsTest {
 
         val parsed = validateWave8BatchDuration(" 12 ")
         assertTrue(parsed.isValid)
-        assertEquals(12, parsed.durationSeconds)
         assertNull(parsed.errorMessage)
-
-        // 钳位工具
-        assertEquals(1, clampWave8DurationSeconds(-5))
-        assertEquals(1, clampWave8DurationSeconds(0))
-        assertEquals(8, clampWave8DurationSeconds(8))
-        assertEquals(30, clampWave8DurationSeconds(45))
     }
 
     // ==================== Compose UI Tests ====================
 
-    @Test
-    fun batchBarHandlesSelectionLockProviderDurationAndDeleteConfirmation() {
-        val allIds = listOf("s1", "s2", "s3")
-        var state by mutableStateOf(
-            Wave8StoryboardSelectionState(
-                isSelectionMode = true,
-                selectedShotIds = setOf("s1", "s2")
-            )
-        )
-        val lockCalls = mutableListOf<Pair<List<String>, Boolean>>()
-        val providerCalls = mutableListOf<Pair<List<String>, String>>()
-        val durationCalls = mutableListOf<Pair<List<String>, Int>>()
-        val deleteCalls = mutableListOf<List<String>>()
-        var exited = false
-
-        composeRule.setContent {
-            HuangguoTheme {
-                Wave8StoryboardBatchBar(
-                    selectionState = state,
-                    allShotIds = allIds,
-                    lockedShotIds = setOf("s2"),
-                    availableProviders = listOf(VideoProviderType.SEEDANCE, VideoProviderType.KLING),
-                    onSelectAll = { state = state.selectAll(allIds) },
-                    onClearSelection = { state = state.clear() },
-                    onExitSelectionMode = {
-                        exited = true
-                        state = state.exitSelectionMode()
-                    },
-                    onBatchLock = { ids, locked -> lockCalls += ids to locked },
-                    onBatchChangeProvider = { ids, providerId -> providerCalls += ids to providerId },
-                    onBatchChangeDuration = { ids, seconds -> durationCalls += ids to seconds },
-                    onBatchDelete = { ids -> deleteCalls += ids }
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(WAVE8_BATCH_BAR_TAG).assertIsDisplayed()
-        composeRule.onNodeWithText("已选 2/3 镜").assertIsDisplayed()
-        composeRule.onNodeWithText("含1已锁").assertIsDisplayed()
-
-        // 批量锁定 / 解锁
-        composeRule.onNodeWithTag(WAVE8_BATCH_LOCK_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_BATCH_UNLOCK_TAG).performScrollTo().performClick()
-        assertEquals(
-            listOf(listOf("s1", "s2") to true, listOf("s1", "s2") to false),
-            lockCalls
-        )
-
-        // 切换厂商 dropdown
-        composeRule.onNodeWithTag(WAVE8_BATCH_PROVIDER_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithText(VideoProviderType.KLING.shortBadge).performClick()
-        assertEquals(listOf(listOf("s1", "s2") to VideoProviderType.KLING.id), providerCalls)
-
-        // 改时长 dialog：非法输入禁用确认，预设 chip 恢复可用并提交
-        composeRule.onNodeWithTag(WAVE8_BATCH_DURATION_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_BATCH_DURATION_INPUT_TAG).performTextClearance()
-        composeRule.onNodeWithTag(WAVE8_BATCH_DURATION_INPUT_TAG).performTextInput("99")
-        composeRule.onNodeWithTag(WAVE8_BATCH_DURATION_CONFIRM_TAG).assertIsNotEnabled()
-        composeRule.onNodeWithText("8s").performClick()
-        composeRule.onNodeWithTag(WAVE8_BATCH_DURATION_CONFIRM_TAG).assertIsEnabled().performClick()
-        assertEquals(listOf(listOf("s1", "s2") to 8), durationCalls)
-
-        // 批量删除确认弹窗
-        composeRule.onNodeWithTag(WAVE8_BATCH_DELETE_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithText("确认批量删除分镜？").assertIsDisplayed()
-        composeRule.onNodeWithTag(WAVE8_BATCH_DELETE_CONFIRM_TAG).performClick()
-        assertEquals(listOf(listOf("s1", "s2")), deleteCalls)
-
-        // 全选 -> 清空 -> 完成退出
-        composeRule.onNodeWithTag(WAVE8_BATCH_SELECT_ALL_TAG).performClick()
-        assertEquals(3, state.selectionCount)
-        composeRule.onNodeWithTag(WAVE8_BATCH_CLEAR_TAG).performClick()
-        assertEquals(0, state.selectionCount)
-        composeRule.onNodeWithTag(WAVE8_BATCH_EXIT_TAG).performClick()
-        assertTrue(exited)
-        composeRule.onNodeWithTag(WAVE8_BATCH_BAR_TAG).assertDoesNotExist()
-    }
 
     @Test
     fun shotCardActionRowInvokesAllCallbacksAndRespectsDisabledAndBackupVisibility() {
@@ -383,7 +232,7 @@ class Wave8StoryboardControlsTest {
                     onMoveDown = { events += "down" },
                     onOpenAiRewrite = { events += "rewrite:$it" },
                     onImportCustomAudio = { events += "audio:$it" },
-                    onRollbackLipSync = { events += "rollback:$it" }
+                    onRollbackLipSync = {}
                 )
             }
         }
@@ -394,7 +243,6 @@ class Wave8StoryboardControlsTest {
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_AI_REWRITE_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_IMPORT_AUDIO_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG).performScrollTo().performClick()
 
         assertEquals(
             listOf(
@@ -402,8 +250,7 @@ class Wave8StoryboardControlsTest {
                 "merge:shot_8",
                 "up",
                 "rewrite:shot_8",
-                "audio:shot_8",
-                "rollback:shot_8"
+                "audio:shot_8"
             ),
             events
         )
@@ -415,7 +262,6 @@ class Wave8StoryboardControlsTest {
         canDown = true
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag(WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG).assertDoesNotExist()
         composeRule.onNodeWithTag(WAVE8_ACTION_MERGE_NEXT_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_UP_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsEnabled().performScrollTo().performClick()
