@@ -20,6 +20,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -229,6 +231,30 @@ class AgentScopedRoutingBackupTest {
             assertEquals(source.registryState.value, restart.registryState.value)
             assertEquals(policy, restart.approvalPolicyState.value)
         }
+    }
+
+    @Test fun `legacy v3 budget pause is retired without losing the rest of the backup`() = runTest {
+        val source = AgentModelSlotStore(temp.newFolder(), cipher)
+        source.bootstrapFromLegacyConfig(config)
+        val policy = AgentApprovalPolicy(pauseAfterCharacterPortraits = false, pauseAfterChapterStoryboard = true)
+        source.saveApprovalPolicy(policy)
+        config.bindAgentSlots(source)
+        val bytes = config.exportEncryptedConfigBytes(pass).getOrThrow()
+        val bundle = Json.parseToJsonElement(PassphraseConfigCrypto.decrypt(bytes, pass).getOrThrow()).jsonObject
+        val agent = bundle.getValue("agentConfig").jsonObject
+        val legacyPolicy = JsonObject(agent.getValue("approvalPolicy").jsonObject + ("pauseOnBudgetLimit" to JsonPrimitive(true)))
+        val legacyAgent = JsonObject(agent + ("approvalPolicy" to legacyPolicy))
+        val legacy = PassphraseConfigCrypto.encrypt(JsonObject(bundle + ("agentConfig" to legacyAgent)).toString(), pass)
+
+        val dir = temp.newFolder()
+        val target = AgentModelSlotStore(dir, cipher)
+        config.bindAgentSlots(target)
+        config.clearAllForTest()
+        assertTrue(config.importEncryptedConfigWithReport(legacy, pass).getOrThrow().restoredAgent)
+        assertEquals(original, config.getLlmConfig())
+        assertEquals(policy, target.approvalPolicyState.value)
+        assertEquals(policy, AgentModelSlotStore(dir, cipher).loadApprovalPolicy())
+        assertEquals(original.apiKey, target.getApiKey(AgentModelSlotStore.ALIAS_SCRIPT_KEY))
     }
 
     @Test fun `failed workbench commit rolls back both agent files without publishing staged state`() = runTest {

@@ -39,7 +39,7 @@ import java.util.Locale
 
 /**
  * 统一设置总控页（对齐 Lg-android-shelz 的 TaskSettingsActivity + SettingRow 架构）。
- * 以「暖纸书卷」卡片列表聚合模型槽位、审批与预算策略、生成队列、专业工作台及高级诊断入口。
+ * 以「暖纸书卷」卡片列表聚合模型槽位、角色定妆确认、费用统计、生成队列、专业工作台及高级诊断入口。
  */
 @Composable
 fun AgentSettingsHubScreen(
@@ -81,9 +81,9 @@ fun AgentSettingsHubScreen(
 
     val approvalSummary = remember(approvalPolicy, spentCny) {
         val modeLabel = if (approvalPolicy.pauseAfterCharacterPortraits) "手动确认" else "自动通过"
-        val capLabel = approvalPolicy.budgetApprovalLabel()
+        val costLabel = approvalPolicy.budgetApprovalLabel()
         val spentLabel = if (spentCny.isFinite() && spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.2f", spentCny)}" else ""
-        "$modeLabel · $capLabel$spentLabel"
+        "$modeLabel · $costLabel$spentLabel"
     }
 
     Scaffold(

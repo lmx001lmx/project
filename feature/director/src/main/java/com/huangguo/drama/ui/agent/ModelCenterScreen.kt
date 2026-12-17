@@ -117,7 +117,7 @@ fun ModelCenterScreen(
         }
         WarmPaperSettingRow("导演与模型分工", "管理服务商、自定义地址、密钥和连接检测。",
             "已配置 $count / ${AgentModelSlot.entries.size} 项 · 编剧${if (scriptReady) "已配置" else "待配置"}", onRoles)
-        DirectorDisclosureCard("工作台引擎与诊断", "手动制作、连通性体检、预算与配置备份") {
+        DirectorDisclosureCard("工作台引擎与诊断", "手动制作、连通性体检、费用统计与配置备份") {
             Text("工作台独立保存手动制作的引擎设置。总导演执行任务时使用上方的模型分工。",
                 style = MaterialTheme.typography.bodyMedium)
             OutlinedButton(onClick = onWorkbench, modifier = Modifier.fillMaxWidth()) { Text("管理工作台引擎") }

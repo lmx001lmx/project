@@ -179,7 +179,7 @@ internal fun EpisodeCostEstimateCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "预算预估：${shots.size}格漫画分镜",
+                    text = "${shots.size} 格漫画分镜的费用预估",
                     color = HuangguoColors.WarningInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -195,7 +195,7 @@ internal fun EpisodeCostEstimateCard(
                 }
             }
             ChipButton(
-                label = if (isEstimatingCost) "预估中..." else "预估出片成本",
+                label = if (isEstimatingCost) "预估中..." else "预估绘制费用",
                 selected = productionCostEstimate != null,
                 enabled = !isEstimatingCost
             ) {

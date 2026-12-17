@@ -119,9 +119,9 @@ internal fun ModelHubRoute(
                         isImporting = false,
                         isError = false,
                         statusMessage = if (report.restoredAgent) {
-                            "已恢复工作台和 Agent 模型库、六槽绑定、独立密钥及审批策略（${report.count} 项）"
+                            "已恢复工作台配置、Agent 模型库、四槽绑定、独立密钥和角色定妆确认设置（${report.count} 项）"
                         } else {
-                            "已恢复工作台 ${report.count} 项。旧备份不含 Agent 配置，保留本机模型、密钥及审批策略，请核对六槽绑定。"
+                            "已恢复工作台 ${report.count} 项。旧备份不含 Agent 配置，已保留本机 Agent 设置，请核对四槽绑定。"
                         }
                     )
                 },

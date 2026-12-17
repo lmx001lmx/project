@@ -42,7 +42,9 @@ class AgentConfigBackup(
         require(secrets.none { (alias, value) -> alias.isBlank() || value.isBlank() || alias in clearedKeyAliases }) {
             "Agent 密钥备份与清除记录冲突"
         }
-        require(approvalPolicy == approvalPolicy.sanitized()) { "Agent 审批预算无效" }
+        require(approvalPolicy.budgetCapCny.isFinite() && approvalPolicy.budgetCapCny >= 0.0) {
+            "备份中的旧版费用配置无效"
+        }
     }
 }
 
@@ -170,7 +172,7 @@ class AgentModelSlotStore(
                 val previousSecrets = synchronized(secretsLock) {
                     encryptedSecretsFile.takeIf { it.isFile }?.readText()
                 }
-                val restored = PersistedAgentModelStore(2, backup.registry, backup.approvalPolicy, backup.clearedKeyAliases)
+                val restored = PersistedAgentModelStore(2, backup.registry, backup.approvalPolicy.sanitized(), backup.clearedKeyAliases)
                 fun rollback(file: File, text: String?) {
                     if (text == null) check(!file.exists() || file.delete()) else writeFileAtomically(file, text)
                 }
