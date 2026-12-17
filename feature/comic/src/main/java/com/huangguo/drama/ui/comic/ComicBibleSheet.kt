@@ -41,7 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -526,8 +526,9 @@ private fun BibleReferenceField(
 ) {
     if (pick == null && path.isBlank()) return
     val local = path.trim().removePrefix("file://")
-    val verified by produceState<String?>(null, local) {
-        value = if (local.isNotEmpty() && withContext(Dispatchers.IO) { File(local).isFile }) local else null
+    var available by remember(local) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(local) {
+        if (local.isNotEmpty()) available = withContext(Dispatchers.IO) { File(local).isFile }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(enabled = pick != null, onClick = {
@@ -535,7 +536,8 @@ private fun BibleReferenceField(
         }) {
             Text(when {
                 local.isEmpty() -> "选择$label"
-                verified == local -> "$label · 已绑定"
+                available == null -> "$label · 检查中"
+                available == true -> "$label · 已绑定"
                 else -> "$label · 本地文件不可用"
             }, fontSize = 12.sp)
         }
