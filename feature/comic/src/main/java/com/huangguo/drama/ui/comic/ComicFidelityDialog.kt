@@ -56,6 +56,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun ComicFidelityDialog(
+    isBusy: Boolean,
     chapter: ComicChapter,
     novelFallbackText: String = "",
     onDismiss: () -> Unit,
@@ -331,6 +332,7 @@ fun ComicFidelityDialog(
                                         ComicFidelityIssueKind.OUT_OF_ORDER -> "按顺位补入气泡"
                                     }
                                     OutlinedButton(
+                                        enabled = !isBusy,
                                         onClick = { onFixIssue(issue) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         shape = RoundedCornerShape(999.dp)
@@ -361,6 +363,7 @@ fun ComicFidelityDialog(
                         Text("关闭", color = HuangguoColors.TextSecondary)
                     }
                     Button(
+                        enabled = !isBusy,
                         onClick = onRecheckFidelity,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),

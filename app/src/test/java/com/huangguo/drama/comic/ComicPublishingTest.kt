@@ -6,6 +6,8 @@ import android.provider.MediaStore
 import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.NovelAgentComicToolExecutor
 import com.huangguo.drama.agent.ToolExecutionContext
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
@@ -47,6 +49,21 @@ class ComicPublishingTest {
             panels = panels, pages = listOf(ComicPage(0, ComicPageLayoutTemplate.HERO_TOP_3, panels.map { it.id }))))
     }
 
+    @Test fun deletedBibleEntriesStayDeletedWhenAssetsAreSeededAgain() {
+        val store = ComicBibleStore(temp.root)
+        val actor = CharacterAsset("c", "project", " Mei ", "主角", "长发", "白衣")
+        val scene = SceneAsset("s", "project", " 江边 ", "堤岸")
+        val original = store.loadOrSeedFromAssets("project",
+            listOf(actor, actor.copy(id = "c2", name = "MEI")), listOf(scene, scene.copy(id = "s2")))
+        assertEquals("Mei", original.characters.single().characterName)
+        assertEquals("江边", original.scenes.single().sceneName)
+        store.saveEditedBible(original.withoutCharacter("mei").withoutScene("江边"))
+        val reopened = ComicBibleStore(temp.root).loadOrSeedFromAssets("project",
+            listOf(actor, actor.copy(id = "c3", name = "安")), listOf(scene, scene.copy(id = "s3", name = "客厅")))
+        assertEquals("安", reopened.characters.single().characterName)
+        assertEquals("客厅", reopened.scenes.single().sceneName)
+    }
+
     @Test fun insertionPreservesPanelOrderAndRejectsStaleDraft() {
         val store = ComicBookStore(temp.root)
         val before = chapter(store, "first")
@@ -63,7 +80,7 @@ class ComicPublishingTest {
 
     @Test
     @Config(sdk = [28, 35])
-    fun fourZipDeliveriesTrackReadingOrderAndRejectChangedSourcesOrTampering() {
+    fun zipDeliveriesTrackReadingOrderAndRejectChangedSourcesOrTampering() {
         val context = RuntimeEnvironment.getApplication()
         val store = ComicBookStore(context.filesDir)
         if (Build.VERSION.SDK_INT < 29) shadowOf(context).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -78,8 +95,20 @@ class ComicPublishingTest {
             ComicPublishExporter.exportUnletteredZip(input, renderer, File(dir, "raw.zip"), config),
             ComicPublishExporter.exportLayeredZip(input, renderer, File(dir, "layers.zip"), config),
             ComicPublishExporter.exportPlatformRenamedPanelsZip(input, renderer, File(dir, "flat.zip"), config),
+            ComicPublishExporter.exportPlatformRenamedPanelsZip(input, renderer, File(dir, "strips.zip"),
+                config.copy(maxStripHeightPx = 2048, exportFormat = ComicExportFormat.JPEG), asWebtoon = true),
             ComicPublishExporter.exportEditableProjectBundle("project", store, File(dir, "book.hgcomic.zip"))
         )
+        assertEquals(ComicPublishManifest.ACTION_WEBTOON_ZIP, ComicPublishManifest.readManifest(files[3])!!.action)
+        java.util.zip.ZipFile(files[3]).use { zip ->
+            for (index in 1..3) assertNotNull(zip.getEntry("ch00${index}_p001.jpg"))
+            for (entry in zip.entries()) {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                zip.getInputStream(entry).use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                assertEquals(480, bounds.outWidth)
+                assertTrue(bounds.outHeight in 1..2048)
+            }
+        }
         for ((index, file) in files.withIndex()) {
             assertEquals("application/zip", ComicShareHelper.resolveComicMimeType(file.name))
             assertTrue(file.name, ComicShareHelper.isSafeExportFile(file))

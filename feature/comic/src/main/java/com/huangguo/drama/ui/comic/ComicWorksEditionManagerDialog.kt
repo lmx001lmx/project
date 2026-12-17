@@ -41,6 +41,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
 internal fun EditionManagerDialog(
+    isBusy: Boolean,
     groups: List<List<ComicChapter>>,
     onBranch: (ComicChapter) -> Unit,
     onDismiss: () -> Unit,
@@ -115,6 +116,7 @@ internal fun EditionManagerDialog(
                                 }
                                 if (!chapter.isPrimaryEdition) {
                                     TextButton(
+                                        enabled = !isBusy,
                                         onClick = { onSetPrimary(chapter) },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
@@ -124,6 +126,7 @@ internal fun EditionManagerDialog(
                                     Text("当前主稿", color = HuangguoColors.MangoGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 TextButton(
+                                    enabled = !isBusy,
                                     onClick = {
                                         editingChapter = chapter
                                         labelText = chapter.editionLabel
@@ -134,7 +137,7 @@ internal fun EditionManagerDialog(
                                 }
                             }
                             Row {
-                                TextButton(onClick = { onBranch(chapter) }) { Text("复制为分支") }
+                                TextButton(enabled = !isBusy, onClick = { onBranch(chapter) }) { Text("复制为分支") }
                                 if (chapter.id != reference.id) {
                                     TextButton(onClick = { comparison = reference to chapter }) {
                                         Text(if (reference.isPrimaryEdition) "与主稿对比" else "与首稿对比")
@@ -147,7 +150,7 @@ internal fun EditionManagerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onNormalizePrimaryEditions) {
+            TextButton(enabled = !isBusy, onClick = onNormalizePrimaryEditions) {
                 Text("整理唯一主稿", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
             }
         },
@@ -219,6 +222,7 @@ internal fun EditionManagerDialog(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !isBusy,
                     onClick = {
                         editingChapter = null
                         onUpdateLabel(target, labelText.trim())

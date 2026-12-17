@@ -363,21 +363,24 @@ fun ComicCreationDialog(
         if (onConfirmRequest != null) {
             submissionLocked = true
             scope.launch {
-                submission.submit("无法准备漫画任务", { onConfirmRequest(request) }, {})
-                if (submission.error != null) submissionLocked = false
+                try {
+                    submission.submit("无法准备漫画任务", { onConfirmRequest(request) }, {})
+                } finally {
+                    submissionLocked = false
+                }
             }
         } else {
-            val chapterNumber = request.chapterNumbers.firstOrNull()
-            if (chapterNumber == null) {
-                submissionLocked = false
-            } else {
-                submissionLocked = true
+            val chapterNumber = request.chapterNumbers.firstOrNull() ?: return@submit
+            submissionLocked = true
+            try {
                 onConfirm(chapterNumber, request.format, request.artStyle)
+            } finally {
+                submissionLocked = false
             }
         }
     }
 
-    StudioBottomSheet(onDismiss = onDismiss) {
+    StudioBottomSheet(onDismiss = { if (!isSubmitting) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth().imePadding(),
@@ -437,7 +440,7 @@ fun ComicCreationDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(enabled = !isSubmitting, onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
@@ -732,7 +735,7 @@ fun ComicCreationDialog(
                                 )
                             }
                         } else {
-                            TextButton(onClick = onDismiss) {
+                            TextButton(enabled = !isSubmitting, onClick = onDismiss) {
                                 Text(
                                     text = "取消",
                                     color = HuangguoColors.TextSecondary,

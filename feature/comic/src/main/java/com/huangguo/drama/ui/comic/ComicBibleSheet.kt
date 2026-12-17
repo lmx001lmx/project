@@ -82,6 +82,9 @@ fun ComicBibleSheet(
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
     val newOutfitNames = remember(initialState) { mutableStateMapOf<String, String>() }
     val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<String, String>() }
+    val newNames = remember(initialState) { mutableStateMapOf<Int, String>() }
+    val invalidSeed = (seriesSeedText.isNotEmpty() && seriesSeedText.toLongOrNull() == null) ||
+        pinnedSeedTexts.values.any { it.isNotEmpty() && it.toLongOrNull() == null }
 
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
@@ -192,6 +195,32 @@ fun ComicBibleSheet(
                         )
                     }
 
+                    item(key = "new_entry_$tabIndex") {
+                        val isCharacter = tabIndex == 0
+                        val type = if (isCharacter) "角色" else "场景"
+                        val raw = newNames[tabIndex].orEmpty()
+                        val name = raw.trim()
+                        val key = name.lowercase()
+                        val duplicate = if (isCharacter) state.characters.any { it.characterName.trim().lowercase() == key }
+                            else state.scenes.any { it.sceneName.trim().lowercase() == key }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = raw, onValueChange = { newNames[tabIndex] = it },
+                                label = { Text(if (duplicate) "${type}已存在" else "${type}名称") },
+                                singleLine = true, isError = duplicate, modifier = Modifier.weight(1f)
+                            )
+                            TextButton(enabled = !submission.busy && name.isNotEmpty() && !duplicate, onClick = {
+                                state = if (isCharacter) state.copy(
+                                    characters = listOf(ComicCharacterBibleEntry(name)) + state.characters,
+                                    excludedCharacterNames = state.excludedCharacterNames - key
+                                ) else state.copy(
+                                    scenes = listOf(ComicSceneBibleEntry(name)) + state.scenes,
+                                    excludedSceneNames = state.excludedSceneNames - key
+                                )
+                                newNames.remove(tabIndex)
+                            }) { Text("新增$type") }
+                        }
+                    }
                     if (tabIndex == 0) {
                         items(state.characters, key = { "char_${it.characterName.trim().lowercase()}" }) { entry ->
                             val charKey = entry.characterName.trim().lowercase()
@@ -222,6 +251,11 @@ fun ComicBibleSheet(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    TextButton(enabled = !submission.busy, onClick = {
+                                        pinnedSeedTexts.remove(charKey)
+                                        newOutfitNames.remove(charKey)
+                                        state = state.withoutCharacter(charKey)
+                                    }) { Text("删除角色", color = HuangguoColors.ErrorInk) }
                                     Text("启用锚定", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
                                     Switch(
                                         checked = entry.locked,
@@ -276,36 +310,15 @@ fun ComicBibleSheet(
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
-                                // 多角度参考图（正面/侧面/背面）
-                                if (onPickImageForTarget != null) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                        listOf(
-                                            Triple("正面", entry.frontPortraitPath) { p: String -> updateEntry(entry.copy(frontPortraitPath = p)) },
-                                            Triple("侧面", entry.sidePortraitPath) { p: String -> updateEntry(entry.copy(sidePortraitPath = p)) },
-                                            Triple("背面", entry.backPortraitPath) { p: String -> updateEntry(entry.copy(backPortraitPath = p)) }
-                                        ).forEach { (angleLabel, path, setter) ->
-                                            @Suppress("ProduceStateDoesNotAssignValue")
-                                            val hasFile by produceState(initialValue = false, path) {
-                                                value = if (path.isBlank()) {
-                                                    false
-                                                } else {
-                                                    withContext(Dispatchers.IO) { File(path).isFile }
-                                                }
-                                            }
-                                            OutlinedButton(
-                                                onClick = { onPickImageForTarget(setter) },
-                                                modifier = Modifier.weight(1f),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (hasFile || path.isNotBlank()) "$angleLabel✓" else "+$angleLabel",
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    color = if (path.isNotBlank()) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
-                                                )
-                                            }
-                                        }
-                                    }
+                                BibleTagField("常用表情", entry.expressionTags) { updateEntry(entry.copy(expressionTags = it)) }
+                                BibleReferenceField("正面", entry.frontPortraitPath, onPickImageForTarget) {
+                                    updateEntry(entry.copy(frontPortraitPath = it))
+                                }
+                                BibleReferenceField("侧面", entry.sidePortraitPath, onPickImageForTarget) {
+                                    updateEntry(entry.copy(sidePortraitPath = it))
+                                }
+                                BibleReferenceField("背面", entry.backPortraitPath, onPickImageForTarget) {
+                                    updateEntry(entry.copy(backPortraitPath = it))
                                 }
 
                                 // 多服装态切换
@@ -334,6 +347,24 @@ fun ComicBibleSheet(
                                             )
                                         }
                                     }
+                                }
+                                entry.activeOutfit()?.let { outfit ->
+                                    fun updateOutfit(next: ComicCharacterOutfit) {
+                                        updateEntry(entry.copy(outfits = entry.outfits.map { if (it.id == outfit.id) next else it }))
+                                    }
+                                    OutlinedTextField(
+                                        value = outfit.wardrobePrompt,
+                                        onValueChange = { updateOutfit(outfit.copy(wardrobePrompt = it)) },
+                                        label = { Text("${outfit.name} · 服装提示词") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    BibleReferenceField("服装参考图", outfit.referenceImagePath, onPickImageForTarget) {
+                                        updateOutfit(outfit.copy(referenceImagePath = it))
+                                    }
+                                    TextButton(enabled = !submission.busy, onClick = {
+                                        val remaining = entry.outfits.filterNot { it.id == outfit.id }
+                                        updateEntry(entry.copy(outfits = remaining, activeOutfitId = remaining.firstOrNull()?.id.orEmpty()))
+                                    }) { Text("删除当前服装", color = HuangguoColors.ErrorInk) }
                                 }
                                 val newOutfitName = newOutfitNames[charKey].orEmpty()
                                 Row(
@@ -400,6 +431,9 @@ fun ComicBibleSheet(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    TextButton(enabled = !submission.busy, onClick = {
+                                        state = state.withoutScene(sceneKey)
+                                    }) { Text("删除场景", color = HuangguoColors.ErrorInk) }
                                     Switch(
                                         checked = scene.locked,
                                         onCheckedChange = { updateScene(scene.copy(locked = it)) },
@@ -420,14 +454,15 @@ fun ComicBibleSheet(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 OutlinedTextField(
-                                    value = scene.propsList.joinToString("，"),
-                                    onValueChange = { raw ->
-                                        updateScene(scene.copy(propsList = raw.split("，", ",").map { it.trim() }.filter { it.isNotEmpty() }))
-                                    },
-                                    label = { Text("关键道具清单（逗号分隔）") },
-                                    singleLine = true,
+                                    value = scene.lightingAnchors,
+                                    onValueChange = { updateScene(scene.copy(lightingAnchors = it)) },
+                                    label = { Text("光影和色彩") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                BibleTagField("关键道具清单", scene.propsList) { updateScene(scene.copy(propsList = it)) }
+                                BibleReferenceField("场景参考图", scene.primaryRefPath, onPickImageForTarget) {
+                                    updateScene(scene.copy(primaryRefPath = it))
+                                }
                             }
                         }
                     }
@@ -444,7 +479,7 @@ fun ComicBibleSheet(
                 ) {
                     TextButton(onClick = onDismiss, enabled = !submission.busy) { Text("取消", color = HuangguoColors.TextSecondary) }
                     Button(
-                        enabled = !submission.busy,
+                        enabled = !submission.busy && !invalidSeed,
                         onClick = {
                             val draft = state
                             scope.launch {
@@ -464,5 +499,46 @@ fun ComicBibleSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BibleTagField(label: String, tags: List<String>, onChange: (List<String>) -> Unit) {
+    var raw by remember { mutableStateOf(tags.joinToString("，")) }
+    OutlinedTextField(
+        value = raw,
+        onValueChange = { text ->
+            raw = text
+            onChange(text.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+        },
+        label = { Text("$label（逗号分隔）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun BibleReferenceField(
+    label: String,
+    path: String,
+    pick: (((String) -> Unit) -> Unit)?,
+    onChange: (String) -> Unit
+) {
+    if (pick == null && path.isBlank()) return
+    val local = path.trim().removePrefix("file://")
+    val verified by produceState<String?>(null, local) {
+        value = if (local.isNotEmpty() && withContext(Dispatchers.IO) { File(local).isFile }) local else null
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(enabled = pick != null, onClick = {
+            pick?.invoke { onChange(it.trim().removePrefix("file://")) }
+        }) {
+            Text(when {
+                local.isEmpty() -> "选择$label"
+                verified == local -> "$label · 已绑定"
+                else -> "$label · 本地文件不可用"
+            }, fontSize = 12.sp)
+        }
+        if (local.isNotEmpty()) TextButton(onClick = { onChange("") }) { Text("清除") }
     }
 }

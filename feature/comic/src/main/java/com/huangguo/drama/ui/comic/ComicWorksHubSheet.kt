@@ -1074,7 +1074,9 @@ fun ComicWorksHubSheet(
     if (showEditionManager) {
         EditionManagerDialog(
             groups = editionGroups,
-            onBranch = { original ->
+            isBusy = isBusy,
+            onBranch = branch@{ original ->
+                if (isBusy || !showEditionManager) return@branch
                 showEditionManager = false
                 onBranchEdition(original)
                 onDismiss()

@@ -415,44 +415,44 @@ fun ComicReaderScreen(
         val sourceNumber = chapter.parentChapterNumber ?: chapter.chapterNumber
         val novel = studioCallbacks.chapterTextProvider(sourceNumber)
         val subEpisodeIndex = chapter.subEpisodeIndex
-        val latestSource = if (subEpisodeIndex == null) novel else {
-            // Do not offer an excerpt from the previous source while the new split is running.
-            var excerpt by remember(novel, sourceNumber, chapter.projectId, chapter.id, chapter.createdAtMs,
-                subEpisodeIndex, chapter.subEpisodeTotal) { mutableStateOf("") }
-            LaunchedEffect(novel, sourceNumber, chapter.projectId, chapter.id, chapter.createdAtMs,
-                subEpisodeIndex, chapter.subEpisodeTotal) {
-                excerpt = withContext(Dispatchers.Default) {
+        ComicLibraryData(
+            novel, sourceNumber, chapter.projectId, chapter.id, chapter.title, chapter.createdAtMs,
+            subEpisodeIndex, chapter.subEpisodeTotal,
+            onDismiss = { showDraftWorkbench = false },
+            load = {
+                if (subEpisodeIndex == null) novel else {
                     ComicScriptAdapter.splitChapterIntoEpisodes(sourceNumber, chapter.title, novel)
                         .singleOrNull { it.subEpisodeIndex == subEpisodeIndex && it.subEpisodeTotal == chapter.subEpisodeTotal }
                         ?.text.orEmpty()
                 }
             }
-            excerpt
+        ) { latestSource ->
+            ComicStoryboardDraftSheet(
+                chapter = chapter,
+                latestSource = latestSource,
+                onRevisePanelSource = studioCallbacks.onRevisePanelSource,
+                estimatedCostPerPanelCny = studioCallbacks.estimatedCostPerPanelCny,
+                onDismiss = { showDraftWorkbench = false },
+                onSavePanelDraft = onSavePanel,
+                onRenderSelectedPanels = { ids ->
+                    showDraftWorkbench = false
+                    studioCallbacks.onRenderSelectedPanels(ids)
+                },
+                onTestRenderSinglePanel = { pId ->
+                    showDraftWorkbench = false
+                    onRegeneratePanel(pId, null)
+                },
+                onSplitPanel = studioCallbacks.onSplitPanel,
+                onMergeWithNextPanel = studioCallbacks.onMergeAdjacentPanels,
+                onMovePanelUp = onMovePanelUp,
+                onMovePanelDown = onMovePanelDown
+            )
         }
-        ComicStoryboardDraftSheet(
-            chapter = chapter,
-            latestSource = latestSource,
-            onRevisePanelSource = studioCallbacks.onRevisePanelSource,
-            estimatedCostPerPanelCny = studioCallbacks.estimatedCostPerPanelCny,
-            onDismiss = { showDraftWorkbench = false },
-            onSavePanelDraft = onSavePanel,
-            onRenderSelectedPanels = { ids ->
-                showDraftWorkbench = false
-                studioCallbacks.onRenderSelectedPanels(ids)
-            },
-            onTestRenderSinglePanel = { pId ->
-                showDraftWorkbench = false
-                onRegeneratePanel(pId, null)
-            },
-            onSplitPanel = studioCallbacks.onSplitPanel,
-            onMergeWithNextPanel = studioCallbacks.onMergeAdjacentPanels,
-            onMovePanelUp = onMovePanelUp,
-            onMovePanelDown = onMovePanelDown
-        )
     }
 
     if (showFidelityDialog) {
         ComicFidelityDialog(
+            isBusy = isBusy,
             chapter = chapter,
             novelFallbackText = studioCallbacks.chapterTextProvider(chapter.parentChapterNumber ?: chapter.chapterNumber),
             onDismiss = { showFidelityDialog = false },

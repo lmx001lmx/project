@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import java.io.File
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicExportFormat
@@ -59,6 +61,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 enum class ComicPublishBundleAction(val label: String, val subtitle: String) {
     STANDARD_PDF_CBZ("标准成品合集 (PDF / CBZ)", "带封面与完整气泡排版，兼容阅读器与发行平台"),
+    WEBTOON_ZIP("导出拼接长条图 (ZIP)", "按话次和分格顺序拼接，保留气泡，按所选高度切片"),
     UNLETTERED_RAW_ZIP("无字原图包 (Unlettered ZIP)", "导出不含文字气泡的纯粹分格原图，便于后期外包嵌字"),
     LAYERED_EXPORT_ZIP("可后期分层包 (原图+气泡JSON+成品)", "内含 raw_panels/、pages/ 与 bubbles_and_chapters.json"),
     RENAMED_FLAT_ZIP("平台规范按章分格命名包", "按 ch001_p001 等标准流水号扁平命名，一键批量上传"),
@@ -121,7 +124,7 @@ fun ComicPublishCenterDialog(
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
-    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = onDismiss, load = {
+    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!isBusy && !importInProgress) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
             allowOldImages = allowOldImages,
@@ -192,7 +195,7 @@ private fun ComicPublicationOptions(
     val hasBlockingErrors = findings.any { it.severity == ComicPreflightSeverity.ERROR }
     val publishConfig = formState.publishConfig()
 
-    StudioBottomSheet(onDismiss = onDismiss) {
+    StudioBottomSheet(onDismiss = { if (!busy) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -223,7 +226,7 @@ private fun ComicPublicationOptions(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(enabled = !busy, onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -312,13 +315,20 @@ private fun ComicPublicationOptions(
                             OutlinedTextField(value = formState.publisher, onValueChange = { formState.publisher = it }, label = { Text("出品方 / 工作室") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = formState.synopsis, onValueChange = { formState.synopsis = it }, label = { Text("作品简介（写入 ComicInfo）") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = formState.copyrightNotice, onValueChange = { formState.copyrightNotice = it }, label = { Text("版权声明") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            if (formState.customCoverPath.isNotBlank()) {
+                                AsyncImage(
+                                    model = File(formState.customCoverPath),
+                                    contentDescription = "自定义封面预览",
+                                    modifier = Modifier.size(96.dp, 128.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                            }
                             if (onPickCustomCover != null) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { onPickCustomCover { formState.customCoverPath = it } }) {
+                                    OutlinedButton(enabled = !busy, onClick = { onPickCustomCover { formState.customCoverPath = it.trim().removePrefix("file://") } }) {
                                         Text(if (formState.customCoverPath.isBlank()) "选择相册独立封面" else "更换封面图 ✓", fontSize = 12.sp)
                                     }
                                     if (formState.customCoverPath.isNotBlank()) {
-                                        TextButton(onClick = { formState.customCoverPath = "" }) {
+                                        TextButton(enabled = !busy, onClick = { formState.customCoverPath = "" }) {
                                             Text("清除封面", color = HuangguoColors.CrimsonHot, fontSize = 11.5.sp)
                                         }
                                     }
@@ -506,7 +516,7 @@ private fun ComicPublicationOptions(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
                 }
             }
         }

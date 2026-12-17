@@ -1014,12 +1014,13 @@ object ComicPublishExporter {
         chapters: List<ComicChapter>,
         pageRenderer: ComicPageRenderer,
         outputZip: File,
-        config: ComicBookPublishConfig
+        config: ComicBookPublishConfig,
+        asWebtoon: Boolean = false
     ): File {
         ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages, customCoverPath = config.customCoverPath)
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
-        val tempDir = File(outputZip.parentFile, ".flat_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tempDir = File(outputZip.parentFile, ".flat_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val entries = linkedMapOf<String, File>()
@@ -1033,7 +1034,7 @@ object ComicPublishExporter {
             sorted.forEachIndexed { index, ch ->
                 val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
-                val rendered = if (ch.format == ComicFormat.WEBTOON_STRIP) {
+                val rendered = if (asWebtoon || ch.format == ComicFormat.WEBTOON_STRIP) {
                     pageRenderer.renderWebtoonStrips(
                         ch, chDir,
                         stripWidth = config.exportWidthPx.coerceIn(480, 2160),
@@ -1054,6 +1055,7 @@ object ComicPublishExporter {
                         authorWatermark = config.authorName
                     )
                 }
+                check(rendered.isNotEmpty()) { "${ch.title} 没有可导出的图像" }
                 val pageDigits = maxOf(3, rendered.size.toString().length)
                 rendered.forEachIndexed { idx, file ->
                     val name = String.format(
@@ -1069,7 +1071,7 @@ object ComicPublishExporter {
             writeZipFromFiles(entries, emptyMap(), outputZip)
             ComicPublishManifest.writeManifest(
                 outputZip,
-                ComicPublishManifest.ACTION_RENAMED_FLAT_ZIP,
+                if (asWebtoon) ComicPublishManifest.ACTION_WEBTOON_ZIP else ComicPublishManifest.ACTION_RENAMED_FLAT_ZIP,
                 projectId,
                 sorted
             )

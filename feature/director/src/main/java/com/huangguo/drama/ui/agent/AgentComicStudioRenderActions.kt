@@ -430,6 +430,8 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
                             ComicPublishExporter.exportUnletteredZip(chapters, renderer, outZip, config)
                         ComicPublishBundleAction.LAYERED_EXPORT_ZIP ->
                             ComicPublishExporter.exportLayeredZip(chapters, renderer, outZip, config)
+                        ComicPublishBundleAction.WEBTOON_ZIP ->
+                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outZip, config, asWebtoon = true)
                         ComicPublishBundleAction.RENAMED_FLAT_ZIP ->
                             ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outZip, config)
                         ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE,

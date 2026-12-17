@@ -2,6 +2,8 @@ package com.huangguo.drama.comic
 
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -106,14 +108,33 @@ data class ComicSceneBibleEntry(
     }.joinToString("，")
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicBibleState(
     val projectId: String,
     val seriesSeed: Long? = null,
     val characters: List<ComicCharacterBibleEntry> = emptyList(),
     val scenes: List<ComicSceneBibleEntry> = emptyList(),
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedCharacterNames: Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedSceneNames: Set<String> = emptySet()
 ) {
+    fun withoutCharacter(name: String): ComicBibleState {
+        val key = name.trim().lowercase()
+        return copy(
+            characters = characters.filterNot { it.characterName.trim().lowercase() == key },
+            excludedCharacterNames = excludedCharacterNames + key
+        )
+    }
+
+    fun withoutScene(name: String): ComicBibleState {
+        val key = name.trim().lowercase()
+        return copy(
+            scenes = scenes.filterNot { it.sceneName.trim().lowercase() == key },
+            excludedSceneNames = excludedSceneNames + key
+        )
+    }
+
     fun allMediaPaths(): Set<String> = buildSet {
         characters.forEach { entry -> entry.allStoredReferencePaths().forEach(::add) }
         scenes.forEach { entry -> entry.allReferencePaths().forEach(::add) }
@@ -124,7 +145,7 @@ class CorruptedComicBibleException(message: String, cause: Throwable? = null) : 
 
 /**
  * 项目级漫画角色/场景一致性视觉圣经文件存储。
- * 保存在 `agent_comics/<projectId>/comic_bible.json`，完全不改动 Room Schema（保持 v5）。
+ * 保存在 `agent_comics/<projectId>/comic_bible.json`。
  */
 class ComicBibleStore(private val rootFilesDir: File) {
 
@@ -163,14 +184,14 @@ class ComicBibleStore(private val rootFilesDir: File) {
         scenes: List<SceneAsset>
     ): ComicBibleState = lock.withLock {
         val existing = archiveBible(projectId) ?: ComicBibleState(projectId = projectId)
-        val existingCharsByName = existing.characters.associateBy { it.characterName.trim().lowercase() }
-        val existingScenesByName = existing.scenes.associateBy { it.sceneName.trim().lowercase() }
+        val existingCharsByName = existing.characters.mapTo(existing.excludedCharacterNames.toMutableSet()) { it.characterName.trim().lowercase() }
+        val existingScenesByName = existing.scenes.mapTo(existing.excludedSceneNames.toMutableSet()) { it.sceneName.trim().lowercase() }
 
         val mergedChars = existing.characters.toMutableList()
         characters.filter { it.projectId == projectId }.forEach { asset ->
             val key = asset.name.trim().lowercase()
             if (key.isEmpty()) return@forEach
-            if (key !in existingCharsByName) {
+            if (existingCharsByName.add(key)) {
                 val defaultOutfit = if (asset.wardrobePrompt.isNotBlank() || asset.outfitState.isNotBlank()) {
                     listOf(
                         ComicCharacterOutfit(
@@ -196,7 +217,7 @@ class ComicBibleStore(private val rootFilesDir: File) {
         scenes.filter { it.projectId == projectId }.forEach { asset ->
             val key = asset.name.trim().lowercase()
             if (key.isEmpty()) return@forEach
-            if (key !in existingScenesByName) {
+            if (existingScenesByName.add(key)) {
                 mergedScenes += ComicSceneBibleEntry(
                     sceneName = asset.name.trim(),
                     layoutSpec = asset.environmentPrompt.trim(),
