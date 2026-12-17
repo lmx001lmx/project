@@ -190,7 +190,7 @@ class ActualCostLedgerWriter(
 
     /**
      * @return 账本是否成功落账。
-     * 写入失败时调用方必须保留预算预留，不能把已发生的远端消费当作零费用放行。
+     * 写入失败时保留待核销请求，以便核对远端消费。
      */
     suspend fun appendWithStatus(entry: ActualCostLedgerEntry): Boolean {
         val operation = currentCoroutineContext()[OperationCosts]
@@ -488,7 +488,7 @@ class DramaRepository(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.w("BudgetLedger", "费用对账未完成，保留预算预留", e)
+                android.util.Log.w("BudgetLedger", "费用对账未完成，保留待核销请求", e)
             }
             SeedDataFactory.seedIfEmpty(dao)
             recoverOrphanedInFlightShots()

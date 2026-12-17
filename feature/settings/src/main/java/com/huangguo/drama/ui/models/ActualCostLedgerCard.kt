@@ -303,7 +303,7 @@ private fun PendingModelCharges(
         Text("待核销的模型请求（${charges.size}）· 请先查验服务商账单", color = HuangguoColors.WarningInk, fontSize = 12.sp)
         val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
         charges.take(visibleCount).forEach { item ->
-            Text("${item.label} · 预留 ¥${item.amountCny}\n${date.format(Date(item.createdAtMs))} · 项目 ${item.projectId}\n请求 ${item.id}",
+            Text("${item.label} · 预估 ¥${item.amountCny}\n${date.format(Date(item.createdAtMs))} · 项目 ${item.projectId}\n请求 ${item.id}",
                 color = HuangguoColors.TextSecondary, fontSize = 12.sp)
             if (item.videoShotId.isNotBlank()) {
                 Text("分镜 ${item.videoShotId} · " + if (item.acceptedTaskId.isBlank()) "无任务 ID，待查接单状态"
@@ -329,9 +329,9 @@ private fun PendingModelCharges(
         var taskId by remember(item.id, charged) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { if (!saving) selected = null },
-            title = { Text(if (charged) "按预留金额补记费用？" else if (video) "确认服务商未接单且未扣费？" else "确认服务商未扣费？") },
+            title = { Text(if (charged) "按预估金额补记费用？" else if (video) "确认服务商未接单且未扣费？" else "确认服务商未扣费？") },
             text = {
-                val action = if (charged) "将按保留金额补账，不会再次调用模型。" else "将释放预留并允许重新提交该请求。"
+                val action = if (charged) "将按预估金额补账，不会再次调用模型。" else "确认后可重新提交该请求，本次不记费用。"
                 Column {
                     Text("${item.label} · ¥${item.amountCny}\n请求 ${item.id}\n$action")
                     if (video && charged && item.videoProviderId.isNotBlank()) {
@@ -349,7 +349,7 @@ private fun PendingModelCharges(
                     scope.launch {
                         try {
                             runCatchingCancellable { repository.reconcileModelCharge(item.id, charged, taskId).getOrThrow() }
-                                .onSuccess { onNotice("已核销该笔预留") }
+                                .onSuccess { onNotice("已核销该笔请求") }
                                 .onFailure { onNotice("核销失败：${it.message}") }
                         } finally {
                             saving = false

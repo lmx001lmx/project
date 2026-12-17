@@ -447,7 +447,7 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
                                 action = if (appendFailed) "LEDGER_WRITE_FAILED" else "BUDGET_RECONCILE",
                                 httpCode = 0,
                                 success = false,
-                                message = "请求费用待核实，已保留 ¥${String.format(Locale.US, "%.2f", toRelease.amountCny)} 预留（$stageLabel，${toRelease.id}）"
+                                message = "请求费用待核实，预估 ¥${String.format(Locale.US, "%.2f", toRelease.amountCny)}（$stageLabel，${toRelease.id}）"
                             ).toEntity()
                         )
                     }

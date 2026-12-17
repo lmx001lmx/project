@@ -143,13 +143,13 @@ suspend fun DramaRepository.reconcileModelCharge(
                 reservationId = item.id, operationId = item.operationId, taskId = if (video) taskId else item.requestFingerprint,
                 batchOperationId = item.batchOperationId, costBasis = "manual_reservation_reconciliation"
             )
-            check(actualCostLedger.appendWithStatus(receipt)) { "费用记录写入失败，已保留预算预留" }
+            check(actualCostLedger.appendWithStatus(receipt)) { "费用记录写入失败，已保留待核销请求" }
             BudgetLedgerCoordinator.releaseReservation(item)
         }
     }
 }
 
-/** Approval checks include outstanding calls across operations. The actual-cost view stays settled-only. */
+/** Includes pending estimates across operations. The actual-cost view shows settled entries only. */
 suspend fun DramaRepository.projectBudgetUsageCny(projectId: String): Double = BudgetLedgerCoordinator.withLedgerLock {
     val id = projectId.trim()
     val actual = getProjectActualCostCny(id, strict = true)

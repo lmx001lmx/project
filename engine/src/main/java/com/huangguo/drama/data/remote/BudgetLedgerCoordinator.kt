@@ -102,11 +102,11 @@ object BudgetLedgerCoordinator {
         withContext(Dispatchers.IO) {
             val directory = reservationsDir(ledgerKey(ledgerFile))
             if (Files.notExists(directory.toPath())) return@withContext emptyList()
-            val files = directory.listFiles() ?: throw IOException("无法读取预算预留")
+            val files = directory.listFiles() ?: throw IOException("无法读取待核销的模型请求")
             files.filter { it.extension == "json" }.map { file ->
                 Json.decodeFromString<BudgetReservation>(file.readText()).also {
                     check(it.id == file.nameWithoutExtension && it.ledgerKey == ledgerKey(ledgerFile) &&
-                        it.amountCny.isFinite() && it.amountCny >= 0.0) { "预算预留记录无效" }
+                        it.amountCny.isFinite() && it.amountCny >= 0.0) { "待核销的模型请求记录无效" }
                 }
             }
         }
@@ -123,7 +123,7 @@ object BudgetLedgerCoordinator {
         videoInputDigest: String = "",
         checkBudget: suspend () -> Unit
     ): BudgetReservation = withLedgerLock {
-        require(estimatedCostCny.isFinite() && estimatedCostCny >= 0.0) { "预算预留金额无效" }
+        require(estimatedCostCny.isFinite() && estimatedCostCny >= 0.0) { "模型请求预估费用无效" }
         checkBudget()
         val safeAmount = estimatedCostCny
         val reservation = BudgetReservation(
@@ -199,7 +199,7 @@ object BudgetLedgerCoordinator {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
-                    throw BudgetExceededException("无法核实预算预留，已暂停模型提交")
+                    throw BudgetExceededException("无法核对待核销的模型请求，为避免重复扣费，本次未提交")
                 }
                 val conflict = pending.firstOrNull { item ->
                     item.id != dispatch.id && item.projectId == dispatch.projectId &&
@@ -208,7 +208,7 @@ object BudgetLedgerCoordinator {
                         item.attemptFingerprint in fingerprints || (item.requestFingerprint.isBlank() && item.label == dispatch.label))
                 }
                 if (conflict != null) {
-                    throw BudgetExceededException("同一模型请求正在执行或费用待核实，已阻止重复提交，请检查预算预留（${conflict.id}）")
+                    throw BudgetExceededException("同一模型请求正在执行或费用待核实，已阻止重复提交。请稍后查看费用账本（${conflict.id}）")
                 }
             }
             persist(dispatch)

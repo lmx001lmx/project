@@ -130,7 +130,7 @@ class Wave7SecurityAndWorkerTest {
     }
 
     @Test
-    fun `paid gate distinguishes absent or disabled policy from corruption and key reset`() = runTest {
+    fun `cost configuration distinguishes missing settings from corruption and key reset`() = runTest {
         val cipher = object : SecretCipher {
             var overrideText: String? = null
             override fun resetKeyAlias(): Boolean = error("The agent vault still uses this key")
@@ -147,7 +147,9 @@ class Wave7SecurityAndWorkerTest {
             for (bad in listOf("{", "{}", """{"hardStopEnabled":false}""", " ", "")) {
                 cipher.overrideText = bad
                 assertTrue(runCatching { store.requireCostGovernanceConfig() }.exceptionOrNull() is BudgetExceededException)
-                assertFalse(store.getConfigHealthState().isHealthy)
+                val health = store.getConfigHealthState()
+                assertFalse(health.isHealthy)
+                assertFalse(health.message.contains("暂停付费调用"))
                 assertTrue(runCatching { store.exportSanitizedConfigJson() }.isFailure)
             }
             assertEquals(1, store.resetCorruptedEncryptedConfigs())

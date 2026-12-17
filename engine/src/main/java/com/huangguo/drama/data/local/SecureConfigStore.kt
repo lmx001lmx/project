@@ -212,7 +212,7 @@ class SecureConfigStore(
     }.catch { error ->
         if (error !is IOException) throw error
         emit(ConfigHealthState(ConfigHealthStatus.CORRUPTED, listOf(costGovernanceConfigKey.name),
-            "无法读取配置，已暂停付费调用，请检查存储后重试。"))
+            "无法读取模型配置，请检查存储后重试。"))
     }
 
 
@@ -383,13 +383,13 @@ class SecureConfigStore(
 
     suspend fun getCostGovernanceConfig(): CostGovernanceConfig = costGovernanceConfigFlow.first()
 
-    /** Billing must never mistake a failed DataStore read or an unreadable policy for first use. */
+    /** Distinguish missing cost settings from corrupt data or a failed DataStore read. */
     suspend fun requireCostGovernanceConfig(): CostGovernanceConfig = try {
         readBudget(appContext.modelConfigDataStore.data.first())
     } catch (ce: CancellationException) {
         throw ce
     } catch (_: Exception) {
-        throw BudgetExceededException("无法核实预算配置，已暂停付费调用，请检查存储、恢复备份或重新设置预算。")
+        throw BudgetExceededException("费用统计配置无法读取，请检查存储或恢复 .hgcfg 备份。")
     }
 
     private fun readBudget(prefs: Preferences): CostGovernanceConfig {
@@ -756,7 +756,7 @@ class SecureConfigStore(
                 status = ConfigHealthStatus.CORRUPTED,
                 affectedKeys = corruptedKeys,
                 message = if (costGovernanceConfigKey.name in corruptedKeys) {
-                    "无法核实预算，已暂停付费调用。请恢复 .hgcfg 备份或重新保存预算设置。"
+                    "费用统计配置损坏，请使用 .hgcfg 备份恢复。"
                 } else "检测到 ${corruptedKeys.size} 项加密配置密文损坏，请通过 .hgcfg 备份恢复或显式重置。"
             )
             else -> ConfigHealthState(status = ConfigHealthStatus.HEALTHY)
