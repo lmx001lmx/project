@@ -626,8 +626,6 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 "导入的音色设置不属于当前工程"
             }
         }
-        imported.sidecar.shotSfxMixJson?.let { raw ->
-        }
         imported.sidecar.reviewNotesJson?.let { raw ->
             require(repoJson.decodeFromString<List<ShotReviewNote>>(raw).all {
                 it.projectId == imported.project.id && episodeByShot[it.shotId] == it.episodeId
@@ -1168,7 +1166,15 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
         val deletedCanonical = mutableSetOf<String>()
         val nowMs = System.currentTimeMillis()
 
-        listOf(shotsDir, audioDir, keyframesDir).forEach { dir ->
+        val comicDirs = buildList {
+            val roots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
+                .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
+            roots.forEach { root ->
+                add(File(root, "agent_comics"))
+                add(File(root, "comic_batches"))
+            }
+        }
+        (listOf(shotsDir, audioDir, keyframesDir) + comicDirs).forEach { dir ->
             if (!dir.exists() || !dir.isDirectory) return@forEach
             dir.walkTopDown().forEach { file ->
                 currentCoroutineContext().ensureActive()
@@ -1245,6 +1251,27 @@ internal suspend fun DramaRepository.inspectStorageUsageImpl(): StorageUsageRepo
     scanDir(keyframesDir) { visualAssetsBytes += it }
     scanDir(audioDir) { audioBytes += it }
 
+    val comicRoots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
+        .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
+    comicRoots.forEach { root ->
+        val agentComicsDir = File(root, "agent_comics")
+        if (agentComicsDir.exists() && agentComicsDir.isDirectory) {
+            agentComicsDir.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                if (!visitedCanonical.add(canonical)) return@forEach
+                val size = file.length().coerceAtLeast(0L)
+                fileCount++
+                when {
+                    isOrphanedTempFile(file) -> tempFilesBytes += size
+                    isWithinComicDeliverableDir(file, agentComicsDir) -> exportedVideosBytes += size
+                    else -> visualAssetsBytes += size
+                }
+            }
+        }
+        scanDir(File(root, "comic_batches")) { visualAssetsBytes += it }
+    }
+
     exportsDir.parentFile?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
         if (!file.isFile || !isOrphanedTempFile(file)) return@forEach
         val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -1283,7 +1310,15 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
             }
         }
 
-        listOf(exportsDir, shotsDir, keyframesDir, audioDir).forEach { dir ->
+        val comicDirs = buildList {
+            val roots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
+                .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
+            roots.forEach { root ->
+                add(File(root, "agent_comics"))
+                add(File(root, "comic_batches"))
+            }
+        }
+        (listOf(exportsDir, shotsDir, keyframesDir, audioDir) + comicDirs).forEach { dir ->
             if (!dir.exists() || !dir.isDirectory) return@forEach
             dir.walkTopDown().forEach { file ->
                 currentCoroutineContext().ensureActive()
@@ -1317,6 +1352,12 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
         freedBytes
     }
 }
+private fun isWithinComicDeliverableDir(file: File, agentComicsDir: File): Boolean {
+    val rel = runCatching { file.relativeTo(agentComicsDir).path }.getOrNull() ?: return false
+    val segments = rel.split(File.separatorChar, '/')
+    return segments.any { it == "omnibus" || it == "exports_center" }
+}
+
 suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<File> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")

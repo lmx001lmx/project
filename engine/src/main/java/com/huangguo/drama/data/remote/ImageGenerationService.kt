@@ -85,7 +85,8 @@ private fun imageUploadMime(imageFile: File): String =
 
 class ImageGenerationService(
     private val support: HttpAdapterSupport,
-    private val keyframesDir: File
+    private val keyframesDir: File,
+    private val circuitBreaker: ProviderCircuitBreaker? = null
 ) {
 
     suspend fun generateCharacterPortrait(
@@ -375,7 +376,7 @@ class ImageGenerationService(
 
     // A comic candidate belongs to a task-specific staging directory, never the shared video cache.
     private var comicStaging = false
-    internal fun forComicStaging(directory: File) = ImageGenerationService(support, directory).also { it.comicStaging = true }
+    internal fun forComicStaging(directory: File) = ImageGenerationService(support, directory, circuitBreaker).also { it.comicStaging = true }
 
     private fun keyframeOutputFile(outputName: String): File {
         keyframesDir.mkdirs()
@@ -851,8 +852,9 @@ class ImageGenerationService(
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+        val providerId = config.providerType.id
         var resp = try {
-            postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
+            postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers, providerId)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
         }
@@ -861,14 +863,14 @@ class ImageGenerationService(
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
-                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers, providerId)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             resp = try {
-                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers, providerId)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
@@ -979,8 +981,42 @@ class ImageGenerationService(
             "Authorization" to authHeader,
             "X-DashScope-Async" to "enable"
         )
+        val providerId = config.providerType.id
+        suspend fun postDashSubmit(body: String): HttpCallResult {
+            val permit = circuitBreaker?.let { breaker ->
+                breaker.tryAcquireRequest(providerId)
+                    ?: throw AdapterException(503, "通义万相文生图服务熔断中，请稍后重试 ($providerId)")
+            }
+            return try {
+                val resp = support.postJson(submitEndpoint, body, submitHeaders)
+                if (permit != null) {
+                    val isFatal = !resp.isSuccessful && ProviderCircuitBreaker.isFatalCircuitFailure(resp.code, resp.body)
+                    circuitBreaker?.finishRequest(
+                        permit,
+                        success = resp.isSuccessful,
+                        fatalReason = if (isFatal) support.extractErrorMessage(resp) else null
+                    )
+                }
+                resp
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (permit != null) {
+                    circuitBreaker?.finishRequest(permit, success = false, fatalReason = null)
+                }
+                throw e
+            } catch (e: Throwable) {
+                if (permit != null) {
+                    val isFatal = ProviderCircuitBreaker.isFatalCircuitFailure(0, e.message ?: "")
+                    circuitBreaker?.finishRequest(
+                        permit,
+                        success = false,
+                        fatalReason = if (isFatal) (e.message ?: "network error") else null
+                    )
+                }
+                throw e
+            }
+        }
         var submitResp = try {
-            support.postJson(submitEndpoint, buildDashBody(includeMultiRefImages = true), submitHeaders)
+            postDashSubmit(buildDashBody(includeMultiRefImages = true))
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
         }
@@ -989,7 +1025,7 @@ class ImageGenerationService(
         }
         if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
             submitResp = try {
-                support.postJson(submitEndpoint, buildDashBody(includeMultiRefImages = false), submitHeaders)
+                postDashSubmit(buildDashBody(includeMultiRefImages = false))
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
             }
@@ -1080,13 +1116,44 @@ class ImageGenerationService(
     private suspend fun postOpenAiImageWithRetry(
         endpoint: String,
         bodyJson: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        providerId: String = ImageProviderType.OPENAI_COMPAT.id
     ): HttpCallResult {
         val submission = coroutineContext[ModelSubmission]
         var attempt = 0
         while (true) {
             coroutineContext.ensureActive()
-            val resp = support.postJson(endpoint, bodyJson, headers)
+            val permit = circuitBreaker?.let { breaker ->
+                breaker.tryAcquireRequest(providerId)
+                    ?: throw AdapterException(503, "OpenAI 兼容文生图服务熔断中，请稍后重试 ($providerId)")
+            }
+            val resp = try {
+                val r = support.postJson(endpoint, bodyJson, headers)
+                if (permit != null) {
+                    val isFatal = !r.isSuccessful && ProviderCircuitBreaker.isFatalCircuitFailure(r.code, r.body)
+                    circuitBreaker?.finishRequest(
+                        permit,
+                        success = r.isSuccessful,
+                        fatalReason = if (isFatal) support.extractErrorMessage(r) else null
+                    )
+                }
+                r
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (permit != null) {
+                    circuitBreaker?.finishRequest(permit, success = false, fatalReason = null)
+                }
+                throw e
+            } catch (e: Throwable) {
+                if (permit != null) {
+                    val isFatal = ProviderCircuitBreaker.isFatalCircuitFailure(0, e.message ?: "")
+                    circuitBreaker?.finishRequest(
+                        permit,
+                        success = false,
+                        fatalReason = if (isFatal) (e.message ?: "network error") else null
+                    )
+                }
+                throw e
+            }
             if ((resp.code == 429 || resp.code == 503) && attempt < MAX_OPENAI_IMAGE_RETRIES && submission?.unresolved != true) {
                 submission?.prepareRetry()
                 val backoffMs = resp.retryAfterMs

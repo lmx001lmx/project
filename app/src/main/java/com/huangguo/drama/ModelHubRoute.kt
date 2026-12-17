@@ -147,8 +147,6 @@ internal fun ModelHubRoute(
         ledgerSummary = runCatchingCancellable { repository.summarizeActualCostLedger() }.getOrNull()
         providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
     }
-    LaunchedEffect(Unit) {
-    }
     var preflightEpisodes by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.Episode>>(emptyList()) }
     var preflightShots by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.StoryboardShot>>(emptyList()) }
     var preflightContinuityWarnings by remember(preflightProject?.id) { mutableStateOf<List<String>>(emptyList()) }
@@ -211,8 +209,7 @@ internal fun ModelHubRoute(
             repository.setMaxVideoConcurrency(limit)
         },
         onApplyProfilePreset = { preset ->
-            repository.applyProductionProfilePreset(preset).also {
-            }
+            repository.applyProductionProfilePreset(preset)
         },
         onExportSanitizedConfig = {
             repository.exportSanitizedEngineConfigJson(includeSecrets = false)

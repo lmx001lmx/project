@@ -124,9 +124,10 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val exportsDir = File(filesDir, "exports")
         val keyframesDir = File(filesDir, "keyframes")
 
-        val imageService = ImageGenerationService(httpSupport, keyframesDir)
+        ProviderCircuitBreaker.shared.attachPersistenceFile(File(filesDir, "provider_circuit_breaker.json"))
+        val imageService = ImageGenerationService(httpSupport, keyframesDir, circuitBreaker = ProviderCircuitBreaker.shared)
         val imageHostUploader = ImageHostUploader(okHttpClient)
-        val scriptGenerator = LlmScriptGenerator(httpSupport)
+        val scriptGenerator = LlmScriptGenerator(httpSupport, circuitBreaker = ProviderCircuitBreaker.shared)
 
         comicBookStore = ComicBookStore(filesDir)
         repository = DramaRepository(

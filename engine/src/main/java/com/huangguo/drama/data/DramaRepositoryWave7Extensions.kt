@@ -362,6 +362,32 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         scanManagedMediaDir(keyframesDir)
         scanManagedMediaDir(audioDir, preserveNonTempFiles = true)
         scanManagedMediaDir(exportsDir, preserveNonTempFiles = true)
+        val comicRoots = listOfNotNull(sidecarRootDir, primarySidecarStoreDir())
+            .distinctBy { canonicalOrAbsolute(it.absolutePath) }
+        comicRoots.forEach { root ->
+            scanComicMediaDir(File(root, "agent_comics"), visited, referencedPaths, ::isWave7TempFile, ::isRecentMediaFile) { file, isTemp ->
+                val size = file.length().coerceAtLeast(0L)
+                if (isTemp) {
+                    tempCount++
+                    tempBytes += size
+                } else {
+                    orphanMediaCount++
+                    orphanMediaBytes += size
+                }
+                orphanPaths += file.absolutePath
+            }
+            scanComicMediaDir(File(root, "comic_batches"), visited, referencedPaths, ::isWave7TempFile, ::isRecentMediaFile) { file, isTemp ->
+                val size = file.length().coerceAtLeast(0L)
+                if (isTemp) {
+                    tempCount++
+                    tempBytes += size
+                } else {
+                    orphanMediaCount++
+                    orphanMediaBytes += size
+                }
+                orphanPaths += file.absolutePath
+            }
+        }
         sidecarRootDir?.portableAssetDirectories()?.forEach { dir ->
             if (!dir.hasPendingPortableImport()) scanManagedMediaDir(dir)
         }
@@ -454,6 +480,7 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
             if (file.name == PORTABLE_OWNER_FILE || generateSequence(file.parentFile) { it.parentFile }
                     .any { it.name.matches(portableAssetDirectoryName) && it.hasPendingPortableImport() }) continue
             if (generateSequence(file.parentFile) { it.parentFile }.any { it.name == "script_resume" }) continue
+            if (isProtectedComicStorageFile(file)) continue
             if (!file.exists() || isRecentMediaFile(file)) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
             if (backupDir != null && isWithinDirectory(file, backupDir)) continue
@@ -479,6 +506,52 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
             failedPaths = failed
         )
     }
+}
+
+private val protectedComicDirNames = setOf(
+    ".trash",
+    ".adapt_resume",
+    ".candidate_resume",
+    ".bundle_imports",
+    ".staging",
+    "omnibus",
+    "exports_center",
+    "bible_media"
+)
+
+private fun isProtectedComicDirName(name: String): Boolean =
+    name in protectedComicDirNames || name.startsWith(".import_")
+
+private fun isProtectedComicStorageFile(file: File): Boolean {
+    val inComicRoot = generateSequence(file.parentFile) { it.parentFile }
+        .any { it.name == "agent_comics" || it.name == "comic_batches" }
+    if (!inComicRoot) return false
+    if (file.extension.equals("json", ignoreCase = true)) return true
+    val inProtectedDir = generateSequence(file.parentFile) { it.parentFile }
+        .any { isProtectedComicDirName(it.name) }
+    if (inProtectedDir) return true
+    return false
+}
+
+private fun scanComicMediaDir(
+    dir: File,
+    visited: MutableSet<String>,
+    referencedPaths: Set<String>,
+    isTempFile: (File) -> Boolean,
+    isRecentFile: (File) -> Boolean,
+    onOrphan: (File, Boolean) -> Unit
+) {
+    if (!dir.exists() || !dir.isDirectory) return
+    dir.walkTopDown()
+        .onEnter { !isProtectedComicDirName(it.name) }
+        .forEach { file ->
+            if (!file.isFile) return@forEach
+            if (file.extension.equals("json", ignoreCase = true)) return@forEach
+            if (isRecentFile(file)) return@forEach
+            val canonical = canonicalOrAbsolute(file.absolutePath)
+            if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
+            onOrphan(file, isTempFile(file))
+        }
 }
 
 /**

@@ -120,7 +120,7 @@ data class SidecarAuditReport(
 }
 
 /**
- * Unified registry & lifecycle manager for all 11 sidecar stores in Huangguo Drama Studio.
+ * Unified registry & lifecycle manager for all 10 sidecar stores in Huangguo Drama Studio.
  *
  * Centralizes store metadata, canonical project-scoped file resolution, cascade deletion on
  * project purge, portable backup collection/atomic restore with path-traversal protection,
@@ -138,7 +138,6 @@ object ProjectSidecarRegistry {
     const val ID_PROMPT_PRESETS = "prompt_presets"
     const val ID_SECURE_CONFIG = "secure_config"
     const val ID_SHOT_REVIEW_NOTES = "shot_review_notes"
-    const val ID_SHOT_SFX_MIX = "shot_sfx_mix"
 
     private const val EPISODE_SNAPSHOTS_SUBDIR = "episode_snapshots"
     private const val PROJECT_ARCS_SUBDIR = "project_arcs"

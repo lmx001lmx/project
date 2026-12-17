@@ -60,8 +60,8 @@ data class PreflightReport(
 
 /**
  * 真实 API 全链路联调体检引擎：
- * 依次诊断 6 大生产环节（编剧 LLM、文生图、云端视频+容灾、情感配音 TTS、图床外链、唇形同步），
- * 并支持针对长篇小说真人长视频项目执行画幅、旁白音色、全书故事圣经与忠实拆章就绪度检查。
+ * 依次诊断核心生产环节（编剧 LLM、文生图、熔断健康度、图床外链），
+ * 并支持针对漫改项目执行画幅、全书故事圣经与忠实拆章就绪度检查。
  */
 class ProductionPreflightChecker(
     httpClient: OkHttpClient = defaultPreflightClient()
@@ -172,22 +172,16 @@ class ProductionPreflightChecker(
         llmConfig: LlmModelConfig,
     ): List<PreflightCheckItem> {
         val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
-        val aspectItem = if (aspect.isLandscape) {
-            PreflightCheckItem(
-                stage = STAGE_LONGFORM_ASPECT,
-                providerName = aspect.displayName,
-                status = PreflightStatus.READY,
-                detail = "已启用宽屏电影画幅（${aspect.ratio}，${aspect.imageSize}），适合长篇小说真人影视化"
-            )
-        } else {
-            PreflightCheckItem(
-                stage = STAGE_LONGFORM_ASPECT,
-                providerName = aspect.displayName,
-                status = PreflightStatus.WARN,
-                detail = "当前项目为竖屏画幅（${aspect.ratio}），非宽屏电影比例",
-                actionHint = "建议在项目设置中切换为 16:9 电影宽屏或 21:9 宽银幕以提升长视频观感"
-            )
-        }
+        val aspectItem = PreflightCheckItem(
+            stage = STAGE_LONGFORM_ASPECT,
+            providerName = aspect.displayName,
+            status = PreflightStatus.READY,
+            detail = if (aspect.isLandscape) {
+                "已启用横屏画幅（${aspect.ratio}，${aspect.imageSize}），适合宽幅漫改或页漫"
+            } else {
+                "已启用竖版漫画画幅（${aspect.ratio}，${aspect.imageSize}），适合条漫与移动端阅读"
+            }
+        )
 
         val storyBible = project.storyBibleNotes.trim()
         val storyBibleItem = when {
@@ -396,7 +390,7 @@ class ProductionPreflightChecker(
                 stage = STAGE_LLM,
                 providerName = providerName,
                 status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "未填写 API Key，将使用本地爽剧节拍编剧引擎",
+                detail = "未填写 API Key，将使用本地漫改节拍编剧引擎",
                 actionHint = "在「编剧LLM & 日志」填入 DeepSeek / Qwen 等 API Key 可启用云端分镜编剧"
             )
         }
@@ -796,12 +790,9 @@ class ProductionPreflightChecker(
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "文生图/定妆照"
         const val STAGE_VIDEO = "云端视频生成"
-        const val STAGE_TTS = "情感配音 TTS"
         const val STAGE_IMAGE_HOST = "图床外链"
-        const val STAGE_LIP_SYNC = "唇形同步"
 
         const val STAGE_LONGFORM_ASPECT = "长篇电影画幅"
-        const val STAGE_LONGFORM_NARRATOR = "旁白音色配置"
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
         const val STAGE_CONTINUITY = "跨集连续性预警"

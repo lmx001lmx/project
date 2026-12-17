@@ -285,6 +285,15 @@ class ProviderCircuitBreaker(
         }
     }
 
+    fun snapshotTrackedStatuses(): List<ProviderHealthStatus> {
+        synchronized(lock) {
+            val now = clockMs()
+            return entries.keys.sorted().map { key ->
+                readStatusLocked(key, key, now)
+            }
+        }
+    }
+
     fun reset(providerId: String) {
         val key = providerId.trim()
         if (key.isEmpty()) return

@@ -2394,7 +2394,8 @@ class DramaRepository(
 
     // ==================== Wave-2 方案九：视频 API 熔断器与实时健康度路由 ====================
 
-    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> = emptyList()
+    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> =
+        ProviderCircuitBreaker.shared.snapshotTrackedStatuses()
 
     fun resetVideoProviderCircuit(providerId: String? = null) {
         if (providerId.isNullOrBlank()) {
