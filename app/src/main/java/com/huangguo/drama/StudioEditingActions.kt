@@ -52,8 +52,5 @@ internal fun buildStudioWave2Actions(
         onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
             repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
         },
-        onExtractShotFrameAtMs = { _, _, _ ->
-            Result.failure(UnsupportedOperationException("纯漫画工作台模式不支持视频抽帧"))
-        }
     )
 }

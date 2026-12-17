@@ -38,7 +38,6 @@ private val DisclosureCardBorder = Color(0xFFE2E8F0)
 private val DisclosureAccentBlue = Color(0xFF2563EB)
 private val DisclosureBadgeBg = Color(0xFFEFF6FF)
 
-
 @Composable
 internal fun AdvancedDirectorToolsDisclosureCard(
     expanded: Boolean,
@@ -47,7 +46,7 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     selectedEpisodeId: String,
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
-    projectVideoOverride: String = "",
+    projectImageOverride: String = "",
     projectModelOverride: String = "",
     lockedShotIds: Set<String>,
     selectedPresetShotId: String?,
@@ -240,8 +239,8 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                             },
                             onBatchChangeProvider = { ids, providerId ->
                                 scope.launch {
-                                    if (projectVideoOverride.isNotBlank()) {
-                                        onStatusMessage("项目已指定 $projectVideoOverride，请先在项目模型路由中修改供应商")
+                                    if (projectImageOverride.isNotBlank()) {
+                                        onStatusMessage("项目已指定 $projectImageOverride，请先在项目模型路由中修改供应商")
                                         return@launch
                                     }
                                     onWave8BusyChange(true)

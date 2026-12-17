@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -27,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -38,10 +35,7 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.domain.model.CharacterAsset
-import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -50,20 +44,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-data class ShotMediaExistenceSnapshot(
-    val hasKeyframe: Boolean = false,
-    val hasAudio: Boolean = false,
-    val hasVideo: Boolean = false
-)
-
-fun computeShotMediaExistence(
-    keyframeLocalPath: String,
-    fileExists: (String) -> Boolean = { path -> File(path).exists() }
-): ShotMediaExistenceSnapshot = ShotMediaExistenceSnapshot(
-    hasKeyframe = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath),
-    hasVideo = false
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StoryboardShotCard(
@@ -71,20 +51,12 @@ internal fun StoryboardShotCard(
     shots: List<StoryboardShot>,
     fullIndex: Int,
     selectedEpisodeId: String,
-    characters: List<CharacterAsset>,
-    scenes: List<SceneAsset>,
     busyShotActions: Set<String>,
     lockedShotIds: Set<String>,
     episodeReviewNotes: List<ShotReviewNote>,
     compiledPromptsByShot: Map<String, CompiledPromptPreview>,
     isHighlighted: Boolean,
     isReorderingShots: Boolean,
-    editingLastFrameShotId: String?,
-    lastFrameUrlDraft: String,
-    onEditingLastFrameShotIdChange: (String?) -> Unit,
-    onLastFrameUrlDraftChange: (String) -> Unit,
-    expandedTakesShotId: String?,
-    onToggleExpandedTakes: (String) -> Unit,
     expandedPromptShotId: String?,
     onToggleExpandedPrompt: (String) -> Unit,
     expandedReviewShotId: String?,
@@ -93,73 +65,46 @@ internal fun StoryboardShotCard(
     onReviewNoteTagDraftChange: (ReviewIssueTag) -> Unit,
     reviewNoteCommentDraft: String,
     onReviewNoteCommentDraftChange: (String) -> Unit,
-    expandedExtractFrameShotId: String?,
-    onToggleExpandedExtractFrame: (String) -> Unit,
-    extractFrameMsDraft: String,
-    onExtractFrameMsDraftChange: (String) -> Unit,
-    playingAudioShotId: String?,
-    onTogglePlayShotAudio: (StoryboardShot) -> Unit,
     wave8MultiSelectMode: Boolean,
     wave8Selection: Wave8StoryboardSelectionState,
     onToggleWave8SelectShot: (String) -> Unit,
     wave8Busy: Boolean,
     onWave8BusyChange: (Boolean) -> Unit,
     wave8Actions: StudioWave8Actions,
-    isCopyingShotVideo: Boolean,
-    isLoadingAbTakes: Boolean,
-    abCompareShotId: String?,
-    onRequestAbCompare: (StoryboardShot) -> Unit,
-    onRequestImportCustomAudio: (String) -> Unit,
-    onRequestImportLocalVideo: (String) -> Unit,
-    onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
-    onGenerateShot: (String) -> Unit,
     onEditShot: (StoryboardShot) -> Unit,
     onGenerateKeyframe: (String) -> Unit,
-    onExtractPrevTailFrame: (String) -> Unit,
-    onGenerateShotAudio: (String) -> Unit,
-    onApplyLipSync: (String) -> Unit,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
-    onUpdateShotAssetBindings: (shotId: String, characterIds: List<String>, sceneId: String) -> Unit,
     onToggleShotLocked: (shotId: String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
-    onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
-    onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
-    onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
-    onSpeakDialogue: (String) -> Unit,
+    onPreviewShot: (shotId: String, shotNumber: Int, imagePath: String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
     onStatusMessage: (String) -> Unit,
     scope: CoroutineScope,
-    projectVideoOverride: String = "",
+    projectImageOverride: String = "",
     projectModelOverride: String = ""
 ) {
-    val resume = shot.hasPendingRemoteTask()
-    val providerId = (if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }).trim()
-    val providerBadge = providerId.ifBlank { "默认" }
-    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank { shot.modelName }.ifBlank { "默认模型" }
-    val isBusy = shot.status == ShotStatus.SUBMITTING || "video:${shot.id}" in busyShotActions
+    val providerBadge = projectImageOverride.ifBlank { "默认" }
+    val model = projectModelOverride.ifBlank { "默认模型" }
+    val isBusy = shot.status == ShotStatus.SUBMITTING || "keyframe:${shot.id}" in busyShotActions
     val canMoveUp = fullIndex > 0
     val canMoveDown = fullIndex in 0 until shots.lastIndex
     val isShotLocked = shot.id in lockedShotIds
     val isLockBusy = "lock:${shot.id}" in busyShotActions
     val shotReviewNotes = episodeReviewNotes.filter { it.shotId == shot.id }
     val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
-    var mediaExistence by remember(shot.id) { mutableStateOf(ShotMediaExistenceSnapshot()) }
+    var hasKeyframe by remember(shot.id, shot.keyframeLocalPath) { mutableStateOf(false) }
     LaunchedEffect(
         shot.id,
         shot.keyframeLocalPath,
         shot.status,
         shotHasBusyAction
     ) {
-        mediaExistence = withContext(Dispatchers.IO) {
-            computeShotMediaExistence(
-                keyframeLocalPath = shot.keyframeLocalPath
-            )
+        hasKeyframe = withContext(Dispatchers.IO) {
+            shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).isFile
         }
     }
     val unresolvedShotNotes = shotReviewNotes.filter { !it.resolved }
@@ -274,7 +219,7 @@ internal fun StoryboardShotCard(
             }
         }
 
-        if (isBusy || resume) {
+        if (isBusy) {
             LinearProgressIndicator(
                 progress = { (shot.progressPercent / 100f).coerceIn(0.05f, 1f) },
                 color = HuangguoColors.MangoGold,
@@ -292,11 +237,10 @@ internal fun StoryboardShotCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            val kfExists = mediaExistence.hasKeyframe
-            if (kfExists) {
+            if (hasKeyframe) {
                 AsyncImage(
                     model = File(shot.keyframeLocalPath),
-                    contentDescription = "首帧图预览",
+                    contentDescription = "分镜图预览",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .width(56.dp)
@@ -333,14 +277,11 @@ internal fun StoryboardShotCard(
         }
 
         val routeLabel = when {
-            resume -> "续接原任务"
-            projectVideoOverride.isNotBlank() -> "项目指定供应商"
+            projectImageOverride.isNotBlank() -> "项目指定供应商"
             projectModelOverride.isNotBlank() -> "项目指定模型"
             else -> "新任务首选"
         }
         Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        }
 
         if (shot.errorMessage.isNotBlank()) {
             Text(
@@ -350,7 +291,6 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Advanced Actions + Inline Drawers + Takes + Primary Action Row
         ShotAdvancedActionsAndDrawersSection(
             shot = shot,
             shots = shots,
@@ -363,25 +303,15 @@ internal fun StoryboardShotCard(
             compiledPromptsByShot = compiledPromptsByShot,
             providerBadge = providerBadge,
             isBusy = isBusy,
-            hasKeyframe = mediaExistence.hasKeyframe,
+            hasKeyframe = hasKeyframe,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
-            playingAudioShotId = playingAudioShotId,
-            onTogglePlayShotAudio = onTogglePlayShotAudio,
             wave8MultiSelectMode = wave8MultiSelectMode,
             wave8Selection = wave8Selection,
             onToggleWave8SelectShot = onToggleWave8SelectShot,
             wave8Busy = wave8Busy,
             onWave8BusyChange = onWave8BusyChange,
             wave8Actions = wave8Actions,
-            isCopyingShotVideo = isCopyingShotVideo,
-            isLoadingAbTakes = isLoadingAbTakes,
-            abCompareShotId = abCompareShotId,
-            onRequestAbCompare = onRequestAbCompare,
-            onRequestImportCustomAudio = onRequestImportCustomAudio,
-            onRequestImportLocalVideo = onRequestImportLocalVideo,
-            expandedTakesShotId = expandedTakesShotId,
-            onToggleExpandedTakes = onToggleExpandedTakes,
             expandedPromptShotId = expandedPromptShotId,
             onToggleExpandedPrompt = onToggleExpandedPrompt,
             expandedReviewShotId = expandedReviewShotId,
@@ -390,20 +320,12 @@ internal fun StoryboardShotCard(
             onReviewNoteTagDraftChange = onReviewNoteTagDraftChange,
             reviewNoteCommentDraft = reviewNoteCommentDraft,
             onReviewNoteCommentDraftChange = onReviewNoteCommentDraftChange,
-            expandedExtractFrameShotId = expandedExtractFrameShotId,
-            onToggleExpandedExtractFrame = onToggleExpandedExtractFrame,
-            extractFrameMsDraft = extractFrameMsDraft,
-            onExtractFrameMsDraftChange = onExtractFrameMsDraftChange,
             onDuplicateShot = onDuplicateShot,
-            onApplyPrevShotLastFrame = onApplyPrevShotLastFrame,
-            onListShotTakes = onListShotTakes,
-            onRestoreShotTake = onRestoreShotTake,
             onAddReviewNote = onAddReviewNote,
             onToggleReviewNoteResolved = onToggleReviewNoteResolved,
             onDeleteReviewNote = onDeleteReviewNote,
-            onExtractShotFrameAtMs = onExtractShotFrameAtMs,
             onPreviewShot = onPreviewShot,
-            onGenerateShot = onGenerateShot,
+            onGenerateKeyframe = onGenerateKeyframe,
             onEditShot = onEditShot,
             onDeleteShot = onDeleteShot,
             onCopyCompiledPrompt = onCopyCompiledPrompt,

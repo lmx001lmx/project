@@ -33,23 +33,17 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
-/**
- * Wave-8 单镜紧凑操作条（拆分、与下镜合并、上下移排序、AI 精修、导入音频/音效、口型回滚）。
- */
 @Composable
 fun Wave8ShotCardActionRow(
     shotId: String,
     canMergeNext: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
-    hasPreLipSyncBackup: Boolean,
     onSplitShot: (String) -> Unit,
     onMergeWithNext: (String) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onOpenAiRewrite: (String) -> Unit,
-    onImportCustomAudio: (String) -> Unit,
-    onRollbackLipSync: (String) -> Unit,
     modifier: Modifier = Modifier,
     canSplit: Boolean = true,
     isBusy: Boolean = false
@@ -109,27 +103,6 @@ fun Wave8ShotCardActionRow(
             modifier = Modifier.testTag(WAVE8_ACTION_AI_REWRITE_TAG),
             onClick = { onOpenAiRewrite(shotId) }
         )
-
-        Wave8CompactPillButton(
-            label = "导入音频",
-            icon = HuangguoIcons.RecordVoiceOver,
-            selected = false,
-            enabled = !isBusy,
-            modifier = Modifier.testTag(WAVE8_ACTION_IMPORT_AUDIO_TAG),
-            onClick = { onImportCustomAudio(shotId) }
-        )
-
-        if (hasPreLipSyncBackup) {
-            Wave8CompactPillButton(
-                label = "口型回滚",
-                icon = HuangguoIcons.History,
-                selected = false,
-                warningStyle = true,
-                enabled = !isBusy,
-                modifier = Modifier.testTag(WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG),
-                onClick = { onRollbackLipSync(shotId) }
-            )
-        }
     }
 }
 

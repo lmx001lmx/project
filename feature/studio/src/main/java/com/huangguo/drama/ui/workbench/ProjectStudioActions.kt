@@ -25,7 +25,6 @@ data class ProjectStudioWave2Actions(
     val onApplyBatchReplace: (suspend (projectId: String, episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope, ignoreCase: Boolean) -> Result<BatchReplacePreview>)? = null,
     val onLoadStyleControls: (suspend (projectId: String) -> ProjectStyleControls)? = null,
     val onUpdateStyleControls: (suspend (projectId: String, moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> ProjectStyleControls)? = null,
-    val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null,
 )
 
 data class ProjectStudioWave3Actions(
@@ -39,13 +38,6 @@ data class ProjectStudioWave3Actions(
     val onApplyPresetToShot: (suspend (shotId: String, preset: PromptPresetUiItem) -> Result<StoryboardShot>)? = null,
     val onApplyPresetToEpisode: (suspend (episodeId: String, preset: PromptPresetUiItem) -> Result<Int>)? = null,
     val onSaveCustomPresetFromShot: (suspend (projectId: String, name: String, category: String, promptSnippet: String) -> Result<PromptPresetUiItem>)? = null,
-    val onLoadShotTakes: (suspend (shotId: String) -> List<Any>)? = null,
-    val onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
-    val onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<Any>)? = null,
-    val onExportFcpXml: (suspend (episodeId: String) -> Result<File>)? = null,
-    val onExportAssSubtitles: (suspend (episodeId: String) -> Result<File>)? = null,
-    val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,
-    val onExportStoryboardPdf: (suspend (episodeId: String) -> Result<File>)? = null,
     val characterAnalyticsSummary: String = "",
     // 风格模板（方案 N-2）
     val availableTemplates: List<Pair<String, String>> = emptyList(),

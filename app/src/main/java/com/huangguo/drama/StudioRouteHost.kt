@@ -38,9 +38,7 @@ import com.huangguo.drama.data.moveEpisode
 import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
-import com.huangguo.drama.data.resolveBestCoverBackdrop
 import com.huangguo.drama.data.storyBibleCoverage
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotStatus
@@ -49,7 +47,6 @@ import com.huangguo.drama.ui.workbench.ProjectStudioScreen
 import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
 import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import com.huangguo.drama.work.BackgroundWorkPolicy
-import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -256,19 +253,14 @@ internal fun StudioRouteContent(
                 }
                 ok to fail
             },
-            onPublishToTheater = { _ ->
-                Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持剧场发布"))
-            },
             onGoToModelHub = onGoToModelHub,
             scenes = scenes,
             onSaveScene = { sc -> launchEdit { repository.saveScene(sc) } },
             onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-            onExportJianyingDraft = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
             onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
-            onAssembleEpisodeWithBgmVolume = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onReorderShot = { epId, shotId, moveUp ->
                 repository.reorderShot(epId, shotId, moveUp) { step ->
                     undoRedoManager.recordEdit(step)
@@ -278,8 +270,6 @@ internal fun StudioRouteContent(
             onUpdateCharacterOutfitState = { charId, outfitState ->
                 repository.updateCharacterOutfitState(projectId, charId, outfitState)
             },
-            onGenerateCoverPoster = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
-            onExportJianyingZip = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateNextEpisode = { projId ->
                 repository.generateNextEpisode(projId)
             },
@@ -320,9 +310,6 @@ internal fun StudioRouteContent(
                     bibleCoverage = runCatchingCancellable { withContext(Dispatchers.IO) { repository.storyBibleCoverage(projId) } }
                         .getOrDefault("设定覆盖范围暂不可用，请检查已提取章节")
                 }
-            },
-            onCleanupProjectCache = { projId ->
-                repository.cleanupCompletedEpisodeTempCache(projId)
             },
             onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount ->
                 repository.batchAdaptChaptersFaithfully(
@@ -366,13 +353,6 @@ internal fun StudioRouteContent(
                     visualPrompt = visualPrompt
                 )
             },
-            onUpdateShotAssetBindings = { shotId, characterIds, sceneId ->
-                repository.updateShotAssetBindings(
-                    shotId = shotId,
-                    characterIds = characterIds,
-                    sceneId = sceneId
-                )
-            },
             onExportStoryboardMarkdown = { projId, epId ->
                 repository.exportStoryboardScriptMarkdown(
                     projectId = projId,
@@ -401,6 +381,7 @@ internal fun StudioRouteContent(
                     targetCharacterId = targetCharacterId
                 )
             },
+            onExportStoryboardHtml = repository::exportStoryboardHtml,
             onExportPortableZip = { projId ->
                 repository.exportPortableProjectZip(projId)
             },
@@ -424,9 +405,6 @@ internal fun StudioRouteContent(
                     episodeState.undoVersion++
                 }
             },
-            onApplyPrevShotLastFrame = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
-            onListShotTakes = { _ -> emptyList() },
-            onRestoreShotTake = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onPreviewCompiledPrompt = { projId, shotId ->
                 repository.previewCompiledShotPrompt(projId, shotId)
             },
@@ -449,12 +427,6 @@ internal fun StudioRouteContent(
                     withContext(Dispatchers.IO) { repository.getProjectGlossary(projId) }
                 }.getOrNull()
             },
-            onExportStoryboardHtml = { epId ->
-                repository.exportStoryboardHtml(epId)
-            },
-            onGenerateCustomLongFilmCover = { _, _, _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
-            onBuildPublishMetadataKit = { _, _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
-            onRenderingActiveChanged = onRenderingActiveChanged,
             episodeProgressById = episodeProgressById,
             wave2Actions = remember(repository) { buildStudioWave2Actions(repository) },
             wave3Actions = studioProductionActions(

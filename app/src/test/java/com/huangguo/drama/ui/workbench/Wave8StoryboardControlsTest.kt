@@ -3,16 +3,13 @@ package com.huangguo.drama.ui.workbench
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoTheme
@@ -178,7 +175,6 @@ class Wave8StoryboardControlsTest {
         assertFalse(canMergeShotWithNext(crossEpisode, "a1"))
     }
 
-
     // ==================== Duration Validation ====================
 
     @Test
@@ -209,11 +205,9 @@ class Wave8StoryboardControlsTest {
 
     // ==================== Compose UI Tests ====================
 
-
     @Test
-    fun shotCardActionRowInvokesAllCallbacksAndRespectsDisabledAndBackupVisibility() {
+    fun shotCardActionRowInvokesComicActionsAndRespectsDisabledState() {
         val events = mutableListOf<String>()
-        var hasBackup by mutableStateOf(true)
         var canMerge by mutableStateOf(true)
         var canUp by mutableStateOf(true)
         var canDown by mutableStateOf(false)
@@ -225,24 +219,22 @@ class Wave8StoryboardControlsTest {
                     canMergeNext = canMerge,
                     canMoveUp = canUp,
                     canMoveDown = canDown,
-                    hasPreLipSyncBackup = hasBackup,
                     onSplitShot = { events += "split:$it" },
                     onMergeWithNext = { events += "merge:$it" },
                     onMoveUp = { events += "up" },
                     onMoveDown = { events += "down" },
                     onOpenAiRewrite = { events += "rewrite:$it" },
-                    onImportCustomAudio = { events += "audio:$it" },
-                    onRollbackLipSync = {}
                 )
             }
         }
 
+        composeRule.onNodeWithText("导入音频").assertDoesNotExist()
+        composeRule.onNodeWithText("口型回滚").assertDoesNotExist()
         composeRule.onNodeWithTag(WAVE8_ACTION_SPLIT_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_MERGE_NEXT_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_UP_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_AI_REWRITE_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_ACTION_IMPORT_AUDIO_TAG).performScrollTo().performClick()
 
         assertEquals(
             listOf(
@@ -250,13 +242,10 @@ class Wave8StoryboardControlsTest {
                 "merge:shot_8",
                 "up",
                 "rewrite:shot_8",
-                "audio:shot_8"
             ),
             events
         )
 
-        // 关闭回滚备份与合并权限后，按钮应隐藏/禁用
-        hasBackup = false
         canMerge = false
         canUp = false
         canDown = true

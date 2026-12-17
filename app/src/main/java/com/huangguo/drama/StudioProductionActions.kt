@@ -1,7 +1,6 @@
 package com.huangguo.drama
 
 import android.content.Context
-import android.widget.Toast
 import com.huangguo.drama.data.ContinuityCategory
 import com.huangguo.drama.data.ContinuityEntry
 import com.huangguo.drama.data.ContinuityStateStore
@@ -18,7 +17,6 @@ import com.huangguo.drama.data.autoOptimizeEpisodePacing
 import com.huangguo.drama.data.autoSanitizeEpisodePrompts
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportCurrentProjectAsTemplate
-import com.huangguo.drama.data.exportEpisodeAssSubtitles
 import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.presetStore
@@ -228,13 +226,6 @@ internal fun buildStudioWave3Actions(
             } catch (e: Exception) {
                 Result.failure(e)
             }
-        },
-        onLoadShotTakes = null,
-        onSelectFinalTake = null,
-        onCleanupObsoleteTakes = null,
-        onGeneratePublishPack = { _, _ -> Result.failure(UnsupportedOperationException("纯漫画工作台模式暂不支持视频发行包打包")) },
-        onExportStoryboardPdf = { _ ->
-            Result.failure(UnsupportedOperationException("纯漫画工作台请使用漫画导出 PDF"))
         },
         characterAnalyticsSummary = wave3CharAnalyticsSummary,
         availableTemplates = availableStyleTemplates,

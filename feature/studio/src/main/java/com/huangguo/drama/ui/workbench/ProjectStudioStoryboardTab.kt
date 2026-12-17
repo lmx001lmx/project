@@ -1,16 +1,12 @@
 package com.huangguo.drama.ui.workbench
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.unit.dp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -22,7 +18,6 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -34,28 +29,18 @@ internal fun ProjectStudioStoryboardTabHost(
     allShots: List<StoryboardShot>,
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
-    onGenerateShotVideo: suspend (String) -> Result<StoryboardShot>,
     onBatchGenerateEpisode: suspend (String) -> Pair<Int, Int>,
-    onSpeakDialogue: (String) -> Unit,
     scenes: List<SceneAsset>,
-    onGenerateKeyframe: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
-    onExtractPrevTailFrame: suspend (shotId: String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException("未配置尾帧提取")) },
-    onGenerateShotAudio: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
-    onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
+    onGenerateKeyframe: suspend (String) -> Result<StoryboardShot>,
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onOpenQueue: () -> Unit,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)? = null,
-    onUpdateShotAssetBindings: (suspend (shotId: String, characterIds: List<String>, sceneId: String) -> StoryboardShot?)? = null,
     lockedShotIds: Set<String>,
     onToggleShotLocked: (suspend (shotId: String) -> Boolean)? = null,
     onDuplicateShot: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
-    onBindLocalShotVideo: (suspend (shotId: String, videoFile: File) -> Result<StoryboardShot>)? = null,
-    onApplyPrevShotLastFrame: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
-    onListShotTakes: ((shotId: String) -> List<Any>)? = null,
-    onRestoreShotTake: (suspend (shotId: String, takePath: String) -> Result<StoryboardShot>)? = null,
     onPreviewCompiledPrompt: (suspend (projectId: String, shotId: String) -> Result<CompiledPromptPreview>)? = null,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
     wave2Actions: ProjectStudioWave2Actions,
@@ -70,7 +55,7 @@ internal fun ProjectStudioStoryboardTabHost(
     onConsumedHighlightShot: () -> Unit = {},
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
     estimateConfigKey: Any = Unit,
-    projectVideoOverride: String = "",
+    projectImageOverride: String = "",
     projectModelOverride: String = "",
     onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
 ) {
@@ -101,7 +86,7 @@ internal fun ProjectStudioStoryboardTabHost(
         onOpenQueue = onOpenQueue,
         onSaveEditedShot = onSaveEditedShot,
         onCreateShot = onCreateShot,
-        projectVideoOverride = projectVideoOverride,
+        projectImageOverride = projectImageOverride,
         projectModelOverride = projectModelOverride,
         project = project,
         episodes = episodes,
@@ -113,11 +98,6 @@ internal fun ProjectStudioStoryboardTabHost(
         busyShotActions = session.busyShotActions,
         onSaveShot = onSaveShot,
         onDeleteShot = onDeleteShot,
-        onGenerateShot = storyboardWiringOnGenerateShot(
-            onGenerateShotVideo,
-            scope,
-            session,
-        ),
         isBatchGenerating = session.isBatchGenerating,
         onBatchGenerate = storyboardWiringOnBatchGenerate(
             onBatchGenerateEpisode,
@@ -129,22 +109,7 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
-        onExtractPrevTailFrame = storyboardWiringOnExtractPrevTailFrame(
-            onExtractPrevTailFrame,
-            scope,
-            session,
-        ),
-        onGenerateShotAudio = storyboardWiringOnGenerateShotAudio(
-            onGenerateShotAudio,
-            scope,
-            session,
-        ),
         scenes = scenes,
-        onApplyLipSync = storyboardWiringOnApplyLipSync(
-            onApplyLipSync,
-            scope,
-            session,
-        ),
         onUploadLocalImage = onUploadLocalImage,
         isReorderingShots = session.isReorderingShots,
         onReorderShot = storyboardWiringOnReorderShot(
@@ -175,13 +140,6 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
-        onUpdateShotAssetBindings = storyboardWiringOnUpdateShotAssetBindings(
-            allShots,
-            onSaveShot,
-            onUpdateShotAssetBindings,
-            scope,
-            session,
-        ),
         lockedShotIds = lockedShotIds,
         onToggleShotLocked = storyboardWiringOnToggleShotLocked(
             onToggleShotLocked,
@@ -190,22 +148,6 @@ internal fun ProjectStudioStoryboardTabHost(
         ),
         onDuplicateShot = storyboardWiringOnDuplicateShot(
             onDuplicateShot,
-            scope,
-            session,
-        ),
-        onBindLocalShotVideo = storyboardWiringOnBindLocalShotVideo(
-            onBindLocalShotVideo,
-            session,
-        ),
-        onApplyPrevShotLastFrame = storyboardWiringOnApplyPrevShotLastFrame(
-            onExtractPrevTailFrame,
-            onApplyPrevShotLastFrame,
-            scope,
-            session,
-        ),
-        onListShotTakes = { shotId -> onListShotTakes?.invoke(shotId) ?: emptyList() },
-        onRestoreShotTake = storyboardWiringOnRestoreShotTake(
-            onRestoreShotTake,
             scope,
             session,
         ),
@@ -277,11 +219,6 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
             episodeState,
         ),
-        onExtractShotFrameAtMs = storyboardWiringOnExtractShotFrameAtMs(
-            wave2Actions,
-            scope,
-            session,
-        ),
         onStatusMessage = { msg -> session.statusBanner = msg },
         onPreviewShot = storyboardWiringOnPreviewShot(
             episodeState,
@@ -332,9 +269,6 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
-        onLoadShotTakes = wave3Actions.onLoadShotTakes,
-        onSelectFinalTake = wave3Actions.onSelectFinalTake,
-        onCleanupObsoleteTakes = wave3Actions.onCleanupObsoleteTakes,
         canUndo = wave3Actions.canUndo,
         canRedo = wave3Actions.canRedo,
         undoCount = wave3Actions.undoCount,
@@ -382,7 +316,6 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
             selectedEpisodeId,
         ),
-        onSpeakDialogue = onSpeakDialogue,
         wave8Actions = wave8Actions,
         highlightShotId = highlightShotId,
         onConsumedHighlightShot = onConsumedHighlightShot,

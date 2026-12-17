@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import com.huangguo.drama.runCatchingCancellable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,8 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,31 +24,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 
 internal val SFX_CUE_CYCLE = listOf(
     "", "slap", "boom", "heartbeat", "shatter", "whoosh",
@@ -59,7 +47,6 @@ internal val SFX_CUE_CYCLE = listOf(
 )
 
 internal val TRANSITION_TYPE_CYCLE = listOf("cut", "flash_white", "fade_black")
-
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,22 +65,12 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     hasKeyframe: Boolean = false,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
-    playingAudioShotId: String?,
-    onTogglePlayShotAudio: (StoryboardShot) -> Unit,
     wave8MultiSelectMode: Boolean,
     wave8Selection: Wave8StoryboardSelectionState,
     onToggleWave8SelectShot: (String) -> Unit,
     wave8Busy: Boolean,
     onWave8BusyChange: (Boolean) -> Unit,
     wave8Actions: StudioWave8Actions,
-    isCopyingShotVideo: Boolean,
-    isLoadingAbTakes: Boolean,
-    abCompareShotId: String?,
-    onRequestAbCompare: (StoryboardShot) -> Unit,
-    onRequestImportCustomAudio: (String) -> Unit,
-    onRequestImportLocalVideo: (String) -> Unit,
-    expandedTakesShotId: String?,
-    onToggleExpandedTakes: (String) -> Unit,
     expandedPromptShotId: String?,
     onToggleExpandedPrompt: (String) -> Unit,
     expandedReviewShotId: String?,
@@ -102,20 +79,12 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     onReviewNoteTagDraftChange: (ReviewIssueTag) -> Unit,
     reviewNoteCommentDraft: String,
     onReviewNoteCommentDraftChange: (String) -> Unit,
-    expandedExtractFrameShotId: String?,
-    onToggleExpandedExtractFrame: (String) -> Unit,
-    extractFrameMsDraft: String,
-    onExtractFrameMsDraftChange: (String) -> Unit,
     onDuplicateShot: (shotId: String) -> Unit,
-    onApplyPrevShotLastFrame: (shotId: String) -> Unit,
-    onListShotTakes: (shotId: String) -> List<Any> = { emptyList() },
-    onRestoreShotTake: (shotId: String, takePath: String) -> Unit,
     onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit,
     onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit,
     onDeleteReviewNote: (noteId: String) -> Unit,
-    onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit,
-    onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
-    onGenerateShot: (String) -> Unit,
+    onPreviewShot: (shotId: String, shotNumber: Int, imagePath: String) -> Unit,
+    onGenerateKeyframe: (String) -> Unit,
     onEditShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
@@ -123,10 +92,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     scope: CoroutineScope
 ) {
     val dupBusy = "dup:${shot.id}" in busyShotActions
-    val localVideoBusy = "local_video:${shot.id}" in busyShotActions
-    val prevLastFrameBusy = "prev_last_frame:${shot.id}" in busyShotActions
     val promptPreviewBusy = "prompt_preview:${shot.id}" in busyShotActions
-    val isPlayingThisShotAudio = playingAudioShotId == shot.id
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -156,7 +122,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 shots[fullIndex + 1].id !in lockedShotIds,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
-            hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
             onSplitShot = { id ->
                 scope.launch {
                     onWave8BusyChange(true)
@@ -201,50 +166,8 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 }
             },
             onOpenAiRewrite = { id -> wave8Actions.onOpenSingleShotRewrite(id) },
-            onImportCustomAudio = onRequestImportCustomAudio,
-            onRollbackLipSync = { id ->
-                scope.launch {
-                    onWave8BusyChange(true)
-                    try {
-                        Result.failure<Unit>(UnsupportedOperationException("漫画工作台暂不支持对口型回滚"))
-                            .onSuccess { onStatusMessage("已回滚到口型同步前原片") }
-                            .onFailure { onStatusMessage("回滚失败：${it.message ?: "未知错误"}") }
-                    } finally {
-                        onWave8BusyChange(false)
-                    }
-                }
-            },
             isBusy = wave8Busy
         )
-        ChipButton(
-            label = if (localVideoBusy || isCopyingShotVideo) "导入中..." else "导入本地视频",
-            selected = false,
-            enabled = !localVideoBusy && !isCopyingShotVideo
-        ) {
-            onRequestImportLocalVideo(shot.id)
-        }
-        if (shot.shotIndex > 1) {
-            ChipButton(
-                label = if (prevLastFrameBusy) "承接中..." else "承接上镜尾帧",
-                selected = false,
-                enabled = !prevLastFrameBusy
-            ) {
-                onApplyPrevShotLastFrame(shot.id)
-            }
-        }
-        ChipButton(
-            label = if (expandedTakesShotId == shot.id) "收起历史版本" else "历史版本 (Take)",
-            selected = expandedTakesShotId == shot.id
-        ) {
-            onToggleExpandedTakes(shot.id)
-        }
-        ChipButton(
-            label = if (isLoadingAbTakes && abCompareShotId == shot.id) "加载Take..." else "A/B 对比",
-            selected = abCompareShotId == shot.id,
-            enabled = !isLoadingAbTakes
-        ) {
-            onRequestAbCompare(shot)
-        }
         ChipButton(
             label = if (promptPreviewBusy) "编译中..." else "查看最终提示词",
             selected = expandedPromptShotId == shot.id,
@@ -261,16 +184,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             selected = expandedReviewShotId == shot.id || unresolvedShotNotes.isNotEmpty()
         ) {
             onToggleExpandedReview(shot.id)
-        }
-        val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
-        if (shot.keyframeLocalPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
-            ChipButton(
-                label = if (extractFrameBusy) "抽帧中..." else "精准抽帧",
-                selected = expandedExtractFrameShotId == shot.id,
-                enabled = !extractFrameBusy
-            ) {
-                onToggleExpandedExtractFrame(shot.id)
-            }
         }
     }
 
@@ -369,58 +282,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         }
     }
 
-    if (expandedExtractFrameShotId == shot.id) {
-        val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(HuangguoColors.InsetSurface)
-                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "精准毫秒级抽帧（抽取并承接至下一镜首帧）",
-                color = HuangguoColors.TextPrimary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(500L to "0.5s", 1500L to "1.5s", 3000L to "3.0s").forEach { (msVal, lbl) ->
-                    ChipButton(
-                        label = lbl,
-                        selected = extractFrameMsDraft.trim() == msVal.toString()
-                    ) {
-                        onExtractFrameMsDraftChange(msVal.toString())
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = extractFrameMsDraft,
-                onValueChange = onExtractFrameMsDraftChange,
-                label = { Text("抽帧时间戳 (毫秒)") },
-                singleLine = true,
-                colors = studioFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                ChipButton(
-                    label = if (extractFrameBusy) "抽帧中..." else "抽取并设为下镜首帧",
-                    selected = true,
-                    enabled = !extractFrameBusy
-                ) {
-                    val parsedMs = extractFrameMsDraft.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 1500L
-                    onExtractShotFrameAtMs(shot.id, parsedMs, true)
-                    onToggleExpandedExtractFrame(shot.id)
-                }
-            }
-        }
-    }
-
     if (expandedPromptShotId == shot.id) {
         val compiled = compiledPromptsByShot[shot.id]
         Column(
@@ -512,7 +373,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (isBusy) HuangguoColors.SurfaceElevated else HuangguoColors.AccentSoftBg)
                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                .clickable(enabled = !isBusy && shot.id !in lockedShotIds) { onGenerateShot(shot.id) }
+                .clickable(enabled = !isBusy && shot.id !in lockedShotIds) { onGenerateKeyframe(shot.id) }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
@@ -527,7 +388,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 Text(
                     text = when {
                         shot.id in lockedShotIds -> "解锁后生成"
-                        shot.hasPendingRemoteTask() -> "续接 $providerBadge 任务"
                         hasKeyframe -> "用 $providerBadge 重绘"
                         else -> "用 $providerBadge 生成"
                     },

@@ -26,8 +26,6 @@ const val WAVE8_ACTION_MERGE_NEXT_TAG = "wave8_action_merge_next"
 const val WAVE8_ACTION_MOVE_UP_TAG = "wave8_action_move_up"
 const val WAVE8_ACTION_MOVE_DOWN_TAG = "wave8_action_move_down"
 const val WAVE8_ACTION_AI_REWRITE_TAG = "wave8_action_ai_rewrite"
-const val WAVE8_ACTION_IMPORT_AUDIO_TAG = "wave8_action_import_audio"
-const val WAVE8_ACTION_ROLLBACK_LIPSYNC_TAG = "wave8_action_rollback_lipsync"
 
 /**
  * Wave-8 分镜多选状态容器（纯不可变值对象，便于单测与 Compose 状态驱动）。
@@ -173,7 +171,6 @@ data class Wave8ShotActionEligibility(
     val canMergeNext: Boolean,
     val canMoveUp: Boolean,
     val canMoveDown: Boolean,
-    val hasPreLipSyncBackup: Boolean,
     val isLocked: Boolean
 )
 
@@ -236,13 +233,6 @@ fun canSplitShot(
 ): Boolean = !isBusy && shotId.isNotBlank() && shotId !in lockedShotIds
 
 /**
- * 判断指定分镜是否具备可回滚的对口型前原始视频备份。
- */
-fun hasPreLipSyncBackupForShot(
-    shot: StoryboardShot,
-): Boolean = false
-
-/**
  * 一次性计算单镜在 Wave-8 操作条中的所有可用性状态。
  */
 fun resolveWave8ShotActionEligibility(
@@ -257,7 +247,6 @@ fun resolveWave8ShotActionEligibility(
         canMergeNext = canMergeShotWithNext(shots, shot.id, lockedShotIds, isBusy),
         canMoveUp = canMoveShotUp(shots, shot.id, isBusy),
         canMoveDown = canMoveShotDown(shots, shot.id, isBusy),
-        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot),
         isLocked = isLocked
     )
 }

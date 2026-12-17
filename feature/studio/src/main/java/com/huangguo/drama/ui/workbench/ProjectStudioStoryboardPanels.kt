@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import com.huangguo.drama.runCatchingCancellable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +16,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,9 +26,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun SourceNovelPreviewCard(
@@ -230,19 +225,4 @@ internal fun EpisodeCostEstimateCard(
             }
         }
     }
-}
-
-
-@Composable
-internal fun StoryboardAbCompareDialogHost(
-    targetShot: StoryboardShot,
-    candidates: List<Any>,
-    onCandidatesUpdated: (List<Any>) -> Unit,
-    onDismiss: () -> Unit,
-    onLoadShotTakes: (suspend (shotId: String) -> List<Any>)?,
-    onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)?,
-    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<Any>)?,
-    onStatusMessage: (String) -> Unit,
-    scope: CoroutineScope
-) {
 }
