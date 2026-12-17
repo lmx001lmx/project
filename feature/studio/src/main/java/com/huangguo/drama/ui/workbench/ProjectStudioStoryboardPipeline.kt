@@ -310,8 +310,6 @@ internal fun StoryboardPipelineTab(
                         selectedEpisodeId = selectedEpisodeId,
                         shots = shots,
                         filteredShots = filteredShots,
-                        projectImageOverride = projectImageOverride,
-                        projectModelOverride = projectModelOverride,
                         lockedShotIds = lockedShotIds,
                         selectedPresetShotId = selectedPresetShotId,
                         canUndo = canUndo,

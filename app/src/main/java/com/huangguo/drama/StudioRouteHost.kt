@@ -444,13 +444,11 @@ internal fun StudioRouteContent(
                 onTemplateRefresh = onTemplateRefresh,
             ),
             wave8Actions = buildStudioWave8Actions(
-                context = context,
                 repo = repository,
                 allShotsProvider = { shots },
                 onOpenGlobalSearch = { showWave8GlobalSearch = true },
                 onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
                 onOpenProjectModelRouting = { showWave8ModelRouting = true },
-                backgroundPolicy = backgroundPolicy
             ),
             projectRoutingConfig = wave8ProjectRouting,
             isRoutingCorrupted = routingHealthError != null,

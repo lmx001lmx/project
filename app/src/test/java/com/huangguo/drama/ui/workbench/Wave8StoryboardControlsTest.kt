@@ -15,7 +15,6 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -175,35 +174,31 @@ class Wave8StoryboardControlsTest {
         assertFalse(canMergeShotWithNext(crossEpisode, "a1"))
     }
 
-    // ==================== Duration Validation ====================
+    // ==================== Compose UI Tests ====================
 
     @Test
-    fun durationValidationRejectsOutOfRangeAndMalformedInputs() {
-        assertFalse(validateWave8BatchDuration(0).isValid)
-        assertFalse(validateWave8BatchDuration(-3).isValid)
-        assertFalse(validateWave8BatchDuration(31).isValid)
-
-        val minValid = validateWave8BatchDuration(1)
-        assertTrue(minValid.isValid)
-        assertNull(minValid.errorMessage)
-
-        val maxValid = validateWave8BatchDuration(30)
-        assertTrue(maxValid.isValid)
-
-        // 字符串校验
-        assertFalse(validateWave8BatchDuration("").isValid)
-        assertFalse(validateWave8BatchDuration("   ").isValid)
-        assertFalse(validateWave8BatchDuration("abc").isValid)
-        assertFalse(validateWave8BatchDuration("4.5").isValid)
-        assertFalse(validateWave8BatchDuration("0").isValid)
-        assertFalse(validateWave8BatchDuration("31").isValid)
-
-        val parsed = validateWave8BatchDuration(" 12 ")
-        assertTrue(parsed.isValid)
-        assertNull(parsed.errorMessage)
+    fun batchDeleteConfirmsAndSkipsLockedShots() {
+        var deleted = emptyList<String>()
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8StoryboardBatchBar(
+                    selectionState = Wave8StoryboardSelectionState(true, setOf("b", "a")),
+                    allShotIds = listOf("a", "b"),
+                    lockedShotIds = setOf("a"),
+                    onSelectAll = {},
+                    onClearSelection = {},
+                    onBatchLock = { _, _ -> },
+                    onBatchDelete = { deleted = it }
+                )
+            }
+        }
+        composeRule.onNodeWithText("改时长").assertDoesNotExist()
+        composeRule.onNodeWithText("切换厂商").assertDoesNotExist()
+        composeRule.onNodeWithTag(WAVE8_BATCH_DELETE_TAG).performClick()
+        composeRule.runOnIdle { assertTrue(deleted.isEmpty()) }
+        composeRule.onNodeWithTag(WAVE8_BATCH_DELETE_CONFIRM_TAG).performClick()
+        composeRule.runOnIdle { assertEquals(listOf("b"), deleted) }
     }
-
-    // ==================== Compose UI Tests ====================
 
     @Test
     fun shotCardActionRowInvokesComicActionsAndRespectsDisabledState() {

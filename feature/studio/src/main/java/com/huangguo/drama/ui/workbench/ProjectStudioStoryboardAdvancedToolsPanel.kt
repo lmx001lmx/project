@@ -46,8 +46,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     selectedEpisodeId: String,
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
-    projectImageOverride: String = "",
-    projectModelOverride: String = "",
     lockedShotIds: Set<String>,
     selectedPresetShotId: String?,
     canUndo: Boolean,
@@ -236,26 +234,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                                         onWave8BusyChange(false)
                                     }
                                 }
-                            },
-                            onBatchChangeProvider = { ids, providerId ->
-                                scope.launch {
-                                    if (projectImageOverride.isNotBlank()) {
-                                        onStatusMessage("项目已指定 $projectImageOverride，请先在项目模型路由中修改供应商")
-                                        return@launch
-                                    }
-                                    onWave8BusyChange(true)
-                                    try {
-                                        val modelName = projectModelOverride.ifBlank { "" }
-                                        wave8Actions.onBatchChangeProvider(selectedEpisodeId, ids, providerId, modelName)
-                                            .onSuccess { n -> onStatusMessage("已更新 $n 个分镜的首选模型：$providerId · $modelName") }
-                                            .onFailure { onStatusMessage("批量切换厂商失败：${it.message ?: "未知错误"}") }
-                                    } finally {
-                                        onWave8BusyChange(false)
-                                    }
-                                }
-                            },
-                            onBatchChangeDuration = { _, _ ->
-                                onStatusMessage("纯漫画工作台模式暂不支持批量改时长")
                             },
                             onBatchDelete = { ids ->
                                 scope.launch {

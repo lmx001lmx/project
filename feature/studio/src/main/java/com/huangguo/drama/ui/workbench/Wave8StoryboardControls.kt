@@ -1,11 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
-import androidx.compose.foundation.layout.size
 import com.huangguo.drama.domain.model.StoryboardShot
-
-const val WAVE8_MIN_SHOT_DURATION_SECONDS = 1
-const val WAVE8_MAX_SHOT_DURATION_SECONDS = 30
-val WAVE8_PRESET_DURATIONS_SECONDS: List<Int> = listOf(3, 5, 8, 10, 15)
 
 const val WAVE8_BATCH_BAR_TAG = "wave8_storyboard_batch_bar"
 const val WAVE8_BATCH_SELECT_ALL_TAG = "wave8_batch_select_all"
@@ -13,11 +8,7 @@ const val WAVE8_BATCH_CLEAR_TAG = "wave8_batch_clear"
 const val WAVE8_BATCH_EXIT_TAG = "wave8_batch_exit"
 const val WAVE8_BATCH_LOCK_TAG = "wave8_batch_lock"
 const val WAVE8_BATCH_UNLOCK_TAG = "wave8_batch_unlock"
-const val WAVE8_BATCH_PROVIDER_TAG = "wave8_batch_provider"
-const val WAVE8_BATCH_DURATION_TAG = "wave8_batch_duration"
 const val WAVE8_BATCH_DELETE_TAG = "wave8_batch_delete"
-const val WAVE8_BATCH_DURATION_INPUT_TAG = "wave8_batch_duration_input"
-const val WAVE8_BATCH_DURATION_CONFIRM_TAG = "wave8_batch_duration_confirm"
 const val WAVE8_BATCH_DELETE_CONFIRM_TAG = "wave8_batch_delete_confirm"
 
 const val WAVE8_SHOT_ACTION_ROW_TAG = "wave8_shot_action_row"
@@ -117,51 +108,6 @@ data class Wave8StoryboardSelectionState(
         return result
     }
 }
-
-/**
- * 批量时长输入校验结果。
- */
-data class Wave8DurationValidationResult(
-    val isValid: Boolean,
-    val errorMessage: String? = null
-)
-
-/**
- * 校验整数形式的分镜时长是否在合法范围（1..30 秒）。
- */
-fun validateWave8BatchDuration(seconds: Int): Wave8DurationValidationResult {
-    return if (seconds in WAVE8_MIN_SHOT_DURATION_SECONDS..WAVE8_MAX_SHOT_DURATION_SECONDS) {
-        Wave8DurationValidationResult(isValid = true)
-    } else {
-        Wave8DurationValidationResult(
-            isValid = false,
-            errorMessage = "时长需在 ${WAVE8_MIN_SHOT_DURATION_SECONDS}–${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒之间"
-        )
-    }
-}
-
-/**
- * 校验文本输入形式的分镜时长。
- */
-fun validateWave8BatchDuration(rawInput: String): Wave8DurationValidationResult {
-    val trimmed = rawInput.trim()
-    if (trimmed.isEmpty()) {
-        return Wave8DurationValidationResult(
-            isValid = false,
-            errorMessage = "请输入时长（${WAVE8_MIN_SHOT_DURATION_SECONDS}–${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒）"
-        )
-    }
-    val parsed = trimmed.toIntOrNull()
-        ?: return Wave8DurationValidationResult(
-            isValid = false,
-            errorMessage = "请输入有效整数秒数"
-        )
-    return validateWave8BatchDuration(parsed)
-}
-
-/**
- * 将时长安全钳位到 1..30 秒区间。
- */
 
 /**
  * 单镜操作可用性快照（供卡片渲染与纯逻辑单测共用）。

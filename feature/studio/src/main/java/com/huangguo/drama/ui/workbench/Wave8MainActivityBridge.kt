@@ -11,10 +11,8 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
-import com.huangguo.drama.data.batchArchiveAssembledEpisodes
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
-import com.huangguo.drama.data.batchUpdateShotsProvider
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.data.remote.ShotRewriteContext
@@ -30,8 +28,6 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.runCatchingCancellable
-import com.huangguo.drama.work.BackgroundWorkPolicy
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,13 +38,11 @@ import kotlinx.coroutines.withContext
  * 抽离为独立顶层函数，避免 `MainActivity` 字节码膨胀触发 `MethodTooLargeException`。
  */
 fun buildStudioWave8Actions(
-    context: Context,
     repo: DramaRepository,
     allShotsProvider: () -> List<StoryboardShot>,
     onOpenGlobalSearch: () -> Unit,
     onOpenSingleShotRewrite: (String) -> Unit,
     onOpenProjectModelRouting: (String) -> Unit,
-    backgroundPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy()
 ): StudioWave8Actions = StudioWave8Actions(
     onSplitShot = { shotId ->
         withContext(Dispatchers.IO) { repo.splitStoryboardShot(shotId) }
@@ -74,11 +68,6 @@ fun buildStudioWave8Actions(
             runCatchingCancellable { repo.batchSetShotsLocked(shotIds, locked) }
         }
     },
-    onBatchChangeProvider = { episodeId, shotIds, providerId, modelName ->
-        withContext(Dispatchers.IO) {
-            runCatchingCancellable { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
-        }
-    },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.batchDeleteShots(episodeId, shotIds) }
@@ -87,33 +76,6 @@ fun buildStudioWave8Actions(
     onOpenGlobalSearch = onOpenGlobalSearch,
     onOpenSingleShotRewrite = onOpenSingleShotRewrite,
     onOpenProjectModelRouting = onOpenProjectModelRouting,
-    onReframeEpisodeVideo = { _, _, _, _, _ ->
-        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持视频画幅重裁"))
-    },
-    onExportFcpXmlZip = { _ ->
-        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，请使用 PDF/CBZ 导出"))
-    },
-    onEnqueueBackgroundAssemble = { _, _ -> "" },
-    onEnqueueBackgroundMergeLongFilm = { _, _ -> "" },
-    onBatchArchiveEpisodes = { projectId, episodeIds, _ ->
-        withContext(Dispatchers.IO) {
-            val outDir = File(context.filesDir, "exports/batch_archive_${System.currentTimeMillis()}")
-            repo.batchArchiveAssembledEpisodes(projectId, episodeIds, outDir).mapCatching { report ->
-                val zip = File(report.archiveZipPath)
-                check(report.succeededEpisodes.map { it.episodeId }.toSet() == episodeIds.toSet() &&
-                    report.requestedCount > 0 && report.failedCount == 0 && report.missingCount == 0 &&
-                    zip.isFile && zip.length() > 0L) {
-                    buildList {
-                        add("未生成完整 ZIP（${report.succeededCount}/${report.requestedCount} 集可用）")
-                        report.failedEpisodes.forEach { (id, reason) -> add("$id：$reason") }
-                        report.missingEpisodeIds.forEach { add("$it：剧集或成片缺失") }
-                        report.succeededEpisodes.forEach { add("第${it.episodeNumber}集：已复制") }
-                    }.joinToString("；")
-                }
-                zip
-            }
-        }
-    }
 )
 
 /**
