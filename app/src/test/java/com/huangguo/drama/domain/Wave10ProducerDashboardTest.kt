@@ -37,6 +37,7 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 episodeNumber = 1,
                 title = "第一章 雨夜归来",
+                exportedComicPath = "/tmp/ep_1.png",
                 synopsis = "开篇"
             ),
             Episode(
@@ -433,7 +434,8 @@ class Wave10ProducerDashboardTest {
             projectId = project.id,
             episodeNumber = 1,
             title = "圆满收官",
-            synopsis = "全流程交付完成"
+            synopsis = "全流程交付完成",
+            exportedComicPath = "/tmp/healthy.png"
         )
         val healthyChars = listOf(
             CharacterAsset(

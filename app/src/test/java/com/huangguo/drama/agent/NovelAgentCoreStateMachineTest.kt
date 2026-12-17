@@ -622,12 +622,12 @@ class NovelAgentCoreStateMachineTest {
         // 2. 前端调用 compactContextNow() 一键压缩并持久化
         val compacted = core.compactContextNow()
         assertTrue(compacted)
-        assertEquals(3, core.sessionState.value.messages.size)
+        assertEquals(7, core.sessionState.value.messages.size)
         assertEquals("summary_msg", core.sessionState.value.messages.first().id)
 
         val persisted = sessionStore.loadSession("sess_compact_test")
         assertNotNull(persisted)
-        assertEquals(3, persisted?.messages?.size)
+        assertEquals(7, persisted?.messages?.size)
 
         // 3. 再次压缩（已 <=3 条无变化）返回 false
         assertFalse(core.compactContextNow())

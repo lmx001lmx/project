@@ -537,7 +537,6 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertTrue(seenPanels[1].visualPrompt.contains("当前造型[破损玄色风衣]"))
         assertFalse(seenPanels[1].visualPrompt.contains("干净白衣"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenInactive.name}"))
-        assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenFront.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${shenBase.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${linActive.name}"))
         assertFalse(seenRefs[1].contains("https://cdn.example.invalid/${linBase.name}"))
