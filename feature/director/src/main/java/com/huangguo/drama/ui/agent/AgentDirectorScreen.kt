@@ -163,7 +163,6 @@ fun AgentDirectorScreen(
     onCancelComicBusy: () -> Unit = {},
     onShareComic: (chapterId: String, paths: List<String>) -> Unit = { _, _ -> },
     onShareComicPanel: (panelId: String) -> Unit = {},
-    onConvertComicToMotion: (chapterId: String) -> Unit = {},
     onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingComicPanels: () -> Unit = {},
     onExportComic: (chapterId: String?, exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _, _ -> },
@@ -206,31 +205,51 @@ fun AgentDirectorScreen(
         activeSubPage = AgentSubPage.SETTINGS_HUB
     }
 
-    val readySlotCount = remember(registryState, configuredKeyAliases) {
-        AgentModelSlot.entries.count { slot ->
-            val profile = registryState.profileFor(slot)
-            profile != null && profile.credentialsReady(configuredKeyAliases)
+    val readySlots = remember(registryState, configuredKeyAliases) {
+        AgentModelSlot.entries.filter { slot ->
+            registryState.profileFor(slot)?.credentialsReady(configuredKeyAliases) == true
+        }.toSet()
+    }
+    val isDirectorReady = AgentModelSlot.DIRECTOR in readySlots
+    val allSlotsReady = readySlots.size == AgentModelSlot.entries.size
+    val modelBannerSummary = remember(registryState, readySlots) {
+        if (!allSlotsReady) {
+            val labels = listOf(
+                AgentModelSlot.DIRECTOR to "总导演", AgentModelSlot.IMAGE to "绘图",
+                AgentModelSlot.VISION to "视觉质检", AgentModelSlot.SCRIPT to "编剧"
+            )
+            return@remember "点此配置 " + labels.filterNot { it.first in readySlots }.joinToString("、") { it.second }
         }
-    }
-    val isDirectorReady = remember(registryState, configuredKeyAliases) {
-        val directorProfile = registryState.profileFor(AgentModelSlot.DIRECTOR)
-        directorProfile != null &&
-            directorProfile.credentialsReady(configuredKeyAliases)
-    }
-
-    val modelBannerSummary = remember(registryState, configuredKeyAliases) {
         fun slotShort(slot: AgentModelSlot): String {
             val profile = registryState.profileFor(slot) ?: return "未配置"
-            val ready = profile.credentialsReady(configuredKeyAliases)
             val label = profile.name.ifBlank { profile.modelName }.ifBlank { "未配置" }
             val thinkingTag = if (slot == AgentModelSlot.DIRECTOR && profile.thinkingEnabled && profile.supportsThinkingConfig) {
                 "[思考·${profile.thinkingEffort.shortLabel}]"
             } else {
                 ""
             }
-            return if (ready) "$label$thinkingTag" else "$label(缺密钥)"
+            return "$label$thinkingTag"
         }
         "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 质检 ${slotShort(AgentModelSlot.VISION)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
+    }
+
+    val busy = sessionState.isRunning || isImportingNovel || isComicBusy || sessionState.pendingApproval != null
+    fun sendPrompt(text: String, onQueued: () -> Unit = {}) {
+        when {
+            text.isBlank() -> return
+            busy -> Toast.makeText(context, "请先完成当前任务或确认待处理操作", Toast.LENGTH_SHORT).show()
+            !isDirectorReady -> openModelSettings()
+            else -> onSendMessage(text, onQueued)
+        }
+    }
+    val lastPrompt = remember(sessionState.messages) {
+        val messages = sessionState.messages
+        val index = messages.indexOfLast { it.role == AgentMessageRole.USER }
+        messages.getOrNull(index)?.takeIf {
+            it.content.isNotBlank() && messages.drop(index).none { m ->
+                m.toolInvocations.isNotEmpty() || m.artifactPaths.isNotEmpty()
+            }
+        }
     }
 
     val completedEpisodes = validExports.filter { it.projectId == activeProject?.id }
@@ -368,14 +387,14 @@ fun AgentDirectorScreen(
                         // 2. 模型状态胶囊 Banner（点击直达模型与密钥）
                         Text(
                             text = modelBannerSummary,
-                            color = if (isDirectorReady) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
+                            color = if (allSlotsReady) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (isDirectorReady) HuangguoColors.SandContainer else HuangguoColors.WarningSoftBg
+                                    if (allSlotsReady) HuangguoColors.SandContainer else HuangguoColors.WarningSoftBg
                                 )
                                 .clickable(onClick = openModelSettings)
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
@@ -513,24 +532,11 @@ fun AgentDirectorScreen(
                             hasCompletedEpisodes = completedEpisodes.isNotEmpty(),
                             onOpenPlusMenu = { showPlusMenuDialog = true },
                             onImportNovelFile = onImportNovelFile,
-                            onQuickPrompt = { prompt ->
-                                if (sessionState.isRunning) {
-                                    Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
-                                } else if (!isDirectorReady) {
-                                    Toast.makeText(context, "请先配置总导演 API Key", Toast.LENGTH_SHORT).show()
-                                    openModelSettings()
-                                } else {
-                                    onSendMessage(prompt) {}
-                                }
-                            },
+                            onQuickPrompt = { sendPrompt(it) },
                             onSend = {
                                 val trimmed = drafts[draftKey].trim()
-                                if (!isDirectorReady) {
-                                    openModelSettings()
-                                } else if (trimmed.isNotEmpty()) {
-                                    onSendMessage(trimmed) {
-                                        if (drafts[draftKey].trim() == trimmed) drafts[draftKey] = ""
-                                    }
+                                sendPrompt(trimmed) {
+                                    if (drafts[draftKey].trim() == trimmed) drafts[draftKey] = ""
                                 }
                             },
                             onPauseRun = onPauseRun
@@ -561,16 +567,10 @@ fun AgentDirectorScreen(
                                 .weight(1f)
                         ) {
                             AgentEmptyWelcomeHero(
-                                readySlotCount = readySlotCount,
+                                readySlotCount = readySlots.size,
                                 isDirectorReady = isDirectorReady,
                                 onImportNovelFile = onImportNovelFile,
-                                onQuickPrompt = { text ->
-                                    when {
-                                        !isDirectorReady -> openModelSettings()
-                                        sessionState.isRunning -> Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
-                                        else -> onSendMessage(text) {}
-                                    }
-                                },
+                                onQuickPrompt = { sendPrompt(it) },
                                 onOpenModelSettings = openModelSettings,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -608,7 +608,17 @@ fun AgentDirectorScreen(
                             items(sessionState.messages, key = { it.id }) { message ->
                                 when (message.role) {
                                     AgentMessageRole.USER -> {
-                                        UserMessageBubble(message = message)
+                                        UserMessageBubble(
+                                            message = message,
+                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)) },
+                                            onReuse = {
+                                                val draft = drafts[draftKey]
+                                                drafts[draftKey] = if (draft.isBlank()) message.content else "$draft\n${message.content}"
+                                            },
+                                            onRetry = if (!busy && message.id == lastPrompt?.id) {
+                                                { sendPrompt(message.content) }
+                                            } else null
+                                        )
                                     }
 
                                     AgentMessageRole.SYSTEM -> {
@@ -618,8 +628,10 @@ fun AgentDirectorScreen(
                                     AgentMessageRole.ASSISTANT -> {
                                         DirectorMessageCard(
                                             message = message,
-                                            onPlayVideo = onPlayVideo,
-                                            onExportVideo = onExportVideo,
+                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)) },
+                                            onRegenerate = if (!busy && lastPrompt != null && sessionState.messages.lastOrNull()?.id == message.id) {
+                                                { sendPrompt(lastPrompt.content) }
+                                            } else null,
                                             onInspectTool = { inspectedToolInvocation = it },
                                             liveChapters = comicChapters,
                                             onOpenComicReader = { chapterId ->
@@ -643,8 +655,7 @@ fun AgentDirectorScreen(
                                             onExportComicPdf = { chapterId ->
                                                 onExportComic(chapterId, true, false)
                                             },
-                                            onShareComic = onShareComic,
-                                            onConvertComicToMotion = onConvertComicToMotion
+                                            onShareComic = onShareComic
                                         )
                                     }
                                 }
@@ -930,9 +941,7 @@ fun AgentDirectorScreen(
             },
             onTriggerQualityCheck = {
                 showPipelineSheet = false
-                if (!sessionState.isRunning) {
-                    onSendMessage("请调用 preflight_check_production 和 inspect_episode_quality 对当前小说项目执行全面质检，并汇报缺失资产或直接定点重绘修复。") {}
-                }
+                sendPrompt("请调用 preflight_check_production 和 inspect_episode_quality 对当前漫画项目执行全面质检，并汇报缺失资产及修复建议。")
             }
         )
     }

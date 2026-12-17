@@ -92,7 +92,7 @@ internal fun AgentComposerBar(
 
         // 28dp 全圆角纸白悬浮胶囊输入框（对齐 NativeChatActivity composer）
         val hasDraft = text.isNotBlank()
-        val showStop = isRunning && !hasDraft
+        val showStop = isRunning
         Row(
             modifier = Modifier
                 .fillMaxWidth()

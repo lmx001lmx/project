@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +58,12 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-internal fun UserMessageBubble(message: AgentChatMessage) {
+internal fun UserMessageBubble(
+    message: AgentChatMessage,
+    onCopy: () -> Unit,
+    onReuse: () -> Unit,
+    onRetry: (() -> Unit)?
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End
@@ -75,6 +81,11 @@ internal fun UserMessageBubble(message: AgentChatMessage) {
                 fontSize = 14.5.sp,
                 lineHeight = 21.sp
             )
+            Row {
+                TextButton(onClick = onCopy) { Text("复制") }
+                TextButton(onClick = onReuse) { Text("填入草稿") }
+                if (onRetry != null) TextButton(onClick = onRetry) { Text("重发") }
+            }
         }
     }
 }
@@ -101,15 +112,14 @@ internal fun SystemNoticePill(content: String) {
 @Composable
 internal fun DirectorMessageCard(
     message: AgentChatMessage,
-    onPlayVideo: (String) -> Unit,
-    onExportVideo: (String) -> Unit,
+    onCopy: () -> Unit,
+    onRegenerate: (() -> Unit)?,
     onInspectTool: (AgentToolInvocation) -> Unit = {},
     onOpenComicReader: (chapterId: String) -> Unit = {},
     liveChapters: List<ComicChapterSummary>,
     onOpenComicPanel: (ComicThumbnail) -> Unit,
     onExportComicPdf: (chapterId: String) -> Unit = {},
     onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
-    onConvertComicToMotion: ((chapterId: String) -> Unit)? = null
 ) {
     var thinkingExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val formattedContent = remember(message.content) { formatCleanProse(message.content) }
@@ -220,6 +230,13 @@ internal fun DirectorMessageCard(
                 fontSize = 14.sp,
                 lineHeight = 21.sp
             )
+        }
+
+        if (message.content.isNotBlank() || onRegenerate != null) {
+            Row {
+                if (message.content.isNotBlank()) TextButton(onClick = onCopy) { Text("复制") }
+                if (onRegenerate != null) TextButton(onClick = onRegenerate) { Text("重新生成") }
+            }
         }
 
         // Inline Tool Execution Cards
