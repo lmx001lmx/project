@@ -199,7 +199,7 @@ fun Wave8StudioModalHost(
                             repo.applySingleShotRewrite(
                                 shotId = targetShot.id,
                                 visualPrompt = proposal.visualPrompt,
-                                cameraMovement = targetShot.cameraMovement,
+                                cameraMovement = "",
                                 dialogue = proposal.dialogue,
                                 expectedShot = targetShot
                             )
