@@ -130,7 +130,8 @@ fun Wave8StudioModalHost(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     llmConfig: LlmModelConfig,
-    globalDefaultVideoProviderId: String = "",
+    configuredImageProviderId: String = "",
+    onOpenModelCenter: (() -> Unit)? = null,
     globalDefaultImageModel: String,
     showGlobalSearch: Boolean,
     onDismissGlobalSearch: () -> Unit,
@@ -241,7 +242,13 @@ fun Wave8StudioModalHost(
         ProjectModelRoutingDialog(
             projectTitle = project.title,
             currentConfig = projectRoutingConfig,
-            globalDefaultVideoProviderId = globalDefaultVideoProviderId,
+            configuredImageProviderId = configuredImageProviderId,
+            onOpenModelCenter = onOpenModelCenter?.let { openModels ->
+                {
+                    onDismissModelRouting()
+                    openModels()
+                }
+            },
             globalDefaultLlmModel = llmConfig.modelName,
             globalDefaultImageModel = globalDefaultImageModel,
             corruptionNotice = routingCorruptionNotice,

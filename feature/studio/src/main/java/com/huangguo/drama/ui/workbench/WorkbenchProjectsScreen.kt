@@ -82,6 +82,7 @@ fun WorkbenchProjectsScreen(
     onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
     onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
     onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
+    configuredImageProviderId: String = "",
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -90,9 +91,9 @@ fun WorkbenchProjectsScreen(
     var draftTitle by remember { mutableStateOf("") }
     var draftGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var draftLogline by remember { mutableStateOf("") }
-    var draftStyle by remember { mutableStateOf("电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图") }
+    var draftStyle by remember { mutableStateOf("清晰的漫画线稿，细腻的光影，统一的角色造型") }
     var draftAspectRatio by remember { mutableStateOf(ComicAspectRatio.PORTRAIT_3_4) }
-    var draftProviderId by remember { mutableStateOf("local_keyframe") }
+    var draftProviderId by remember(configuredImageProviderId, showCreateDialog) { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isImportingBackup by remember { mutableStateOf(false) }
     var isImportingPortableZip by remember { mutableStateOf(false) }
@@ -238,7 +239,7 @@ fun WorkbenchProjectsScreen(
                             draftTitle = ""
                             draftGenre = DramaGenre.NOVEL_GENERAL
                             draftLogline = ""
-                            draftStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图"
+                            draftStyle = "清晰的漫画线稿，细腻的光影，统一的角色造型"
                             draftAspectRatio = ComicAspectRatio.LANDSCAPE_16_9
                             selectedTemplateId = null
                             showCreateDialog = true
@@ -607,6 +608,7 @@ fun WorkbenchProjectsScreen(
                 draftLogline = draftLogline,
                 draftAspectRatio = draftAspectRatio,
                 draftProviderId = draftProviderId,
+                configuredImageProviderId = configuredImageProviderId,
                 selectedTemplateId = selectedTemplateId,
                 availableTemplates = availableTemplates,
                 onDraftTitleChange = { draftTitle = it },

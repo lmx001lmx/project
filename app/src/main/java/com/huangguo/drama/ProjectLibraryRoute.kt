@@ -2,6 +2,9 @@ package com.huangguo.drama
 
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import com.huangguo.drama.data.ProjectModelRoutingConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,9 +89,15 @@ internal fun ProjectLibraryRoute(
         isCreatingProject = true
         scope.launch {
             try {
-                val created = repository.createProject(title, genre, logline, style, providerId)
-                var stage = "生产设置保存"
+                val created = repository.createProject(title, genre, logline, style, "")
+                var stage = "生图服务保存"
                 runCatchingCancellable {
+                    if (providerId.isNotBlank()) withContext(Dispatchers.IO) {
+                        repository.projectModelRoutingStore.saveRouting(
+                            ProjectModelRoutingConfig(projectId = created.id, imageProviderId = providerId)
+                        )
+                    }
+                    stage = "生产设置保存"
                     if (ratio.isNotBlank() && ratio != created.aspectRatio) repository.updateProjectProductionSettings(
                         created.id, ratio, created.storyBibleNotes
                     )
@@ -111,8 +120,10 @@ internal fun ProjectLibraryRoute(
             Toast.makeText(context, "删除项目失败：${error.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
         }.isSuccess
 
+    val imageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
     WorkbenchProjectsScreen(
         projects = projects,
+        configuredImageProviderId = imageConfig.takeIf { it.isReadyForRemote() }?.providerType?.id.orEmpty(),
         onOpenProject = { projectId ->
             if (projectId.isNotBlank()) onOpenProject(projectId)
         },

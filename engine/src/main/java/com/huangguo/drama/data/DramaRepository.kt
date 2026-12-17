@@ -511,10 +511,10 @@ class DramaRepository(
         val palette = palettes[(title.hashCode().ushr(1)) % palettes.size]
         val project = DramaProject(
             id = "proj_${UUID.randomUUID().toString().take(8)}",
-            title = title.ifBlank { "未命名短剧" },
+            title = title.ifBlank { "未命名漫画" },
             genre = genre,
-            logline = logline.ifBlank { "高能反转竖屏微短剧" },
-            visualStyle = visualStyle.ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16" },
+            logline = logline.ifBlank { "原创漫画故事" },
+            visualStyle = visualStyle.ifBlank { "清晰的漫画线稿，细腻的光影，统一的角色造型" },
             coverColorStart = palette.first,
             coverColorEnd = palette.second
         )
@@ -1334,10 +1334,8 @@ class DramaRepository(
     suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
         val globalCfg = configStore.getImageConfig()
         if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) return globalCfg
-        val overrideModel = withContext(Dispatchers.IO) {
-            projectModelRoutingStore.getRouting(projectId)?.imageModelName?.trim().orEmpty()
-        }
-        return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
+        val routing = withContext(Dispatchers.IO) { projectModelRoutingStore.getRouting(projectId) }
+        return routing?.resolveImage(globalCfg) ?: globalCfg
     }
 
     suspend fun generateScriptAndStoryboard(

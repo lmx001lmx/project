@@ -2,6 +2,8 @@ package com.huangguo.drama.data
 
 import android.content.Context
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -28,14 +30,28 @@ data class ProjectModelRoutingConfig(
     val llmModelName: String = "",
     val ttsProviderType: String = "",
     val lipSyncProviderType: String = "",
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val imageProviderId: String = ""
 ) {
+    fun resolveImage(global: ImageModelConfig): ImageModelConfig {
+        val provider = imageProviderId.trim()
+        val config = when {
+            provider.isEmpty() -> global
+            provider == ImageProviderType.LOCAL_KEYFRAME.id -> ImageModelConfig(size = global.size)
+            provider == global.providerType.id && global.isReadyForRemote() -> global
+            else -> error("项目指定的生图服务不可用，请在模型中心配置该服务或修改项目路由")
+        }
+        val model = imageModelName.trim()
+        return if (model.isEmpty() || provider == ImageProviderType.LOCAL_KEYFRAME.id) config else config.copy(modelName = model)
+    }
+
+    fun hasComicOverride(): Boolean =
+        imageProviderId.isNotBlank() || imageModelName.isNotBlank() || llmModelName.isNotBlank()
+
     fun hasAnyOverride(): Boolean =
-        videoProviderId.isNotBlank() ||
+        hasComicOverride() || videoProviderId.isNotBlank() ||
             videoModelName.isNotBlank() ||
             videoResolution.isNotBlank() ||
-            imageModelName.isNotBlank() ||
-            llmModelName.isNotBlank() ||
             ttsProviderType.isNotBlank() ||
             lipSyncProviderType.isNotBlank()
 }
@@ -103,6 +119,7 @@ class ProjectModelRoutingStore(baseDir: File) {
             videoProviderId = sanitizeRefField("videoProviderId", config.videoProviderId),
             videoModelName = sanitizeRefField("videoModelName", config.videoModelName),
             videoResolution = sanitizeRefField("videoResolution", config.videoResolution),
+            imageProviderId = sanitizeRefField("imageProviderId", config.imageProviderId),
             imageModelName = sanitizeRefField("imageModelName", config.imageModelName),
             llmModelName = sanitizeRefField("llmModelName", config.llmModelName),
             ttsProviderType = sanitizeRefField("ttsProviderType", config.ttsProviderType),

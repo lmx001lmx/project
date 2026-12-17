@@ -11,6 +11,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.huangguo.drama.data.ProjectModelRoutingConfig
+import com.huangguo.drama.data.ProjectModelRoutingStore
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,15 +52,9 @@ class ProjectModelRoutingUiTest {
             lipSyncProviderType = "custom_lip_id"
         )
 
-        val summary = summarizeRoutingOverrides(custom)
-        assertEquals(
-            listOf(
-                "视频引擎: my_gateway",
-                "配音 TTS: custom_tts_id",
-                "对口型: custom_lip_id"
-            ),
-            summary
-        )
+        assertEquals("全局默认模型", formatRoutingStatusLabel(custom))
+        assertTrue(summarizeRoutingOverrides(custom).isEmpty())
+        assertEquals(listOf("生图服务: my_gateway"), summarizeRoutingOverrides(custom.copy(imageProviderId = " my_gateway ")))
     }
 
 
@@ -79,10 +76,33 @@ class ProjectModelRoutingUiTest {
     }
 
     @Test
-    fun availableResolutionsForProviderReturnsProviderSpecificAndFallbackLists() {
-        assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider("comic_default"))
-        assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider(""))
-        assertEquals(listOf("480p", "720p", "768p", "1080p"), availableResolutionsForProvider("unknown"))
+    fun imageRoutingUsesOnlyMatchingRemoteCredentials() {
+        val global = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, apiKey = "test-key")
+        val defaults = ProjectModelRoutingConfig(projectId = "comic")
+        assertEquals(global, defaults.resolveImage(global))
+        val pinned = defaults.copy(imageProviderId = global.providerType.id, imageModelName = " custom ")
+        assertEquals(global.copy(modelName = "custom"), pinned.resolveImage(global))
+        val local = pinned.copy(imageProviderId = ImageProviderType.LOCAL_KEYFRAME.id)
+        assertEquals(ImageModelConfig(size = global.size), local.resolveImage(global))
+        assertTrue(runCatching { pinned.resolveImage(global.copy(apiKey = "")) }.isFailure)
+        assertTrue(runCatching { pinned.copy(imageProviderId = ImageProviderType.DASHSCOPE_WANX_IMG.id).resolveImage(global) }.isFailure)
+    }
+
+    @Test
+    fun imageProviderSelectionSurvivesReloadAndRejectsSecrets() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = ProjectModelRoutingStore(dir)
+            val config = ProjectModelRoutingConfig(projectId = "comic", imageProviderId = ImageProviderType.LOCAL_KEYFRAME.id)
+            val saved = store.saveRouting(config)
+            assertEquals(saved, ProjectModelRoutingStore(dir).getRouting(config.projectId))
+            val unsafe = config.copy(imageProviderId = "sk-live-1234567890abcdef")
+            assertEquals("生图服务", findSecretViolationField(unsafe))
+            assertTrue(runCatching { store.saveRouting(unsafe) }.isFailure)
+            assertEquals(saved, store.getRouting(config.projectId))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -109,7 +129,7 @@ class ProjectModelRoutingUiTest {
     fun statusBadgeShowsIndependentRoutingWhenOverrideActive() {
         val overrideConfig = ProjectModelRoutingConfig(
             projectId = "proj_2",
-            videoProviderId = "comic_default"
+            imageProviderId = ImageProviderType.LOCAL_KEYFRAME.id
         )
 
         composeRule.setContent {

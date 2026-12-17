@@ -52,6 +52,7 @@ internal fun CreateDramaProjectDialog(
     draftLogline: String,
     draftAspectRatio: ComicAspectRatio,
     draftProviderId: String,
+    configuredImageProviderId: String = "",
     selectedTemplateId: String?,
     availableTemplates: List<Pair<String, String>>,
     onDraftTitleChange: (String) -> Unit,
@@ -170,12 +171,9 @@ internal fun CreateDramaProjectDialog(
                     )
                 }
             }
-            Text("默认第三方视频模型", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            if (selectedTemplateId == null) {
+                Text("工作台生图服务", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                ImageProviderChoices(configuredImageProviderId, draftProviderId, onDraftProviderIdChange)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

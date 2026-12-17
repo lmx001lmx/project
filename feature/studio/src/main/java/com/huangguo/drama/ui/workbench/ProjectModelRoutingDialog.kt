@@ -50,7 +50,6 @@ const val ROUTING_CLEAR_BUTTON_TAG = "project_routing_clear_button"
 const val ROUTING_CANCEL_BUTTON_TAG = "project_routing_cancel_button"
 const val ROUTING_FOLLOW_GLOBAL_LABEL = "跟随全局默认"
 
-private val DEFAULT_VIDEO_RESOLUTIONS = listOf("480p", "720p", "768p", "1080p")
 private val DEFAULT_LLM_MODEL_PRESETS = listOf(
     "deepseek-chat",
     "deepseek-reasoner",
@@ -62,21 +61,15 @@ private val DEFAULT_LLM_MODEL_PRESETS = listOf(
  * 返回项目路由状态徽章显示文案。
  */
 fun formatRoutingStatusLabel(config: ProjectModelRoutingConfig): String =
-    if (config.hasAnyOverride()) "独立模型路由" else "全局默认模型"
+    if (config.hasComicOverride()) "独立模型路由" else "全局默认模型"
 
 /**
  * 将已生效的项目级路由覆盖字段格式化为可读摘要列表。
  */
 fun summarizeRoutingOverrides(config: ProjectModelRoutingConfig): List<String> {
     val items = mutableListOf<String>()
-    config.videoProviderId.trim().takeIf { it.isNotEmpty() }?.let { id ->
-        items += "视频引擎: ${resolveVideoProviderLabel(id)}"
-    }
-    config.videoModelName.trim().takeIf { it.isNotEmpty() }?.let { model ->
-        items += "视频模型: $model"
-    }
-    config.videoResolution.trim().takeIf { it.isNotEmpty() }?.let { res ->
-        items += "视频分辨率: $res"
+    config.imageProviderId.trim().takeIf { it.isNotEmpty() }?.let { id ->
+        items += "生图服务: ${resolveImageProviderLabel(id)}"
     }
     config.imageModelName.trim().takeIf { it.isNotEmpty() }?.let { model ->
         items += "生图模型: $model"
@@ -84,40 +77,8 @@ fun summarizeRoutingOverrides(config: ProjectModelRoutingConfig): List<String> {
     config.llmModelName.trim().takeIf { it.isNotEmpty() }?.let { model ->
         items += "编剧 LLM: $model"
     }
-    config.ttsProviderType.trim().takeIf { it.isNotEmpty() }?.let { id ->
-        items += "配音 TTS: ${resolveTtsProviderLabel(id)}"
-    }
-    config.lipSyncProviderType.trim().takeIf { it.isNotEmpty() }?.let { id ->
-        items += "对口型: ${resolveLipSyncProviderLabel(id)}"
-    }
     return items
 }
-
-/**
- * 基于当前配置与编辑中的表单字段构建标准化后的 [ProjectModelRoutingConfig]。
- * 空白字符串会被规范化为 `""`（表示跟随全局默认）。
- */
-fun buildUpdatedRoutingConfig(
-    base: ProjectModelRoutingConfig,
-    videoProviderId: String = base.videoProviderId,
-    videoModelName: String = base.videoModelName,
-    videoResolution: String = base.videoResolution,
-    imageModelName: String = base.imageModelName,
-    llmModelName: String = base.llmModelName,
-    ttsProviderType: String = base.ttsProviderType,
-    lipSyncProviderType: String = base.lipSyncProviderType,
-    nowMs: Long = System.currentTimeMillis()
-): ProjectModelRoutingConfig = ProjectModelRoutingConfig(
-    projectId = base.projectId.trim(),
-    videoProviderId = videoProviderId.trim(),
-    videoModelName = videoModelName.trim(),
-    videoResolution = videoResolution.trim(),
-    imageModelName = imageModelName.trim(),
-    llmModelName = llmModelName.trim(),
-    ttsProviderType = ttsProviderType.trim(),
-    lipSyncProviderType = lipSyncProviderType.trim(),
-    updatedAtMs = if (nowMs > 0L) nowMs else base.updatedAtMs
-)
 
 /**
  * 校验路由配置是否误填了疑似明文 API Key / Token；命中时返回字段名称，否则返回 `null`。
@@ -127,6 +88,7 @@ fun findSecretViolationField(config: ProjectModelRoutingConfig): String? {
         "视频引擎" to config.videoProviderId,
         "视频模型" to config.videoModelName,
         "视频分辨率" to config.videoResolution,
+        "生图服务" to config.imageProviderId,
         "生图模型" to config.imageModelName,
         "编剧 LLM 模型" to config.llmModelName,
         "配音 TTS 供应商" to config.ttsProviderType,
@@ -137,22 +99,10 @@ fun findSecretViolationField(config: ProjectModelRoutingConfig): String? {
     }?.first
 }
 
-fun resolveVideoProviderLabel(providerId: String): String {
+fun resolveImageProviderLabel(providerId: String): String {
     val clean = providerId.trim()
     return ImageProviderType.entries.firstOrNull { it.id == clean }?.displayName
         ?: clean.ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
-}
-
-fun resolveTtsProviderLabel(providerId: String): String {
-    return providerId.trim().ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
-}
-
-fun resolveLipSyncProviderLabel(providerId: String): String {
-    return providerId.trim().ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
-}
-
-fun availableResolutionsForProvider(videoProviderId: String): List<String> {
-    return DEFAULT_VIDEO_RESOLUTIONS
 }
 
 /**
@@ -165,7 +115,7 @@ fun ProjectRoutingStatusBadge(
     modifier: Modifier = Modifier,
     isCorrupted: Boolean = false
 ) {
-    val hasOverride = routingConfig.hasAnyOverride()
+    val hasOverride = routingConfig.hasComicOverride()
     val label = if (isCorrupted) "路由损坏" else formatRoutingStatusLabel(routingConfig)
     val bgColor = when {
         isCorrupted -> HuangguoColors.ErrorSoftBg
@@ -216,18 +166,22 @@ fun ProjectRoutingStatusBadge(
     }
 }
 
-/**
- * 项目级模型路由覆盖弹窗（Light Studio 风格）。
- *
- * 严格对应 [ProjectModelRoutingConfig] 的全部 7 个覆盖字段：
- * `videoProviderId`、`videoModelName`、`videoResolution`、`imageModelName`、
- * `llmModelName`、`ttsProviderType`、`lipSyncProviderType`。
- */
+@Composable
+internal fun ImageProviderChoices(configuredId: String, selectedId: String, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ChipButton(label = ROUTING_FOLLOW_GLOBAL_LABEL, selected = selectedId.isBlank()) { onSelect("") }
+        ImageProviderType.entries.filter { it == ImageProviderType.LOCAL_KEYFRAME || it.id == configuredId }.forEach { provider ->
+            ChipButton(label = provider.displayName, selected = selectedId == provider.id) { onSelect(provider.id) }
+        }
+    }
+}
+
 @Composable
 fun ProjectModelRoutingDialog(
     projectTitle: String,
     currentConfig: ProjectModelRoutingConfig,
-    globalDefaultVideoProviderId: String = "",
+    configuredImageProviderId: String = "",
+    onOpenModelCenter: (() -> Unit)? = null,
     globalDefaultLlmModel: String = "",
     globalDefaultImageModel: String = "",
     corruptionNotice: String? = null,
@@ -235,55 +189,21 @@ fun ProjectModelRoutingDialog(
     onClearRouting: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var videoProviderId by remember(currentConfig) { mutableStateOf(currentConfig.videoProviderId) }
-    var videoModelName by remember(currentConfig) { mutableStateOf(currentConfig.videoModelName) }
-    var videoResolution by remember(currentConfig) { mutableStateOf(currentConfig.videoResolution) }
+    var imageProviderId by remember(currentConfig) { mutableStateOf(currentConfig.imageProviderId.trim()) }
     var imageModelName by remember(currentConfig) { mutableStateOf(currentConfig.imageModelName) }
     var llmModelName by remember(currentConfig) { mutableStateOf(currentConfig.llmModelName) }
-    var ttsProviderType by remember(currentConfig) { mutableStateOf(currentConfig.ttsProviderType) }
-    var lipSyncProviderType by remember(currentConfig) { mutableStateOf(currentConfig.lipSyncProviderType) }
-
-    val draftConfig = remember(
-        currentConfig.projectId,
-        videoProviderId,
-        videoModelName,
-        videoResolution,
-        imageModelName,
-        llmModelName,
-        ttsProviderType,
-        lipSyncProviderType
-    ) {
-        buildUpdatedRoutingConfig(
-            base = currentConfig,
-            videoProviderId = videoProviderId,
-            videoModelName = videoModelName,
-            videoResolution = videoResolution,
-            imageModelName = imageModelName,
-            llmModelName = llmModelName,
-            ttsProviderType = ttsProviderType,
-            lipSyncProviderType = lipSyncProviderType,
-            nowMs = currentConfig.updatedAtMs
-        )
-    }
+    val draftConfig = currentConfig.copy(
+        imageProviderId = imageProviderId,
+        imageModelName = if (imageProviderId == ImageProviderType.LOCAL_KEYFRAME.id) "" else imageModelName.trim(),
+        llmModelName = llmModelName.trim()
+    )
 
     val activeOverrides = remember(draftConfig) { summarizeRoutingOverrides(draftConfig) }
     val secretViolationField = remember(draftConfig) { findSecretViolationField(draftConfig) }
-    val resolutionOptions = remember(videoProviderId, videoResolution) {
-        val base = availableResolutionsForProvider(videoProviderId)
-        val trimmed = videoResolution.trim()
-        if (trimmed.isNotEmpty() && trimmed !in base) base + trimmed else base
-    }
-    val selectedVideoProvider: ImageProviderType? = remember(videoProviderId) {
-        ImageProviderType.entries.firstOrNull { it.id == videoProviderId.trim() }
-    }
-    val imageModelPresets = remember(globalDefaultImageModel) {
-        buildList {
-            globalDefaultImageModel.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            ImageProviderType.entries.forEach { preset ->
-                if (preset.defaultModel !in this) add(preset.defaultModel)
-            }
-        }
-    }
+    val providerAvailable = imageProviderId.isBlank() || imageProviderId == ImageProviderType.LOCAL_KEYFRAME.id ||
+        imageProviderId == configuredImageProviderId
+    val imageModelPresets = listOfNotNull(globalDefaultImageModel.trim().ifEmpty { null },
+        ImageProviderType.entries.firstOrNull { it.id == configuredImageProviderId }?.defaultModel).distinct()
     val llmModelPresets = remember(globalDefaultLlmModel) {
         buildList {
             globalDefaultLlmModel.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
@@ -332,7 +252,7 @@ fun ProjectModelRoutingDialog(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        val hasSavedOverride = currentConfig.hasAnyOverride()
+                        val hasSavedOverride = currentConfig.hasComicOverride()
                         Text(
                             text = when {
                                 !corruptionNotice.isNullOrBlank() -> "路由文件损坏"
@@ -415,7 +335,6 @@ fun ProjectModelRoutingDialog(
                     }
                 }
 
-                // Scrollable form body for all 7 ProjectModelRoutingConfig fields
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -423,132 +342,55 @@ fun ProjectModelRoutingDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 1. videoProviderId
-                    RoutingSectionHeader(
-                        title = "视频生成引擎",
-                        hint = globalDefaultVideoProviderId.trim()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { "全局默认：${resolveVideoProviderLabel(it)}" }
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = videoProviderId.isBlank()
+                    RoutingSectionHeader(title = "工作台生图服务", hint = "导演任务使用模型中心的独立槽位")
+                    ImageProviderChoices(configuredImageProviderId, imageProviderId) { selected ->
+                        if (imageProviderId != selected) imageModelName = ""
+                        imageProviderId = selected
+                    }
+                    if (!providerAvailable) {
+                        Text("项目指定的生图服务不可用，请重新选择或前往模型中心配置。", color = HuangguoColors.ErrorInk)
+                    }
+                    onOpenModelCenter?.let { openModels ->
+                        TextButton(onClick = openModels) { Text("配置导演、编剧、绘图和视觉模型") }
+                    }
+                    if (imageProviderId != ImageProviderType.LOCAL_KEYFRAME.id) {
+                        RoutingSectionHeader(
+                            title = "漫画生图模型",
+                            hint = globalDefaultImageModel.trim()
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { "全局默认：$it" }
+                        )
+                        OutlinedTextField(
+                            value = imageModelName,
+                            onValueChange = { imageModelName = it },
+                            label = { Text("生图模型名（留空则跟随全局默认）") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            videoProviderId = ""
-                        }
-                        ImageProviderType.entries.forEach { provider ->
                             ChipButton(
-                                label = provider.displayName,
-                                selected = videoProviderId.trim() == provider.id
+                                label = ROUTING_FOLLOW_GLOBAL_LABEL,
+                                selected = imageModelName.isBlank()
                             ) {
-                                videoProviderId = provider.id
+                                imageModelName = ""
+                            }
+                            imageModelPresets.forEach { preset ->
+                                ChipButton(
+                                    label = preset,
+                                    selected = imageModelName.trim() == preset
+                                ) {
+                                    imageModelName = preset
+                                }
                             }
                         }
                     }
 
-                    // 2. videoModelName
-                    RoutingSectionHeader(
-                        title = "视频模型名称",
-                        hint = selectedVideoProvider?.let { "推荐默认：${it.defaultModel}" }
-                    )
-                    OutlinedTextField(
-                        value = videoModelName,
-                        onValueChange = { videoModelName = it },
-                        label = { Text("视频模型名（留空则跟随全局默认）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = videoModelName.isBlank()
-                        ) {
-                            videoModelName = ""
-                        }
-                        selectedVideoProvider?.let { provider ->
-                            ChipButton(
-                                label = provider.defaultModel,
-                                selected = videoModelName.trim() == provider.defaultModel
-                            ) {
-                                videoModelName = provider.defaultModel
-                            }
-                        }
-                    }
-
-                    // 3. videoResolution
-                    RoutingSectionHeader(title = "视频分辨率")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = videoResolution.isBlank()
-                        ) {
-                            videoResolution = ""
-                        }
-                        resolutionOptions.forEach { res ->
-                            ChipButton(
-                                label = res,
-                                selected = videoResolution.trim() == res
-                            ) {
-                                videoResolution = res
-                            }
-                        }
-                    }
-
-                    // 4. imageModelName
-                    RoutingSectionHeader(
-                        title = "生图关键帧模型",
-                        hint = globalDefaultImageModel.trim()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { "全局默认：$it" }
-                    )
-                    OutlinedTextField(
-                        value = imageModelName,
-                        onValueChange = { imageModelName = it },
-                        label = { Text("生图模型名（留空则跟随全局默认）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = imageModelName.isBlank()
-                        ) {
-                            imageModelName = ""
-                        }
-                        imageModelPresets.forEach { preset ->
-                            ChipButton(
-                                label = preset,
-                                selected = imageModelName.trim() == preset
-                            ) {
-                                imageModelName = preset
-                            }
-                        }
-                    }
-
-                    // 5. llmModelName
                     RoutingSectionHeader(
                         title = "编剧 / 分镜 LLM 模型",
                         hint = globalDefaultLlmModel.trim()
@@ -584,38 +426,6 @@ fun ProjectModelRoutingDialog(
                             }
                         }
                     }
-
-                    // 6. ttsProviderType
-                    RoutingSectionHeader(title = "配音 TTS 供应商")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = ttsProviderType.isBlank()
-                        ) {
-                            ttsProviderType = ""
-                        }
-                    }
-
-                    // 7. lipSyncProviderType
-                    RoutingSectionHeader(title = "口型同步供应商")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = ROUTING_FOLLOW_GLOBAL_LABEL,
-                            selected = lipSyncProviderType.isBlank()
-                        ) {
-                            lipSyncProviderType = ""
-                        }
-                    }
                 }
 
                 // Inline security guard warning if user pasted a secret
@@ -645,7 +455,7 @@ fun ProjectModelRoutingDialog(
                     ) {
                         Text(
                             text = "恢复全局默认",
-                            color = if (currentConfig.hasAnyOverride() || draftConfig.hasAnyOverride()) {
+                            color = if (currentConfig.hasComicOverride() || draftConfig.hasComicOverride()) {
                                 HuangguoColors.CrimsonHot
                             } else {
                                 HuangguoColors.TextSecondary
@@ -666,26 +476,13 @@ fun ProjectModelRoutingDialog(
                             )
                         }
                         TextButton(
-                            enabled = secretViolationField == null,
-                            onClick = {
-                                onSaveRouting(
-                                    buildUpdatedRoutingConfig(
-                                        base = currentConfig,
-                                        videoProviderId = videoProviderId,
-                                        videoModelName = videoModelName,
-                                        videoResolution = videoResolution,
-                                        imageModelName = imageModelName,
-                                        llmModelName = llmModelName,
-                                        ttsProviderType = ttsProviderType,
-                                        lipSyncProviderType = lipSyncProviderType
-                                    )
-                                )
-                            },
+                            enabled = secretViolationField == null && providerAvailable,
+                            onClick = { onSaveRouting(draftConfig) },
                             modifier = Modifier.testTag(ROUTING_SAVE_BUTTON_TAG)
                         ) {
                             Text(
                                 text = "保存项目路由",
-                                color = if (secretViolationField == null) {
+                                color = if (secretViolationField == null && providerAvailable) {
                                     HuangguoColors.MangoGold
                                 } else {
                                     HuangguoColors.TextMuted
