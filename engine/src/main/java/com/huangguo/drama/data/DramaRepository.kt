@@ -2397,7 +2397,7 @@ class DramaRepository(
 
     companion object {
         const val LIVE_ACTION_VISUAL_STYLE =
-            "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，自然电影光影，宽银幕电影感构图"
+            "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，自然电影光影"
         internal const val MAX_SHOT_TAKE_HISTORY = 5
         internal const val MAX_HTML_INLINE_IMAGE_BYTES = 2L * 1024L * 1024L
         private val DIALOGUE_SPEAKER_LINE_REGEX = Regex("""^\s*([^：:\n]{1,16})[：:]\s*(.+)$""")

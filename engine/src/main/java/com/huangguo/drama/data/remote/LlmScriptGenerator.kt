@@ -82,16 +82,14 @@ data class GeneratedCharacterItem(
     val name: String,
     val roleTag: String = "配角",
     val appearancePrompt: String = "",
-    val wardrobePrompt: String = "",
-    val voiceStyle: String = "磁性低沉青年音",
-    val voiceId: String = ""
+    val wardrobePrompt: String = ""
 )
 
 @Serializable
 data class GeneratedSceneItem(
     val name: String,
     val environmentPrompt: String = "",
-    val lightingStyle: String = "自然写实电影光影"
+    val lightingStyle: String = "场景光影"
 )
 
 @Serializable
@@ -116,15 +114,12 @@ data class GeneratedEpisodeItem(
 @Serializable
 data class GeneratedShotItem(
     val scale: String = "MS",
-    val camera: String = "PUSH_IN",
     val characterName: String = "",
     val sceneName: String = "",
     val visualPrompt: String = "",
     val dialogue: String = "",
     val narration: String = "",
-    val emotionMood: String = "沉静叙事",
-    @Serializable(with = FlexibleIntSerializer::class)
-    val durationSeconds: Int = 5
+    val emotionMood: String = "沉静叙事"
 )
 
 data class ScriptGenerationOutput(
@@ -259,6 +254,9 @@ class LlmScriptGenerator(
     private fun safeFailure(error: Exception, apiKey: String, limit: Int = 60): String =
         SecretRedactor.redactKnown(error.message ?: error.javaClass.simpleName, apiKey).take(limit)
 
+    private fun panelFraming(aspect: ComicAspectRatio, visualStyle: String): String =
+        "${aspect.displayName}，${visualStyle.trim().ifBlank { "漫画单格，构图清晰，造型统一" }}"
+
     suspend fun generateEpisodesAndShots(
         projectId: String,
         title: String,
@@ -271,7 +269,8 @@ class LlmScriptGenerator(
         llmConfig: LlmModelConfig,
         storyMemorySummary: String = "",
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
-        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
+        visualStyle: String = ""
     ): ScriptGenerationOutput {
         val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
@@ -285,7 +284,8 @@ class LlmScriptGenerator(
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
                 note = "未配置编剧大模型 Key，已使用原著忠实本地分镜引擎生成结构化分镜",
-                aspectRatio = aspect.ratio
+                aspectRatio = aspect.ratio,
+                visualStyle = visualStyle
             )
         }
 
@@ -312,28 +312,18 @@ class LlmScriptGenerator(
                 """.trimIndent()
             } else {
                 """
-                【长篇影视剧本扩写模式】
-                - 依据核心梗概自然展开叙事，补全立体的角色设定（characters）与 16:9 电影实景空间（scenes），每个分镜准确绑定 characterName 与 sceneName。
+                【长篇漫画脚本扩写模式】
+                - 依据核心梗概自然展开叙事，补全立体的角色设定（characters）与 场景环境（scenes），每个分镜准确绑定 characterName 与 sceneName。
                 """.trimIndent()
-            }
-
-            val liveActionShotRuleBlock = if (genre != DramaGenre.AI_COMIC) {
-                """
-                【16:9 电影级真人实拍机位与微表情规范】
-                - 对话与对手戏采用成熟电影正反打机位（WS 建立空间 -> MS/OTS 确立视线轴线 -> CU/ECU 捕捉细腻情绪微表情），严禁越轴跳切；
-                - 注重真实肢体动作、环境质感与自然光影描写，杜绝空洞形容词或低质网剧套话。
-                """.trimIndent()
-            } else {
-                ""
             }
 
             val systemPrompt = """
-                你是一位专注于长篇小说 16:9 宽屏电影级影视化改编的总编剧与实拍分镜导演。
+                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
                 核心创作准则：
                 1. 严格忠实原著文本、时代背景、人物关系与自然叙事节奏，严禁套用微短剧套路或杜撰夸张反转；
-                2. 每个分镜清晰区分画面描述（visualPrompt）、电影旁白（narration）与原著人物对白（dialogue），无对白镜头留空 dialogue；
+                2. 每个分镜清晰区分画面描述（visualPrompt）、原著旁白（narration）与原著人物对白（dialogue），无对白镜头留空 dialogue；
                 3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""）。
-                $liveActionShotRuleBlock
+                $PANEL_RULES
                 $adaptationRuleBlock
                 必须严格只返回纯 JSON，格式如下：
                 {
@@ -342,16 +332,14 @@ class LlmScriptGenerator(
                       "name": "角色名",
                       "roleTag": "主角|配角|关键人物",
                       "appearancePrompt": "角色外貌与年龄气质锚点描述",
-                      "wardrobePrompt": "符合时代与原著描写的服装与配饰",
-                      "voiceStyle": "契合人物性格的真实人声风格",
-                      "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                      "wardrobePrompt": "符合时代与原著描写的服装与配饰"
                     }
                   ],
                   "scenes": [
                     {
                       "name": "场景名",
-                      "environmentPrompt": "16:9电影宽屏空间环境与美术陈设细节",
-                      "lightingStyle": "自然写实电影光影与氛围风格"
+                      "environmentPrompt": "空间环境与美术陈设细节",
+                      "lightingStyle": "场景光影与氛围风格"
                     }
                   ],
                   "episodes": [
@@ -363,14 +351,12 @@ class LlmScriptGenerator(
                       "shots": [
                         {
                           "scale": "ECU|CU|MS|WS|OTS",
-                          "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
                           "characterName": "角色名",
                           "sceneName": "对应 scenes 中的场景名",
-                          "visualPrompt": "用于视频生成模型的 16:9 真人电影级中文画面描述（含光影、构图、人物动作）",
-                          "narration": "忠实原著的电影旁白（无则留空）",
+                          "visualPrompt": "${aspect.displayName}漫画单格画面描述（含光影、构图、人物动作）",
+                          "narration": "忠实原著的旁白（无则留空）",
                           "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪标签",
-                          "durationSeconds": 6
+                          "emotionMood": "原著氛围情绪标签"
                         }
                       ]
                     }
@@ -393,10 +379,11 @@ class LlmScriptGenerator(
             val userPrompt = """
                 作品名：《$title》
                 题材：${genre.label}
-                画幅：${aspect.ratio} ${aspect.displayName}
+                画幅：${aspect.displayName}
+                视觉风格：${visualStyle.ifBlank { "沿用原著设定" }}
                 $premiseSection
                 已有角色参考：$charSummary
-                ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续电影分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
+                ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续漫画分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
             """.trimIndent()
 
             val body = scriptRequestBody(llmConfig) {
@@ -438,7 +425,8 @@ class LlmScriptGenerator(
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
                 note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜",
-                aspectRatio = aspect.ratio
+                aspectRatio = aspect.ratio,
+                visualStyle = visualStyle
             )
         }
     }
@@ -517,7 +505,7 @@ class LlmScriptGenerator(
             }
 
             val sceneContext = if (scenes.isEmpty()) {
-                "暂无预设场景，请依据剧情延续复用或新建写实场景"
+                "暂无预设场景，请依据剧情延续复用或新建场景"
             } else {
                 scenes.joinToString("\n") { scene ->
                     "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
@@ -539,16 +527,6 @@ class LlmScriptGenerator(
                 "上章末镜：无具体分镜记录，请直接承接上章剧情脉络。"
             }
 
-            val liveActionShotRuleBlock = if (project.genre != DramaGenre.AI_COMIC) {
-                """
-                【${aspect.ratio} 电影级真人实拍机位与微表情规范】
-                - 双人对话与对手戏采用成熟电影正反打机位（WS 建立环境 -> MS/OTS 确立轴线 -> CU/ECU 捕捉细微情绪），严禁越轴跳切；
-                - 注重真实肢体动作、自然光影与空间连续性，杜绝空洞形容词。
-                """.trimIndent()
-            } else {
-                ""
-            }
-
             val sourceNovelSection = if (trimmedSourceNovel.isNotEmpty()) {
                 """
                 本章原著小说正文（请严格忠实原文逐段拆解，完整保留原著叙事与真实人物对白，禁止杜撰原文不存在的反转）：
@@ -559,13 +537,13 @@ class LlmScriptGenerator(
             }
 
             val systemPrompt = """
-                你是一位专注于长篇小说 ${aspect.ratio} 电影级影视化连载改编的总编剧与实拍分镜导演。
-                当前任务：在已有跨章上下文基础上，自然承接上一章的剧情进展、人物状态与末镜画面，创作第 $nextEpisodeNumber 章的电影分镜脚本，并输出更新后的客观剧情记忆总结（storyMemorySummary）。
+                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
+                当前任务：在已有跨章上下文基础上，自然承接上一章的剧情进展、人物状态与末镜画面，创作第 $nextEpisodeNumber 章的漫画分镜脚本，并输出更新后的客观剧情记忆总结（storyMemorySummary）。
                 核心要求：
                 1. 严格保持前后章节的时空、人物外貌、当前 outfitState 造型与伏笔连续性，优先复用已有角色与场景名称；
                 2. 若提供了本章原著小说正文，必须严格忠实原文逐段拆解，完整保留原著旁白（narration）与真实对白（dialogue），严禁加入微短剧套话或强行反转；
                 3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""），storyMemorySummary 汇总截至第 $nextEpisodeNumber 章的最新剧情进展、人物状态变化与未解伏笔。
-                $liveActionShotRuleBlock
+                $PANEL_RULES
                 必须严格只返回纯 JSON，格式如下：
                 {
                   "storyMemorySummary": "截至第${nextEpisodeNumber}章结束的最新客观剧情记忆与伏笔追踪总结",
@@ -574,16 +552,14 @@ class LlmScriptGenerator(
                       "name": "角色名",
                       "roleTag": "主角|配角|关键人物",
                       "appearancePrompt": "角色外貌描述",
-                      "wardrobePrompt": "服装描述",
-                      "voiceStyle": "契合人物性格的真实人声风格",
-                      "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                      "wardrobePrompt": "服装描述"
                     }
                   ],
                   "scenes": [
                     {
                       "name": "场景名",
-                      "environmentPrompt": "${aspect.ratio}电影宽屏空间环境细节",
-                      "lightingStyle": "自然写实电影光影氛围"
+                      "environmentPrompt": "${aspect.ratio}空间环境细节",
+                      "lightingStyle": "场景光影氛围"
                     }
                   ],
                   "episodes": [
@@ -596,14 +572,12 @@ class LlmScriptGenerator(
                       "shots": [
                         {
                           "scale": "ECU|CU|MS|WS|OTS",
-                          "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
                           "characterName": "角色名",
                           "sceneName": "场景名",
-                          "visualPrompt": "${aspect.ratio}真人电影级中文画面描述",
-                          "narration": "忠实原著的电影旁白（无则留空）",
+                          "visualPrompt": "${aspect.displayName}漫画单格画面描述",
+                          "narration": "忠实原著的旁白（无则留空）",
                           "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪",
-                          "durationSeconds": 6
+                          "emotionMood": "原著氛围情绪"
                         }
                       ]
                     }
@@ -614,7 +588,8 @@ class LlmScriptGenerator(
             val userPrompt = """
                 作品名：《${project.title}》
                 题材：${project.genre.label}
-                画幅：${aspect.displayName}（${aspect.ratio}）
+                画幅：${aspect.displayName}
+                视觉风格：${project.visualStyle.ifBlank { "沿用原著设定" }}
                 核心梗概：${project.logline}
                 待改编章节号：第 $nextEpisodeNumber 章
                 上章标题：${latestEpisode?.title.orEmpty()}
@@ -629,7 +604,7 @@ class LlmScriptGenerator(
                 已有场景库：
                 $sceneContext
                 $sourceNovelSection
-                请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个电影级分镜与更新后的 storyMemorySummary。
+                请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个漫画分镜与更新后的 storyMemorySummary。
             """.trimIndent()
 
             val body = scriptRequestBody(config) {
@@ -812,25 +787,15 @@ class LlmScriptGenerator(
                 }
             }
 
-            val liveActionShotRuleBlock = if (project.genre != DramaGenre.AI_COMIC) {
-                """
-                【${aspect.ratio} 电影级真人实拍机位与微表情规范】
-                - 双人对话与对手戏采用成熟电影正反打机位（WS 建立空间 -> MS/OTS 确立轴线 -> CU/ECU 捕捉细微情绪），严禁越轴跳切；
-                - 强化真实肢体动作、环境陈设与自然光影描写，杜绝空洞形容词。
-                """.trimIndent()
-            } else {
-                ""
-            }
-
             val systemPrompt = """
-                你是一位专注于长篇小说 ${aspect.ratio} 宽屏电影级影视化改编的总编剧与分镜导演。
-                当前任务：将用户提供的小说正文按原著自然叙事结构与时间顺序，忠实拆解为 $count 章连续电影分镜脚本。
+                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
+                当前任务：将用户提供的小说正文按原著自然叙事结构与时间顺序，忠实拆解为 $count 章连续漫画分镜脚本。
                 核心拆解原则：
                 1. 严格忠实原著剧情、人物性格、时代质感与叙事顺序，严禁魔改剧情、严禁删减中段情节、严禁加入微短剧套话或强行反转；
                 2. 每章提炼客观剧情梗概（episodeSynopsis）、契合原著的章节标题（episodeTitle），hookEnding 仅记录本章自然的章末余韵或留白（无则留空字符串 ""）；
-                3. 每章生成契合篇幅的 ${aspect.ratio} 电影级分镜，清晰区分旁白（narration）与原著真实人物对白（dialogue），无对白镜头留空 dialogue；
+                3. 每章生成契合篇幅的 ${aspect.ratio} 漫画分镜，清晰区分旁白（narration）与原著真实人物对白（dialogue），无对白镜头留空 dialogue；
                 4. 为每章提取或复用原著真实角色（characters）与场景（scenes），确保每个分镜绑定准确的 characterName 与 sceneName。
-                $liveActionShotRuleBlock
+                $PANEL_RULES
                 必须严格只返回纯 JSON，格式如下：
                 {
                   "episodes": [
@@ -843,30 +808,26 @@ class LlmScriptGenerator(
                         {
                           "name": "角色名",
                           "roleTag": "主角|配角|关键人物",
-                          "appearancePrompt": "符合原著描写的真人写实外貌气质锚点",
-                          "wardrobePrompt": "符合时代背景与原著描写的服装造型",
-                          "voiceStyle": "契合人物性格的真实人声风格",
-                          "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                          "appearancePrompt": "符合原著描写的外貌气质锚点",
+                          "wardrobePrompt": "符合时代背景与原著描写的服装造型"
                         }
                       ],
                       "scenes": [
                         {
                           "name": "场景名",
-                          "environmentPrompt": "${aspect.ratio}电影宽屏实景空间与美术陈设细节",
-                          "lightingStyle": "自然写实电影光影氛围"
+                          "environmentPrompt": "${aspect.ratio}场景空间与美术陈设细节",
+                          "lightingStyle": "场景光影氛围"
                         }
                       ],
                       "shots": [
                         {
                           "scale": "ECU|CU|MS|WS|OTS",
-                          "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
                           "characterName": "角色名",
                           "sceneName": "场景名",
-                          "visualPrompt": "用于视频生成模型的 ${aspect.ratio} 真人电影级中文画面描述",
-                          "narration": "忠实原著的电影旁白（无则留空）",
+                          "visualPrompt": "${aspect.displayName}漫画单格画面描述",
+                          "narration": "忠实原著的旁白（无则留空）",
                           "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪",
-                          "durationSeconds": 6
+                          "emotionMood": "原著氛围情绪"
                         }
                       ]
                     }
@@ -877,7 +838,8 @@ class LlmScriptGenerator(
             val userPrompt = """
                 作品名：《${project.title}》
                 题材：${project.genre.label}
-                画幅：${aspect.displayName}（${aspect.ratio}）
+                画幅：${aspect.displayName}
+                视觉风格：${project.visualStyle.ifBlank { "沿用原著设定" }}
                 作品简介：${project.logline}
                 目标拆解章数：$count 章
                 已有角色参考：
@@ -1510,15 +1472,16 @@ class LlmScriptGenerator(
             .ifBlank { "无前章回顾（本章为起始章节或独立章节）" }
 
         val systemPrompt = """
-            你是一位专注于长篇小说真人电影级影视化改编的总编剧与实拍分镜导演。
-            当前任务：将用户提供的原著小说章节逐段拆解为约 $targetShotCount 个电影级真人实拍分镜（画幅：${aspect.displayName} ${aspect.ratio}）。
+            你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
+            当前任务：将用户提供的原著小说章节逐段拆解为约 $targetShotCount 个漫画分镜。
+            $PANEL_RULES
             必须严格遵守以下原著忠实改编铁律：
             1. 严格忠实原著剧情、人物性格、时代氛围与叙事节奏，严禁魔改、严禁杜撰原著不存在的剧情反转，严禁加入“爽剧3秒钩子 / 打脸反转 / 霸总套话 / 卡点断章”等微短剧套话；
             2. 逐段拆解原著内容，清晰拆分每个分镜的五要素：
-               - narration（电影旁白）：忠实保留原著中的叙事描写、心理活动、环境铺垫与时间过渡；纯对话镜头可留空字符串 ""；
+               - narration（原著旁白）：忠实保留原著中的叙事描写、心理活动、环境铺垫与时间过渡；纯对话镜头可留空字符串 ""；
                - dialogue（原著人物对白）：严格保留原著引号内的人物真实台词，无对话的叙事或空镜镜头必须留空字符串 ""；
-               - visualPrompt（真人写实电影画面）：用 35mm 真人电影实拍镜头语言描写人物动作、神态微表情、环境空间与自然光影，严禁出现低质网剧套话；
-               - scale（景别：ECU|CU|MS|WS|OTS）与 camera（运镜：PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED）；
+               - visualPrompt（漫画单格画面）：描写人物动作、神态微表情、环境空间与自然光影，严禁出现低质网剧套话；
+               - scale（景别：ECU|CU|MS|WS|OTS）；
                - emotionMood（契合原著语境的真实氛围情绪，如“沉静苍凉”“压抑克制”“温和日常”“凝重对峙”）；
             3. 严格保持全书跨章一致性：遵循世界观设定（Story Bible）、前章剧情脉络、已有角色外貌服装与已有场景，优先复用已有角色名与场景名，仅在原著出现新角色或新地点时补充；
             4. storyMemorySummary 需客观概括截至本章的剧情进展与原著伏笔，hookEnding 仅记录本章自然的章末余韵或留白（无则留空）。
@@ -1529,17 +1492,15 @@ class LlmScriptGenerator(
                 {
                   "name": "原著角色名",
                   "roleTag": "主角|配角|关键人物",
-                  "appearancePrompt": "符合原著描写的真人写实外貌与气质锚点",
-                  "wardrobePrompt": "符合时代背景与原著描写的服装造型",
-                  "voiceStyle": "契合人物性格的真实人声风格",
-                  "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                  "appearancePrompt": "符合原著描写的外貌与气质锚点",
+                  "wardrobePrompt": "符合时代背景与原著描写的服装造型"
                 }
               ],
               "scenes": [
                 {
                   "name": "原著场景名",
-                  "environmentPrompt": "${aspect.ratio}电影宽屏实景空间与美术陈设细节",
-                  "lightingStyle": "自然写实电影光影与氛围风格"
+                  "environmentPrompt": "${aspect.ratio}场景空间与美术陈设细节",
+                  "lightingStyle": "场景光影与氛围风格"
                 }
               ],
               "episodes": [
@@ -1552,14 +1513,12 @@ class LlmScriptGenerator(
                   "shots": [
                     {
                       "scale": "WS|MS|CU|ECU|OTS",
-                      "camera": "FIXED|PUSH_IN|PULL_OUT|FOLLOW|PAN_UP|ORBIT",
                       "characterName": "出场角色名（纯空镜可留空）",
                       "sceneName": "对应 scenes 中的场景名",
-                      "visualPrompt": "真人写实电影画面描述（含光影、构图、人物微表情与动作）",
-                      "narration": "忠实原著的电影旁白（叙事/心理/环境描写，无则留空）",
+                      "visualPrompt": "漫画单格画面描述（含光影、构图、人物微表情与动作）",
+                      "narration": "忠实原著的旁白（叙事/心理/环境描写，无则留空）",
                       "dialogue": "原著人物真实对白（无对话则留空）",
-                      "emotionMood": "原著氛围情绪",
-                      "durationSeconds": 6
+                      "emotionMood": "原著氛围情绪"
                     }
                   ]
                 }
@@ -1570,7 +1529,7 @@ class LlmScriptGenerator(
         val userPrompt = """
             作品名：《${project.title}》
             题材：${project.genre.label}
-            画幅：${aspect.displayName}（${aspect.ratio}）
+            画幅：${aspect.displayName}
             视觉风格：${project.visualStyle}
             作品简介：${project.logline}
             世界观与全书设定（Story Bible）：
@@ -1957,13 +1916,8 @@ class LlmScriptGenerator(
             } else {
                 ""
             }
-            val framingHint = if (aspect.isLandscape) {
-                "${aspect.ratio}电影宽屏真人实拍，自然光影与真实质感"
-            } else {
-                "${aspect.ratio}写实电影镜头，自然光影"
-            }
+            val framingHint = panelFraming(aspect, project.visualStyle)
             val visualPrompt = "$visualBasis$characterFragment$sceneFragment，$framingHint"
-            val estimatedDuration = ((segment.length / 18) + 4).coerceIn(4, 10)
 
             StoryboardShot(
                 id = "shot_${UUID.randomUUID().toString().take(8)}",
@@ -2343,7 +2297,7 @@ class LlmScriptGenerator(
                 shotIndex = idx + 1,
                 scale = scale,
                 characterIds = matchedCharacters.map { it.id }.distinct(),
-                visualPrompt = "$visualBasis$charHint，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
+                visualPrompt = "$visualBasis$charHint，场景：${boundScene.name}（${boundScene.lightingStyle}），${panelFraming(aspect, project.visualStyle)}",
                 dialogue = extractedDialogue,
                 emotionMood = mood,
                 providerId = project.defaultProviderId,
@@ -2479,7 +2433,7 @@ class LlmScriptGenerator(
                 shotIndex = idx + 1,
                 scale = scale,
                 characterIds = charIds,
-                visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${aspect.ratio}电影级写实光影",
+                visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${panelFraming(aspect, project.visualStyle)}",
                 dialogue = "",
                 emotionMood = baseMoods[idx % baseMoods.size],
                 providerId = project.defaultProviderId,
@@ -2569,7 +2523,7 @@ class LlmScriptGenerator(
             }
 
             val systemPrompt = """
-                你是长篇小说电影级影视化改编的世界观总策划。
+                你是长篇小说漫画改编的世界观总策划。
                 请严格依据小说采样文本，用简洁结构化中文提炼《故事圣经（Story Bible）》，总字数控制在 500 字以内，严格包含：
                 1. 【核心人物】按“姓名（身份、性格与人物关系）、姓名（说明）”列出，只用原文中出现的完整姓名，无明确姓名则填“未提及”；
                 2. 【时代与世界观】故事所处时代背景、地理空间规则与自然视觉基调；
@@ -2638,7 +2592,7 @@ class LlmScriptGenerator(
             DramaGenre.AI_COMIC -> "幻想与异能世界观，宏大场景层次与鲜明视觉风格"
             DramaGenre.DOMINEERING_CEO -> "现代都市与商业职场背景，写实建筑空间与克制光影"
             DramaGenre.GOD_OF_WAR -> "现代都市与人物成长背景，写实空间调度与沉稳叙事氛围"
-            else -> "长篇小说写实电影世界观，自然光影与连贯叙事节奏"
+            else -> "原著世界观，自然光影与连贯叙事节奏"
         }
 
         val characterLine = if (detectedNames.isNotEmpty()) {
@@ -2912,12 +2866,10 @@ class LlmScriptGenerator(
                 resolvedBundleCharacters.add(reused)
             } else {
                 val roleTag = item.roleTag.trim().ifBlank { if (idx == 0) "主角" else "配角" }
-                val voiceStyle = item.voiceStyle.trim().ifBlank { defaultVoiceStyleForRole(roleTag) }
-                val voiceId = item.voiceId.trim().ifBlank { inferVoiceId(roleTag, voiceStyle) }
                 val appearance = item.appearancePrompt.trim()
-                    .ifBlank { "${trimmedName}，自然真人写实五官与神态" }
+                    .ifBlank { "${trimmedName}，贴合人物设定的五官与神态" }
                 val wardrobe = item.wardrobePrompt.trim()
-                    .ifBlank { "${trimmedName}契合时代背景的写实服饰" }
+                    .ifBlank { "${trimmedName}契合时代背景的服饰" }
                 resolvedBundleCharacters.add(
                     CharacterAsset(
                         id = "char_${UUID.randomUUID().toString().take(8)}",
@@ -2962,8 +2914,8 @@ class LlmScriptGenerator(
                         projectId = projectId,
                         name = trimmedName,
                         environmentPrompt = item.environmentPrompt.trim()
-                            .ifBlank { "${trimmedName}，16:9电影级写实实景空间与美术陈设" },
-                        lightingStyle = item.lightingStyle.trim().ifBlank { "自然写实电影光影" }
+                            .ifBlank { "${trimmedName}，空间布局与陈设" },
+                        lightingStyle = item.lightingStyle.trim().ifBlank { "场景光影" }
                     )
                 )
             }
@@ -3121,24 +3073,6 @@ class LlmScriptGenerator(
         return stripped.ifBlank { raw.trim().lowercase() }
     }
 
-    private fun defaultVoiceStyleForRole(roleTag: String): String {
-        return when {
-            roleTag.contains("女") || roleTag.contains("千金") || roleTag.contains("夫人") -> "清冷御姐女声"
-            roleTag.contains("总") || roleTag.contains("反派") || roleTag.contains("王") -> "低沉稳重男声"
-            else -> "磁性低沉青年音"
-        }
-    }
-
-    private fun inferVoiceId(roleTag: String, voiceStyle: String): String {
-        val combined = "$roleTag $voiceStyle"
-        return when {
-            combined.contains("甜") || combined.contains("少女") -> "zh_female_sweet"
-            combined.contains("女") || combined.contains("御姐") || combined.contains("千金") -> "zh_female_cold"
-            combined.contains("霸总") || combined.contains("反派") || combined.contains("威严") || combined.contains("稳重") -> "zh_male_boss"
-            else -> "zh_male_calm"
-        }
-    }
-
     private fun buildDefaultOfflineCharacters(
         projectId: String,
         genre: DramaGenre
@@ -3264,7 +3198,7 @@ class LlmScriptGenerator(
                     id = "scene_${UUID.randomUUID().toString().take(8)}",
                     projectId = projectId,
                     name = "水晶宴会大厅",
-                    environmentPrompt = "挑高水晶吊灯宴会厅，大理石长廊与宽阔主厅，16:9电影宽屏纵深构图",
+                    environmentPrompt = "挑高水晶吊灯宴会厅，大理石长廊与宽阔主厅，前后景层次分明",
                     lightingStyle = "暖金主光配合柔和环境轮廓光"
                 )
             )
@@ -3312,7 +3246,7 @@ class LlmScriptGenerator(
                     id = "scene_${UUID.randomUUID().toString().take(8)}",
                     projectId = projectId,
                     name = "星辉次元神殿",
-                    environmentPrompt = "星河穹顶下的琉璃立柱神殿，悬浮水晶法阵与流动星尘，极具电影纵深感",
+                    environmentPrompt = "星河穹顶下的琉璃立柱神殿，悬浮水晶法阵与流动星尘，空间纵深感强",
                     lightingStyle = "星蓝流光与金色微粒自然过渡"
                 )
             )
@@ -3321,15 +3255,15 @@ class LlmScriptGenerator(
                     id = "scene_${UUID.randomUUID().toString().take(8)}",
                     projectId = projectId,
                     name = "雨夜大厦正门",
-                    environmentPrompt = "现代都市建筑正门广场，细雨映出湿润地面倒影，宽阔电影纵深构图",
+                    environmentPrompt = "现代都市建筑正门广场，细雨映出湿润地面倒影，广场远近层次分明",
                     lightingStyle = "冷青夜色与暖色门廊灯光自然对比"
                 ),
                 SceneAsset(
                     id = "scene_${UUID.randomUUID().toString().take(8)}",
                     projectId = projectId,
                     name = "高层议事大厅",
-                    environmentPrompt = "宽敞沉稳的现代议事大厅，长桌与巨幅落地窗，层次分明的电影级空间调度",
-                    lightingStyle = "自然写实顶光与柔和阴影"
+                    environmentPrompt = "宽敞沉稳的现代议事大厅，长桌与巨幅落地窗，层次分明的空间布局",
+                    lightingStyle = "自然顶光与柔和阴影"
                 )
             )
         }
@@ -3345,7 +3279,8 @@ class LlmScriptGenerator(
         shotsPerEpisode: Int,
         defaultProviderId: String,
         note: String,
-        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
+        visualStyle: String = ""
     ): ScriptGenerationOutput {
         val aspect = ComicAspectRatio.fromRatio(aspectRatio)
         val generatedCharacters = if (characters.isEmpty()) {
@@ -3444,7 +3379,7 @@ class LlmScriptGenerator(
                         shotIndex = sIdx + 1,
                         scale = scale,
                         characterIds = charIds,
-                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，${aspect.ratio}电影级写实光影",
+                        visualPrompt = "$visualBasis，出镜人物：$actorLabel，场景：${boundScene.name}（${boundScene.lightingStyle}），${panelFraming(aspect, visualStyle)}",
                         dialogue = extractedDialogue,
                         emotionMood = mood,
                                 providerId = defaultProviderId,
@@ -3536,7 +3471,7 @@ class LlmScriptGenerator(
             )
 
             val systemPrompt = """
-                你是长篇小说影视化分镜忠实度修复编剧。
+                你是长篇小说漫画分镜忠实度修复编剧。
                 任务：对照本章原著小说正文，将漏掉的原著关键对白（missingDialogues）按原著叙事先后顺序、以最小改动补齐到现有分镜表中。
                 规则：
                 1. 只能输出两种 action：`UPDATE_SHOT`（修改未锁定分镜的对白）或 `INSERT_AFTER`（在对应原著时间位置的前置分镜后插入新分镜）。
@@ -3762,7 +3697,7 @@ class LlmScriptGenerator(
                     if (anchorSceneName.isNotEmpty()) {
                         add("场景：$anchorSceneName")
                     }
-                    add("自然电影光影，延续前后镜头轴线")
+                    add("延续相邻分格的光影与视线方向")
                 }
                 val resolvedChars = inferredCharIds.ifEmpty {
                     chronologicalAnchor?.characterIds.orEmpty()
@@ -3936,6 +3871,7 @@ class LlmScriptGenerator(
     }
 
     companion object {
+        private const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
         private val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
         private const val NOVEL_ADAPTATION_MIN_LENGTH = 120
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000

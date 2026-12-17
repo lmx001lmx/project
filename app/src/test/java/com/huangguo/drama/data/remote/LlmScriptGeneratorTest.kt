@@ -50,6 +50,8 @@ class LlmScriptGeneratorTest {
             ),
             episodeCount = 2,
             shotsPerEpisode = 4,
+            aspectRatio = "SQUARE_1_1",
+            visualStyle = "淡彩线稿",
             defaultProviderId = "local_demo",
             llmConfig = LlmModelConfig(apiKey = "")
         )
@@ -58,6 +60,7 @@ class LlmScriptGeneratorTest {
         assertEquals(2, output.episodes.size)
         assertEquals(8, output.shots.size)
         assertTrue(output.shots.first().visualPrompt.contains("叶尘"))
+        assertTrue(output.shots.all { it.visualPrompt.contains("1:1") && it.visualPrompt.contains("淡彩线稿") })
         assertTrue(output.characters.isEmpty())
         assertEquals(2, output.scenes.size)
         val sceneIds = output.scenes.map { it.id }.toSet()
@@ -65,7 +68,7 @@ class LlmScriptGeneratorTest {
     }
 
     @Test
-    fun `offline beat engine auto generates characters with voiceId and genre scenes when characters empty`() = runTest {
+    fun `offline beat engine auto generates characters and genre scenes when characters empty`() = runTest {
         val output = generator.generateEpisodesAndShots(
             projectId = "p_offline_auto",
             title = "顶楼契约",
@@ -138,6 +141,8 @@ class LlmScriptGeneratorTest {
             title = "赛博赘婿",
             genre = DramaGenre.CYBER_SCI_FI,
             premise = "觉醒算力密钥",
+            aspectRatio = "4:3",
+            visualStyle = "水墨漫画",
             characters = listOf(
                 CharacterAsset("c_ly", "p2", "林渊", "男主", "俊朗冷峻", "黑金风衣"),
                 CharacterAsset("c_blank", "p2", "", "空名角色", "", "")
@@ -153,6 +158,13 @@ class LlmScriptGeneratorTest {
         )
 
         assertTrue(out.usedRemoteLlm)
+        val body = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)).body.readUtf8()
+        assertTrue(body.contains("4:3"))
+        assertTrue(body.contains("水墨漫画"))
+        assertTrue(body.contains("漫画分镜"))
+        listOf("16:9", "视频", "真人实拍", "voiceId", "voiceStyle", "camera", "durationSeconds").forEach {
+            assertFalse(it, body.contains(it))
+        }
         assertEquals(1, out.episodes.size)
         assertEquals("第1集：总裁门口亮黑卡", out.episodes.first().title)
         assertEquals(1, out.shots.size)

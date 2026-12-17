@@ -491,6 +491,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
             defaultProviderId = project.defaultProviderId,
             llmConfig = llmCfg,
             storyMemorySummary = memorySummary,
+            aspectRatio = project.aspectRatio,
+            visualStyle = project.visualStyle,
             budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
         ) }
     }
@@ -1555,7 +1557,7 @@ suspend fun DramaRepository.persistParsedNovelAsProject(
         title = resolvedTitle,
         genre = genre,
         logline = previewLogline,
-        visualStyle = "精致国漫厚涂质感，35mm自然光影，${resolvedRatio}漫画分格构图",
+        visualStyle = "漫画分格构图，人物造型统一，光影层次清晰",
         providerId = activeProvider,
         aspectRatio = resolvedRatio
     )
@@ -1682,8 +1684,8 @@ private fun pendingCharacter(projectId: String, name: String) = CharacterAsset(
     projectId = projectId,
     name = name,
     roleTag = "待确认",
-    appearancePrompt = "原著真人写实人物形象（$name），自然神态与真实肤质",
-    wardrobePrompt = "契合原著时代与身份的写实服装"
+    appearancePrompt = "原著人物（$name），外貌与神态符合原著描写",
+    wardrobePrompt = "契合原著时代与身份的服装"
 )
 
 internal fun DramaRepository.extractOfflineScenesFromNovel(
@@ -1709,8 +1711,8 @@ internal fun DramaRepository.extractOfflineScenesFromNovel(
                 id = "scene_${UUID.randomUUID().toString().take(8)}",
                 projectId = projectId,
                 name = name,
-                environmentPrompt = "原著实景空间：$name，${aspectRatio.ifBlank { "16:9" }}电影级真人实拍美术陈设",
-                lightingStyle = "自然写实电影光影"
+                environmentPrompt = "原著场景：$name，${ComicAspectRatio.fromRatio(aspectRatio).displayName}，符合原著的空间布局与陈设",
+                lightingStyle = "符合场景时间与氛围的光影"
             )
         }
 }
