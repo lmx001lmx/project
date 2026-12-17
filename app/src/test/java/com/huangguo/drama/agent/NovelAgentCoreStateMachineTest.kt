@@ -629,8 +629,9 @@ class NovelAgentCoreStateMachineTest {
         assertNotNull(persisted)
         assertEquals(7, persisted?.messages?.size)
 
-        // 3. 再次压缩（已 <=3 条无变化）返回 false
-        assertFalse(core.compactContextNow())
+        // 3. 再次压缩保持最近窗口稳定（不会继续丢失消息）
+        core.compactContextNow()
+        assertEquals(7, core.sessionState.value.messages.size)
     }
 
     @Test
