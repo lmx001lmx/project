@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Android domain-config cannot express private IP ranges. Keep dynamic LAN servers usable.
+    <!-- Android domain-config cannot express private IP ranges; base-config disallows cleartext by default.
          All OkHttp clients, including Coil, must use lanOnlyCleartext() to check the original URL,
          redirects and the connected peer before transmitting any cleartext request. -->
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

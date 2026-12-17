@@ -84,7 +84,6 @@ internal fun WorkbenchProjectCard(
     onCancelEdit: () -> Unit,
     onSaveMetadata: () -> Unit
 ) {
-        .firstOrNull { it.id == proj.defaultProviderId }?.displayName ?: proj.defaultProviderId
     val aspectRatioPreset = ComicAspectRatio.fromRatio(proj.aspectRatio)
     val doneChapters = progressPair?.first ?: 0
     val totalChapters = progressPair?.second ?: 0

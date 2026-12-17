@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -40,9 +41,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,8 +80,8 @@ fun ComicBibleSheet(
     var state by remember(initialState) { mutableStateOf(initialState) }
     var tabIndex by remember { mutableIntStateOf(0) } // 0: 角色档案, 1: 场景档案
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
-    val newOutfitNames = remember(initialState) { mutableStateMapOf<Int, String>() }
-    val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<Int, String>() }
+    val newOutfitNames = remember(initialState) { mutableStateMapOf<String, String>() }
+    val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<String, String>() }
 
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
@@ -189,11 +193,13 @@ fun ComicBibleSheet(
                     }
 
                     if (tabIndex == 0) {
-                        items(state.characters.size, key = { "char_${it}_${state.characters[it].characterName}" }) { idx ->
-                            val entry = state.characters[idx]
+                        items(state.characters, key = { "char_${it.characterName.trim().lowercase()}" }) { entry ->
+                            val charKey = entry.characterName.trim().lowercase()
                             fun updateEntry(next: ComicCharacterBibleEntry) {
                                 state = state.copy(
-                                    characters = state.characters.toMutableList().apply { set(idx, next) }
+                                    characters = state.characters.map {
+                                        if (it.characterName.trim().lowercase() == charKey) next else it
+                                    }
                                 )
                             }
                             Column(
@@ -245,13 +251,13 @@ fun ComicBibleSheet(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                val pinnedSeedText = pinnedSeedTexts[idx] ?: entry.pinnedSeed?.toString().orEmpty()
+                                val pinnedSeedText = pinnedSeedTexts[charKey] ?: entry.pinnedSeed?.toString().orEmpty()
                                 val pinnedSeedOverflow = pinnedSeedText.isNotEmpty() && pinnedSeedText.toLongOrNull() == null
                                 OutlinedTextField(
                                     value = pinnedSeedText,
                                     onValueChange = { s ->
                                         val filtered = s.filter { it.isDigit() }
-                                        pinnedSeedTexts[idx] = filtered
+                                        pinnedSeedTexts[charKey] = filtered
                                         val parsed = filtered.toLongOrNull()
                                         if (filtered.isEmpty()) {
                                             updateEntry(entry.copy(pinnedSeed = null))
@@ -278,7 +284,13 @@ fun ComicBibleSheet(
                                             Triple("侧面", entry.sidePortraitPath) { p: String -> updateEntry(entry.copy(sidePortraitPath = p)) },
                                             Triple("背面", entry.backPortraitPath) { p: String -> updateEntry(entry.copy(backPortraitPath = p)) }
                                         ).forEach { (angleLabel, path, setter) ->
-                                            val hasFile = path.isNotBlank() && File(path).isFile
+                                            val hasFile by produceState(initialValue = false, path) {
+                                                value = if (path.isBlank()) {
+                                                    false
+                                                } else {
+                                                    withContext(Dispatchers.IO) { File(path).isFile }
+                                                }
+                                            }
                                             OutlinedButton(
                                                 onClick = { onPickImageForTarget(setter) },
                                                 modifier = Modifier.weight(1f),
@@ -322,7 +334,7 @@ fun ComicBibleSheet(
                                         }
                                     }
                                 }
-                                val newOutfitName = newOutfitNames[idx].orEmpty()
+                                val newOutfitName = newOutfitNames[charKey].orEmpty()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -330,7 +342,7 @@ fun ComicBibleSheet(
                                 ) {
                                     OutlinedTextField(
                                         value = newOutfitName,
-                                        onValueChange = { newOutfitNames[idx] = it },
+                                        onValueChange = { newOutfitNames[charKey] = it },
                                         placeholder = { Text("新服装预设名（如 战损玄衣）") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
@@ -350,7 +362,7 @@ fun ComicBibleSheet(
                                                         activeOutfitId = created.id
                                                     )
                                                 )
-                                                newOutfitNames[idx] = ""
+                                                newOutfitNames[charKey] = ""
                                             }
                                         }
                                     ) {
@@ -361,11 +373,13 @@ fun ComicBibleSheet(
                             }
                         }
                     } else {
-                        items(state.scenes.size, key = { "scene_${it}_${state.scenes[it].sceneName}" }) { idx ->
-                            val scene = state.scenes[idx]
+                        items(state.scenes, key = { "scene_${it.sceneName.trim().lowercase()}" }) { scene ->
+                            val sceneKey = scene.sceneName.trim().lowercase()
                             fun updateScene(next: ComicSceneBibleEntry) {
                                 state = state.copy(
-                                    scenes = state.scenes.toMutableList().apply { set(idx, next) }
+                                    scenes = state.scenes.map {
+                                        if (it.sceneName.trim().lowercase() == sceneKey) next else it
+                                    }
                                 )
                             }
                             Column(

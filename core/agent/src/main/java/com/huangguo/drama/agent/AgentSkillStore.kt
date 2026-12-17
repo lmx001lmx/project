@@ -30,7 +30,11 @@ class AgentSkillStore(
 ) {
     private val lock = Any()
 
-    init {
+    @Volatile
+    private var initialized = false
+
+    fun ensureInitialized() {
+        if (initialized) return
         synchronized(lock) {
             ensureBuiltInSkillsInitializedLocked()
         }
@@ -158,6 +162,7 @@ class AgentSkillStore(
     fun resetBuiltInSkill(name: String): Result<AgentSkill> = synchronized(lock) {
         runCatching {
             validateSkillNameOrThrow(name)
+            ensureBuiltInSkillsInitializedLocked()
             val defaultSkill = BUILT_IN_SKILL_MAP[name]
                 ?: throw IllegalArgumentException("「$name」不是内置技能，无法恢复默认")
             val skillFile = resolveSkillFileLocked(name)
@@ -220,6 +225,7 @@ class AgentSkillStore(
     }
 
     private fun ensureBuiltInSkillsInitializedLocked() {
+        if (initialized) return
         DEPRECATED_CINEMA_SKILLS.forEach { legacyName ->
             val legacyDir = File(skillsRootDir, legacyName)
             if (legacyDir.exists()) runCatching { legacyDir.deleteRecursively() }
@@ -236,6 +242,7 @@ class AgentSkillStore(
                 )
             }
         }
+        initialized = true
     }
 
     private fun resolveSkillDirLocked(name: String): File? {

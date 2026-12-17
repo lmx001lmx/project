@@ -111,7 +111,22 @@ class ProductionPreflightChecker(
             emptyList()
         }
         val circuitBreakerItems = buildCircuitBreakerPreflightItems(circuitBreakerHealths)
-        val items = baseItems + longFormItems + continuityItems + promptSafetyItems + circuitBreakerItems
+        val allCloudKeysBlank = llmConfig.apiKey.isBlank() &&
+            (imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isBlank())
+        val cloudAuthItems = if (allCloudKeysBlank) {
+            listOf(
+                PreflightCheckItem(
+                    stage = "云端生产配置",
+                    providerName = "云端模型 API Key",
+                    status = PreflightStatus.ERROR,
+                    detail = "编剧大模型与文生图均未配置云端 API Key，无法开启云端全链路生产",
+                    actionHint = "请在「编剧LLM & 日志」填入云端 API Key 后再执行云端出片"
+                )
+            )
+        } else {
+            emptyList()
+        }
+        val items = baseItems + cloudAuthItems + longFormItems + continuityItems + promptSafetyItems + circuitBreakerItems
 
         val overallScore = computeOverallScore(
             llmItem = llmItem,
@@ -125,8 +140,11 @@ class ProductionPreflightChecker(
             it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR
         }
         val readyForCloudProduction =
-            llmItem.status != PreflightStatus.ERROR &&
+            !allCloudKeysBlank &&
+                llmItem.status != PreflightStatus.ERROR &&
+                llmItem.status != PreflightStatus.LOCAL_FALLBACK &&
                 imageItem.status != PreflightStatus.ERROR &&
+                imageItem.status != PreflightStatus.LOCAL_FALLBACK &&
                 imageHostItem.status != PreflightStatus.ERROR &&
                 !hasPromptSafetyError &&
                 longFormItems.none { it.status == PreflightStatus.ERROR }
@@ -599,9 +617,10 @@ class ProductionPreflightChecker(
                     code == 404 || code == 405 -> PreflightCheckItem(
                         stage = stage,
                         providerName = providerName,
-                        status = PreflightStatus.READY,
+                        status = PreflightStatus.WARN,
                         latencyMs = latency,
-                        detail = "接口可达（HTTP $code，服务端未开放 /models 列表，${latency}ms）"
+                        detail = "接口可达但鉴权与模型列表未验证（HTTP $code，服务端未开放 /models，${latency}ms）",
+                        actionHint = "请确认${keyHintTarget} Base URL 与 API Key 有效，可通过实际生成测试验证"
                     )
                     code == 429 -> PreflightCheckItem(
                         stage = stage,

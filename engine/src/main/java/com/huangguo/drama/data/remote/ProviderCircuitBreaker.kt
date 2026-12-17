@@ -57,7 +57,16 @@ class ProviderCircuitBreaker(
         val entries: List<PersistedCircuitEntry> = emptyList()
     )
 
+    private data class PersistSnapshot(
+        val target: File,
+        val payload: String,
+        val generation: Long
+    )
+
     private val lock = Any()
+    private val persistLock = Any()
+    private var persistSequence: Long = 0L
+    private var lastWrittenGeneration: Long = 0L
     private val entries = mutableMapOf<String, CircuitEntry>()
     private var persistenceFile: File? = null
     private val persistenceJson = Json {
@@ -75,76 +84,114 @@ class ProviderCircuitBreaker(
         get() = halfOpenProbeTimeoutMs.coerceAtLeast(1L)
 
     fun attachPersistenceFile(file: File) {
+        val snapshot = readPersistedSnapshot(file)
         synchronized(lock) {
             persistenceFile = file
-            loadPersistedLocked(file)
+            if (snapshot != null) {
+                applyPersistedSnapshotLocked(snapshot)
+            }
         }
     }
 
     // Live video jobs can poll for much longer than the legacy unowned probe timeout.
-    // Keep the slot until the owning attempt finishes, even across dispatcher changes.
-    fun tryAcquireRequest(providerId: String): RequestPermit? = synchronized(lock) {
+    // Keep the slot until the owning attempt finishes or expires, even across dispatcher changes.
+    fun tryAcquireRequest(providerId: String): RequestPermit? {
         val key = providerId.trim()
-        if (!isAllowingRequest(key)) return@synchronized null
-        val entry = entries[key]
-        val permit = RequestPermit(key, entry?.state == CircuitState.HALF_OPEN)
-        if (permit.probe) entry?.probeOwner = permit
-        permit
+        var persistSnapshot: PersistSnapshot? = null
+        val permit = synchronized(lock) {
+            val (allowed, snapshot) = if (key.isEmpty()) {
+                true to null
+            } else {
+                isAllowingRequestLocked(key)
+            }
+            persistSnapshot = snapshot
+            if (!allowed) return@synchronized null
+            val entry = entries[key]
+            val acquired = RequestPermit(key, entry?.state == CircuitState.HALF_OPEN)
+            if (acquired.probe && entry != null) {
+                entry.probeOwner = acquired
+                entry.halfOpenProbeInFlight = true
+                entry.halfOpenProbeStartedAtMs = clockMs()
+            }
+            acquired
+        }
+        writePersistSnapshot(persistSnapshot)
+        return permit
     }
 
     fun finishRequest(permit: RequestPermit, success: Boolean, fatalReason: String? = null) {
-        synchronized(lock) {
+        val persistSnapshot = synchronized(lock) {
             val entry = entries[permit.providerId]
             if (permit.probe) {
                 if (entry == null || entry.probeOwner !== permit) return
                 entry.probeOwner = null
-                releaseHalfOpenProbe(permit.providerId)
+                if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight) {
+                    entry.halfOpenProbeInFlight = false
+                    entry.halfOpenProbeStartedAtMs = 0L
+                }
             } else if (entry != null && entry.state != CircuitState.CLOSED) {
                 // An older concurrent request cannot settle a newer circuit or probe.
                 return
             }
             when {
-                success -> recordSuccess(permit.providerId)
-                fatalReason != null -> recordFatalFailure(permit.providerId, fatalReason)
+                success -> recordSuccessLocked(permit.providerId)
+                fatalReason != null -> recordFatalFailureLocked(permit.providerId, fatalReason)
+                else -> null
             }
         }
+        writePersistSnapshot(persistSnapshot)
     }
 
     fun isAllowingRequest(providerId: String): Boolean {
         val key = providerId.trim()
         if (key.isEmpty()) return true
-        synchronized(lock) {
-            val entry = entries[key] ?: return true
-            val now = clockMs()
-            return when (entry.state) {
-                CircuitState.CLOSED -> true
-                CircuitState.OPEN -> {
-                    if (now >= entry.openUntilMs) {
-                        entry.state = CircuitState.HALF_OPEN
-                        entry.openUntilMs = 0L
-                        entry.halfOpenProbeInFlight = true
-                        entry.halfOpenProbeStartedAtMs = now
-                        persistLocked(now)
-                        true
-                    } else {
-                        false
-                    }
+        val (allowed, persistSnapshot) = synchronized(lock) {
+            isAllowingRequestLocked(key)
+        }
+        writePersistSnapshot(persistSnapshot)
+        return allowed
+    }
+
+    private fun isAllowingRequestLocked(key: String): Pair<Boolean, PersistSnapshot?> {
+        val entry = entries[key] ?: return true to null
+        val now = clockMs()
+        return when (entry.state) {
+            CircuitState.CLOSED -> true to null
+            CircuitState.OPEN -> {
+                if (now >= entry.openUntilMs) {
+                    entry.state = CircuitState.HALF_OPEN
+                    entry.openUntilMs = 0L
+                    entry.probeOwner = null
+                    entry.halfOpenProbeInFlight = true
+                    entry.halfOpenProbeStartedAtMs = now
+                    true to preparePersistSnapshotLocked(now)
+                } else {
+                    false to null
                 }
-                CircuitState.HALF_OPEN -> {
-                    if (entry.probeOwner != null) return false
-                    if (entry.halfOpenProbeInFlight) {
-                        val elapsed = now - entry.halfOpenProbeStartedAtMs
-                        if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
-                            entry.halfOpenProbeStartedAtMs = now
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
+            }
+            CircuitState.HALF_OPEN -> {
+                if (entry.probeOwner != null) {
+                    val elapsed = now - entry.halfOpenProbeStartedAtMs
+                    if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
+                        entry.probeOwner = null
                         entry.halfOpenProbeInFlight = true
                         entry.halfOpenProbeStartedAtMs = now
-                        true
+                        true to null
+                    } else {
+                        false to null
                     }
+                } else if (entry.halfOpenProbeInFlight) {
+                    val elapsed = now - entry.halfOpenProbeStartedAtMs
+                    if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
+                        entry.halfOpenProbeStartedAtMs = now
+                        true to null
+                    } else {
+                        false to null
+                    }
+                } else {
+                    entry.halfOpenProbeInFlight = true
+                    entry.halfOpenProbeStartedAtMs = now
+                    true to null
                 }
             }
         }
@@ -165,40 +212,52 @@ class ProviderCircuitBreaker(
     fun recordSuccess(providerId: String) {
         val key = providerId.trim()
         if (key.isEmpty()) return
-        synchronized(lock) {
-            entries[key] = CircuitEntry(
-                state = CircuitState.CLOSED,
-                consecutiveFailures = 0,
-                openUntilMs = 0L,
-                lastError = "",
-                halfOpenProbeInFlight = false,
-                halfOpenProbeStartedAtMs = 0L
-            )
-            persistLocked(clockMs())
+        val persistSnapshot = synchronized(lock) {
+            recordSuccessLocked(key)
         }
+        writePersistSnapshot(persistSnapshot)
+    }
+
+    private fun recordSuccessLocked(key: String): PersistSnapshot? {
+        if (key.isEmpty()) return null
+        entries[key] = CircuitEntry(
+            state = CircuitState.CLOSED,
+            consecutiveFailures = 0,
+            openUntilMs = 0L,
+            lastError = "",
+            halfOpenProbeInFlight = false,
+            halfOpenProbeStartedAtMs = 0L
+        )
+        return preparePersistSnapshotLocked(clockMs())
     }
 
     fun recordFatalFailure(providerId: String, reason: String) {
         val key = providerId.trim()
         if (key.isEmpty()) return
-        synchronized(lock) {
-            val now = clockMs()
-            val entry = entries.getOrPut(key) { CircuitEntry() }
-            if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
-                entry.state = CircuitState.HALF_OPEN
-                entry.openUntilMs = 0L
-            }
-            entry.consecutiveFailures += 1
-            entry.lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
-            entry.probeOwner = null
-            entry.halfOpenProbeInFlight = false
-            entry.halfOpenProbeStartedAtMs = 0L
-            if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {
-                entry.state = CircuitState.OPEN
-                entry.openUntilMs = now + effectiveCooldownMs
-            }
-            persistLocked(now)
+        val persistSnapshot = synchronized(lock) {
+            recordFatalFailureLocked(key, reason)
         }
+        writePersistSnapshot(persistSnapshot)
+    }
+
+    private fun recordFatalFailureLocked(key: String, reason: String): PersistSnapshot? {
+        if (key.isEmpty()) return null
+        val now = clockMs()
+        val entry = entries.getOrPut(key) { CircuitEntry() }
+        if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
+            entry.state = CircuitState.HALF_OPEN
+            entry.openUntilMs = 0L
+        }
+        entry.consecutiveFailures += 1
+        entry.lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
+        entry.probeOwner = null
+        entry.halfOpenProbeInFlight = false
+        entry.halfOpenProbeStartedAtMs = 0L
+        if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {
+            entry.state = CircuitState.OPEN
+            entry.openUntilMs = now + effectiveCooldownMs
+        }
+        return preparePersistSnapshotLocked(now)
     }
 
     fun isFatalCircuitFailure(httpCode: Int?, errorMessage: String?): Boolean {
@@ -229,17 +288,19 @@ class ProviderCircuitBreaker(
     fun reset(providerId: String) {
         val key = providerId.trim()
         if (key.isEmpty()) return
-        synchronized(lock) {
+        val persistSnapshot = synchronized(lock) {
             entries.remove(key)
-            persistLocked(clockMs())
+            preparePersistSnapshotLocked(clockMs())
         }
+        writePersistSnapshot(persistSnapshot)
     }
 
     fun resetAll() {
-        synchronized(lock) {
+        val persistSnapshot = synchronized(lock) {
             entries.clear()
-            persistLocked(clockMs())
+            preparePersistSnapshotLocked(clockMs())
         }
+        writePersistSnapshot(persistSnapshot)
     }
 
     private fun readStatusLocked(
@@ -274,11 +335,14 @@ class ProviderCircuitBreaker(
         )
     }
 
-    private fun loadPersistedLocked(file: File) {
-        if (!file.exists() || !file.isFile || file.length() <= 0L) return
-        val snapshot = runCatching {
+    private fun readPersistedSnapshot(file: File): PersistedCircuitSnapshot? {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        return runCatching {
             persistenceJson.decodeFromString<PersistedCircuitSnapshot>(file.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return
+        }.getOrNull()
+    }
+
+    private fun applyPersistedSnapshotLocked(snapshot: PersistedCircuitSnapshot) {
         val now = clockMs()
         for (item in snapshot.entries) {
             val key = item.providerId.trim()
@@ -323,8 +387,8 @@ class ProviderCircuitBreaker(
         }
     }
 
-    private fun persistLocked(now: Long) {
-        val target = persistenceFile ?: return
+    private fun preparePersistSnapshotLocked(now: Long): PersistSnapshot? {
+        val target = persistenceFile ?: return null
         val persistedEntries = entries.entries.mapNotNull { (key, entry) ->
             when (entry.state) {
                 CircuitState.OPEN -> {
@@ -371,28 +435,42 @@ class ProviderCircuitBreaker(
                 entries = persistedEntries
             )
         )
-        val tmp = File(target.parentFile ?: File("."), "${target.name}.tmp")
-        try {
-            target.parentFile?.mkdirs()
-            tmp.writeText(payload, Charsets.UTF_8)
+        return PersistSnapshot(
+            target = target,
+            payload = payload,
+            generation = ++persistSequence
+        )
+    }
+
+    private fun writePersistSnapshot(snapshot: PersistSnapshot?) {
+        if (snapshot == null) return
+        synchronized(persistLock) {
+            if (snapshot.generation <= lastWrittenGeneration) return
+            val target = snapshot.target
+            val tmp = File(target.parentFile ?: File("."), "${target.name}.tmp")
             try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
-        } catch (_: Exception) {
-            runCatching {
-                if (tmp.exists()) {
-                    tmp.delete()
+                target.parentFile?.mkdirs()
+                tmp.writeText(snapshot.payload, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+                lastWrittenGeneration = snapshot.generation
+            } catch (_: Exception) {
+                runCatching {
+                    if (tmp.exists()) {
+                        tmp.delete()
+                    }
                 }
             }
         }

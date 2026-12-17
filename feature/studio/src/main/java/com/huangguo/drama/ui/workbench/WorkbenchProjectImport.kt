@@ -107,7 +107,18 @@ internal suspend fun executeNovelFileImport(
     onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)?,
     onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)?
 ): String {
-    val ext = displayName.substringAfterLast('.', "").lowercase()
+    val rawExt = displayName.substringAfterLast('.', "").trim().lowercase()
+    val mime = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    }.orEmpty().substringBefore(';').trim().lowercase()
+    val ext = when {
+        rawExt in setOf("docx", "md", "markdown", "epub", "txt") -> rawExt
+        mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        mime == "application/epub+zip" || mime.contains("epub") -> "epub"
+        mime in setOf("text/markdown", "text/x-markdown") || mime.contains("markdown") -> "md"
+        mime == "text/plain" -> "txt"
+        else -> rawExt
+    }
     val defaultTitle = displayName.substringBeforeLast('.').trim().ifBlank { "导入小说项目" }
     var tempFile: File? = null
     return try {

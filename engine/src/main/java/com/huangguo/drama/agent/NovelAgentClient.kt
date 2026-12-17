@@ -30,6 +30,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -577,8 +578,9 @@ class NovelAgentClient(
 
     private fun JsonObjectBuilder.putAnthropicGenerationOptions(profile: AgentModelProfile) {
         val budget = profile.thinkingEffort.budgetTokens.takeIf { profile.thinkingEnabled }
-        // Anthropic requires max_tokens > budget_tokens. Only supply a fallback for an unset limit.
-        val limit = profile.maxTokens.takeIf { it > 0 } ?: maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, (budget ?: 0) + 1)
+        // Anthropic requires max_tokens > budget_tokens, even when the caller specifies maxTokens > 0.
+        val rawLimit = profile.maxTokens.takeIf { it > 0 } ?: maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, (budget ?: 0) + 1)
+        val limit = if (budget != null) maxOf(rawLimit, budget + 1) else rawLimit
         put("max_tokens", limit)
         if (budget != null) {
             put("thinking", buildJsonObject {
@@ -786,7 +788,7 @@ class NovelAgentClient(
                     return@withContext response.body
                 }
 
-                val isRetryable = response.code == 429 || response.code == 503
+                val isRetryable = response.code in RETRYABLE_HTTP_CODES
                 val errorDetail = SecretRedactor.redactKnown(
                     extractApiErrorMessage(response.body).ifBlank { response.body }, *credentials
                 ).take(300)
@@ -798,22 +800,32 @@ class NovelAgentClient(
                     )
                 }
 
-                if (attempt < maxRetries) {
-                    submission?.prepareRetry()
+                if (attempt < maxRetries && submission?.unresolved != true) {
+                    if (submission != null) {
+                        submission.prepareRetry()
+                    }
                     val retryAfterSec = response.retryAfterHeader?.trim()?.toLongOrNull()
                     val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
                     delay(delayMs)
                 } else {
-                    throw IOException("LLM 请求失败 (HTTP ${response.code}): $errorDetail")
+                    throw AgentTransportExhaustedException("LLM 请求失败 (HTTP ${response.code}): $errorDetail")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (nonRetryable: NonRetryableHttpException) {
                 throw nonRetryable
+            } catch (exhausted: AgentTransportExhaustedException) {
+                throw exhausted
             } catch (_: IllegalArgumentException) {
                 throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
-                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                currentCoroutineContext().ensureActive()
+                if (attempt < maxRetries && submission?.unresolved != true) {
+                    val delayMs = computeBackoffDelayMs(attempt, null)
+                    delay(delayMs)
+                } else {
+                    throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                }
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
@@ -1378,57 +1390,72 @@ class NovelAgentClient(
     }
 
     internal fun resolveChatCompletionsEndpoint(baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return when {
-            trimmed.endsWith("/chat/completions", ignoreCase = true) -> trimmed
-            else -> "$trimmed/chat/completions"
+        return resolveEndpointWithPath(baseUrl) { path ->
+            when {
+                path.endsWith("/chat/completions", ignoreCase = true) -> path
+                else -> "$path/chat/completions"
+            }
         }
     }
 
     fun resolveAnthropicMessagesEndpoint(baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return when {
-            trimmed.endsWith("/v1/messages", ignoreCase = true) -> trimmed
-            trimmed.endsWith("/messages", ignoreCase = true) -> trimmed
-            trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/messages"
-            else -> "$trimmed/v1/messages"
+        return resolveEndpointWithPath(baseUrl) { path ->
+            when {
+                path.endsWith("/v1/messages", ignoreCase = true) -> path
+                path.endsWith("/messages", ignoreCase = true) -> path
+                path.endsWith("/v1", ignoreCase = true) -> "$path/messages"
+                else -> "$path/v1/messages"
+            }
         }
     }
 
     fun resolveGeminiGenerateContentEndpoint(baseUrl: String, modelName: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
         val cleanModel = modelName.trim().removePrefix("models/")
-        return when {
-            trimmed.contains(":generateContent", ignoreCase = true) -> trimmed
-            trimmed.endsWith("/models", ignoreCase = true) -> "$trimmed/$cleanModel:generateContent"
-            trimmed.contains("/models/", ignoreCase = true) -> "$trimmed:generateContent"
-            trimmed.endsWith("/v1beta", ignoreCase = true) || trimmed.endsWith("/v1", ignoreCase = true) ->
-                "$trimmed/models/$cleanModel:generateContent"
-            else -> "$trimmed/v1beta/models/$cleanModel:generateContent"
+        return resolveEndpointWithPath(baseUrl) { path ->
+            when {
+                path.contains(":generateContent", ignoreCase = true) -> path
+                path.endsWith("/models", ignoreCase = true) -> "$path/$cleanModel:generateContent"
+                path.contains("/models/", ignoreCase = true) -> "$path:generateContent"
+                path.endsWith("/v1beta", ignoreCase = true) || path.endsWith("/v1", ignoreCase = true) ->
+                    "$path/models/$cleanModel:generateContent"
+                else -> "$path/v1beta/models/$cleanModel:generateContent"
+            }
         }
     }
 
     internal fun resolveModelsListEndpoint(providerKind: AgentProviderKind, baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return when (providerKind) {
-            AgentProviderKind.GEMINI -> when {
-                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
-                trimmed.endsWith("/v1beta", ignoreCase = true) || trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/models"
-                else -> "$trimmed/v1beta/models"
-            }
-            AgentProviderKind.ANTHROPIC -> when {
-                trimmed.endsWith("/v1/models", ignoreCase = true) -> trimmed
-                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
-                trimmed.endsWith("/v1/messages", ignoreCase = true) -> trimmed.removeSuffix("/messages") + "/models"
-                trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/models"
-                else -> "$trimmed/v1/models"
-            }
-            else -> when {
-                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
-                trimmed.endsWith("/chat/completions", ignoreCase = true) -> trimmed.removeSuffix("/chat/completions") + "/models"
-                else -> "$trimmed/models"
+        return resolveEndpointWithPath(baseUrl) { path ->
+            when (providerKind) {
+                AgentProviderKind.GEMINI -> when {
+                    path.endsWith("/models", ignoreCase = true) -> path
+                    path.endsWith("/v1beta", ignoreCase = true) || path.endsWith("/v1", ignoreCase = true) -> "$path/models"
+                    else -> "$path/v1beta/models"
+                }
+                AgentProviderKind.ANTHROPIC -> when {
+                    path.endsWith("/v1/models", ignoreCase = true) -> path
+                    path.endsWith("/models", ignoreCase = true) -> path
+                    path.endsWith("/v1/messages", ignoreCase = true) -> path.dropLast("/messages".length) + "/models"
+                    path.endsWith("/v1", ignoreCase = true) -> "$path/models"
+                    else -> "$path/v1/models"
+                }
+                else -> when {
+                    path.endsWith("/models", ignoreCase = true) -> path
+                    path.endsWith("/chat/completions", ignoreCase = true) -> path.dropLast("/chat/completions".length) + "/models"
+                    else -> "$path/models"
+                }
             }
         }
+    }
+
+    private fun resolveEndpointWithPath(baseUrl: String, transformPath: (String) -> String): String {
+        val trimmed = baseUrl.trim()
+        val parsed = trimmed.toHttpUrlOrNull()
+        if (parsed != null) {
+            val cleanPath = parsed.encodedPath.trimEnd('/')
+            val updatedPath = transformPath(cleanPath).let { if (it.startsWith("/")) it else "/$it" }
+            return parsed.newBuilder().encodedPath(updatedPath).build().toString()
+        }
+        return transformPath(trimmed.trimEnd('/'))
     }
 
     internal fun parseModelsListResponse(providerKind: AgentProviderKind, rawBody: String): List<String> {
@@ -1552,6 +1579,7 @@ class NovelAgentClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
         private const val ANTHROPIC_API_VERSION = "2023-06-01"
         private const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
         private const val VISION_MAX_EDGE_PX = 1536

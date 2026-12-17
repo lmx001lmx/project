@@ -52,7 +52,7 @@ object ProductionCostEstimator {
     ): ProductionCostEstimate = estimateProject(
         episodes = episodes,
         shotsByEpisode = shotsByEpisode,
-        imageProvider = imageConfig.providerType,
+        imageProvider = if (imageConfig.apiKey.isBlank()) ImageProviderType.LOCAL_KEYFRAME else imageConfig.providerType,
         lockedShotIds = lockedShotIds
     )
 
@@ -83,11 +83,22 @@ object ProductionCostEstimator {
         )
     }
 
+    fun imagePricePerCallCny(config: ImageModelConfig): Double =
+        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) 0.0
+        else imagePricePerCallCny(config.providerType)
+
     fun imagePricePerCallCny(provider: ImageProviderType): Double = when (provider) {
         ImageProviderType.LOCAL_KEYFRAME -> 0.0
-        ImageProviderType.DASHSCOPE_WANX_IMG -> 0.14
-        ImageProviderType.OPENAI_COMPAT -> 0.20
+        ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+        ImageProviderType.OPENAI_COMPAT -> 0.15
     }
+
+    fun imageEtaSecondsPerCall(config: ImageModelConfig): Int =
+        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) {
+            imageEtaSecondsPerCall(ImageProviderType.LOCAL_KEYFRAME)
+        } else {
+            imageEtaSecondsPerCall(config.providerType)
+        }
 
     fun imageEtaSecondsPerCall(provider: ImageProviderType): Int = when (provider) {
         ImageProviderType.LOCAL_KEYFRAME -> 1

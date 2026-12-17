@@ -39,6 +39,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,18 +115,31 @@ internal fun WebtoonStripReaderView(
 
     val bannerOffset = if (missingCount > 0) 1 else 0
     val orderedPanels = remember(panels) { panels.sortedBy { it.panelIndex } }
-    val firstIndex = orderedPanels.indexOfFirst {
-        if (initialPanelIndex != null) it.panelIndex == initialPanelIndex else it.pageIndex == initialPageIndex
+    val firstIndex = remember(chapterId, orderedPanels, initialPanelIndex, initialPageIndex) {
+        val matched = orderedPanels.indexOfFirst {
+            if (initialPanelIndex != null) it.panelIndex == initialPanelIndex else it.pageIndex == initialPageIndex
+        }
+        if (matched >= 0) {
+            matched
+        } else if (initialPanelIndex == null && initialPageIndex in orderedPanels.indices) {
+            initialPageIndex
+        } else {
+            -1
+        }
     }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset)
+    val initialListIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
 
-    // 支持从聊天缩略图直达指定分格
+    // 支持从聊天缩略图直达指定分格，以及切换章节时恢复上次阅读位置
     LaunchedEffect(chapterId, initialPanelIndex) {
-        if (initialPanelIndex != null && orderedPanels.isNotEmpty()) {
+        if (orderedPanels.isEmpty()) return@LaunchedEffect
+        if (initialPanelIndex != null) {
             val matchedIdx = orderedPanels.indexOfFirst { it.panelIndex == initialPanelIndex }
                 .takeIf { it >= 0 }
                 ?: initialPanelIndex.coerceIn(0, orderedPanels.lastIndex)
             listState.scrollToItem(matchedIdx + bannerOffset)
+        } else if (firstIndex >= 0) {
+            listState.scrollToItem(firstIndex + bannerOffset)
         }
     }
 
@@ -144,10 +159,22 @@ internal fun WebtoonStripReaderView(
         }
     }
 
-    LaunchedEffect(currentVisiblePanelIdx, orderedPanels, hasScrolled) {
-        if (firstIndex < 0 && !hasScrolled) return@LaunchedEffect
-        val pageIdx = orderedPanels.getOrNull(currentVisiblePanelIdx)?.pageIndex?.coerceAtLeast(0) ?: 0
-        onActivePageChanged(pageIdx)
+    LaunchedEffect(chapterId, orderedPanels, bannerOffset) {
+        val hasDistinctPages = orderedPanels.any { it.pageIndex > 0 }
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstVisible ->
+                if (firstIndex < 0 && !hasScrolled && firstVisible == initialListIndex) {
+                    return@collect
+                }
+                val panelIdx = (firstVisible - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
+                val pageIdx = if (hasDistinctPages) {
+                    orderedPanels.getOrNull(panelIdx)?.pageIndex?.coerceAtLeast(0) ?: panelIdx
+                } else {
+                    panelIdx
+                }
+                onActivePageChanged(pageIdx)
+            }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

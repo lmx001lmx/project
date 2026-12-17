@@ -881,9 +881,10 @@ object ComicPublishExporter {
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val entries = linkedMapOf<String, File>()
+            val chDigits = maxOf(3, sorted.size.toString().length)
             sorted.forEachIndexed { index, ch ->
                 val seq = index + 1
-                val seqTag = String.format(Locale.ROOT, "ch%03d", seq)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", seq)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rawFiles = pageRenderer.exportUnletteredPanels(
                     chapter = ch,
@@ -927,9 +928,10 @@ object ComicPublishExporter {
             val entries = linkedMapOf<String, File>()
             val textEntries = linkedMapOf<String, ByteArray>()
             val layeredChapters = mutableListOf<ComicLayeredChapterExport>()
+            val chDigits = maxOf(3, sorted.size.toString().length)
 
             sorted.forEachIndexed { index, ch ->
-                val seqTag = String.format(Locale.ROOT, "ch%03d", index + 1)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rawDir = File(chDir, "raw").apply { mkdirs() }
                 val rawFiles = pageRenderer.exportUnletteredPanels(
@@ -1027,8 +1029,9 @@ object ComicPublishExporter {
                 val ext = ComicExporter.imageExtension(cover) ?: "png"
                 addZipFileEntry(entries, "ch000_cover.$ext", cover)
             }
+            val chDigits = maxOf(3, sorted.size.toString().length)
             sorted.forEachIndexed { index, ch ->
-                val seqTag = String.format(Locale.ROOT, "ch%03d", index + 1)
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
                 val chDir = File(tempDir, seqTag).apply { mkdirs() }
                 val rendered = if (ch.format == ComicFormat.WEBTOON_STRIP) {
                     pageRenderer.renderWebtoonStrips(
@@ -1051,10 +1054,11 @@ object ComicPublishExporter {
                         authorWatermark = config.authorName
                     )
                 }
+                val pageDigits = maxOf(3, rendered.size.toString().length)
                 rendered.forEachIndexed { idx, file ->
                     val name = String.format(
                         Locale.ROOT,
-                        "%s_p%03d.%s",
+                        "%s_p%0${pageDigits}d.%s",
                         seqTag,
                         idx + 1,
                         file.extension.ifBlank { config.exportFormat.extension }

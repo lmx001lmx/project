@@ -928,20 +928,30 @@ suspend fun DramaRepository.restoreImportedSidecar(
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?.let { rawSnapshots ->
-            val snapshots = repoJson.decodeFromString<List<EpisodeSnapshot>>(rawSnapshots)
-                .sortedBy { it.createdAt }
-            for (snapshot in snapshots) {
-                val targetEpisodeId = snapshot.episodeId.trim()
-                if (targetEpisodeId.isEmpty()) continue
-                episodeSnapshotStore.saveSnapshot(
+            val snapshotsByEpisode = repoJson.decodeFromString<List<EpisodeSnapshot>>(rawSnapshots)
+                .filter { it.episodeId.trim().isNotEmpty() }
+                .groupBy { it.episodeId.trim() }
+            for ((targetEpisodeId, episodeSnapshots) in snapshotsByEpisode) {
+                val existing = episodeSnapshotStore.snapshotsForReferences(newProjectId, targetEpisodeId)
+                val restoredSnapshots = episodeSnapshots
+                    .map { snapshot ->
+                        val remappedShots = snapshot.shots.map { record ->
+                            record.copy(projectId = newProjectId, episodeId = targetEpisodeId)
+                        }
+                        snapshot.copy(
+                            projectId = newProjectId,
+                            episodeId = targetEpisodeId,
+                            shotCount = remappedShots.size,
+                            totalDurationSeconds = 0,
+                            shots = remappedShots
+                        )
+                    }
+                    .sortedByDescending { it.createdAt }
+                episodeSnapshotStore.replaceChapterHistory(
                     projectId = newProjectId,
                     episodeId = targetEpisodeId,
-                    label = snapshot.label,
-                    preserveHistory = true,
-                    shots = snapshot.shots.map { record ->
-                        record.toStoryboardShot().copy(projectId = newProjectId, episodeId = targetEpisodeId)
-                    },
-                    takes = snapshot.takes
+                    expected = existing,
+                    updated = (existing + restoredSnapshots).distinctBy { it.id }
                 )
             }
         }

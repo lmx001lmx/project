@@ -79,6 +79,9 @@ fun WorkbenchProjectsScreen(
     onRestoreProject: (projectId: String) -> Unit = {},
     onPurgeTrashedProject: (projectId: String) -> Unit = {},
     onUpdateProjectTags: (projectId: String, tags: List<String>) -> Unit = { _, _ -> },
+    onImportNovelDocx: (suspend (InputStream, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
+    onImportNovelMarkdown: (suspend (String, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
+    onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String, String) -> Result<DramaProject>)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

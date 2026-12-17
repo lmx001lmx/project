@@ -65,7 +65,17 @@ suspend fun DramaRepository.lintEpisodePrompts(
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
-    return PromptSafetyLintChecker.lintEpisodeShots(shots)
+    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
+    val projectId = episode?.projectId ?: shots.firstOrNull()?.projectId.orEmpty()
+    val project = if (projectId.isNotBlank()) observeProject(projectId).first() else null
+    val characters = if (projectId.isNotBlank()) dao.getCharacters(projectId).map { it.toDomain() } else emptyList()
+    val scenes = if (projectId.isNotBlank()) dao.getScenes(projectId).map { it.toDomain() } else emptyList()
+    return PromptSafetyLintChecker.lintEpisodeShots(
+        shots = shots,
+        characters = characters,
+        scenes = scenes,
+        storyBibleNotes = project?.storyBibleNotes.orEmpty()
+    )
 }
 
 /**

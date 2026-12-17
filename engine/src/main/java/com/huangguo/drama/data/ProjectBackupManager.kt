@@ -2168,8 +2168,8 @@ object ProjectBackupManager {
                     id = shotIdMap.getOrPut(shot.id) { newId("shot") },
                     projectId = newProjectId,
                     episodeId = episodeId,
-                    characterIds = shot.characterIds.map { characterIdMap[it] ?: it },
-                    sceneId = sceneIdMap[shot.sceneId] ?: shot.sceneId,
+                    characterIds = shot.characterIds.mapNotNull { characterIdMap[it] },
+                    sceneId = sceneIdMap[shot.sceneId].orEmpty(),
                     keyframeLocalPath = restoreAsset(shot.keyframeLocalPath)
                 ))
             }

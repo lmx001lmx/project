@@ -1,6 +1,7 @@
 package com.huangguo.drama.ui.comic
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 import androidx.compose.foundation.BorderStroke
@@ -54,6 +55,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -83,6 +85,7 @@ import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,6 +123,26 @@ fun ComicInpaintAndCandidatesDialog(
     var activeStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var canvasWidthPx by remember { mutableFloatStateOf(1f) }
     var canvasHeightPx by remember { mutableFloatStateOf(1f) }
+    val imageAspectRatio by produceState(
+        initialValue = panel.aspect.aspectRatio.coerceIn(0.25f, 4.0f),
+        panel.imagePath,
+        panel.aspect
+    ) {
+        val cleanPath = panel.imagePath.trim().removePrefix("file://")
+        val measured = withContext(Dispatchers.IO) {
+            if (cleanPath.isEmpty()) return@withContext null
+            val file = File(cleanPath)
+            if (!file.isFile) return@withContext null
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                opts.outWidth.toFloat() / opts.outHeight.toFloat()
+            } else {
+                null
+            }
+        }
+        value = (measured ?: panel.aspect.aspectRatio).coerceIn(0.25f, 4.0f)
+    }
 
     StudioBottomSheet(onDismiss = onDismiss) {
         Surface(
@@ -216,7 +239,7 @@ fun ComicInpaintAndCandidatesDialog(
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(panel.aspect.aspectRatio.coerceIn(0.55f, 2.35f))
+                                .aspectRatio(imageAspectRatio)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(HuangguoColors.InsetSurface)
                                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
@@ -232,7 +255,7 @@ fun ComicInpaintAndCandidatesDialog(
                                         .crossfade(false)
                                         .build(),
                                     contentDescription = "局部重绘底图",
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -482,7 +505,7 @@ fun ComicInpaintAndCandidatesDialog(
                                 val currentInstruction = instruction.trim()
                                 val wPx = canvasWidthPx.coerceAtLeast(1f)
                                 val hPx = canvasHeightPx.coerceAtLeast(1f)
-                                val aspectRatio = panel.aspect.aspectRatio
+                                val aspectRatio = imageAspectRatio
                                 val panelId = panel.id
                                 val cacheDir = context.cacheDir
                                 scope.launch {
@@ -490,7 +513,7 @@ fun ComicInpaintAndCandidatesDialog(
                                         val maskResult = withContext(Dispatchers.IO) {
                                             runCatchingCancellable {
                                                 val outW = 512
-                                                val outH = (outW / aspectRatio).toInt().coerceIn(256, 1024)
+                                                val outH = (outW / aspectRatio).roundToInt().coerceIn(128, 2048)
                                                 val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
                                                 val maskFile = File.createTempFile("comic_mask_${panelId}_", ".png", cacheDir)
                                                 try {

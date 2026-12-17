@@ -66,8 +66,11 @@ internal fun AgentComicRuntime.exportComic(requestedChapterId: String?, exportPd
             var savedCount = 0
             suspend fun deliver(): String = withContext(Dispatchers.IO) {
                 val ctx = coroutineContext
-                when {
-                    exportPdf && exported.exportedPdfPath.isNotBlank() -> {
+                val hasPdf = exportPdf && exported.exportedPdfPath.isNotBlank()
+                val hasCbz = exportCbz && exported.exportedCbzPath.isNotBlank()
+                if (hasPdf || hasCbz) {
+                    val messages = mutableListOf<String>()
+                    if (hasPdf) {
                         val pdfFile = File(exported.exportedPdfPath)
                         val displayName = ComicShareHelper.buildComicExportFileName(
                             projectTitle = projectTitle,
@@ -82,9 +85,9 @@ internal fun AgentComicRuntime.exportComic(requestedChapterId: String?, exportPd
                             displayName = displayName,
                             checkActive = { ctx.ensureActive() }
                         )
-                        formatComicDocumentDelivery("PDF", pdfFile, saved)
+                        messages += formatComicDocumentDelivery("PDF", pdfFile, saved)
                     }
-                    exportCbz && exported.exportedCbzPath.isNotBlank() -> {
+                    if (hasCbz) {
                         val cbzFile = File(exported.exportedCbzPath)
                         val displayName = ComicShareHelper.buildComicExportFileName(
                             projectTitle = projectTitle,
@@ -99,9 +102,10 @@ internal fun AgentComicRuntime.exportComic(requestedChapterId: String?, exportPd
                             displayName = displayName,
                             checkActive = { ctx.ensureActive() }
                         )
-                        formatComicDocumentDelivery("CBZ 漫画包", cbzFile, saved)
+                        messages += formatComicDocumentDelivery("CBZ 漫画包", cbzFile, saved)
                     }
-                    else -> {
+                    messages.joinToString("\n")
+                } else {
                         val imagePaths = exported.renderedImagePaths()
                         val savedTargets = mutableListOf<String>()
                         var lastError = ""
@@ -144,7 +148,6 @@ internal fun AgentComicRuntime.exportComic(requestedChapterId: String?, exportPd
                         }
                     }
                 }
-            }
             val deliveryMsg = try {
                 deliver().also { currentCoroutineContext()[ComicCallBudget]?.verify() }
             } catch (cancelled: CancellationException) {

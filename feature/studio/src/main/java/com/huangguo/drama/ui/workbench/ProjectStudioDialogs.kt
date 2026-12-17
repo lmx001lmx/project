@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +71,7 @@ internal fun StudioDeleteButton(
     targetName: String,
     onDelete: (String) -> Unit
 ) {
-    var confirming by remember(targetType, targetId) { mutableStateOf(false) }
+    var confirming by rememberSaveable(targetType, targetId) { mutableStateOf(false) }
     IconButton(onClick = { confirming = true }) {
         Icon(Icons.Rounded.Delete, contentDescription = "删除$targetType", tint = HuangguoColors.TextMuted)
     }
@@ -101,15 +102,15 @@ internal fun EditShotDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var visualPrompt by remember(shot.id) { mutableStateOf(shot.visualPrompt) }
-    var dialogue by remember(shot.id) { mutableStateOf(shot.dialogue) }
-    var narration by remember(shot.id) { mutableStateOf(shot.narration) }
-    var keyframeLocalPath by remember(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
-    var uploadNotice by remember(shot.id) { mutableStateOf<String?>(null) }
+    var visualPrompt by rememberSaveable(shot.id) { mutableStateOf(shot.visualPrompt) }
+    var dialogue by rememberSaveable(shot.id) { mutableStateOf(shot.dialogue) }
+    var narration by rememberSaveable(shot.id) { mutableStateOf(shot.narration) }
+    var keyframeLocalPath by rememberSaveable(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
+    var uploadNotice by rememberSaveable(shot.id) { mutableStateOf<String?>(null) }
     var isUploadingImage by remember(shot.id) { mutableStateOf(false) }
     var scale by remember(shot.id) { mutableStateOf(shot.scale) }
     var selectedCharIds by remember(shot.id) { mutableStateOf(shot.characterIds.toSet()) }
-    var selectedSceneId by remember(shot.id) { mutableStateOf(shot.sceneId) }
+    var selectedSceneId by rememberSaveable(shot.id) { mutableStateOf(shot.sceneId) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && !isUploadingImage) {
@@ -262,10 +263,10 @@ fun ProjectStyleTemplateDialog(
     onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    var activeId by remember(selectedTemplateId, templates) {
+    var activeId by rememberSaveable(selectedTemplateId, templates) {
         mutableStateOf(selectedTemplateId ?: templates.firstOrNull()?.first)
     }
-    var exportName by remember(currentProjectTitle) {
+    var exportName by rememberSaveable(currentProjectTitle) {
         mutableStateOf(
             if (currentProjectTitle.isNotBlank()) "${currentProjectTitle}风格模板" else "我的风格模板"
         )

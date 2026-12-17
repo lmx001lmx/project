@@ -338,7 +338,7 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals("ant-test", request.getHeader("x-api-key"))
             assertNotNull(request.getHeader("anthropic-version"))
             val beforeUnsupported = server.requestCount
-            assertFalse(client.probeProviderModels(AgentProviderKind.CLOUD_TTS, server.url("/").toString(), "key").ok)
+            assertFalse(client.probeProviderModels(AgentProviderKind.DASHSCOPE_WANX, server.url("/").toString(), "key").ok)
             assertEquals(beforeUnsupported, server.requestCount)
             for (body in listOf("<html>ok</html>", "{}", """{"data":[]}""", """{"data":[{"id":42}]}""",
                 """{"error":"denied","data":[{"id":"fake"}]}""", """{"data":[{"id":"fake"}]}""" + " ".repeat(2097152))) {

@@ -21,29 +21,34 @@ enum class ComicQualityStatus(val label: String) {
 fun ComicPanel.hasReadableImage(): Boolean = status == ComicPanelStatus.READY && !isPlaceholder &&
     usedRemote != false && ComicExporter.isDecodableImage(File(imagePath))
 
-fun ComicPanel.isUsable(): Boolean = !needsVisionReview() &&
-    qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
+fun ComicPanel.isUsable(threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean =
+    !needsVisionReview(threshold) && qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
 
 fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?): Boolean =
-    isUsable() && (gate == null || gate.accepts(this, vision))
+    if (gate != null) {
+        gate.accepts(this, vision) && qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
+    } else {
+        isUsable()
+    }
 
 fun ComicPanel.hasPassingScore(requireVision: Boolean, threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD) =
     qualityScore >= threshold && (qualityStatus == ComicQualityStatus.VISION_PASSED ||
         (!requireVision && qualityStatus == ComicQualityStatus.LOCAL_ONLY))
 
 /** A local file check cannot supersede an unresolved visual review, even after a model is removed. */
-fun ComicPanel.needsVisionReview(): Boolean = qualityStatus == ComicQualityStatus.VISION_ERROR ||
-    (qualityStatus == ComicQualityStatus.VISION_PASSED && !hasPassingScore(requireVision = true))
+fun ComicPanel.needsVisionReview(threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean =
+    qualityStatus == ComicQualityStatus.VISION_ERROR ||
+        (qualityStatus == ComicQualityStatus.VISION_PASSED && !hasPassingScore(requireVision = true, threshold = threshold))
 
-fun ComicPanel.isProductionReady(enableQualityGate: Boolean, requireVision: Boolean): Boolean =
-    !needsRedraw && (!enableQualityGate || hasPassingScore(requireVision)) && isUsable()
+fun ComicPanel.isProductionReady(
+    enableQualityGate: Boolean,
+    requireVision: Boolean,
+    threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD
+): Boolean = !needsRedraw && (!enableQualityGate || hasPassingScore(requireVision, threshold)) && isUsable(threshold)
 
 /** Inspection never authorizes the first draw of a draft or a changed brief. */
-fun ComicPanel.canInspectDrawing(): Boolean = !needsRedraw && when (status) {
-    ComicPanelStatus.READY -> candidates.isEmpty() || hasReadableImage()
-    ComicPanelStatus.FAILED -> candidates.isEmpty()
-    else -> false
-}
+fun ComicPanel.canInspectDrawing(): Boolean = !needsRedraw &&
+    status == ComicPanelStatus.READY && (candidates.isEmpty() || hasReadableImage())
 
 typealias ComicVisionCall = suspend (AgentModelProfile, String, suspend () -> VisionInspectionResult) -> VisionInspectionResult
 
@@ -86,7 +91,7 @@ class ComicQualityGate(
     }
 
     fun accepts(panel: ComicPanel, vision: AgentModelProfile?): Boolean =
-        panel.hasPassingScore(vision != null, effectivePassThreshold)
+        !panel.needsVisionReview(effectivePassThreshold) && panel.hasPassingScore(vision != null, effectivePassThreshold)
 
     fun requireAvailableForDrawing(vision: AgentModelProfile?, key: String) {
         check(vision == null || (llmBackend != null && (!vision.requiresApiKey || key.isNotBlank()))) {

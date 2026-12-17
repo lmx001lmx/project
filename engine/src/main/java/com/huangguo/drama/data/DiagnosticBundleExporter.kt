@@ -97,7 +97,7 @@ object DiagnosticBundleExporter {
         pattern = """(?i)("?(?:api[_-]?key|secondary[_-]?key|secret[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key|token)"?\s*[:=]\s*")([^"]+)(")"""
     )
     private val QUERY_SECRET_PARAM_REGEX = Regex(
-        pattern = """(?i)([?&](?:api_key|apikey|token|access_token|secret|key|password|sig|signature)=)([^&\s"']+)"""
+        pattern = """(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|X-Cos-Signature|api_key|apikey|token|access_token|secret|key|password|sig|signature)=)([^&\s"']+)"""
     )
     private val KV_SECRET_REGEX = Regex(
         pattern = """(?i)\b(api[_-]?key|secondary[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key|token|secret)\s*[:=]\s*([^\s"',;\}\]]+)"""

@@ -80,7 +80,7 @@ internal fun StudioRouteContent(
     val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
     val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
     val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
-    var bibleCoverage by remember(projectId) { mutableStateOf<String?>(null) }
+    var bibleCoverage by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
     bibleCoverage?.let { coverage ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { bibleCoverage = null },
@@ -90,20 +90,20 @@ internal fun StudioRouteContent(
             confirmButton = { TextButton(onClick = { bibleCoverage = null }) { Text("知道了") } }
         )
     }
-    var showWave8GlobalSearch by remember(projectId) { mutableStateOf(false) }
-    var wave8RewriteShotId by remember(projectId) { mutableStateOf<String?>(null) }
-    var showWave8ModelRouting by remember(projectId) { mutableStateOf(false) }
+    var showWave8GlobalSearch by rememberSaveable(projectId) { mutableStateOf(false) }
+    var wave8RewriteShotId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
+    var showWave8ModelRouting by rememberSaveable(projectId) { mutableStateOf(false) }
     var wave8JumpTarget by remember(projectId) { mutableStateOf<Pair<String, String>?>(null) }
     var wave8ProjectRouting by remember(projectId) {
         mutableStateOf(ProjectModelRoutingConfig(projectId = projectId))
     }
-    var routingHealthError by remember(projectId) { mutableStateOf<String?>(null) }
+    var routingHealthError by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
     var reviewNotesByShotId by remember(projectId) {
         mutableStateOf<Map<String, List<ShotReviewNote>>>(emptyMap())
     }
     val studioLlmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
     val studioImageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
-    var initialEpisodeId by remember(projectId) { mutableStateOf<String?>(null) }
+    var initialEpisodeId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(projectId) {
         if (projectId.isNotBlank()) {
@@ -169,7 +169,7 @@ internal fun StudioRouteContent(
         val activeStudioEpisodeId = resolveActiveEpisodeIdForUndo(
             episodeState.selectedId.ifBlank { initialEpisodeId.orEmpty() }, eps
         )
-        var finishingCoverAspect by remember(projectId) {
+        var finishingCoverAspect by rememberSaveable(projectId) {
             mutableStateOf(activeProj.aspectRatio.ifBlank { "3:4" })
         }
         val episodeProgressById by repository
@@ -240,7 +240,16 @@ internal fun StudioRouteContent(
                     }
                 }
             },
-            onBatchGenerateEpisode = { _ -> 0 to 0 },
+            onBatchGenerateEpisode = { epId ->
+                val epShots = shots.filter { it.episodeId == epId && it.id !in status.lockedShotIds }
+                val targets = epShots.filter { it.keyframeLocalPath.isBlank() }.ifEmpty { epShots }
+                var ok = 0
+                var fail = 0
+                for (shot in targets) {
+                    if (repository.generateShotKeyframe(shot.id).isSuccess) ok++ else fail++
+                }
+                ok to fail
+            },
             onPublishToTheater = { _ ->
                 Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持剧场发布"))
             },
@@ -251,7 +260,9 @@ internal fun StudioRouteContent(
             onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-            onEnqueueBackgroundBatch = { _ -> "" },
+            onEnqueueBackgroundBatch = { _ ->
+                throw UnsupportedOperationException("当前版本专注 AI 漫画创作，请使用「一键生成本集」批量生成分镜关键帧")
+            },
             onExportJianyingDraft = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
             onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
@@ -282,7 +293,20 @@ internal fun StudioRouteContent(
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
             },
-            onRetryFailedShots = { _ -> Result.success(0) },
+            onRetryFailedShots = { epId ->
+                runCatchingCancellable {
+                    val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED }
+                    var retried = 0
+                    var lastError: Throwable? = null
+                    for (shot in failedShots) {
+                        repository.generateShotKeyframe(shot.id)
+                            .onSuccess { retried++ }
+                            .onFailure { lastError = it }
+                    }
+                    if (retried == 0 && lastError != null) throw lastError!!
+                    retried
+                }
+            },
             onImportNovelFile = { projId, file ->
                 repository.importNovelFile(projId, file).map { book ->
                     "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"

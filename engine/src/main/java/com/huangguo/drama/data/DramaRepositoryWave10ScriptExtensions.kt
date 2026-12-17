@@ -276,11 +276,14 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
     val scenes = dao.getScenes(cleanProjectId).map { it.toDomain() }
 
     val decodedBlocks = StoryboardMarkdownCodec.decode(markdown)
-    val targetBlock = decodedBlocks.firstOrNull { it.episodeId == cleanEpisodeId && it.rows.isNotEmpty() }
-        ?: decodedBlocks.firstOrNull { it.rows.isNotEmpty() }
+    val targetBlock = StoryboardMarkdownCodec.resolveTargetEpisodeBlock(
+        blocks = decodedBlocks,
+        episodeId = cleanEpisodeId,
+        episodeNumber = episode.episodeNumber
+    )
     val parsedRows = targetBlock?.rows.orEmpty()
     require(parsedRows.isNotEmpty()) {
-        "未能从 Markdown 中解析出有效分镜行，已中止导入以保护现有分镜"
+        "未能从 Markdown 中解析出与第${episode.episodeNumber}章匹配的有效分镜行，已中止导入以保护现有分镜"
     }
 
     // 章节锁协调结构编辑，Room 事务同时隔离后台生成的媒体写回与其他章节的 ID 变动。

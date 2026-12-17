@@ -50,7 +50,20 @@ internal suspend fun runModelHubPreflight(
     }
     val continuityWarningPairs = activeContinuityWarnings.mapNotNull { raw ->
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) null else "" to trimmed
+        if (trimmed.isEmpty()) return@mapNotNull null
+        val separatorIdx = trimmed.indexOf('|')
+        if (separatorIdx > 0) {
+            val target = trimmed.substring(0, separatorIdx).trim().ifBlank { "跨集状态连续性" }
+            val detail = trimmed.substring(separatorIdx + 1).trim()
+            if (detail.isEmpty()) null else target to detail
+        } else {
+            val episodeNum = Regex("""第(\d+)集""").find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val matchedEpisodeId = episodeNum?.let { num ->
+                episodeEntities.firstOrNull { it.episodeNumber == num }?.id?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val target = matchedEpisodeId ?: episodeNum?.let { "第${it}集" } ?: "跨集状态连续性"
+            target to trimmed
+        }
     }
     val routing = if (projectId != null && ledgerRepository != null) {
         withContext(Dispatchers.IO) {

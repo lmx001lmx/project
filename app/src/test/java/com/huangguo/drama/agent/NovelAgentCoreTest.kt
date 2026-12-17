@@ -197,7 +197,7 @@ class NovelAgentCoreTest {
                             metadataJson = buildJsonObject {
                                 put("project_id", context.projectId.ifBlank { "proj_snow_city" })
                                 put("episode_id", episodeId)
-                                put("tool_name", RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VIDEOS)
+                                put("tool_name", "generate_chapter_videos")
                                 put("estimated_cost_cny", videoEstimatedCostCny)
                             }.toString()
                         )

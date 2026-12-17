@@ -155,7 +155,10 @@ suspend fun importNovelFileCreatingProject(
                 )
             }
             val book = repository.importNovelFile(created.id, file).getOrThrow()
-            val finalTitle = book.bookTitle.trim().ifBlank { safeTitle }
+            val tempStem = file.nameWithoutExtension.trim()
+            val finalTitle = book.bookTitle.trim()
+                .takeIf { it.isNotBlank() && it != tempStem && it != "未命名小说" }
+                ?: safeTitle
             if (finalTitle != created.title) {
                 repository.updateProjectMetadata(created.id, finalTitle, genre, resolvedRatio).getOrThrow()
             } else {
@@ -235,8 +238,20 @@ suspend fun importExternalDocument(
 ): DramaProject = withExternalFile(context, document) { file ->
     when (document.extension) {
         "zip" -> repository.importPortableProjectZip(file)
-        "docx" -> file.inputStream().use { repository.importNovelDocxAsProject(it, document.title) }
-        "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
+        "docx" -> file.inputStream().use {
+            repository.importNovelDocxAsProject(
+                inputStream = it,
+                defaultTitle = document.title,
+                genre = DramaGenre.NOVEL_GENERAL,
+                aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
+            )
+        }
+        "md", "markdown" -> repository.importNovelMarkdownAsProject(
+            rawText = NovelChapterParser.decodeTextBytes(file.readBytes()),
+            defaultTitle = document.title,
+            genre = DramaGenre.NOVEL_GENERAL,
+            aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
+        )
         else -> importNovelFileCreatingProject(
             repository, file, document.title, DramaGenre.NOVEL_GENERAL,
             ComicAspectRatio.PORTRAIT_3_4.ratio, activeProviderId

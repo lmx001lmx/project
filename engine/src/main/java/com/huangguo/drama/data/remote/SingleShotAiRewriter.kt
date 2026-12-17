@@ -1,5 +1,7 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.putOpenAiGenerationOptions
 import com.huangguo.drama.data.ScriptRequestBudget
 import kotlinx.coroutines.currentCoroutineContext
 
@@ -116,9 +118,16 @@ class SingleShotAiRewriter(
                 customInstruction = customInstruction
             )
 
+            val execution = currentCoroutineContext()[AgentExecutionConfig]
+            val profile = execution?.scriptProfile
             val body = buildJsonObject {
                 put("model", config.modelName.ifBlank { DEFAULT_MODEL_NAME })
-                put("temperature", config.temperature.toDouble().coerceIn(0.0, 1.5))
+                if (profile != null && execution.script == config) {
+                    putOpenAiGenerationOptions(profile)
+                } else {
+                    put("temperature", config.temperature.toDouble().coerceIn(0.0, 1.5))
+                    put("max_tokens", DEFAULT_MAX_TOKENS)
+                }
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -178,6 +187,7 @@ class SingleShotAiRewriter(
 
     companion object {
         private const val DEFAULT_MODEL_NAME = "deepseek-chat"
+        private const val DEFAULT_MAX_TOKENS = 2048
         private const val DEFAULT_RATIONALE = "已结合前后镜上下文完成单镜画面、运镜与台词优化。"
 
         private val THINK_BLOCK_REGEX = Regex(
@@ -321,8 +331,18 @@ class SingleShotAiRewriter(
             """.trimIndent()
         }
 
+        private fun stripReasoningThinkBlocks(raw: String): String {
+            if (raw.isEmpty()) return ""
+            var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
+            val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
+            if (orphanThinkClose >= 0) {
+                cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
+            }
+            return cleaned.trim()
+        }
+
         private fun extractJsonObjectPayload(raw: String): String {
-            val cleaned = THINK_BLOCK_REGEX.replace(raw, "").trim()
+            val cleaned = stripReasoningThinkBlocks(raw)
             if (cleaned.isEmpty()) return ""
 
             val fencedBlocks = FENCE_REGEX.findAll(cleaned)
@@ -330,7 +350,11 @@ class SingleShotAiRewriter(
                 .filter { it.isNotEmpty() }
                 .toList()
             val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") }
-            if (preferredFenced != null) return preferredFenced
+            if (preferredFenced != null) {
+                if (isValidJsonObject(preferredFenced)) return preferredFenced
+                repairTruncatedJsonObject(preferredFenced)?.let { return it }
+                return preferredFenced
+            }
             if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
 
             val candidate = UNCLOSED_FENCE_REGEX.find(cleaned)
@@ -339,12 +363,146 @@ class SingleShotAiRewriter(
                 ?: cleaned
 
             val firstBrace = candidate.indexOf('{')
+            if (firstBrace < 0) return candidate
+
+            extractBalancedJsonObjectFrom(candidate, firstBrace)
+                ?.takeIf { isValidJsonObject(it) }
+                ?.let { return it }
+
+            repairTruncatedJsonObject(candidate.substring(firstBrace))
+                ?.let { return it }
+
             val lastBrace = candidate.lastIndexOf('}')
-            return if (firstBrace >= 0 && lastBrace > firstBrace) {
+            return if (lastBrace > firstBrace) {
                 candidate.substring(firstBrace, lastBrace + 1)
             } else {
-                candidate
+                candidate.substring(firstBrace)
             }
+        }
+
+        private fun extractBalancedJsonObjectFrom(source: String, startIdx: Int): String? {
+            if (startIdx !in source.indices || source[startIdx] != '{') return null
+            val stack = ArrayDeque<Char>()
+            var inString = false
+            var escaped = false
+            for (i in startIdx until source.length) {
+                val ch = source[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                    continue
+                }
+                when (ch) {
+                    '"' -> inString = true
+                    '{', '[' -> stack.addLast(ch)
+                    '}' -> {
+                        if (stack.isEmpty() || stack.last() != '{') return null
+                        stack.removeLast()
+                        if (stack.isEmpty()) return source.substring(startIdx, i + 1)
+                    }
+                    ']' -> {
+                        if (stack.isEmpty() || stack.last() != '[') return null
+                        stack.removeLast()
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun isValidJsonObject(candidate: String): Boolean {
+            if (candidate.isBlank()) return false
+            return runCatching { lenientJson.parseToJsonElement(candidate) is JsonObject }
+                .getOrDefault(false)
+        }
+
+        private fun repairTruncatedJsonObject(truncated: String): String? {
+            val clean = truncated.trim()
+            if (!clean.startsWith("{")) return null
+
+            var inString = false
+            var escaped = false
+            var lastCommaOutsideString = -1
+            val stack = ArrayDeque<Char>()
+
+            for (i in clean.indices) {
+                val ch = clean[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                    continue
+                }
+                when (ch) {
+                    '"' -> inString = true
+                    '{', '[' -> stack.addLast(ch)
+                    '}' -> if (stack.isNotEmpty() && stack.last() == '{') stack.removeLast()
+                    ']' -> if (stack.isNotEmpty() && stack.last() == '[') stack.removeLast()
+                    ',' -> lastCommaOutsideString = i
+                }
+            }
+
+            // Attempt 1: close open string/containers directly (salvages partial value string)
+            val directCandidate = buildString {
+                append(clean)
+                if (inString) {
+                    if (escaped) append('\\')
+                    append('"')
+                }
+                // Strip trailing comma or colon outside string if present
+                var trimmedLen = length
+                while (trimmedLen > 0 && this[trimmedLen - 1].isWhitespace()) trimmedLen--
+                if (trimmedLen > 0 && (this[trimmedLen - 1] == ',' || this[trimmedLen - 1] == ':')) {
+                    if (this[trimmedLen - 1] == ':') {
+                        setLength(trimmedLen)
+                        append(" \"\"")
+                    } else {
+                        setLength(trimmedLen - 1)
+                    }
+                }
+                for (open in stack.reversed()) {
+                    append(if (open == '{') '}' else ']')
+                }
+            }
+            if (isValidJsonObject(directCandidate)) return directCandidate
+
+            // Attempt 2: backtrack to last complete key-value comma outside string
+            if (lastCommaOutsideString > 0) {
+                val prefix = clean.substring(0, lastCommaOutsideString).trimEnd()
+                val prefixStack = ArrayDeque<Char>()
+                var pInString = false
+                var pEscaped = false
+                for (ch in prefix) {
+                    if (pInString) {
+                        if (pEscaped) pEscaped = false
+                        else if (ch == '\\') pEscaped = true
+                        else if (ch == '"') pInString = false
+                        continue
+                    }
+                    when (ch) {
+                        '"' -> pInString = true
+                        '{', '[' -> prefixStack.addLast(ch)
+                        '}' -> if (prefixStack.isNotEmpty() && prefixStack.last() == '{') prefixStack.removeLast()
+                        ']' -> if (prefixStack.isNotEmpty() && prefixStack.last() == '[') prefixStack.removeLast()
+                    }
+                }
+                val backtracked = buildString {
+                    append(prefix)
+                    for (open in prefixStack.reversed()) {
+                        append(if (open == '{') '}' else ']')
+                    }
+                }
+                if (isValidJsonObject(backtracked)) return backtracked
+            }
+            return null
         }
 
         private fun JsonObject.firstString(vararg keys: String): String? {

@@ -24,7 +24,18 @@ data class ShotPacingReport(
     val summary: String
 ) {
     val isHealthy: Boolean get() = issues.isEmpty()
+    val rhythmScore: Int get() = varietyScore
+    val summaryText: String get() = summary
 }
+
+typealias EpisodePacingReport = ShotPacingReport
+
+data class PacingOptimizeResult(
+    val updatedShots: List<StoryboardShot>,
+    val modifiedCount: Int,
+    val beforeScore: Int,
+    val afterScore: Int
+)
 
 object ShotPacingAndVarietyAnalyzer {
 
@@ -98,5 +109,29 @@ object ShotPacingAndVarietyAnalyzer {
             }
         }
         return result
+    }
+
+    fun optimizeMonotonousShots(
+        shots: List<StoryboardShot>,
+        lockedShotIds: Set<String> = emptySet()
+    ): PacingOptimizeResult {
+        if (shots.isEmpty()) {
+            return PacingOptimizeResult(
+                updatedShots = emptyList(),
+                modifiedCount = 0,
+                beforeScore = 100,
+                afterScore = 100
+            )
+        }
+        val beforeReport = analyze(shots)
+        val diversified = autoDiversify(shots, lockedShotIds)
+        val modifiedCount = shots.zip(diversified).count { (orig, upd) -> orig != upd }
+        val afterReport = analyze(diversified)
+        return PacingOptimizeResult(
+            updatedShots = diversified,
+            modifiedCount = modifiedCount,
+            beforeScore = beforeReport.varietyScore,
+            afterScore = afterReport.varietyScore
+        )
     }
 }

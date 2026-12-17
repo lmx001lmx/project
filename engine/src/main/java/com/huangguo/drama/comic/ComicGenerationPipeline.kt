@@ -452,11 +452,12 @@ class ComicGenerationPipeline(
         autoHealFailedPanels: Boolean = false,
         inspectExistingOnly: Boolean = false,
         panelIds: Set<String>? = null,
-        expectedChapter: ComicChapter? = null
+        expectedChapter: ComicChapter? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap()
     ): ComicChapter {
         return generate(projectId, chapterId, null, null, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, panelIds, expectedChapter, onProgress)
+            qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, panelIds, expectedChapter, sceneConsistencyAnchors, onProgress)
     }
 
     /**
@@ -606,6 +607,7 @@ class ComicGenerationPipeline(
                     characterPortraitMap = creationCtx.characterPortraitMap,
                     sceneReferenceMap = creationCtx.sceneReferenceMap,
                     characterAppearanceAnchors = creationCtx.characterAppearanceAnchors,
+                    sceneConsistencyAnchors = creationCtx.sceneConsistencyAnchors,
                     seed = adapted.seed ?: meta.seed,
                     qualityGate = gate,
                     qualityLlmProfile = visionSlot?.first,
@@ -659,11 +661,12 @@ class ComicGenerationPipeline(
         qualityApiKey: String = "",
         autoHealFailedPanels: Boolean = false,
         repairOf: ComicPanel? = null,
-        expectedChapter: ComicChapter? = null
+        expectedChapter: ComicChapter? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap()
     ): ComicChapter {
         return generate(projectId, chapterId, panelId, promptOverride, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, 1, false, repairOf, null, expectedChapter) { _, _, _ -> }
+            qualityApiKey, autoHealFailedPanels, 1, false, repairOf, null, expectedChapter, sceneConsistencyAnchors) { _, _, _ -> }
     }
 
     /**
@@ -682,7 +685,8 @@ class ComicGenerationPipeline(
         qualityGate: ComicQualityGate? = null,
         qualityLlmProfile: AgentModelProfile? = null,
         qualityApiKey: String = "",
-        expectedChapter: ComicChapter? = null
+        expectedChapter: ComicChapter? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap()
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val count = candidateCount.coerceIn(2, 4)
@@ -707,7 +711,7 @@ class ComicGenerationPipeline(
             val resumeDir = withComicCheckpoint("漫画候选图") { comicStore.candidateResumeDir(projectId, chapterId, panelId) }
             val resumeManifestFile = File(resumeDir, "manifest.json")
             val template = applyAppearanceAnchors(original.copy(visualPrompt = effectivePrompt),
-                characterAppearanceAnchors, bible, chapter.selectedCharacterNames)
+                characterAppearanceAnchors, bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
             val references = resolveReferencePaths(template, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
@@ -831,6 +835,7 @@ class ComicGenerationPipeline(
         qualityLlmProfile: AgentModelProfile? = null,
         qualityApiKey: String = "",
         expectedChapter: ComicChapter? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap(),
         onRegionEditResolved: ((ComicRegionEditReport) -> Unit)? = null
     ): ComicChapter = coroutineScope {
         val cleanInstruction = editInstruction.trim()
@@ -905,9 +910,15 @@ class ComicGenerationPipeline(
             }
             val resolvedOriginalRef = captureRemoteRef(originalImagePath)
             val resolvedMaskRef = captureRemoteRef(maskImagePath).takeIf { it.isNotEmpty() }
+            val cleanBasePrompt = original.visualPrompt.trim()
+                .substringBefore(". Targeted regional inpaint (")
+                .trim()
             val targetedPrompt = buildString {
-                append(original.visualPrompt.trim())
-                append(". Targeted regional inpaint ($maskCoverageDescription): $cleanInstruction")
+                if (cleanBasePrompt.isNotEmpty()) {
+                    append(cleanBasePrompt)
+                    append(". ")
+                }
+                append("Targeted regional inpaint ($maskCoverageDescription): $cleanInstruction")
                 append(". Preserve surrounding composition, framing, lighting and characters outside masked area")
             }
             val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false)
@@ -954,7 +965,8 @@ class ComicGenerationPipeline(
                     heal = false,
                     repairAttempt = false,
                     bible = bible,
-                    regionEdit = regionEdit
+                    regionEdit = regionEdit,
+                    sceneConsistencyAnchors = sceneConsistencyAnchors
                 )
             } catch (err: Exception) {
                 err.rethrowComicStop()
@@ -965,7 +977,11 @@ class ComicGenerationPipeline(
                 regionEdit.report?.outsideMaskPreserved != true) {
                 pending.failed("无法保留选区外像素，已保留原图")
             } else candidate
-            comicStore.commitPanel(task, original, safeCandidate)
+            val committedCandidate = safeCandidate.copy(
+                visualPrompt = original.visualPrompt,
+                candidates = original.candidates
+            )
+            comicStore.commitPanel(task, original, committedCandidate)
             val latest = comicStore.current(task)
             val baseReport = regionEdit.report ?: referenceRegionEditReport(safeCandidate, localMaskFile)
             val resolvedReport = if (safeCandidate.status == ComicPanelStatus.READY) {
@@ -991,7 +1007,9 @@ class ComicGenerationPipeline(
         portraits: Map<String, String>, scenes: Map<String, String>, anchors: Map<String, String>,
         seed: Long?, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?, key: String,
         heal: Boolean, concurrency: Int, inspectExistingOnly: Boolean, repairOf: ComicPanel?,
-        panelIds: Set<String>?, expectedChapter: ComicChapter?, progress: (Int, Int, ComicPanel) -> Unit
+        panelIds: Set<String>?, expectedChapter: ComicChapter?,
+        sceneAnchors: Map<String, String> = emptyMap(),
+        progress: (Int, Int, ComicPanel) -> Unit
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val task = comicStore.beginTask(projectId, chapterId, job = coroutineContext[Job],
@@ -1059,7 +1077,7 @@ class ComicGenerationPipeline(
                                 ) {
                                     comicStore.verifyPanel(task, original)
                                 }
-                                generateCandidate(task, dir, original, seededPending, config, refs, anchors, retries, gate, profile, key, heal, repair, bible)
+                                generateCandidate(task, dir, original, seededPending, config, refs, anchors, retries, gate, profile, key, heal, repair, bible, sceneConsistencyAnchors = sceneAnchors)
                             } catch (error: Exception) {
                                 error.rethrowComicStop()
                                 seededPending.failed(error.message ?: "漫画生图失败")
@@ -1089,12 +1107,13 @@ class ComicGenerationPipeline(
         task: ComicBookStore.Task, dir: File, original: ComicPanel, initial: ComicPanel, config: ImageModelConfig?, refs: List<String>,
         anchors: Map<String, String>, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?,
         key: String, heal: Boolean, repairAttempt: Boolean, bible: ComicBibleState? = null,
-        regionEdit: ComicRegionEditElement? = null
+        regionEdit: ComicRegionEditElement? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap()
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
         suspend fun draw(panel: ComicPanel): ComicPanel {
-            val input = applyAppearanceAnchors(panel, anchors, bible, chapter.selectedCharacterNames)
+            val input = applyAppearanceAnchors(panel, anchors, bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
             val attempts = retries.coerceIn(0, 10) + 1
             for (attempt in 1..attempts) {
                 currentCoroutineContext().ensureActive()
@@ -1155,13 +1174,19 @@ class ComicGenerationPipeline(
         if (!heal || report.status == ComicQualityStatus.VISION_ERROR || report.suggestedPromptFix.isBlank()) return evaluated.failed(report.summary)
         val repair = buildAutoHealPrompt(first.visualPrompt, report.suggestedPromptFix)
         val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1))
-        if (repaired.status != ComicPanelStatus.READY) return repaired
+        if (repaired.status != ComicPanelStatus.READY) {
+            return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
+        }
         val recheck = inspect(repaired.copy(historyImagePaths = listOf(first.imagePath)))
         val result = repaired.copy(qualityScore = recheck.score, qualityStatus = recheck.status, recheckResult = recheck)
         if (recheck.status == ComicQualityStatus.VISION_ERROR && !original.hasReadableImage()) {
             return result.copy(historyImagePaths = listOf(first.imagePath), failureReason = recheck.summary)
         }
-        return if (recheck.passed) result.copy(historyImagePaths = listOf(first.imagePath)) else result.failed(recheck.summary)
+        return if (recheck.passed) {
+            result.copy(historyImagePaths = listOf(first.imagePath))
+        } else {
+            result.failed(recheck.summary).copy(historyImagePaths = listOf(first.imagePath))
+        }
     }
 
     /**
@@ -1595,10 +1620,13 @@ class ComicGenerationPipeline(
         panel: ComicPanel,
         characterAppearanceAnchors: Map<String, String>,
         bible: ComicBibleState? = null,
-        selectedCharacterNames: List<String>? = null
+        selectedCharacterNames: List<String>? = null,
+        sceneConsistencyAnchors: Map<String, String> = emptyMap()
     ): ComicPanel {
         val filteredPanel = filterPanelCharacters(panel, selectedCharacterNames)
         val normalizedAnchors = characterAppearanceAnchors.entries
+            .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
+        val normalizedSceneAnchors = sceneConsistencyAnchors.entries
             .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
         val bibleCharsByName = bible?.characters?.associateBy { it.characterName.trim().lowercase(Locale.ROOT) }.orEmpty()
         val bibleScenesByName = bible?.scenes?.associateBy { it.sceneName.trim().lowercase(Locale.ROOT) }.orEmpty()
@@ -1626,9 +1654,15 @@ class ComicGenerationPipeline(
         }
 
         val sceneClause = filteredPanel.sceneName.trim().takeIf { it.isNotEmpty() }?.let { sName ->
-            bibleScenesByName[sName.lowercase(Locale.ROOT)]?.takeIf { it.locked }?.buildSceneAnchor()?.takeIf {
-                it.isNotEmpty() && !baseLower.contains(it.lowercase(Locale.ROOT))
-            }?.let { "$sName ($it)" }
+            val lowerScene = sName.lowercase(Locale.ROOT)
+            val baseSceneAnchor = (sceneConsistencyAnchors[sName]?.trim()
+                ?: normalizedSceneAnchors[lowerScene])
+                ?.takeIf { it.isNotEmpty() }
+            val bibleSceneAnchor = bibleScenesByName[lowerScene]?.takeIf { it.locked }
+                ?.buildSceneAnchor()?.takeIf { it.isNotEmpty() }
+            val combinedSceneAnchor = bibleSceneAnchor ?: baseSceneAnchor
+            combinedSceneAnchor?.takeIf { !baseLower.contains(it.lowercase(Locale.ROOT)) }
+                ?.let { "$sName ($it)" }
         }
 
         if (matchedEntries.isEmpty() && sceneClause == null) {
@@ -1778,17 +1812,26 @@ class ComicGenerationPipeline(
                 }
             }
             val sceneRefs = linkedMapOf<String, String>()
+            val sceneAnchors = linkedMapOf<String, String>()
             scenes.forEach { scene ->
                 val cleanName = scene.name.trim()
                 val concept = scene.localImagePath.trim().ifBlank { scene.referenceImageUrl.trim() }
                 if (cleanName.isNotEmpty() && concept.isNotEmpty()) {
                     sceneRefs[cleanName] = concept
                 }
+                val sceneAnchorParts = listOf(
+                    scene.environmentPrompt.trim(),
+                    scene.lightingStyle.trim()
+                ).filter { it.isNotEmpty() }
+                if (cleanName.isNotEmpty() && sceneAnchorParts.isNotEmpty()) {
+                    sceneAnchors[cleanName] = sceneAnchorParts.joinToString("，")
+                }
             }
             val base = ComicCreationContextMaps(
                 characterPortraitMap = portraits,
                 sceneReferenceMap = sceneRefs,
-                characterAppearanceAnchors = anchors
+                characterAppearanceAnchors = anchors,
+                sceneConsistencyAnchors = sceneAnchors
             )
             return ComicBibleStore.mergeCreationContext(base, bible, selectedCharacterNames)
         }

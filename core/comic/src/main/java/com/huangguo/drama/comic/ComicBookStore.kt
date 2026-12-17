@@ -302,10 +302,35 @@ class ComicBookStore(
                 // A failed redraw must not replace an accepted image, prompt, seed or quality score.
                 panel.copy(failureReason = candidate.failureReason, repairPrompt = candidate.repairPrompt,
                     originalScore = candidate.originalScore, recheckResult = candidate.recheckResult)
-            } else panel.copy(status = ComicPanelStatus.FAILED, errorMessage = candidate.errorMessage,
-                failureReason = candidate.failureReason, repairPrompt = candidate.repairPrompt,
-                originalScore = candidate.originalScore, recheckResult = candidate.recheckResult,
-                qualityScore = candidate.qualityScore, qualityStatus = candidate.qualityStatus)
+            } else {
+                val staging = stagingDir(task).canonicalFile
+                val history = panel.historyImagePaths.toMutableList()
+                if (ComicExporter.isDecodableImage(File(panel.imagePath))) history.add(panel.imagePath)
+                candidate.historyImagePaths.forEach { path ->
+                    val file = File(path)
+                    if (ComicExporter.isDecodableImage(file)) {
+                        history.add(if (file.canonicalFile.parentFile == staging) publish(path, candidate.revision - 1) else path)
+                    }
+                }
+                val fallbackPath = candidate.imagePath.trim().takeIf { path ->
+                    path.isNotEmpty() &&
+                        ComicExporter.isDecodableImage(File(path)) &&
+                        File(path).canonicalFile.parentFile == staging
+                }?.let { publish(it, candidate.revision) } ?: panel.imagePath
+                panel.copy(
+                    status = ComicPanelStatus.FAILED,
+                    imagePath = fallbackPath,
+                    historyImagePaths = history.distinct(),
+                    usedRemote = if (fallbackPath.isNotBlank()) (candidate.usedRemote ?: panel.usedRemote) else panel.usedRemote,
+                    errorMessage = candidate.errorMessage,
+                    failureReason = candidate.failureReason,
+                    repairPrompt = candidate.repairPrompt,
+                    originalScore = candidate.originalScore,
+                    recheckResult = candidate.recheckResult,
+                    qualityScore = candidate.qualityScore,
+                    qualityStatus = candidate.qualityStatus
+                )
+            }
             val panels = live.panels.toMutableList().apply { set(index, result) }
             checkOwner(task)
             clearRedoAndWriteLocked(task.file, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), task = task)

@@ -706,18 +706,24 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
         ?.filter { it.isFile && it.extension.equals("json", ignoreCase = true) }
         .orEmpty()
         .forEach { backupFile ->
-            runCatching { ProjectBackupManager.importProjectBackup(backupFile) }
-                .getOrNull()
-                ?.let { backup ->
-                    backup.episodes.forEach { recordIfLocal(it.exportedComicPath) }
-                    backup.shots.forEach(::recordShot)
-                    backup.characters.forEach { character ->
-                        character.localMediaPaths().forEach(::recordIfLocal)
-                    }
-                    backup.scenes.forEach { scene ->
-                        scene.localMediaPaths().forEach(::recordIfLocal)
-                    }
-                }
+            val backup = try {
+                ProjectBackupManager.importProjectBackup(backupFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "无法解析备份文件 ${backupFile.name}，已中止孤儿文件清理以保护备份素材",
+                    e
+                )
+            }
+            backup.episodes.forEach { recordIfLocal(it.exportedComicPath) }
+            backup.shots.forEach(::recordShot)
+            backup.characters.forEach { character ->
+                character.localMediaPaths().forEach(::recordIfLocal)
+            }
+            backup.scenes.forEach { scene ->
+                scene.localMediaPaths().forEach(::recordIfLocal)
+            }
         }
 
     undoRedoManager.referencedShots().forEach(::recordShot)

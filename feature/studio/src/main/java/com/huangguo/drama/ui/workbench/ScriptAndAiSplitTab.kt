@@ -188,13 +188,26 @@ internal fun ScriptAndAiSplitTab(
                             if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                         }
                     }.getOrNull()?.trim().orEmpty()
-                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+                    val mime = context.contentResolver.getType(uri)
+                        .orEmpty()
+                        .substringBefore(';')
+                        .trim()
+                        .lowercase(Locale.US)
                     val nameHint = displayName.ifBlank { uri.lastPathSegment.orEmpty() }.lowercase(Locale.US)
                     val ext = when {
-                        nameHint.endsWith(".docx") || mime.contains("wordprocessingml.document") -> "docx"
-                        nameHint.endsWith(".epub") || mime.contains("epub+zip") || mime.contains("epub") -> "epub"
-                        nameHint.endsWith(".md") || nameHint.endsWith(".markdown") || mime.contains("markdown") -> "md"
-                        nameHint.endsWith(".txt") || mime.contains("text/plain") -> "txt"
+                        nameHint.endsWith(".docx") ||
+                            mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+                            mime.contains("wordprocessingml.document") -> "docx"
+                        nameHint.endsWith(".epub") ||
+                            mime == "application/epub+zip" ||
+                            mime.contains("epub") -> "epub"
+                        nameHint.endsWith(".md") ||
+                            nameHint.endsWith(".markdown") ||
+                            mime in setOf("text/markdown", "text/x-markdown") ||
+                            mime.contains("markdown") -> "md"
+                        nameHint.endsWith(".txt") ||
+                            mime == "text/plain" ||
+                            mime.contains("text/plain") -> "txt"
                         else -> "txt"
                     }
                     val dest = File.createTempFile("novel_import_", ".$ext", context.cacheDir)

@@ -483,6 +483,7 @@ class AgentModelSlotStore(
                     if (encryptedSecretsFile.exists() && !encryptedSecretsFile.delete()) {
                         throw IOException("无法删除已损坏的加密密钥文件: ${encryptedSecretsFile.name}")
                     }
+                    runCatching { cipher.resetKeyAlias() }
                     secretsCorrupted = false
                     _secretsCorruptedState.value = false
                     cachedSecrets = emptyMap()
@@ -1055,7 +1056,7 @@ class AgentModelSlotStore(
             }
         } else {
             val plain = json.encodeToString(stringMapSerializer, snapshot)
-            val encrypted = cipher.encrypt(plain)
+            val encrypted = cipher.encryptWithAliasResetRetry(plain)
             writeFileAtomically(encryptedSecretsFile, encrypted)
         }
     }

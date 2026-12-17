@@ -33,7 +33,11 @@ suspend fun readNovelPreview(context: android.content.Context, document: Externa
         require(characters <= NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES) { "小说正文过长，请分卷导入" }
         val text = book.chapters.joinToString("\n\n") { "${it.title}\n${it.content}" }
         require(text.isNotBlank()) { "未读取到有效小说正文" }
-        ReviewedNovel(book.bookTitle.take(120).ifBlank { document.title }, text, book)
+        val tempStem = file.nameWithoutExtension.trim()
+        val resolvedTitle = book.bookTitle.trim()
+            .takeIf { it.isNotBlank() && it != tempStem && it != "未命名小说" }
+            ?: document.title
+        ReviewedNovel(resolvedTitle.take(120).ifBlank { document.title }, text, book)
     }
 }
 

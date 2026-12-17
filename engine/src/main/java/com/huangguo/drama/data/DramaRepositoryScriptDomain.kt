@@ -215,12 +215,13 @@ internal suspend fun DramaRepository.syncArcsAfterDeletion(projectId: String, ep
     projectArcStore().syncAfterEpisodesDeleted(projectId, ids)
 }
 
-private fun EpisodeSnapshot.rebind(episodeId: String, records: List<SnapshotShotRecord>): EpisodeSnapshot {
-    val ids = records.mapTo(hashSetOf()) { it.id }
-    return copy(episodeId = episodeId, shotCount = records.size,
+private fun EpisodeSnapshot.rebind(episodeId: String, records: List<SnapshotShotRecord>): EpisodeSnapshot =
+    copy(
+        episodeId = episodeId,
+        shotCount = records.size,
         shots = records.mapIndexed { index, shot -> shot.copy(episodeId = episodeId, shotIndex = index + 1) },
-        totalDurationSeconds = 0, takes = takes?.filter { it.shotId in ids })
-}
+        totalDurationSeconds = 0
+    )
 
 private fun lowerSnapshotId(original: String, lowerId: String) =
     UUID.nameUUIDFromBytes("$original:$lowerId".toByteArray()).toString()
@@ -1316,6 +1317,7 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     }
     if (parts.isEmpty()) return@runSuspendCatching 0 to 0
     val combinedText = parts.joinToString("\n\n") { "【${it.label}】\n${it.text}" }
+    val sourceText = parts.joinToString("\n\n") { it.text }
 
     val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
     val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
@@ -1327,7 +1329,7 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
                 title = project.title,
                 genre = project.genre,
                 sampledNovelText = combinedText,
-                sourceText = parts.joinToString("\n\n") { it.text },
+                sourceText = sourceText,
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ).getOrThrow()
         }
@@ -1373,7 +1375,13 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         val mergedNotes = when {
             currentNotes.isBlank() -> extractedDigest
             currentNotes.contains(extractedDigest) -> currentNotes
-            refreshLocal -> refreshLocalDigest(currentNotes, extractedDigest, parts, scriptGenerator.localStoryExcerpt(combinedText))
+            refreshLocal -> refreshLocalDigest(
+                notes = currentNotes,
+                digest = extractedDigest,
+                parts = parts,
+                oldExcerpt = scriptGenerator.localStoryExcerpt(combinedText),
+                legacyExcerpt = scriptGenerator.localStoryExcerpt(sourceText)
+            )
             else -> "$currentNotes\n\n$extractedDigest"
         }
         requireRoomTransaction {
@@ -1388,17 +1396,33 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
 }
 
 /** Replace a recognizable generated block only. Keep edited or partial blocks intact. */
-private fun refreshLocalDigest(notes: String, digest: String, parts: List<BiblePart>, oldExcerpt: String): String {
+private fun refreshLocalDigest(
+    notes: String,
+    digest: String,
+    parts: List<BiblePart>,
+    oldExcerpt: String,
+    legacyExcerpt: String = oldExcerpt
+): String {
     val sources = parts.joinToString("\n") { it.marker + LEGACY_LOCAL_BIBLE }
-    val header = digest.substringBefore("【核心人物】")
     val end = notes.indexOf(sources)
-    val start = notes.lastIndexOf(header, end)
+    val start = if (end >= 0) notes.lastIndexOf("【本地规则提取】", end) else -1
     fun preserveNotes() = "$digest\n\n$notes"
     if (end < 0 || start < 0 || (start > 0 && notes[start - 1] != '\n')) return preserveNotes()
     val after = end + sources.length
     if (after < notes.length && (notes[after] != '\n' || notes.startsWith("\n【来源：", after))) return preserveNotes()
-    val fields = notes.substring(start + header.length, end).trimEnd().lines()
-    if (fields.size !in 2..4 || fields[1] != "【核心设定与主线】$oldExcerpt") return preserveNotes()
+    val coreCharMarkerIdx = notes.indexOf("\n【核心人物】", start)
+    if (coreCharMarkerIdx !in start until end) return preserveNotes()
+    val headerLines = notes.substring(start, coreCharMarkerIdx).lines()
+    val validHeader = headerLines.size == 3 &&
+        headerLines[0].startsWith("【本地规则提取】") &&
+        headerLines[1].startsWith("【作品】") &&
+        headerLines[2].startsWith("【题材风格参考")
+    if (!validHeader) return preserveNotes()
+    val fields = notes.substring(coreCharMarkerIdx + 1, end).trimEnd().lines()
+    val validExcerpts = listOf(oldExcerpt, legacyExcerpt)
+        .map { it.ifBlank { "原文暂无可摘录内容" } }
+        .mapTo(hashSetOf()) { "【核心设定与主线】$it" }
+    if (fields.size !in 2..4 || fields[1] !in validExcerpts) return preserveNotes()
     val currentNames = digest.lineSequence().filter { it.startsWith("【核心人物】") || it.startsWith("【提取人物】") }
         .flatMap { it.substringAfter('】').split('、') }.toSet()
     fun generatedList(line: String, label: String): Boolean = line.startsWith(label) &&
@@ -1406,7 +1430,11 @@ private fun refreshLocalDigest(notes: String, digest: String, parts: List<BibleP
             name.length in 2..11 && parts.any { name in it.text } &&
                 (label == "【提取场景】" || name in currentNames || NovelCharacterNameExtractor.isNarrativeFragment(name))
         }
-    if (fields[0] != "【核心人物】此段未识别到明确角色，请核对原文" && !generatedList(fields[0], "【核心人物】")) return preserveNotes()
+    val emptyCharacterLines = setOf(
+        "【核心人物】此段未识别到明确角色，请核对原文",
+        "【核心人物】本批未识别到明确姓名，可继续提取后续章节或手动添加角色"
+    )
+    if (fields[0] !in emptyCharacterLines && !generatedList(fields[0], "【核心人物】")) return preserveNotes()
     if (fields.drop(2).any { !generatedList(it, "【提取人物】") && !generatedList(it, "【提取场景】") }) return preserveNotes()
     return notes.replaceRange(start, after, digest)
 }

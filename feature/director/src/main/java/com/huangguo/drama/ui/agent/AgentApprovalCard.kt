@@ -56,6 +56,10 @@ import com.huangguo.drama.agent.AgentApprovalRequest
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import java.util.Locale
 
 @Composable
@@ -318,12 +322,28 @@ internal fun AgentApprovalCard(
                 }
 
                 ApprovalKind.BUDGET_LIMIT -> {
+                    val meta = remember(approval.metadataJson) {
+                        runCatching { Json.parseToJsonElement(approval.metadataJson).jsonObject }.getOrNull()
+                    }
+                    val metaSpent = (meta?.get("current_spent_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.currentSpentCny
+                    val metaCap = (meta?.get("budget_cap_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.budgetCapCny
+                    val metaEstimated = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.estimatedCostCny
+                    val metaAllowance = (meta?.get("requested_allowance_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it > 0.0 }
                     val baseCap = maxOf(
-                        approval.budgetCapCny,
+                        metaCap,
                         sessionState.approvalPolicy.budgetCapCny,
-                        sessionState.spentCny
+                        sessionState.spentCny,
+                        metaSpent
                     )
-                    val nextCap = maxOf(baseCap, approval.currentSpentCny + approval.estimatedCostCny) + 200.0
+                    val nextCap = if (metaAllowance != null) {
+                        maxOf(baseCap, metaSpent + metaEstimated, metaSpent + metaAllowance)
+                    } else {
+                        maxOf(baseCap, metaSpent + metaEstimated) + 200.0
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -344,8 +364,7 @@ internal fun AgentApprovalCard(
                         Button(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    val newPolicy = sessionState.approvalPolicy.copy(budgetCapCny = nextCap)
-                                    onUpdatePolicyAndRespondApproval(newPolicy, approval.id, true, "")
+                                    onRespondApproval(approval.id, true, "")
                                 }
                             },
                             enabled = !isSubmittingApproval,
@@ -357,7 +376,13 @@ internal fun AgentApprovalCard(
                             modifier = Modifier.weight(1.5f)
                         ) {
                             Text(
-                                text = if (isSubmittingApproval) "正在提交…" else "提高至 ¥${String.format(java.util.Locale.ROOT, "%.2f", nextCap)} 并继续",
+                                text = if (isSubmittingApproval) {
+                                    "正在提交…"
+                                } else if (sessionState.approvalPolicy.budgetCapCny <= 0.0) {
+                                    "本次放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
+                                } else {
+                                    "本会话放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

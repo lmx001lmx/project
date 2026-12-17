@@ -39,7 +39,7 @@ object SecretRedactor {
     )
 
     private val URL_QUERY_SECRET_REGEX = Regex(
-        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth|secret)[^=&\s]*|sig)=)([^&#\s]+)"""
+        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth|secret|credential)[^=&\s]*|sig|X-Amz-Credential|X-Amz-Signature|X-Amz-Security-Token|OSSAccessKeyId|X-Cos-Signature)=)([^&#\s]+)"""
     )
 
     private val STANDALONE_TOKEN_REGEX = Regex(
@@ -430,8 +430,8 @@ class AdapterException(
     rawBody: String = "",
     val retryAfterMs: Long? = null,
     val resultFileLookup: Boolean = false
-) : Exception(SecretRedactor.redact(message)) {
-    override val message: String = SecretRedactor.redact(message)
-    val rawBody: String = SecretRedactor.redact(rawBody).take(4096)
+) : Exception(redactSensitiveText(message)) {
+    override val message: String = redactSensitiveText(message)
+    val rawBody: String = redactSensitiveText(rawBody).take(4096)
 }
 

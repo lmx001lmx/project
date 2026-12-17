@@ -29,6 +29,7 @@ import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -46,7 +47,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
 import java.util.Base64
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class GeneratedKeyframeResult(
@@ -849,7 +852,7 @@ class ImageGenerationService(
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
         var resp = try {
-            support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
+            postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
         }
@@ -858,20 +861,20 @@ class ImageGenerationService(
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
-                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             resp = try {
-                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
+                postOpenAiImageWithRetry(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
 
         val respJson = resp.parsedJson as? JsonObject
@@ -1074,6 +1077,30 @@ class ImageGenerationService(
         throw AdapterException(408, "通义万相文生图轮询超时 (taskId=$taskId)")
     }
 
+    private suspend fun postOpenAiImageWithRetry(
+        endpoint: String,
+        bodyJson: String,
+        headers: Map<String, String>
+    ): HttpCallResult {
+        val submission = coroutineContext[ModelSubmission]
+        var attempt = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            val resp = support.postJson(endpoint, bodyJson, headers)
+            if ((resp.code == 429 || resp.code == 503) && attempt < MAX_OPENAI_IMAGE_RETRIES && submission?.unresolved != true) {
+                submission?.prepareRetry()
+                val backoffMs = resp.retryAfterMs
+                    ?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                    ?: (DASH_POLL_INTERVAL_MS * (1L shl attempt.coerceIn(0, 4)))
+                        .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                attempt++
+                delay(backoffMs)
+                continue
+            }
+            return resp
+        }
+    }
+
     private suspend fun getDashScopePollWithRateLimitRetry(
         pollUrl: String,
         pollHeaders: Map<String, String>
@@ -1088,11 +1115,11 @@ class ImageGenerationService(
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "通义万相文生图轮询地址无效: ${redactSensitiveText(e.message ?: pollUrl)}")
             }
-            if (resp.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+            if ((resp.code == 429 || resp.code == 503) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
                 rateLimitRetries++
                 val backoffMs = resp.retryAfterMs
                     ?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
-                    ?: (DASH_POLL_INTERVAL_MS * (1L shl (rateLimitRetries - 1).coerceIn(0, 4)))
+                    ?: (DASH_POLL_INTERVAL_MS * (1L shl (rateLimitRetries - 1).coerceIn(0, 5)))
                         .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
                 delay(backoffMs)
                 continue
@@ -1590,7 +1617,8 @@ class ImageGenerationService(
         private const val MAX_TURNAROUND_STORY_BIBLE_CHARS = 180
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
-        private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val MAX_RATE_LIMIT_RETRIES = 6
+        private const val MAX_OPENAI_IMAGE_RETRIES = 3
     }
 }
 
@@ -1686,22 +1714,16 @@ class ImageHostUploader(
         }
 
         val request = try {
-            val builder = Request.Builder()
+            Request.Builder()
                 .url(uploadUrl)
                 .put(file.asRequestBody(mediaType))
                 .header("Content-Type", mediaType.toString())
-            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-                builder.header(
-                    config.authHeaderName.trim(),
-                    "${config.authValuePrefix}${config.apiKey.trim()}"
-                )
-            }
-            builder.build()
+                .build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）")
+            throw AdapterException(0, "图床上传地址无效")
         }
 
-        return executeUploadCall(request, config.apiKey) { resp, raw ->
+        return executeUploadCall(request, "") { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -1818,7 +1840,56 @@ private fun isValidPublicHttpUrl(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isBlank() || trimmed.any { it.isWhitespace() }) return false
     val parsed = trimmed.toHttpUrlOrNull() ?: return false
-    return (parsed.scheme.equals("http", ignoreCase = true) ||
-        parsed.scheme.equals("https", ignoreCase = true)) &&
-        parsed.host.isNotBlank()
+    if (!parsed.scheme.equals("http", ignoreCase = true) &&
+        !parsed.scheme.equals("https", ignoreCase = true)
+    ) {
+        return false
+    }
+    val host = parsed.host.trim()
+        .lowercase(Locale.ROOT)
+        .removePrefix("[")
+        .removeSuffix("]")
+        .trimEnd('.')
+    if (host.isBlank()) return false
+    if (host == "localhost" ||
+        host.endsWith(".localhost") ||
+        host == "metadata.google.internal" ||
+        host.endsWith(".metadata.google.internal")
+    ) {
+        return false
+    }
+    val isIpv4Literal = host.split('.').let { parts ->
+        parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } }
+    }
+    if (isIpv4Literal || host.contains(':')) {
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xFF
+            val b = bytes[1].toInt() and 0xFF
+            if (a == 0 ||
+                a == 10 ||
+                a == 127 ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168)
+            ) {
+                return false
+            }
+        } else if (bytes.size == 16) {
+            // Reject IPv6 ULA (fc00::/7)
+            if ((bytes[0].toInt() and 0xfe) == 0xfc) {
+                return false
+            }
+        }
+    }
+    return true
 }

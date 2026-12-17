@@ -233,7 +233,11 @@ fun HuangguoRootApp(
                             { navController.popBackStack(); Unit }
                         } else null,
                         onOpenProject = { projectId ->
-                            if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
+                            if (projectId.isNotBlank()) {
+                                navController.navigate(buildStudioRoute(projectId)) {
+                                    launchSingleTop = true
+                                }
+                            }
                         },
                         onGoToModelHub = { navController.navigate(enginesRoute) },
                         onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
@@ -244,7 +248,7 @@ fun HuangguoRootApp(
                     arguments = listOf(navArgument("projectId") { type = NavType.StringType })
                 ) { entry ->
                     val studioId = entry.arguments?.getString("projectId").orEmpty()
-                    var admitted by remember(studioId, lifecycleRecords?.get(studioId)) { mutableStateOf(false) }
+                    var admitted by rememberSaveable(studioId, lifecycleRecords?.get(studioId)) { mutableStateOf(false) }
                     LaunchedEffect(studioId, lifecycleRecords?.get(studioId)) {
                         val result = runCatchingCancellable {
                             !repository.isProjectTrashed(studioId) && repository.observeProject(studioId).first() != null

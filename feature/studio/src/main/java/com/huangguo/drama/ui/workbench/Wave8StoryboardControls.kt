@@ -132,6 +132,16 @@ data class Wave8DurationValidationResult(
 /**
  * 校验整数形式的分镜时长是否在合法范围（1..30 秒）。
  */
+fun validateWave8BatchDuration(seconds: Int): Wave8DurationValidationResult {
+    return if (seconds in WAVE8_MIN_SHOT_DURATION_SECONDS..WAVE8_MAX_SHOT_DURATION_SECONDS) {
+        Wave8DurationValidationResult(isValid = true)
+    } else {
+        Wave8DurationValidationResult(
+            isValid = false,
+            errorMessage = "时长需在 ${WAVE8_MIN_SHOT_DURATION_SECONDS}–${WAVE8_MAX_SHOT_DURATION_SECONDS} 秒之间"
+        )
+    }
+}
 
 /**
  * 校验文本输入形式的分镜时长。

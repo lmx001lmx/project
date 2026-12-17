@@ -91,14 +91,26 @@ class AgentSessionStore(
                 sessionsDir.mkdirs()
                 val file = sessionFileFor(id)
                 // 旧版可能将 sess.1 存到 sess_1.json。先迁移旧文件，绝不覆盖别的会话。
-                val existing = if (file.exists()) readHeader(file) else null
+                val existing = if (file.exists()) {
+                    readHeaderOrNull(file) ?: run {
+                        quarantineCorruptedFile(file)
+                        null
+                    }
+                } else {
+                    null
+                }
                 if (existing != null && existing.sessionId != id) {
                     val destination = sessionFileFor(existing.sessionId)
                     check(destination != file && legacyFileFor(existing.sessionId) == file)
                     Files.move(file.toPath(), destination.toPath())
                 }
                 val legacy = legacyFileFor(id)?.takeIf { it != file && it.isFile && !file.exists() }
-                val legacyHeader = legacy?.let { readHeader(it) }?.takeIf { it.sessionId == id }
+                val legacyHeader = legacy?.let { legacyFile ->
+                    readHeaderOrNull(legacyFile) ?: run {
+                        quarantineCorruptedFile(legacyFile)
+                        null
+                    }
+                }?.takeIf { it.sessionId == id }
                 val previous = existing?.takeIf { it.sessionId == id } ?: legacyHeader
                 val persisted = normalizeForSave(state.copy(sessionId = id))
                 if (legacyHeader != null) Files.move(requireNotNull(legacy).toPath(), file.toPath())

@@ -97,7 +97,9 @@ internal fun ProjectStudioTopChrome(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-                .firstOrNull { it.id == project.defaultProviderId }?.displayName ?: project.defaultProviderId
+            val defaultBadge = com.huangguo.drama.domain.model.ImageProviderType.entries
+                .firstOrNull { it.id == project.defaultProviderId }?.displayName
+                ?: project.defaultProviderId
             Text(
                 text = "${project.genre.label} · ${ComicAspectRatio.fromRatio(project.aspectRatio).displayName} · $defaultBadge",
                 color = HuangguoColors.TextMuted,

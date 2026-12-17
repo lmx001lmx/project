@@ -349,7 +349,7 @@ class Wave10ProducerDashboardTest {
                     shotId = "shot_ready_1",
                     episodeId = "ep_ready",
                     projectId = project.id,
-                    tagId = ReviewIssueTag.PACING.id,
+                    tagId = ReviewIssueTag.COMPOSITION.id,
                     comment = "已修复节奏",
                     resolved = true
                 )

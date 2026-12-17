@@ -1446,7 +1446,7 @@ class LlmScriptGenerator(
             val truncated = extracted.wasTruncatedRepaired || extractFinishReason(json).equals("length", ignoreCase = true)
             if (truncated) logger.warning("$action: LLM JSON output was truncated")
             val response = if (splitNovel) {
-                val split = parseSplitNovelBundle(extracted.json)
+                val split = parseSplitNovelBundle(extracted.json, alreadyExtracted = true)
                 if (split.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
                 ChapterResponse(GeneratedStoryboardBundle(), truncated, split)
             } else {
@@ -2132,8 +2132,8 @@ class LlmScriptGenerator(
         }
     }
 
-    private fun parseSplitNovelBundle(raw: String): SplitNovelBundle {
-        val cleaned = extractJsonPayload(raw).trim()
+    private fun parseSplitNovelBundle(raw: String, alreadyExtracted: Boolean = false): SplitNovelBundle {
+        val cleaned = (if (alreadyExtracted) raw else extractJsonPayload(raw)).trim()
         if (cleaned.startsWith("[")) {
             val list = lenientJson.decodeFromString<List<SplitNovelEpisodeItem>>(cleaned)
             return SplitNovelBundle(episodes = list)
@@ -3482,9 +3482,8 @@ class LlmScriptGenerator(
         val checks = NovelFidelityChecker.checkDialogues(
             episode.sourceNovelText.ifBlank { episode.synopsis }, orderedShots, characters
         )
-        val occurrences = checks.groupingBy { it.text }.eachCount()
         val candidates = checks.filter {
-            it.text in requested && occurrences[it.text] == 1 &&
+            it.text in requested &&
                 (it.status == DialogueStatus.MISSING || it.status == DialogueStatus.NARRATED)
         }
         val cleanMissing = candidates.map { it.text }
@@ -3608,8 +3607,15 @@ class LlmScriptGenerator(
                 }
             }.getOrNull().orEmpty()
 
-            validated(parsedPatches.filter { it.episodeId == episode.id && it.sourceStart != null }
-                .map { it.copy(visualPrompt = "", characterIds = emptyList()) })
+            validated(parsedPatches.filter {
+                (it.episodeId.isNullOrBlank() || it.episodeId == episode.id) && it.sourceStart != null
+            }.map {
+                it.copy(
+                    episodeId = it.episodeId?.trim()?.takeIf { ep -> ep.isNotEmpty() } ?: episode.id,
+                    visualPrompt = "",
+                    characterIds = emptyList()
+                )
+            })
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
@@ -3633,18 +3639,25 @@ class LlmScriptGenerator(
         return rawPatches.mapNotNull { patch ->
             val action = patch.action.trim().uppercase()
             if (action != "UPDATE_SHOT" && action != "INSERT_AFTER") return@mapNotNull null
+            val resolvedEpisodeId = patch.episodeId?.trim()?.takeIf { it.isNotEmpty() } ?: episodeId
             if (patch.targetShotId !in validShotIds ||
                 (action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds) ||
-                (patch.episodeId != null && patch.episodeId != episodeId) ||
-                (patch.sourceStart != null && patch.episodeId == null) ||
+                resolvedEpisodeId != episodeId ||
                 patch.narration.isNotBlank() || !validCharIds.containsAll(patch.characterIds)
             ) return@mapNotNull null
-            // The offline generator echoes a unique exact line; remote replies must also supply the offset.
             val line = patch.dialogue.trim()
-            val candidate = candidates.singleOrNull { item ->
-                (patch.sourceStart == null || item.start == patch.sourceStart) &&
-                    ((line.isEmpty() && patch.sourceStart != null) || line == item.text ||
-                        line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+            val candidate = if (patch.sourceStart != null) {
+                candidates.singleOrNull { item ->
+                    item.start == patch.sourceStart &&
+                        (line.isEmpty() || line == item.text ||
+                            line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+                }
+            } else {
+                candidates.firstOrNull { item ->
+                    item.start !in used &&
+                        (line == item.text ||
+                            line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+                }
             } ?: return@mapNotNull null
             if (!used.add(candidate.start)) return@mapNotNull null
             patch.copy(action = action, dialogue = "「${candidate.text}」", sourceStart = candidate.start,

@@ -1650,8 +1650,8 @@ class DramaRepository(
     suspend fun importNovelDocxAsProject(
         inputStream: InputStream,
         defaultTitle: String,
-        genre: DramaGenre = DramaGenre.GOD_OF_WAR,
-        aspectRatio: String = ComicAspectRatio.LANDSCAPE_16_9.ratio,
+        genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
         narratorVoiceId: String = "zh_male_narrator_warm"
     ): Result<DramaProject> =
         importNovelDocxAsProjectImpl(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
@@ -1659,8 +1659,8 @@ class DramaRepository(
     suspend fun importNovelMarkdownAsProject(
         rawText: String,
         defaultTitle: String,
-        genre: DramaGenre = DramaGenre.GOD_OF_WAR,
-        aspectRatio: String = ComicAspectRatio.LANDSCAPE_16_9.ratio,
+        genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
+        aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
         narratorVoiceId: String = "zh_male_narrator_warm"
     ): Result<DramaProject> =
         importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
@@ -2308,8 +2308,16 @@ class DramaRepository(
     internal fun validateExistingMediaPath(rawPath: String): String {
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty()) return ""
-        val file = File(trimmed)
-        return if (file.exists() && file.isFile && file.length() > 0L) trimmed else ""
+        val localPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            runCatching { java.net.URI(trimmed).path }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: trimmed.substring(7)
+        } else {
+            trimmed
+        }
+        val file = File(localPath)
+        return if (file.exists() && file.isFile && file.length() > 0L) localPath else ""
     }
 
     internal suspend fun <T> requireRoomTransaction(block: suspend () -> T): T =

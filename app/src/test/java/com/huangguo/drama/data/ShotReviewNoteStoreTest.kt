@@ -40,7 +40,7 @@ class ShotReviewNoteStoreTest {
             projectId = "proj_1",
             episodeId = "ep_1",
             shotId = "shot_1",
-            tag = ReviewIssueTag.LIP_SYNC,
+            tag = ReviewIssueTag.DIALOGUE,
             comment = "第2秒口型滞后"
         )
         Thread.sleep(5L)
@@ -48,7 +48,7 @@ class ShotReviewNoteStoreTest {
             projectId = "proj_1",
             episodeId = "ep_2",
             shotId = "shot_2",
-            tag = ReviewIssueTag.PACING,
+            tag = ReviewIssueTag.COMPOSITION,
             comment = "转场偏慢"
         )
         Thread.sleep(5L)
@@ -110,7 +110,7 @@ class ShotReviewNoteStoreTest {
     fun `toggleResolved marks resolved and reopens and returns null for unknown id`() = runBlocking {
         val (store, _) = newStore()
 
-        val note = store.addNote("p1", "ep_1", "shot_1", ReviewIssueTag.LIP_SYNC, "口型不同步")
+        val note = store.addNote("p1", "ep_1", "shot_1", ReviewIssueTag.DIALOGUE, "口型不同步")
         assertNull(store.toggleResolved("non_existent_id", true))
 
         val resolved = store.toggleResolved(note.id, true)
@@ -134,7 +134,7 @@ class ShotReviewNoteStoreTest {
 
         val n1 = store.addNote("p1", "ep_1", "shot_1", ReviewIssueTag.ARTIFACT, "p1-ep1-s1-a")
         store.addNote("p1", "ep_1", "shot_1", ReviewIssueTag.OUTFIT, "p1-ep1-s1-b")
-        store.addNote("p1", "ep_1", "shot_2", ReviewIssueTag.PACING, "p1-ep1-s2")
+        store.addNote("p1", "ep_1", "shot_2", ReviewIssueTag.COMPOSITION, "p1-ep1-s2")
         store.addNote("p1", "ep_2", "shot_3", ReviewIssueTag.DIALOGUE, "p1-ep2-s3")
         store.addNote("p2", "ep_3", "shot_4", ReviewIssueTag.COMPOSITION, "p2-ep3-s4")
 
@@ -214,7 +214,7 @@ class ShotReviewNoteStoreTest {
         assertTrue(ShotReviewNoteStore.parseNotesJson("not a json array").isEmpty())
 
         // 损坏状态下继续新增应正常原子覆盖并持久化
-        val recovered = store.addNote("proj_1", "ep_1", "shot_1", ReviewIssueTag.PACING, "恢复写入成功")
+        val recovered = store.addNote("proj_1", "ep_1", "shot_1", ReviewIssueTag.COMPOSITION, "恢复写入成功")
         assertEquals(listOf(recovered.id), store.loadAll().map { it.id })
     }
 
@@ -237,7 +237,7 @@ class ShotReviewNoteStoreTest {
     @Test
     fun `reviewIssueTag fromId resolves case-insensitively and falls back to OTHER`() {
         assertEquals(ReviewIssueTag.ARTIFACT, ReviewIssueTag.fromId("artifact"))
-        assertEquals(ReviewIssueTag.LIP_SYNC, ReviewIssueTag.fromId(" LIP_SYNC "))
+        assertEquals(ReviewIssueTag.COMPOSITION, ReviewIssueTag.fromId(" COMPOSITION "))
         assertEquals(ReviewIssueTag.DIALOGUE, ReviewIssueTag.fromId("Dialogue"))
         assertEquals(ReviewIssueTag.OTHER, ReviewIssueTag.fromId(null))
         assertEquals(ReviewIssueTag.OTHER, ReviewIssueTag.fromId(""))

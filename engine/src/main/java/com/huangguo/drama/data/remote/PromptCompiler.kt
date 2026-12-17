@@ -681,10 +681,9 @@ object PromptCompiler {
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
         val requestedIds = shot.characterIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (requestedIds.isEmpty()) return characters
+        if (requestedIds.isEmpty()) return emptyList()
         val byId = characters.associateBy { it.id }
-        val matched = requestedIds.mapNotNull { byId[it] }
-        return matched.ifEmpty { characters }
+        return requestedIds.mapNotNull { byId[it] }
     }
 
     private fun buildCharacterChineseAnchor(

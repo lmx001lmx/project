@@ -1,5 +1,6 @@
 package com.huangguo.drama
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +40,16 @@ internal fun rememberNovelImporter(
     var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
     fun directorTarget() = agentCore?.captureMessageTarget()
     val novelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) pickerOriginDirectorTarget = null
+        if (uri == null) {
+            pickerOriginDirectorTarget = null
+        } else {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
         pickedUri = uri
     }
     val reviewUri = pendingExternalUri ?: pickedUri

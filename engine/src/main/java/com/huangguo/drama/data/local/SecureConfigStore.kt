@@ -296,7 +296,9 @@ class SecureConfigStore(
                 }
             }
         }
-        // The agent vault also owns this alias. Corruption of a preference cannot authorize key rotation.
+        if (cleared > 0) {
+            runCatching { cipher.resetKeyAlias() }
+        }
         return cleared
     }
 
@@ -361,10 +363,10 @@ class SecureConfigStore(
             allowOverwriteInvalidated = allowOverwriteInvalidated
         )
         if (key == costGovernanceConfigKey) {
-            prefs[key] = cipher.encrypt(budgetJson.encodeToString(value))
+            prefs[key] = cipher.encryptWithAliasResetRetry(budgetJson.encodeToString(value))
             prefs.remove(budgetRecoveryRequired)
         } else {
-            prefs[key] = cipher.encrypt(json.encodeToString(value))
+            prefs[key] = cipher.encryptWithAliasResetRetry(json.encodeToString(value))
         }
     }
 
@@ -465,11 +467,21 @@ class SecureConfigStore(
         // Read and decrypt each value once. A successful health check cannot guarantee a later read.
         val prefs = appContext.modelConfigDataStore.data.first()
         val llmCfg = decodeForExport(prefs, llmConfigKey, LlmModelConfig(), includeSecrets)
-            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+            .let { if (includeSecrets) it else it.copy(apiKey = "", baseUrl = redactSensitiveUrlQueryParams(it.baseUrl)) }
         val imgCfg = decodeForExport(prefs, imageConfigKey, ImageModelConfig(), includeSecrets)
-            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+            .let { if (includeSecrets) it else it.copy(apiKey = "", baseUrl = redactSensitiveUrlQueryParams(it.baseUrl)) }
         val hostCfg = decodeForExport(prefs, imageHostConfigKey, ImageHostConfig(), includeSecrets)
-            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+            .let {
+                if (includeSecrets) {
+                    it
+                } else {
+                    it.copy(
+                        apiKey = "",
+                        uploadUrl = redactSensitiveUrlQueryParams(it.uploadUrl),
+                        publicUrlOverride = redactSensitiveUrlQueryParams(it.publicUrlOverride)
+                    )
+                }
+            }
         val costCfg = readBudget(prefs)
         val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
         val activeId = activeProvider(prefs)
@@ -488,6 +500,11 @@ class SecureConfigStore(
         )
         val prettyJson = Json(json) { prettyPrint = true }
         return prettyJson.encodeToString(bundle)
+    }
+
+    private fun redactSensitiveUrlQueryParams(rawUrl: String): String {
+        if (rawUrl.isBlank() || '?' !in rawUrl) return rawUrl
+        return SENSITIVE_QUERY_PARAM_REGEX.replace(rawUrl, "$1[REDACTED]")
     }
 
     /**
@@ -532,7 +549,8 @@ class SecureConfigStore(
                 return importConfigJsonInternal(jsonText, allowOverwriteInvalidated = true)
                     .map { EncryptedRestoreReport(it, false) }
             }
-            val bundle = Json { ignoreUnknownKeys = true }.decodeFromString<ExportedConfigBundle>(jsonText)
+            val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+            val bundle = lenientJson.decodeFromString<ExportedConfigBundle>(jsonText)
             require(bundle.schemaVersion == 3 && bundle.includesSecrets) { "不支持的加密备份版本" }
             val slots = checkNotNull(agentSlots) { "Agent 模型库未初始化，已取消恢复" }
             val agentFields = fields.getValue("agentConfig") as JsonObject
@@ -540,22 +558,23 @@ class SecureConfigStore(
             require((agentFields.getValue("approvalPolicy") as JsonObject).keys.containsAll(listOf(
                 "pauseAfterCharacterPortraits", "pauseOnBudgetLimit", "pauseAfterChapterStoryboard", "budgetCapCny"
             )))
-            val agent = Json.decodeFromString<AgentConfigBackup>(agentFields.toString())
+            val agent = lenientJson.decodeFromString<AgentConfigBackup>(agentFields.toString())
             val budget = decodeBudget(fields.getValue("costGovernanceConfig").toString())
             requireNotNull(bundle.backgroundWorkPolicy).toDomain()
             // A full encrypted snapshot replaces even blank keys. Never inherit credentials from the target device.
             val encrypted = buildMap<Preferences.Key<String>, String> {
-                put(llmConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.llmConfig))))
-                put(imageConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageConfig))))
-                put(imageHostConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
-                put(costGovernanceConfigKey, cipher.encrypt(budgetJson.encodeToString(budget)))
+                put(llmConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.llmConfig))))
+                put(imageConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.imageConfig))))
+                put(imageHostConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
+                put(costGovernanceConfigKey, cipher.encryptWithAliasResetRetry(budgetJson.encodeToString(budget)))
             }
+            val clampedConcurrency = bundle.maxVideoConcurrency.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
             slots.restoreEncryptedBackup(agent) {
                 appContext.modelConfigDataStore.edit { prefs ->
                     encrypted.forEach { (key, value) -> prefs[key] = value }
                     prefs.remove(budgetRecoveryRequired)
                     prefs[activeProviderIdKey] = bundle.activeDefaultProviderId
-                    prefs[maxVideoConcurrencyKey] = bundle.maxVideoConcurrency
+                    prefs[maxVideoConcurrencyKey] = clampedConcurrency
                     // Decode legacy backups, but do not restore obsolete device restrictions.
                     prefs.remove(backgroundNetworkPolicyKey)
                     prefs.remove(backgroundRequireChargingKey)
@@ -816,5 +835,8 @@ class SecureConfigStore(
         private const val MIN_MAX_VIDEO_CONCURRENCY = 1
         private const val MAX_MAX_VIDEO_CONCURRENCY = 3
         private const val DEFAULT_MAX_VIDEO_CONCURRENCY = 2
+        private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
+            pattern = """(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|Signature|X-Cos-Signature|key|token|api_key|apikey|access_token|secret|password|sig)=)([^&\s"']+)"""
+        )
     }
 }

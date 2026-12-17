@@ -102,8 +102,14 @@ class MainActivity : ComponentActivity() {
     private fun receiveExternalImport(intent: Intent?, restored: Boolean) {
         if (intent == null || !shouldProcessExternalImportIntent(intent, restored)) return
         val uri = extractExternalImportUri(intent)
-        if (uri != null) pendingExternalUri = uri
-        else Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingExternalUri = uri
+        } else {
+            Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
+        }
         markExternalImportIntentConsumed(intent)
         setIntent(intent)
     }

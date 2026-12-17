@@ -209,7 +209,7 @@ class ProjectGlobalSearchEngineTest {
                     shotId = "s_done",
                     episodeId = "ep_4",
                     projectId = "proj_1",
-                    tagId = ReviewIssueTag.LIP_SYNC.id,
+                    tagId = ReviewIssueTag.DIALOGUE.id,
                     comment = "最后两秒口型略微延迟，需要重跑对口型"
                 )
             )

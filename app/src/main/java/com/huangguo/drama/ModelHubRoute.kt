@@ -160,18 +160,30 @@ internal fun ModelHubRoute(
         val pid = preflightProject?.id ?: return@LaunchedEffect
         repository.observeEpisodes(pid).collect { episodes ->
             preflightEpisodes = episodes
+            val episodesByNumber = episodes.associateBy { it.episodeNumber }
             preflightContinuityWarnings = withContext(Dispatchers.IO) {
                 runCatchingCancellable { repository.continuityStore(context.filesDir)
                     .detectContinuityWarnings(pid, episodes.map { it.toEntity() })
-                    .map { "${it.title}：${it.detail}" } }.getOrElse { listOf("连续性记录读取失败") }
+                    .map { warning ->
+                        val target = episodesByNumber[warning.episodeIndex]?.id
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: warning.episodeIndex.takeIf { it > 0 }?.let { "第${it}集" }
+                            ?: "跨集状态连续性"
+                        "$target|${warning.title}：${warning.detail}"
+                    }
+                }.getOrElse { listOf("跨集状态连续性|连续性记录读取失败") }
             }
         }
     }
+    val activeDefaultProviderId by repository.activeProviderIdFlow.collectAsState(
+        initial = inputs.imageConfig.providerType.id
+    )
     ModelHubAndProfileScreen(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,
         ledgerRepository = repository,
-        activeDefaultProviderId = "",
+        activeDefaultProviderId = activeDefaultProviderId,
         llmConfig = inputs.llmConfig,
         taskLogs = taskLogs,
         onSetDefaultProvider = { id -> withContext(Dispatchers.IO) { repository.setActiveDefaultProvider(id) } },
@@ -244,7 +256,9 @@ internal fun ModelHubRoute(
                 }
                 encryptedBackupState = result.fold(
                     onSuccess = { f ->
-                        ComicShareHelper.buildShareIntent(context = context, files = listOf(f), chooserTitle = "分享加密配置备份").onSuccess { context.startActivity(it) }
+                        withContext(Dispatchers.IO) {
+                            ComicShareHelper.buildShareIntent(context = context, files = listOf(f), chooserTitle = "分享加密配置备份")
+                        }.onSuccess { context.startActivity(it) }
                         encryptedBackupState.copy(
                             isExporting = false,
                             isError = false,
@@ -335,7 +349,9 @@ internal fun ModelHubRoute(
                 }
                 storageDiagnosticsState = res.fold(
                     onSuccess = { bundle ->
-                        ComicShareHelper.buildShareIntent(context = context, files = listOf(bundle.zipFile), chooserTitle = "分享脱敏诊断包").onSuccess { context.startActivity(it) }
+                        withContext(Dispatchers.IO) {
+                            ComicShareHelper.buildShareIntent(context = context, files = listOf(bundle.zipFile), chooserTitle = "分享脱敏诊断包")
+                        }.onSuccess { context.startActivity(it) }
                         storageDiagnosticsState.copy(
                             isExportingDiagnostics = false,
                             lastDiagnosticResult = bundle,

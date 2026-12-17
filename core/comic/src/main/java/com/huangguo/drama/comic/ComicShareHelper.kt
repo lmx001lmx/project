@@ -192,9 +192,10 @@ object ComicShareHelper {
             }
             MIME_CBZ -> ZipFile(source).use { zip ->
                 val count = pageCount
+                val pageDigits = maxOf(3, count.toString().length)
                 count > 0 && zip.size() == count + 1 && zip.getEntry("ComicInfo.xml") != null && (1..count).all { page ->
                     listOf("png", "jpg", "webp").any { ext ->
-                        (zip.getEntry(String.format(Locale.ROOT, "%03d.%s", page, ext))?.size ?: 0L) > 0
+                        (zip.getEntry(String.format(Locale.ROOT, "%0${pageDigits}d.%s", page, ext))?.size ?: 0L) > 0
                     }
                 }
             }
@@ -206,6 +207,31 @@ object ComicShareHelper {
         val source = file.canonicalFile
         require(source.toPath().startsWith(root) && isSafeExportFile(source)) { "请重新导出当前版本的漫画" }
         return root.relativize(source.toPath()).subpath(0, 2).toFile()
+    }
+
+    private fun allowedShareRoots(context: Context): List<java.nio.file.Path> = listOf(
+        File(context.filesDir, "agent_comics"),
+        File(context.filesDir, "exports"),
+        File(context.filesDir, "backups"),
+        File(context.filesDir, "diagnostics"),
+        context.cacheDir,
+        context.filesDir
+    ).map { it.canonicalFile.toPath() }
+
+    private fun validateShareFile(context: Context, file: File): String {
+        val source = file.canonicalFile
+        require(source.isFile && source.canRead() && source.length() > 0L) { "待分享文件不存在或不可读: ${file.name}" }
+        require(file.name == source.name) { "不允许分享符号链接或路径穿越文件: ${file.name}" }
+        val agentComicsRoot = File(context.filesDir, "agent_comics").canonicalFile.toPath()
+        if (source.toPath().startsWith(agentComicsRoot)) {
+            val chapterRel = requireCurrentExport(context, source)
+            return "chapter:${chapterRel.path}"
+        }
+        val allowedRoots = allowedShareRoots(context)
+        require(allowedRoots.any { source.toPath().startsWith(it) }) {
+            "不允许分享应用存储目录外的文件: ${file.name}"
+        }
+        return "app_storage"
     }
 
     /**
@@ -364,6 +390,36 @@ object ComicShareHelper {
         }
     }
 
+    private fun stageFilesForProvider(
+        context: Context,
+        files: List<File>
+    ): List<Pair<File, android.net.Uri>> {
+        require(files.isNotEmpty()) { "待分享文件列表不能为空" }
+        require(files.map { validateShareFile(context, it) }.distinct().size == 1) { "不能跨章节分享" }
+        require(files.distinctBy { it.name }.size == files.size) { "分享文件名重复" }
+
+        val shareRoot = File(context.cacheDir, "comic_share")
+        val shareDir = File(shareRoot, UUID.randomUUID().toString())
+        check(shareDir.mkdirs()) { "无法创建漫画分享目录" }
+
+        val authority = "${context.packageName}.fileprovider"
+        return try {
+            files.map { file ->
+                val source = file.canonicalFile
+                val copy = File(shareDir, source.name)
+                ComicExporter.writeFileAtomically(copy) { output ->
+                    val written = source.inputStream().use { it.copyTo(output) }
+                    check(written == source.length() && written > 0L) { "漫画分享文件复制不完整" }
+                }
+                validateShareFile(context, file)
+                file to FileProvider.getUriForFile(context, authority, copy)
+            }
+        } catch (error: Throwable) {
+            shareDir.deleteRecursively()
+            throw error
+        }
+    }
+
     /**
      * 通过 `FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)`
      * 构建单文件 `ACTION_SEND` 或多文件 `ACTION_SEND_MULTIPLE` 系统分享 Chooser Intent，
@@ -374,31 +430,11 @@ object ComicShareHelper {
         files: List<File>,
         chooserTitle: String = "分享漫画作品"
     ): Result<Intent> = runCatching {
-        require(files.isNotEmpty()) { "待分享文件列表不能为空" }
-        require(files.map { requireCurrentExport(context, it) }.distinct().size == 1) { "不能跨章节分享" }
-        val shareRoot = File(context.cacheDir, "comic_share")
-        val shareDir = File(shareRoot, UUID.randomUUID().toString())
-        check(shareDir.mkdirs()) { "无法创建漫画分享目录" }
-
-        val authority = "${context.packageName}.fileprovider"
-        val uris = try {
-            require(files.distinctBy { it.name }.size == files.size) { "分享文件名重复" }
-            files.map { file ->
-                val copy = File(shareDir, file.name)
-                ComicExporter.writeFileAtomically(copy) { output ->
-                    val written = file.inputStream().use { it.copyTo(output) }
-                    check(written == file.length() && written > 0L) { "漫画分享文件复制不完整" }
-                }
-                requireCurrentExport(context, file)
-                FileProvider.getUriForFile(context, authority, copy)
-            }
-        } catch (error: Throwable) {
-            shareDir.deleteRecursively()
-            throw error
-        }
+        val staged = stageFilesForProvider(context, files)
+        val uris = staged.map { it.second }
 
         val shareIntent = if (uris.size == 1) {
-            val singleFile = files.first()
+            val singleFile = staged.first().first
             val singleUri = uris.first()
             Intent(Intent.ACTION_SEND).apply {
                 type = resolveComicMimeType(singleFile.name)
@@ -408,13 +444,13 @@ object ComicShareHelper {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } else {
-            val mimeTypes = files.map { resolveComicMimeType(it.name) }.distinct()
+            val mimeTypes = staged.map { resolveComicMimeType(it.first.name) }.distinct()
             val sharedMime = when {
                 mimeTypes.size == 1 -> mimeTypes.first()
                 mimeTypes.all { it.startsWith("image/") } -> "image/*"
                 else -> "*/*"
             }
-            val clip = ClipData.newRawUri(files.first().name, uris.first()).apply {
+            val clip = ClipData.newRawUri(staged.first().first.name, uris.first()).apply {
                 for (i in 1 until uris.size) {
                     addItem(ClipData.Item(uris[i]))
                 }
@@ -430,6 +466,32 @@ object ComicShareHelper {
 
         Intent.createChooser(shareIntent, chooserTitle).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = shareIntent.clipData
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    /**
+     * 通过 `cacheDir/comic_share/` 中转并通过 `FileProvider` 构建 `ACTION_VIEW` Chooser Intent，
+     * 避免直接把原始路径传给 `FileProvider.getUriForFile`。
+     */
+    fun buildViewIntent(
+        context: Context,
+        file: File,
+        chooserTitle: String = "打开漫画成品"
+    ): Result<Intent> = runCatching {
+        val (sourceFile, uri) = stageFilesForProvider(context, listOf(file)).single()
+        val mimeType = resolveComicMimeType(sourceFile.name)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri(sourceFile.name, uri)
+        }
+        Intent.createChooser(viewIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = viewIntent.clipData
             if (context !is Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

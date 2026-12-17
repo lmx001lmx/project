@@ -1,5 +1,7 @@
 package com.huangguo.drama.domain
 
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 
 enum class PromptRiskSeverity {
@@ -864,17 +866,144 @@ object PromptSafetyLintChecker {
         ).sanitizedPrompt
     }
 
+    private val benignContextExclusions: Map<String, List<Regex>> = mapOf(
+        "色情" to listOf(
+            Regex("""(?:角色|神色|本色|景色|音色|特色|成色|夜色|春色|秋色|暮色|亮色|暖色|冷色|底色|肤色|眼色|脸色)情感?"""),
+            Regex("""色情(?:感|绪|节|怀|景|况|调|趣)""")
+        ),
+        "情色" to listOf(
+            Regex("""(?:心情|神情|剧情|温情|悲情|激情|柔情|深情|真情|实情|风情|热情|恋情|哀情|豪情)色彩?""")
+        ),
+        "上吊" to listOf(
+            Regex("""上吊(?:着|了|在|于|起|挂|灯|坠|扇|桥|车|篮|装|钩|绳|线)"""),
+            Regex("""(?:墙|梁|房梁|屋梁|门框|天花板|屋顶|棚顶|树|枝|架|杆|柱|钩)上吊""")
+        ),
+        "走光" to listOf(
+            Regex("""(?:游|行|奔|飘|滑|流|穿)走光"""),
+            Regex("""走光(?:影|线|芒|束|斑|晕|泽|亮|照|辉|柱|带|点|波)""")
+        ),
+        "性爱" to listOf(
+            Regex("""(?:个性|天性|随性|任性|本性|感性|理性|悟性|灵性)爱(?:好|慕|惜)?""")
+        )
+    )
+
     fun lintEpisodeShots(
         shots: List<StoryboardShot>,
-        maxPromptLength: Int = 800
+        maxPromptLength: Int = 800,
+        characters: List<CharacterAsset> = emptyList(),
+        scenes: List<SceneAsset> = emptyList(),
+        storyBibleNotes: String = ""
     ): EpisodePromptLintSummary {
+        val charById = characters.associateBy { it.id }
+        val sceneById = scenes.associateBy { it.id }
+        val referencedCharIds = mutableSetOf<String>()
+        val referencedSceneIds = mutableSetOf<String>()
+
         val reports = shots.map { shot ->
-            lintPrompt(
+            val baseReport = lintPrompt(
                 prompt = shot.visualPrompt,
                 shotId = shot.id,
                 shotIndex = shot.shotIndex,
                 maxPromptLength = maxPromptLength
             )
+            val extraHits = mutableListOf<PromptRiskHit>()
+            val seenKeys = baseReport.hits.mapTo(mutableSetOf()) {
+                "${it.category.name}:${it.matchedTerm.lowercase()}"
+            }
+
+            for (charId in shot.characterIds) {
+                val char = charById[charId] ?: continue
+                referencedCharIds.add(charId)
+                if (char.appearancePrompt.isNotBlank()) {
+                    val charReport = lintPrompt(
+                        prompt = char.appearancePrompt,
+                        shotId = shot.id,
+                        shotIndex = shot.shotIndex,
+                        maxPromptLength = Int.MAX_VALUE
+                    )
+                    for (hit in charReport.hits) {
+                        val key = "${hit.category.name}:${hit.matchedTerm.lowercase()}"
+                        if (seenKeys.add(key)) {
+                            extraHits += hit.copy(reason = "[角色外貌:${char.name}] ${hit.reason}")
+                        }
+                    }
+                }
+            }
+
+            val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { sceneById[it] }
+            if (scene != null) {
+                referencedSceneIds.add(scene.id)
+                if (scene.environmentPrompt.isNotBlank()) {
+                    val sceneReport = lintPrompt(
+                        prompt = scene.environmentPrompt,
+                        shotId = shot.id,
+                        shotIndex = shot.shotIndex,
+                        maxPromptLength = Int.MAX_VALUE
+                    )
+                    for (hit in sceneReport.hits) {
+                        val key = "${hit.category.name}:${hit.matchedTerm.lowercase()}"
+                        if (seenKeys.add(key)) {
+                            extraHits += hit.copy(reason = "[场景环境:${scene.name}] ${hit.reason}")
+                        }
+                    }
+                }
+            }
+
+            if (extraHits.isEmpty()) {
+                baseReport
+            } else {
+                val combinedHits = baseReport.hits + extraHits
+                baseReport.copy(
+                    hits = combinedHits,
+                    isSafe = combinedHits.isEmpty()
+                )
+            }
+        }.toMutableList()
+
+        for (char in characters) {
+            if (char.id !in referencedCharIds && char.appearancePrompt.isNotBlank()) {
+                val charReport = lintPrompt(
+                    prompt = char.appearancePrompt,
+                    shotId = "__character_${char.id}__",
+                    shotIndex = 0,
+                    maxPromptLength = Int.MAX_VALUE
+                )
+                if (!charReport.isSafe) {
+                    reports += charReport.copy(
+                        hits = charReport.hits.map { it.copy(reason = "[角色外貌:${char.name}] ${it.reason}") }
+                    )
+                }
+            }
+        }
+
+        for (scene in scenes) {
+            if (scene.id !in referencedSceneIds && scene.environmentPrompt.isNotBlank()) {
+                val sceneReport = lintPrompt(
+                    prompt = scene.environmentPrompt,
+                    shotId = "__scene_${scene.id}__",
+                    shotIndex = 0,
+                    maxPromptLength = Int.MAX_VALUE
+                )
+                if (!sceneReport.isSafe) {
+                    reports += sceneReport.copy(
+                        hits = sceneReport.hits.map { it.copy(reason = "[场景环境:${scene.name}] ${it.reason}") }
+                    )
+                }
+            }
+        }
+
+        if (storyBibleNotes.isNotBlank()) {
+            val bibleReport = lintPrompt(
+                prompt = storyBibleNotes,
+                shotId = "__story_bible__",
+                shotIndex = 0,
+                maxPromptLength = Int.MAX_VALUE
+            )
+            if (!bibleReport.isSafe) {
+                reports += bibleReport.copy(
+                    hits = bibleReport.hits.map { it.copy(reason = "[Story Bible] ${it.reason}") }
+                )
+            }
         }
 
         val totalShots = shots.size
@@ -887,7 +1016,7 @@ object PromptSafetyLintChecker {
         }
 
         val summaryText = when {
-            totalShots == 0 -> "暂无分镜提示词需要自检。"
+            totalShots == 0 && reports.isEmpty() -> "暂无分镜提示词需要自检。"
             riskyShotCount == 0 -> "共检测 $totalShots 个镜头，全部通过云端过审自检，未发现风险词或超长截断问题。"
             else -> "共检测 $totalShots 个镜头，发现 $riskyShotCount 个风险镜头（高危 $highRiskCount 处，中危 $mediumRiskCount 处），已生成影视化安全改写方案。"
         }
@@ -900,6 +1029,25 @@ object PromptSafetyLintChecker {
             reports = reports,
             summaryText = summaryText
         )
+    }
+
+    private fun isBenignContextMatch(
+        prompt: String,
+        start: Int,
+        endExclusive: Int,
+        term: String
+    ): Boolean {
+        val exclusions = benignContextExclusions[term] ?: return false
+        val winStart = (start - 6).coerceAtLeast(0)
+        val winEnd = (endExclusive + 6).coerceAtMost(prompt.length)
+        val window = prompt.substring(winStart, winEnd)
+        val relStart = start - winStart
+        val relEnd = endExclusive - winStart
+        return exclusions.any { regex ->
+            regex.findAll(window).any { match ->
+                match.range.first < relEnd && (match.range.last + 1) > relStart
+            }
+        }
     }
 
     private fun findNonOverlappingMatches(prompt: String): List<MatchedSpan> {
@@ -930,7 +1078,9 @@ object PromptSafetyLintChecker {
                     val index = prompt.indexOf(rule.term, startIndex = searchFrom, ignoreCase = true)
                     if (index < 0) break
                     val endExclusive = index + rule.term.length
-                    if (!isRangeClaimed(claimed, index, endExclusive)) {
+                    if (!isRangeClaimed(claimed, index, endExclusive) &&
+                        !isBenignContextMatch(prompt, index, endExclusive, rule.term)
+                    ) {
                         markRangeClaimed(claimed, index, endExclusive)
                         matchedSpans += MatchedSpan(
                             start = index,

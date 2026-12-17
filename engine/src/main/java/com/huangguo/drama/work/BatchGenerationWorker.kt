@@ -384,8 +384,12 @@ class WorkerCheckpointStore(
             if (current.requestId != workerId && current.updatedAtMs != version) return@withLock null
         } else if (spec?.mode != BatchGenerationWorker.MODE_BATCH_COMIC || spec.workName != name) return@withLock null
         val base = current ?: checkNotNull(spec).let {
+            val chapterCount = it.comicManifestPath.trim().takeIf { path -> path.isNotEmpty() }?.let { path ->
+                runCatching { ComicBatchCoordinator.readJobPayload(File(path))?.chapters?.size }.getOrNull()
+            } ?: 0
             WorkerCheckpoint(name, it.mode, projectId = it.projectId, maxBudgetCny = it.maxBudgetCny,
                 batchId = it.ledgerId, comicManifestPath = it.comicManifestPath, comicRouteDigest = it.comicRouteDigest,
+                comicChapterCount = chapterCount,
                 comicAuthOpCapCny = it.comicAuthOpCapCny, comicAuthProjectCapCny = it.comicAuthProjectCapCny)
         }
         writeUnlocked(base.copy(paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
@@ -1442,8 +1446,12 @@ class BatchGenerationWorker(
                     existingCheckpoint?.progressPercent ?: 0
                 }
                 checkpointStore?.update(resolvedWorkName) { current ->
-                    WorkerCheckpoint(
+                    val base = current ?: WorkerCheckpoint(
                         workName = resolvedWorkName,
+                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                        projectId = cleanProjectId
+                    )
+                    base.copy(
                         mode = MODE_BATCH_ADAPT_CHAPTERS,
                         projectId = cleanProjectId,
                         episodeIds = allEpisodeIds,
@@ -1452,7 +1460,8 @@ class BatchGenerationWorker(
                         progressPercent = pct,
                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                         paused = current?.paused == true,
-                        targetShotCount = safeTargetShotCount
+                        targetShotCount = safeTargetShotCount,
+                        updatedAtMs = System.currentTimeMillis()
                     )
                 }
                 return Result.retry()
@@ -1514,8 +1523,12 @@ class BatchGenerationWorker(
                                     .toInt()
                                     .coerceIn(0, 100)
                                 checkpointStore.update(resolvedWorkName) { current ->
-                                    WorkerCheckpoint(
+                                    val base = current ?: WorkerCheckpoint(
                                         workName = resolvedWorkName,
+                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                        projectId = cleanProjectId
+                                    )
+                                    base.copy(
                                         mode = MODE_BATCH_ADAPT_CHAPTERS,
                                         projectId = cleanProjectId,
                                         episodeIds = allEpisodeIds,
@@ -1524,7 +1537,8 @@ class BatchGenerationWorker(
                                         progressPercent = timeoutPct,
                                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                                         paused = current?.paused == true,
-                                        targetShotCount = safeTargetShotCount
+                                        targetShotCount = safeTargetShotCount,
+                                        updatedAtMs = System.currentTimeMillis()
                                     )
                                 }
                                 progressChannel.close()
@@ -1582,8 +1596,12 @@ class BatchGenerationWorker(
                                 .coerceIn(0, 100)
                             val stageText = "已检查 $chapterOrdinal/$total 章，拆解 $adaptedTotal 章"
                             checkpointStore.update(resolvedWorkName) { current ->
-                                WorkerCheckpoint(
+                                val base = current ?: WorkerCheckpoint(
                                     workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    projectId = cleanProjectId
+                                )
+                                base.copy(
                                     mode = MODE_BATCH_ADAPT_CHAPTERS,
                                     projectId = cleanProjectId,
                                     episodeIds = allEpisodeIds,
@@ -1593,7 +1611,8 @@ class BatchGenerationWorker(
                                     lastStage = if (current?.paused == true) current.lastStage else stageText,
                                     paused = current?.paused == true,
                                     targetShotCount = safeTargetShotCount,
-                                    transientFailureCount = if (stepRes.getOrThrow() > 0) 0 else current?.transientFailureCount ?: 0
+                                    transientFailureCount = if (stepRes.getOrThrow() > 0) 0 else current?.transientFailureCount ?: 0,
+                                    updatedAtMs = System.currentTimeMillis()
                                 )
                             }
                             progressChannel.trySend(
@@ -1630,8 +1649,12 @@ class BatchGenerationWorker(
                         if (checkpointStore != null && current > 0) {
                             val stageLabel = msg.ifBlank { "批量拆解章节中" }
                             checkpointStore.update(resolvedWorkName) { existing ->
-                                WorkerCheckpoint(
+                                val base = existing ?: WorkerCheckpoint(
                                     workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    projectId = cleanProjectId
+                                )
+                                base.copy(
                                     mode = MODE_BATCH_ADAPT_CHAPTERS,
                                     projectId = cleanProjectId,
                                     episodeIds = allEpisodeIds,
@@ -1640,7 +1663,8 @@ class BatchGenerationWorker(
                                     progressPercent = pct,
                                     lastStage = if (existing?.paused == true) existing.lastStage else stageLabel,
                                     paused = existing?.paused == true,
-                                    targetShotCount = safeTargetShotCount
+                                    targetShotCount = safeTargetShotCount,
+                                    updatedAtMs = System.currentTimeMillis()
                                 )
                             }
                         }
@@ -2587,6 +2611,8 @@ object BatchGenerationScheduler {
             withContext(NonCancellable) {
                 active.forEach { manager.cancelWorkById(it.id).result.awaitOperation() }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (error: Exception) {
             store.update(cleanName) {
                 if (it == updated) previous ?: updated.copy(

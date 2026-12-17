@@ -23,17 +23,15 @@ class AgentSkillStoreTest {
     private fun newRootDir(): File = File(tempFolder.root, "skills_${System.nanoTime()}")
 
     @Test
-    fun init_createsAllFiveBuiltInSkillsOnDiskWithYamlFrontmatter() {
+    fun init_createsAllBuiltInSkillsOnDiskWithYamlFrontmatter() {
         val root = newRootDir()
         val store = AgentSkillStore(root)
+        assertFalse("构造 AgentSkillStore 时不应在主线程同步落盘", root.exists())
 
         val skills = store.listSkills()
         val expectedNames = listOf(
-            AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE,
-            AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT,
-            AgentSkillStore.SKILL_CINEMATIC_STORYBOARD_POLISH,
-            AgentSkillStore.SKILL_EPISODE_QUALITY_GATE,
-            AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE
+            AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE,
+            AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT
         )
 
         assertEquals(expectedNames, skills.map { it.name })
@@ -62,21 +60,21 @@ class AgentSkillStoreTest {
         val firstStore = AgentSkillStore(root)
 
         val edited = firstStore.saveSkill(
-            name = AgentSkillStore.SKILL_EPISODE_QUALITY_GATE,
-            title = "自定义成片质检标题",
+            name = AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT,
+            title = "自定义一致性核验标题",
             description = "含冒号: 与引号\"测试\"",
-            body = "# 自定义质检正文\n1. 先查空文件。",
+            body = "# 自定义核验正文\n1. 先查空文件。",
             enabled = false
         ).getOrThrow()
         assertTrue(edited.builtIn)
         assertFalse(edited.enabled)
 
         val reloadedStore = AgentSkillStore(root)
-        val reloaded = reloadedStore.getSkill(AgentSkillStore.SKILL_EPISODE_QUALITY_GATE)
+        val reloaded = reloadedStore.getSkill(AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT)
         assertNotNull(reloaded)
-        assertEquals("自定义成片质检标题", reloaded?.title)
+        assertEquals("自定义一致性核验标题", reloaded?.title)
         assertEquals("含冒号: 与引号\"测试\"", reloaded?.description)
-        assertEquals("# 自定义质检正文\n1. 先查空文件。", reloaded?.body)
+        assertEquals("# 自定义核验正文\n1. 先查空文件。", reloaded?.body)
         assertEquals(false, reloaded?.enabled)
         assertEquals(true, reloaded?.builtIn)
     }
@@ -116,9 +114,9 @@ class AgentSkillStoreTest {
 
         // 内置技能按标准顺序排前，自定义技能按 name 升序排后
         val allNames = store.listSkills().map { it.name }
-        assertEquals(7, allNames.size)
-        assertEquals("alpha-dialogue-tune", allNames[5])
-        assertEquals("custom_lighting_guide", allNames[6])
+        assertEquals(4, allNames.size)
+        assertEquals("alpha-dialogue-tune", allNames[2])
+        assertEquals("custom_lighting_guide", allNames[3])
 
         // 空白正文应保存失败
         val blankBodyResult = store.saveSkill(
@@ -130,10 +128,10 @@ class AgentSkillStoreTest {
         assertTrue(blankBodyResult.isFailure)
 
         // 删除内置技能必须被拒绝，且保留原文件
-        val deleteBuiltInResult = store.deleteSkill(AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE)
+        val deleteBuiltInResult = store.deleteSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE)
         assertTrue(deleteBuiltInResult.isFailure)
         assertTrue(deleteBuiltInResult.exceptionOrNull()?.message.orEmpty().contains("不可删除"))
-        assertNotNull(store.getSkill(AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE))
+        assertNotNull(store.getSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE))
 
         // 删除自定义技能成功
         val deleted = store.deleteSkill("custom_lighting_guide").getOrThrow()
@@ -146,16 +144,16 @@ class AgentSkillStoreTest {
 
         // 修改并关闭内置技能后，可通过 resetBuiltInSkill 恢复默认
         val defaultBefore = AgentSkillStore.defaultBuiltInSkills()
-            .first { it.name == AgentSkillStore.SKILL_CINEMATIC_STORYBOARD_POLISH }
+            .first { it.name == AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT }
         store.saveSkill(
-            name = AgentSkillStore.SKILL_CINEMATIC_STORYBOARD_POLISH,
+            name = AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT,
             title = "临时改动",
             description = "临时简介",
             body = "临时正文",
             enabled = false
         ).getOrThrow()
 
-        val restored = store.resetBuiltInSkill(AgentSkillStore.SKILL_CINEMATIC_STORYBOARD_POLISH).getOrThrow()
+        val restored = store.resetBuiltInSkill(AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT).getOrThrow()
         assertEquals(defaultBefore.title, restored.title)
         assertEquals(defaultBefore.description, restored.description)
         assertEquals(defaultBefore.body, restored.body)
@@ -266,7 +264,7 @@ class AgentSkillStoreTest {
                         assertEquals(customName, readBack?.name)
 
                         val list = store.listSkills()
-                        assertTrue(list.size >= 4)
+                        assertTrue(list.size >= 2)
 
                         val catalog = store.buildActiveSkillsCatalogPrompt(maxChars = 1200)
                         assertTrue(catalog.length <= 1200)
@@ -299,15 +297,15 @@ class AgentSkillStoreTest {
 
         val fullCatalog = store.buildActiveSkillsCatalogPrompt()
         assertTrue(fullCatalog.contains("load_skill"))
-        assertTrue(fullCatalog.contains(AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE))
-        assertTrue(fullCatalog.contains(AgentSkillStore.SKILL_EPISODE_QUALITY_GATE))
+        assertTrue(fullCatalog.contains(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE))
+        assertTrue(fullCatalog.contains(AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT))
         assertTrue(fullCatalog.length <= AgentSkillStore.DEFAULT_CATALOG_MAX_CHARS)
 
         // 禁用一个内置技能后，不应出现在目录中
-        store.setSkillEnabled(AgentSkillStore.SKILL_EPISODE_QUALITY_GATE, false).getOrThrow()
+        store.setSkillEnabled(AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT, false).getOrThrow()
         val filteredCatalog = store.buildActiveSkillsCatalogPrompt()
-        assertFalse(filteredCatalog.contains(AgentSkillStore.SKILL_EPISODE_QUALITY_GATE))
-        assertTrue(filteredCatalog.contains(AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE))
+        assertFalse(filteredCatalog.contains(AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT))
+        assertTrue(filteredCatalog.contains(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE))
 
         // 全部禁用时返回空串
         for (skill in store.listSkills()) {

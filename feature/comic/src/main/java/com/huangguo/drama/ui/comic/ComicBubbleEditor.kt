@@ -519,6 +519,7 @@ internal fun InteractiveBubbleCanvas(
                 val resolvedRects = remember(bubbles, wPx, hPx) {
                     ComicLayoutEngine.resolveBubbleRects(bubbles, wPx, hPx)
                 }
+                val latestRects by rememberUpdatedState(resolvedRects)
                 if (!showRenderedProof) bubbles.forEachIndexed { idx, bubble ->
                     val rect = resolvedRects.getOrNull(idx)
                     val isSelected = idx == safeSelectedIdx
@@ -553,18 +554,31 @@ internal fun InteractiveBubbleCanvas(
                                 color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .pointerInput(bubble.id, dragTailMode) {
+                            .pointerInput(bubble.id, idx, dragTailMode, wPx, hPx) {
                                 detectTapGestures(onTap = { onSelectBubble(idx) })
                             }
-                            .pointerInput(bubble.id, dragTailMode, "drag_bubble") {
+                            .pointerInput(bubble.id, idx, dragTailMode, wPx, hPx, "drag_bubble") {
                                 detectDragGestures(
                                     onDragStart = { onSelectBubble(idx) }
                                 ) { change, dragAmount ->
                                     if (latestTailMode) return@detectDragGestures
                                     change.consume()
                                     val live = latestBubbles.getOrNull(idx) ?: return@detectDragGestures
-                                    val startX = if (live.anchor == ComicBubbleAnchor.CUSTOM) live.normalizedX else live.anchor.defaultX
-                                    val startY = if (live.anchor == ComicBubbleAnchor.CUSTOM) live.normalizedY else live.anchor.defaultY
+                                    val liveRect = latestRects.getOrNull(idx)
+                                    val startX = if (live.anchor == ComicBubbleAnchor.CUSTOM) {
+                                        live.normalizedX
+                                    } else if (liveRect != null) {
+                                        ((liveRect.left + liveRect.width * 0.5f) / wPx).coerceIn(0.1f, 0.9f)
+                                    } else {
+                                        live.anchor.defaultX
+                                    }
+                                    val startY = if (live.anchor == ComicBubbleAnchor.CUSTOM) {
+                                        live.normalizedY
+                                    } else if (liveRect != null) {
+                                        ((liveRect.top + liveRect.height * 0.5f) / hPx).coerceIn(0.1f, 0.9f)
+                                    } else {
+                                        live.anchor.defaultY
+                                    }
                                     val nx = (startX + dragAmount.x / wPx).coerceIn(0.1f, 0.9f)
                                     val ny = (startY + dragAmount.y / hPx).coerceIn(0.1f, 0.9f)
                                     onUpdateBubble(

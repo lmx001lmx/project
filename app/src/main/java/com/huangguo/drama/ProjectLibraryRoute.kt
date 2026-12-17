@@ -193,6 +193,22 @@ internal fun ProjectLibraryRoute(
         onUpdateProjectTags = { projectId, tags ->
             updateLifecycleRecord("标签保存失败，请重试") { setTags(projectId, tags) }
         },
+        onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+            repository.importNovelDocxAsProject(inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        },
+        onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+            repository.importNovelMarkdownAsProject(rawText, defaultTitle, genre, aspectRatio, narratorVoiceId)
+        },
+        onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio, _ ->
+            importNovelFileCreatingProject(
+                repository = repository,
+                file = file,
+                defaultTitle = defaultTitle,
+                genre = genre,
+                aspectRatio = aspectRatio,
+                providerId = ""
+            )
+        },
     )
 }
 

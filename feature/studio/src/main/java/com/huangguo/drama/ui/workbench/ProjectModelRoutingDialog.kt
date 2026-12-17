@@ -139,23 +139,20 @@ fun findSecretViolationField(config: ProjectModelRoutingConfig): String? {
 
 fun resolveVideoProviderLabel(providerId: String): String {
     val clean = providerId.trim()
+    return ImageProviderType.entries.firstOrNull { it.id == clean }?.displayName
+        ?: clean.ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
 }
 
 fun resolveTtsProviderLabel(providerId: String): String {
-    val clean = providerId.trim()
+    return providerId.trim().ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
 }
 
 fun resolveLipSyncProviderLabel(providerId: String): String {
-    val clean = providerId.trim()
+    return providerId.trim().ifBlank { ROUTING_FOLLOW_GLOBAL_LABEL }
 }
 
 fun availableResolutionsForProvider(videoProviderId: String): List<String> {
-    val clean = videoProviderId.trim()
-        .firstOrNull { it.id == clean }
-        ?.capabilities()
-        ?.supportedResolutions
-        ?.takeIf { it.isNotEmpty() }
-        ?: DEFAULT_VIDEO_RESOLUTIONS
+    return DEFAULT_VIDEO_RESOLUTIONS
 }
 
 /**
@@ -276,8 +273,8 @@ fun ProjectModelRoutingDialog(
         val trimmed = videoResolution.trim()
         if (trimmed.isNotEmpty() && trimmed !in base) base + trimmed else base
     }
-    val selectedVideoProvider = remember(videoProviderId, availableVideoProviders) {
-        availableVideoProviders.firstOrNull { it.id == videoProviderId.trim() }
+    val selectedVideoProvider: ImageProviderType? = remember(videoProviderId) {
+        ImageProviderType.entries.firstOrNull { it.id == videoProviderId.trim() }
     }
     val imageModelPresets = remember(globalDefaultImageModel) {
         buildList {
@@ -445,9 +442,9 @@ fun ProjectModelRoutingDialog(
                         ) {
                             videoProviderId = ""
                         }
-                        availableVideoProviders.forEach { provider ->
+                        ImageProviderType.entries.forEach { provider ->
                             ChipButton(
-                                label = provider.shortBadge,
+                                label = provider.displayName,
                                 selected = videoProviderId.trim() == provider.id
                             ) {
                                 videoProviderId = provider.id
@@ -602,14 +599,6 @@ fun ProjectModelRoutingDialog(
                         ) {
                             ttsProviderType = ""
                         }
-                        availableTtsProviders.forEach { provider ->
-                            ChipButton(
-                                label = resolveTtsProviderLabel(provider.id),
-                                selected = ttsProviderType.trim() == provider.id
-                            ) {
-                                ttsProviderType = provider.id
-                            }
-                        }
                     }
 
                     // 7. lipSyncProviderType
@@ -625,14 +614,6 @@ fun ProjectModelRoutingDialog(
                             selected = lipSyncProviderType.isBlank()
                         ) {
                             lipSyncProviderType = ""
-                        }
-                        availableLipSyncProviders.forEach { provider ->
-                            ChipButton(
-                                label = resolveLipSyncProviderLabel(provider.id),
-                                selected = lipSyncProviderType.trim() == provider.id
-                            ) {
-                                lipSyncProviderType = provider.id
-                            }
                         }
                     }
                 }

@@ -21,7 +21,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.FileProvider
 import androidx.work.WorkManager
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
@@ -341,63 +340,54 @@ fun rememberAgentDirectorRoute(
             onOpenQueue = onOpenQueue,
             onPlayVideo = { rawPath ->
                 val trimmed = rawPath.trim()
-                val resolvedUri: Uri? = when {
-                    trimmed.startsWith("content://", ignoreCase = true) -> {
-                        runCatching { Uri.parse(trimmed) }.getOrNull()
-                    }
-                    trimmed.startsWith("file://", ignoreCase = true) -> {
-                        val parsedPath = runCatching { Uri.parse(trimmed).path }.getOrNull()
-                            ?: trimmed.removePrefix("file://")
-                        val file = File(parsedPath)
-                        if (file.exists()) {
-                            runCatching {
-                                FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    file
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                    }
-                    else -> {
-                        val file = File(trimmed)
-                        if (file.exists()) {
-                            runCatching {
-                                FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    file
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                    }
-                }
-                if (resolvedUri == null) {
+                if (trimmed.isEmpty()) {
                     Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
                 } else {
-                    runCatching {
-                        val mimeType = if (trimmed.startsWith("content://", ignoreCase = true)) {
-                            context.contentResolver.getType(resolvedUri)
-                                ?: ComicShareHelper.resolveComicMimeType(trimmed)
-                        } else {
-                            ComicShareHelper.resolveComicMimeType(trimmed)
+                    scope.launch {
+                        val intentResult = withContext(Dispatchers.IO) {
+                            runCatchingCancellable {
+                                if (trimmed.startsWith("content://", ignoreCase = true)) {
+                                    val resolvedUri = Uri.parse(trimmed)
+                                    val mimeType = context.contentResolver.getType(resolvedUri)
+                                        ?: ComicShareHelper.resolveComicMimeType(trimmed)
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(resolvedUri, mimeType)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        clipData = ClipData.newRawUri("漫画成品", resolvedUri)
+                                    }
+                                    Intent.createChooser(intent, "打开漫画成品").apply {
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        clipData = ClipData.newRawUri("漫画成品", resolvedUri)
+                                    }
+                                } else {
+                                    val parsedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
+                                        runCatching { Uri.parse(trimmed).path }.getOrNull()
+                                            ?: trimmed.removePrefix("file://")
+                                    } else {
+                                        trimmed
+                                    }
+                                    val file = File(parsedPath)
+                                    check(file.exists()) { "漫画成品文件不存在或尚未生成" }
+                                    ComicShareHelper.buildViewIntent(
+                                        context = context,
+                                        file = file,
+                                        chooserTitle = "打开漫画成品"
+                                    ).getOrThrow()
+                                }
+                            }
                         }
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(resolvedUri, mimeType)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
+                        intentResult.onSuccess { chooserIntent ->
+                            runCatching { context.startActivity(chooserIntent) }.onFailure { err ->
+                                Toast.makeText(context, "无法打开阅读器：${err.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure { err ->
+                            val msg = if (err is IllegalStateException && err.message == "漫画成品文件不存在或尚未生成") {
+                                "漫画成品文件不存在或尚未生成"
+                            } else {
+                                "无法打开阅读器：${err.message}"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
-                        val chooserIntent = Intent.createChooser(intent, "打开漫画成品").apply {
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
-                        }
-                        context.startActivity(chooserIntent)
-                    }.onFailure { err ->
-                        Toast.makeText(context, "无法打开阅读器：${err.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
             },
@@ -407,48 +397,15 @@ fun rememberAgentDirectorRoute(
                     Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
                     return@AgentDirectorScreen
                 }
-                if (trimmed.startsWith("content://", ignoreCase = true)) {
-                    runCatching {
-                        val uri = Uri.parse(trimmed)
-                        val mimeType = context.contentResolver.getType(uri)
-                            ?: ComicShareHelper.resolveComicMimeType(trimmed)
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = mimeType
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("分享漫画作品", uri)
-                        }
-                        val chooserIntent = Intent.createChooser(sendIntent, "分享漫画作品").apply {
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            clipData = ClipData.newRawUri("分享漫画作品", uri)
-                        }
-                        context.startActivity(chooserIntent)
-                    }.onFailure { err ->
-                        Toast.makeText(context, "无法分享漫画成品：${err.message}", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    val parsedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
-                        runCatching { Uri.parse(trimmed).path }.getOrNull() ?: trimmed.removePrefix("file://")
-                    } else {
-                        trimmed
-                    }
-                    val file = File(parsedPath)
-                    if (!file.exists()) {
-                        Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
-                    } else {
-                        runCatching {
-                            val shareIntent = ComicShareHelper.buildShareIntent(
-                                context = context,
-                                files = listOf(file),
-                                chooserTitle = "分享漫画作品"
-                            ).getOrNull() ?: run {
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    file
-                                )
+                scope.launch {
+                    val intentResult = withContext(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            if (trimmed.startsWith("content://", ignoreCase = true)) {
+                                val uri = Uri.parse(trimmed)
+                                val mimeType = context.contentResolver.getType(uri)
+                                    ?: ComicShareHelper.resolveComicMimeType(trimmed)
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = ComicShareHelper.resolveComicMimeType(file.name)
+                                    type = mimeType
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     clipData = ClipData.newRawUri("分享漫画作品", uri)
@@ -457,11 +414,33 @@ fun rememberAgentDirectorRoute(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     clipData = ClipData.newRawUri("分享漫画作品", uri)
                                 }
+                            } else {
+                                val parsedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
+                                    runCatching { Uri.parse(trimmed).path }.getOrNull() ?: trimmed.removePrefix("file://")
+                                } else {
+                                    trimmed
+                                }
+                                val file = File(parsedPath)
+                                check(file.exists()) { "漫画成品文件不存在或尚未生成" }
+                                ComicShareHelper.buildShareIntent(
+                                    context = context,
+                                    files = listOf(file),
+                                    chooserTitle = "分享漫画作品"
+                                ).getOrThrow()
                             }
-                            context.startActivity(shareIntent)
-                        }.onFailure { err ->
+                        }
+                    }
+                    intentResult.onSuccess { shareIntent ->
+                        runCatching { context.startActivity(shareIntent) }.onFailure { err ->
                             Toast.makeText(context, "无法分享漫画成品：${err.message}", Toast.LENGTH_SHORT).show()
                         }
+                    }.onFailure { err ->
+                        val msg = if (err is IllegalStateException && err.message == "漫画成品文件不存在或尚未生成") {
+                            "漫画成品文件不存在或尚未生成"
+                        } else {
+                            "无法分享漫画成品：${err.message}"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             },

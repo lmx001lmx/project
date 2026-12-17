@@ -212,60 +212,58 @@ class Wave6PreflightAndReviewNoteTest {
     }
 
     @Test
-    fun `ShotReviewNoteStore persists and reloads timestampMs across instances and export import`() = runBlocking {
-        val file = File(tempFolder.root, "review_notes_timecode.json")
+    fun `ShotReviewNoteStore persists and reloads across instances and export import`() = runBlocking {
+        val file = File(tempFolder.root, "review_notes_roundtrip.json")
         val store = ShotReviewNoteStore(file)
 
-        val noteWithTimecode = store.addNote(
+        val noteDialogue = store.addNote(
             projectId = "proj_1",
             episodeId = "ep_1",
             shotId = "shot_1",
-            tag = ReviewIssueTag.LIP_SYNC,
-            comment = "第 3.45 秒口型偏慢",
-            timestampMs = 3450L
+            tag = ReviewIssueTag.DIALOGUE,
+            comment = "台词气泡偏长"
         )
-        val noteAtZero = store.addNote(
+        val noteComposition = store.addNote(
             projectId = "proj_1",
             episodeId = "ep_1",
             shotId = "shot_1",
             tag = ReviewIssueTag.COMPOSITION,
-            comment = "起幅构图偏左",
-            timestampMs = 0L
+            comment = "起幅构图偏左"
         )
         val noteDefault = store.addNote(
             projectId = "proj_1",
             episodeId = "ep_1",
             shotId = "shot_2",
             tag = ReviewIssueTag.ARTIFACT,
-            comment = "未指定时间码的批注"
+            comment = "画面边缘穿帮"
         )
 
-        assertEquals(3450L, noteWithTimecode.timestampMs)
-        assertEquals(0L, noteAtZero.timestampMs)
-        assertEquals(-1L, noteDefault.timestampMs)
+        assertEquals(ReviewIssueTag.DIALOGUE, noteDialogue.tag)
+        assertEquals(ReviewIssueTag.COMPOSITION, noteComposition.tag)
+        assertEquals(ReviewIssueTag.ARTIFACT, noteDefault.tag)
 
         // Fresh store instance reading from disk
         val reloaded = ShotReviewNoteStore(file).loadAll().associateBy { it.id }
         assertEquals(3, reloaded.size)
-        assertEquals(3450L, reloaded.getValue(noteWithTimecode.id).timestampMs)
-        assertEquals(0L, reloaded.getValue(noteAtZero.id).timestampMs)
-        assertEquals(-1L, reloaded.getValue(noteDefault.id).timestampMs)
+        assertEquals("台词气泡偏长", reloaded.getValue(noteDialogue.id).comment)
+        assertEquals("起幅构图偏左", reloaded.getValue(noteComposition.id).comment)
+        assertEquals("画面边缘穿帮", reloaded.getValue(noteDefault.id).comment)
 
         // Export & import round-trip
         val exportedJson = store.exportProjectNotesJson("proj_1")
-        assertTrue(exportedJson != null && exportedJson.contains("\"timestampMs\":3450"))
+        assertNotNull(exportedJson)
 
         val targetStore = ShotReviewNoteStore(File(tempFolder.root, "imported_notes.json"))
         val importedCount = targetStore.mergeImportedNotesJson(exportedJson!!)
         assertEquals(3, importedCount)
         val importedById = targetStore.loadAll().associateBy { it.id }
-        assertEquals(3450L, importedById.getValue(noteWithTimecode.id).timestampMs)
-        assertEquals(0L, importedById.getValue(noteAtZero.id).timestampMs)
-        assertEquals(-1L, importedById.getValue(noteDefault.id).timestampMs)
+        assertEquals(ReviewIssueTag.DIALOGUE, importedById.getValue(noteDialogue.id).tag)
+        assertEquals(ReviewIssueTag.COMPOSITION, importedById.getValue(noteComposition.id).tag)
+        assertEquals(ReviewIssueTag.ARTIFACT, importedById.getValue(noteDefault.id).tag)
     }
 
     @Test
-    fun `ShotReviewNoteStore parses legacy JSON without timestampMs as -1L`() = runBlocking {
+    fun `ShotReviewNoteStore parses legacy JSON safely`() = runBlocking {
         val legacyJson = """
             [
               {
@@ -274,7 +272,7 @@ class Wave6PreflightAndReviewNoteTest {
                 "episodeId": "ep_2",
                 "projectId": "proj_legacy",
                 "tagId": "outfit",
-                "comment": "旧版数据无时间码字段",
+                "comment": "旧版数据兼容解析",
                 "resolved": false,
                 "createdAt": 1700000000000,
                 "resolvedAt": 0
@@ -285,13 +283,12 @@ class Wave6PreflightAndReviewNoteTest {
         val parsed = ShotReviewNoteStore.parseNotesJson(legacyJson)
         assertEquals(1, parsed.size)
         assertEquals("legacy_note_1", parsed[0].id)
-        assertEquals(-1L, parsed[0].timestampMs)
+        assertEquals(ReviewIssueTag.OUTFIT, parsed[0].tag)
 
         val file = File(tempFolder.root, "legacy_review_notes.json")
         file.writeText(legacyJson, Charsets.UTF_8)
         val loaded = ShotReviewNoteStore(file).getNotesForProject("proj_legacy")
         assertEquals(1, loaded.size)
-        assertEquals("旧版数据无时间码字段", loaded[0].comment)
-        assertEquals(-1L, loaded[0].timestampMs)
+        assertEquals("旧版数据兼容解析", loaded[0].comment)
     }
 }

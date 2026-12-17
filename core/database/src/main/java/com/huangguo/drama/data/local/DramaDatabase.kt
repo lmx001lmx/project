@@ -12,6 +12,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -517,9 +519,19 @@ interface DramaDao {
     @Query("DELETE FROM task_logs")
     suspend fun clearTaskLogs()
 
+    @Query("DELETE FROM task_logs WHERE shotId IN (SELECT id FROM storyboard_shots WHERE projectId = :projectId)")
+    suspend fun deleteTaskLogsByProject(projectId: String)
+
+    @Query("DELETE FROM task_logs WHERE shotId IN (SELECT id FROM storyboard_shots WHERE episodeId = :episodeId)")
+    suspend fun deleteTaskLogsByEpisode(episodeId: String)
+
+    @Query("DELETE FROM task_logs WHERE shotId = :shotId")
+    suspend fun deleteTaskLogsByShot(shotId: String)
+
     // Atomic transactional helpers
     @Transaction
     suspend fun deleteProjectCascade(projectId: String) {
+        deleteTaskLogsByProject(projectId)
         deleteShotsByProject(projectId)
         deleteEpisodesByProject(projectId)
         deleteScenesByProject(projectId)
@@ -540,12 +552,14 @@ interface DramaDao {
 
     @Transaction
     suspend fun deleteEpisodeCascade(episodeId: String) {
+        deleteTaskLogsByEpisode(episodeId)
         deleteShotsByEpisode(episodeId)
         deleteEpisode(episodeId)
     }
 
     @Transaction
     suspend fun deleteShotCascade(shotId: String) {
+        deleteTaskLogsByShot(shotId)
         deleteShot(shotId)
     }
 
@@ -585,13 +599,313 @@ abstract class DramaDatabase : RoomDatabase() {
     abstract fun dramaDao(): DramaDao
 
     companion object {
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0 && cursor.getString(nameIdx) == column) return true
+                }
+            }
+            return false
+        }
+
+        private fun addColumnIfMissing(
+            db: SupportSQLiteDatabase,
+            table: String,
+            column: String,
+            definition: String
+        ) {
+            if (!hasColumn(db, table, column)) {
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+            }
+        }
+
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "character_assets", "voiceId", "TEXT NOT NULL DEFAULT 'zh_male_calm'")
+                addColumnIfMissing(db, "episodes", "bgmStyle", "TEXT NOT NULL DEFAULT '悬疑燃向'")
+                addColumnIfMissing(db, "episodes", "burnSubtitles", "INTEGER NOT NULL DEFAULT 1")
+                addColumnIfMissing(db, "episodes", "storyMemorySummary", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "sceneId", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "keyframeLocalPath", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "localAudioPath", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "audioDurationMs", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "storyboard_shots", "lipSyncedVideoPath", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "remotePollEndpoint", "TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scene_assets` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `environmentPrompt` TEXT NOT NULL,
+                        `lightingStyle` TEXT NOT NULL,
+                        `referenceImageUrl` TEXT NOT NULL,
+                        `localImagePath` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `shot_takes` (
+                        `id` TEXT NOT NULL,
+                        `shotId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `remoteVideoUrl` TEXT NOT NULL,
+                        `localVideoPath` TEXT NOT NULL,
+                        `isSelected` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "character_assets", "voiceReferencePath", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "character_assets", "voiceReferenceUrl", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "character_assets", "outfitState", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "sfxCue", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "transitionType", "TEXT NOT NULL DEFAULT 'cut'")
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "episodes", "subtitleStyleId", "TEXT NOT NULL DEFAULT 'hongguo_gold'")
+                addColumnIfMissing(db, "storyboard_shots", "trimStartMs", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "storyboard_shots", "trimEndMs", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "storyboard_shots", "audioOffsetMs", "INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "drama_projects", "narratorVoiceId", "TEXT NOT NULL DEFAULT 'zh_male_calm'")
+                addColumnIfMissing(db, "drama_projects", "storyBibleNotes", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "episodes", "sourceNovelText", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "storyboard_shots", "narration", "TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `shot_takes`")
+                db.execSQL("DROP TABLE IF EXISTS `theater_dramas`")
+                db.execSQL("DROP TABLE IF EXISTS `theater_episodes`")
+                db.execSQL("DROP TABLE IF EXISTS `watch_history`")
+
+                // Rebuild drama_projects without removed video/TTS/theater columns
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `drama_projects_new` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `genreName` TEXT NOT NULL,
+                        `logline` TEXT NOT NULL,
+                        `visualStyle` TEXT NOT NULL,
+                        `aspectRatio` TEXT NOT NULL,
+                        `defaultProviderId` TEXT NOT NULL,
+                        `coverColorStart` INTEGER NOT NULL,
+                        `coverColorEnd` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `storyBibleNotes` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                val storyBibleExpr = if (hasColumn(db, "drama_projects", "storyBibleNotes")) "`storyBibleNotes`" else "''"
+                db.execSQL(
+                    """
+                    INSERT INTO `drama_projects_new` (
+                        `id`, `title`, `genreName`, `logline`, `visualStyle`, `aspectRatio`,
+                        `defaultProviderId`, `coverColorStart`, `coverColorEnd`, `updatedAt`, `storyBibleNotes`
+                    )
+                    SELECT `id`, `title`, `genreName`, `logline`, `visualStyle`, `aspectRatio`,
+                        `defaultProviderId`, `coverColorStart`, `coverColorEnd`, `updatedAt`, $storyBibleExpr
+                    FROM `drama_projects`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `drama_projects`")
+                db.execSQL("ALTER TABLE `drama_projects_new` RENAME TO `drama_projects`")
+
+                // Rebuild character_assets without removed voice columns
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `character_assets_new` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `roleTag` TEXT NOT NULL,
+                        `appearancePrompt` TEXT NOT NULL,
+                        `wardrobePrompt` TEXT NOT NULL,
+                        `referenceImageUrl` TEXT NOT NULL,
+                        `accentColor` INTEGER NOT NULL,
+                        `outfitState` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                val outfitExpr = if (hasColumn(db, "character_assets", "outfitState")) "`outfitState`" else "''"
+                db.execSQL(
+                    """
+                    INSERT INTO `character_assets_new` (
+                        `id`, `projectId`, `name`, `roleTag`, `appearancePrompt`, `wardrobePrompt`,
+                        `referenceImageUrl`, `accentColor`, `outfitState`
+                    )
+                    SELECT `id`, `projectId`, `name`, `roleTag`, `appearancePrompt`, `wardrobePrompt`,
+                        `referenceImageUrl`, `accentColor`, $outfitExpr
+                    FROM `character_assets`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `character_assets`")
+                db.execSQL("ALTER TABLE `character_assets_new` RENAME TO `character_assets`")
+
+                // Ensure scene_assets exists
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scene_assets` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `environmentPrompt` TEXT NOT NULL,
+                        `lightingStyle` TEXT NOT NULL,
+                        `referenceImageUrl` TEXT NOT NULL,
+                        `localImagePath` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                // Rebuild episodes, migrating exportedVideoPath -> exportedComicPath when present
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `episodes_new` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `episodeNumber` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `synopsis` TEXT NOT NULL,
+                        `hookEnding` TEXT NOT NULL,
+                        `exportedComicPath` TEXT NOT NULL,
+                        `exportedAt` INTEGER NOT NULL,
+                        `storyMemorySummary` TEXT NOT NULL DEFAULT '',
+                        `sourceNovelText` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                val exportedPathExpr = when {
+                    hasColumn(db, "episodes", "exportedComicPath") -> "`exportedComicPath`"
+                    hasColumn(db, "episodes", "exportedVideoPath") -> "`exportedVideoPath`"
+                    else -> "''"
+                }
+                val memoryExpr = if (hasColumn(db, "episodes", "storyMemorySummary")) "`storyMemorySummary`" else "''"
+                val novelExpr = if (hasColumn(db, "episodes", "sourceNovelText")) "`sourceNovelText`" else "''"
+                db.execSQL(
+                    """
+                    INSERT INTO `episodes_new` (
+                        `id`, `projectId`, `episodeNumber`, `title`, `synopsis`, `hookEnding`,
+                        `exportedComicPath`, `exportedAt`, `storyMemorySummary`, `sourceNovelText`
+                    )
+                    SELECT `id`, `projectId`, `episodeNumber`, `title`, `synopsis`, `hookEnding`,
+                        $exportedPathExpr, `exportedAt`, $memoryExpr, $novelExpr
+                    FROM `episodes`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `episodes`")
+                db.execSQL("ALTER TABLE `episodes_new` RENAME TO `episodes`")
+
+                // Rebuild storyboard_shots without removed video/audio/timeline columns
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `storyboard_shots_new` (
+                        `id` TEXT NOT NULL,
+                        `episodeId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `shotIndex` INTEGER NOT NULL,
+                        `scaleName` TEXT NOT NULL,
+                        `characterIdsJson` TEXT NOT NULL,
+                        `visualPrompt` TEXT NOT NULL,
+                        `dialogue` TEXT NOT NULL,
+                        `emotionMood` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `statusName` TEXT NOT NULL,
+                        `progressPercent` INTEGER NOT NULL,
+                        `remoteTaskId` TEXT NOT NULL,
+                        `errorMessage` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `sceneId` TEXT NOT NULL DEFAULT '',
+                        `keyframeLocalPath` TEXT NOT NULL DEFAULT '',
+                        `remotePollEndpoint` TEXT NOT NULL DEFAULT '',
+                        `narration` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                val sceneExpr = if (hasColumn(db, "storyboard_shots", "sceneId")) "`sceneId`" else "''"
+                val keyframeExpr = if (hasColumn(db, "storyboard_shots", "keyframeLocalPath")) "`keyframeLocalPath`" else "''"
+                val pollExpr = if (hasColumn(db, "storyboard_shots", "remotePollEndpoint")) "`remotePollEndpoint`" else "''"
+                val narrationExpr = if (hasColumn(db, "storyboard_shots", "narration")) "`narration`" else "''"
+                db.execSQL(
+                    """
+                    INSERT INTO `storyboard_shots_new` (
+                        `id`, `episodeId`, `projectId`, `shotIndex`, `scaleName`, `characterIdsJson`,
+                        `visualPrompt`, `dialogue`, `emotionMood`, `providerId`, `modelName`,
+                        `statusName`, `progressPercent`, `remoteTaskId`, `errorMessage`, `updatedAt`,
+                        `sceneId`, `keyframeLocalPath`, `remotePollEndpoint`, `narration`
+                    )
+                    SELECT `id`, `episodeId`, `projectId`, `shotIndex`, `scaleName`, `characterIdsJson`,
+                        `visualPrompt`, `dialogue`, `emotionMood`, `providerId`, `modelName`,
+                        `statusName`, `progressPercent`, `remoteTaskId`, `errorMessage`, `updatedAt`,
+                        $sceneExpr, $keyframeExpr, $pollExpr, $narrationExpr
+                    FROM `storyboard_shots`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `storyboard_shots`")
+                db.execSQL("ALTER TABLE `storyboard_shots_new` RENAME TO `storyboard_shots`")
+
+                // Ensure task_logs exists
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `task_logs` (
+                        `id` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `providerName` TEXT NOT NULL,
+                        `shotId` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `httpCode` INTEGER NOT NULL,
+                        `success` INTEGER NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `rawSnippet` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DramaDatabase::class.java,
                 "huangguo_comic.db"
             )
-                .fallbackToDestructiveMigration()
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6
+                )
+                .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
 }

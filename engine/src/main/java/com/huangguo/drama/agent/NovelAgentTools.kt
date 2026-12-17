@@ -1029,8 +1029,8 @@ class RepositoryNovelToolExecutor(
             projectCapCny = projectCap
         )
         var paused: AgentToolExecutionResult? = null
-        val requestBudget = ScriptRequestBudget(repository.appContext?.cacheDir) { amount, model, body, send ->
-            val scope = operationScope(targetScopeId, model, body)
+        val requestBudget = ScriptRequestBudget(repository.appContext?.cacheDir) { amount, model, _, send ->
+            val scope = operationScope(targetScopeId, model)
             repository.withModelCallBudget(
                 projectId = projectId,
                 estimate = amount,
@@ -1089,6 +1089,7 @@ class RepositoryNovelToolExecutor(
         projectId: String, targetScopeId: String, toolName: String, scopeLabel: String,
         estimatedCostCny: Double, realSpent: Double, cap: Double, chapterNumber: Int?
     ): AgentToolExecutionResult {
+        val requestedAllowance = maxOf(estimatedCostCny, 200.0)
         val approval = AgentApprovalRequest(
             id = "appr_budget_${UUID.randomUUID().toString().take(8)}",
             kind = ApprovalKind.BUDGET_LIMIT,
@@ -1113,7 +1114,10 @@ class RepositoryNovelToolExecutor(
                 if (chapterNumber != null) {
                     put("chapter_number", chapterNumber)
                 }
+                put("current_spent_cny", realSpent)
+                put("budget_cap_cny", cap)
                 put("estimated_cost_cny", estimatedCostCny)
+                put("requested_allowance_cny", requestedAllowance)
             }.toString()
         )
         val payload = buildJsonObject {

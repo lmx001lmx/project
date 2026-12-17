@@ -279,6 +279,22 @@ object StoryboardMarkdownCodec {
         return blocks
     }
 
+    fun resolveTargetEpisodeBlock(
+        blocks: List<ParsedMarkdownEpisodeBlock>,
+        episodeId: String,
+        episodeNumber: Int? = null
+    ): ParsedMarkdownEpisodeBlock? {
+        blocks.firstOrNull { it.episodeId == episodeId && it.rows.isNotEmpty() }?.let { return it }
+        // If the Markdown explicitly declares episode IDs, never silently fall back to another episode (e.g. Episode 1).
+        if (blocks.any { !it.episodeId.isNullOrBlank() }) return null
+        val nonEmptyBlocks = blocks.filter { it.rows.isNotEmpty() }
+        if (episodeNumber != null) {
+            nonEmptyBlocks.firstOrNull { it.episodeNumber == episodeNumber }?.let { return it }
+            if (nonEmptyBlocks.any { it.episodeNumber != null }) return null
+        }
+        return if (nonEmptyBlocks.size == 1) nonEmptyBlocks.first() else null
+    }
+
     fun mergeIntoExistingShots(
         projectId: String,
         episodeId: String,
@@ -292,8 +308,7 @@ object StoryboardMarkdownCodec {
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val blocks = decode(markdown)
-        val targetBlock = blocks.firstOrNull { it.episodeId == episodeId && it.rows.isNotEmpty() }
-            ?: blocks.firstOrNull { it.rows.isNotEmpty() }
+        val targetBlock = resolveTargetEpisodeBlock(blocks, episodeId)
         val rows = targetBlock?.rows.orEmpty()
         return mergeIntoExistingShots(
             projectId = projectId,
@@ -379,8 +394,9 @@ object StoryboardMarkdownCodec {
                                 unresolvedAssets.add(name)
                             }
                         }
-                        // A misspelled asset is not an instruction to drop an existing binding.
-                        if (resolved.size == row.characterNames.size) resolved.distinct() else matchedExisting.characterIds
+                        // Keep resolved character edits even if one name on the row is unresolved;
+                        // only preserve existing bindings when none of the names resolve.
+                        if (resolved.isNotEmpty()) resolved.distinct() else matchedExisting.characterIds
                     }
                 } else {
                     matchedExisting.characterIds

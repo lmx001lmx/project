@@ -74,7 +74,8 @@ class ShotReviewNoteStore(private val storageFile: File) {
     ): ShotReviewNote {
         val trimmedComment = comment.trim()
         require(trimmedComment.isNotEmpty()) { "批注内容不能为空" }
-        val normalizedTimestampMs = normalizeTimestampMs(timestampMs)
+        @Suppress("UNUSED_PARAMETER")
+        val unusedTimestamp = timestampMs
 
         return withContext(Dispatchers.IO) {
             withLock {
@@ -88,8 +89,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
                     comment = trimmedComment,
                     resolved = false,
                     createdAt = System.currentTimeMillis(),
-                    resolvedAt = 0L,
-                    timestampMs = normalizedTimestampMs
+                    resolvedAt = 0L
                 )
                 writeNotesAtomicallyLocked(existing + note)
                 note
@@ -212,8 +212,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
                             episodeId = candidate.episodeId.trim(),
                             projectId = candidate.projectId.trim(),
                             tagId = ReviewIssueTag.fromId(candidate.tagId).id,
-                            comment = normalizedComment,
-                            timestampMs = normalizeTimestampMs(candidate.timestampMs)
+                            comment = normalizedComment
                         )
                     }
                 }
@@ -291,16 +290,11 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
         private val notesListSerializer = ListSerializer(ShotReviewNote.serializer())
 
-        private fun normalizeTimestampMs(raw: Long): Long = if (raw >= 0L) raw else -1L
-
         fun parseNotesJson(json: String): List<ShotReviewNote> {
             val trimmed = json.trim()
             if (trimmed.isEmpty()) return emptyList()
             return try {
-                notesJson.decodeFromString(notesListSerializer, trimmed).map { note ->
-                    val normalized = normalizeTimestampMs(note.timestampMs)
-                    if (normalized == note.timestampMs) note else note.copy(timestampMs = normalized)
-                }
+                notesJson.decodeFromString(notesListSerializer, trimmed)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 emptyList()
