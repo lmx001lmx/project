@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ShotStatus
@@ -149,7 +150,9 @@ internal fun StoryboardBatchAndDirectorSection(
             onCancel = { onShowInsertShotPanelChange(false) },
             onConfirm = {
                 val afterShot = shots.maxOfOrNull { it.shotIndex }
-                val promptText = newShotVisualPrompt.trim().ifBlank { "16:9 电影级实拍中景镜头，自然光影" }
+                val promptText = newShotVisualPrompt.trim().ifBlank {
+                    "${ComicAspectRatio.fromRatio(project.aspectRatio).displayName}，漫画中景，主体清晰，光影自然"
+                }
                 val narrationText = newShotNarration.trim()
                 val dialogueText = newShotDialogue.trim()
                 onNewShotVisualPromptChange("")

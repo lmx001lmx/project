@@ -157,6 +157,8 @@ fun Wave8StudioModalHost(
         val idx = epShots.indexOfFirst { it.id == targetShot.id }
         val rewriteContext = ShotRewriteContext(
             projectTitle = project.title,
+            aspectRatio = project.aspectRatio,
+            visualStyle = project.visualStyle,
             episodeTitle = ep?.title.orEmpty(),
             previousShot = epShots.getOrNull(idx - 1),
             currentShot = targetShot,

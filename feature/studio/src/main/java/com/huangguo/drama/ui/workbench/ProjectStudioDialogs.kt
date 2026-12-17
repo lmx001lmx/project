@@ -191,7 +191,7 @@ internal fun EditShotDialog(
                         Text(uploadNotice.orEmpty(), color = HuangguoColors.MangoGold, fontSize = 10.sp)
                     }
                 }
-                Text("景别与运镜", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                Text("景别", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

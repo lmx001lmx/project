@@ -56,16 +56,20 @@ class SingleShotAiRewriterTest {
             previousShot = prevShot,
             currentShot = currentShot,
             nextShot = nextShot,
+            aspectRatio = "SQUARE_1_1",
+            visualStyle = "黑白网点",
             characterNotes = "林深：冷静克制、黑西装；顾清浅：气场凌厉、红裙"
         )
 
         val prompt = rewriter.buildRewritePrompt(
             context = context,
-            preset = ShotRewritePreset.CINEMATIC_CAMERA,
-            customInstruction = "加入冷暖逆光对比与慢推镜头"
+            preset = ShotRewritePreset.PANEL_COMPOSITION,
+            customInstruction = "加入冷暖逆光对比与前景遮挡"
         )
 
         assertTrue(prompt.contains("暴雨归来"))
+        assertTrue(prompt.contains("1:1"))
+        assertTrue(prompt.contains("黑白网点"))
         assertTrue(prompt.contains("第1集：撕破脸"))
         assertTrue(prompt.contains("林深：冷静克制"))
         assertTrue(prompt.contains("上一镜"))
@@ -74,8 +78,8 @@ class SingleShotAiRewriterTest {
         assertTrue(prompt.contains(currentShot.visualPrompt))
         assertTrue(prompt.contains("下一镜"))
         assertTrue(prompt.contains(nextShot.visualPrompt))
-        assertTrue(prompt.contains(ShotRewritePreset.CINEMATIC_CAMERA.label))
-        assertTrue(prompt.contains("加入冷暖逆光对比与慢推镜头"))
+        assertTrue(prompt.contains(ShotRewritePreset.PANEL_COMPOSITION.label))
+        assertTrue(prompt.contains("加入冷暖逆光对比与前景遮挡"))
     }
 
     @Test
@@ -142,6 +146,20 @@ class SingleShotAiRewriterTest {
     }
 
     @Test
+    fun parseRewriteResponse_onlyClearsDialogueForAnExplicitEmptyString() {
+        val cleared = rewriter.parseRewriteResponse("""{"dialogue":""}""", currentShot).getOrThrow()
+        assertEquals("", cleared.dialogue)
+        assertEquals(currentShot.visualPrompt, cleared.visualPrompt)
+
+        listOf("", "\"", "false", "null", "\"未写完").forEach { tail ->
+            val raw = """{"visualPrompt":"雨夜长廊","dialogue":$tail"""
+            val proposal = rewriter.parseRewriteResponse(raw, currentShot).getOrThrow()
+            assertEquals("雨夜长廊", proposal.visualPrompt)
+            assertEquals(currentShot.dialogue, proposal.dialogue)
+        }
+    }
+
+    @Test
     fun parseRewriteResponse_failsOnInvalidEmptyOrUnrecognizedJson() {
         val invalidCases = listOf(
             "",
@@ -149,6 +167,11 @@ class SingleShotAiRewriterTest {
             "这不是一段 JSON 文本",
             "{invalid json without quotes}",
             """["not", "an", "object"]""",
+            """{"cameraMovement": "PUSH_IN"}""",
+            """{"dialogue":false}""",
+            """{"visualPrompt":42}""",
+            """{"dialogue":"未写完""",
+            """{"visualPrompt":" ","rationale":"没有内容"}""",
             """{"unrelatedKey": "value"}"""
         )
 
@@ -227,6 +250,10 @@ class SingleShotAiRewriterTest {
             assertEquals("仰拍强化主角压迫感", proposal.rationale)
 
             val recorded = server.takeRequest()
+            val body = recorded.body.readUtf8()
+            assertTrue(body.contains("漫画分镜"))
+            assertTrue(body.contains("3:4"))
+            assertTrue(!body.contains("cameraMovement"))
             assertEquals("/v1/chat/completions", recorded.path)
             assertEquals("Bearer sk-test-1234567890", recorded.getHeader("Authorization"))
         } finally {

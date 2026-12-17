@@ -129,7 +129,7 @@ internal fun ScriptAiOutlineCard(
         }
         if (isNovelMode || hasCurrentNovelSource) {
             Text(
-                text = "原著忠实模式：已检测到原著章节正文，将严格按原著提取角色库、场景库并逐段忠实拆解为影视分镜。",
+                text = "已检测到原著正文，将提取角色和场景，按原文顺序逐段拆解为漫画分镜。",
                 color = HuangguoColors.WarningInk,
                 fontSize = 11.sp
             )
@@ -140,7 +140,7 @@ internal fun ScriptAiOutlineCard(
             label = {
                 Text(
                     if (isNovelMode || hasCurrentNovelSource) {
-                        "粘贴小说章节正文（按原著忠实拆解为 16:9 影视分镜）"
+                        "粘贴小说章节正文，按项目画幅生成漫画分镜"
                     } else {
                         "输入故事梗概 / 章节核心剧情"
                     }

@@ -90,7 +90,7 @@ fun SingleShotRewriteDialog(
 
 /**
  * P1-2 单镜上下文感知 AI 改写弹窗。
- * 支持预设芯片、自定义指令输入、AI 改写加载态、改写前后三栏对比与一键应用到分镜。
+ * 支持预设芯片、自定义指令输入、AI 改写加载态、改写前后对比与一键应用到分镜。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,7 +102,7 @@ fun SingleShotRewriteDialog(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    var selectedPreset by remember { mutableStateOf(ShotRewritePreset.CINEMATIC_CAMERA) }
+    var selectedPreset by remember { mutableStateOf(ShotRewritePreset.PANEL_COMPOSITION) }
     var customInstruction by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }

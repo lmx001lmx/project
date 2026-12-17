@@ -30,12 +30,11 @@ class Wave13UiStrictModeAndDialogTest {
         val expected = ShotRewriteProposal(
             visualPrompt = "雨夜逆光特写",
             dialogue = "别回头。",
-            cameraMovement = "STATIC",
             rationale = "增强悬疑张力"
         )
 
         executeShotRewriteProposal(
-            preset = ShotRewritePreset.CINEMATIC_CAMERA,
+            preset = ShotRewritePreset.PANEL_COMPOSITION,
             customInstruction = "  压低机位  ",
             onGenerateProposal = { _, instruction ->
                 trimmedArg = instruction

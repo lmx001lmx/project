@@ -5,6 +5,7 @@ import com.huangguo.drama.agent.putOpenAiGenerationOptions
 import com.huangguo.drama.data.ScriptRequestBudget
 import kotlinx.coroutines.currentCoroutineContext
 
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.lanOnlyCleartext
@@ -24,9 +25,9 @@ import java.util.concurrent.TimeUnit
  * 单镜 AI 改写预设方向。
  */
 enum class ShotRewritePreset(val label: String, val instruction: String) {
-    CINEMATIC_CAMERA(
-        label = "强化电影感运镜",
-        instruction = "重点强化电影级镜头调度、景深层次、光影氛围与运镜过渡，使画面更具戏剧张力与银幕质感。"
+    PANEL_COMPOSITION(
+        label = "强化单格构图",
+        instruction = "根据画幅安排前后景和人物位置，用光影引导阅读视线，突出这一格的关键动作与表情。"
     ),
     TIGHTEN_DIALOGUE(
         label = "精简台词节奏",
@@ -55,7 +56,9 @@ data class ShotRewriteContext(
     val previousShot: StoryboardShot?,
     val currentShot: StoryboardShot,
     val nextShot: StoryboardShot?,
-    val characterNotes: String = ""
+    val characterNotes: String = "",
+    val aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
+    val visualStyle: String = ""
 )
 
 /**
@@ -63,11 +66,9 @@ data class ShotRewriteContext(
  */
 data class ShotRewriteProposal(
     val visualPrompt: String,
-    val cameraMovement: String,
     val dialogue: String,
     val rationale: String
-) {
-}
+)
 
 /**
  * P1-2 单镜上下文感知 AI 改写器。
@@ -186,7 +187,7 @@ class SingleShotAiRewriter(
     companion object {
         private const val DEFAULT_MODEL_NAME = "deepseek-chat"
         private const val DEFAULT_MAX_TOKENS = 2048
-        private const val DEFAULT_RATIONALE = "已结合前后镜上下文完成单镜画面、运镜与台词优化。"
+        private const val DEFAULT_RATIONALE = "已结合前后镜上下文完成单格画面与台词优化。"
 
         private val THINK_BLOCK_REGEX = Regex(
             """<think\b[^>]*>[\s\S]*?</think>""",
@@ -205,17 +206,16 @@ class SingleShotAiRewriter(
         }
 
         private val SYSTEM_PROMPT = """
-            你是一位精通影视分镜与竖屏/宽屏短剧工业化制作的资深导演兼AI分镜编剧。
+            你是一位擅长漫画分镜和对白设计的编剧。
             任务：在不破坏前后相邻分镜连戏关系（视线轴线、场景连续性、人物情绪递进与台词承接）的前提下，对指定单个分镜进行精准改写优化。
             要求：
             1. 严格保持与上一镜、下一镜的视觉与剧情连贯；
-            2. cameraMovement 优先从以下标准枚举中选择：PUSH_IN, PULL_OUT, ORBIT, FOLLOW, PAN_UP, FIXED；
+            2. 遵循作品画幅与画风，用一个静态画面表现关键动作、表情和空间关系；
             3. 必须严格只返回纯 JSON 对象，不要包含额外解释文本，格式如下：
             {
               "visualPrompt": "优化后的详细画面描述（含构图、光影、人物动作与微表情）",
-              "cameraMovement": "PUSH_IN",
               "dialogue": "优化后的角色台词（若原镜无台词且无需新增可留空）",
-              "rationale": "简明说明本次改写如何提升画面/运镜/台词表现力并与前后镜衔接"
+              "rationale": "简明说明本次改写如何提升画面与台词表现力并与前后镜衔接"
             }
         """.trimIndent()
 
@@ -238,27 +238,29 @@ class SingleShotAiRewriter(
                 if (trimmedCustom.isNotEmpty()) {
                     append("\n补充自定义要求：$trimmedCustom")
                 } else if (preset == ShotRewritePreset.CUSTOM) {
-                    append("\n补充自定义要求：全面优化本镜的画面表现力、运镜张力与台词节奏。")
+                    append("\n补充自定义要求：全面优化本镜的构图、画面表现力与台词节奏。")
                 }
             }
 
             val prevBlock = context.previousShot?.let { shot ->
                 formatShotBlock("上一镜（承接前情）", shot)
-            } ?: "上一镜：无（当前为本集开场首镜，需快速抓人入戏）"
+            } ?: "上一镜：无（当前为本章开场首格，需快速抓人入戏）"
 
             val currentBlock = formatShotBlock("当前待改写分镜", context.currentShot)
 
             val nextBlock = context.nextShot?.let { shot ->
                 formatShotBlock("下一镜（衔接去向）", shot)
-            } ?: "下一镜：无（当前为本集收尾末镜，需注意情绪落点或悬念留白）"
+            } ?: "下一镜：无（当前为本章收尾末格，需注意情绪落点或悬念留白）"
 
             val characterSection = context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let {
                 "\n角色设定与一致性备注：\n$it"
             }.orEmpty()
 
             return """
-                剧名：《${context.projectTitle.ifBlank { "未命名项目" }}》
-                剧集：${context.episodeTitle.ifBlank { "当前分集" }}$characterSection
+                作品：《${context.projectTitle.ifBlank { "未命名项目" }}》
+                章节：${context.episodeTitle.ifBlank { "当前章节" }}
+                画幅：${ComicAspectRatio.fromRatio(context.aspectRatio).displayName}
+                画风：${context.visualStyle.ifBlank { "沿用相邻分格的风格" }}$characterSection
 
                 【上下文连戏参考】
                 $prevBlock
@@ -270,7 +272,7 @@ class SingleShotAiRewriter(
                 【本次改写指令】
                 $effectiveDirective
 
-                请严格按 JSON 格式输出改写方案，包含 visualPrompt、cameraMovement、dialogue、rationale 四个字段。
+                请严格按 JSON 格式输出改写方案，包含 visualPrompt、dialogue、rationale 三个字段。
             """.trimIndent()
         }
 
@@ -295,23 +297,17 @@ class SingleShotAiRewriter(
                 ?: return Result.failure(IllegalArgumentException("AI 改写响应顶层必须是 JSON 对象"))
 
             val visualRaw = obj.firstString("visualPrompt", "visual_prompt")
-            val cameraRaw = obj.firstString("cameraMovement", "camera_movement", "camera")
             val dialogueRaw = obj.firstString("dialogue", "lines")
             val rationaleRaw = obj.firstString("rationale", "reason", "explanation")
 
-            val hasRecognizedField = visualRaw != null ||
-                cameraRaw != null ||
-                dialogueRaw != null ||
-                rationaleRaw != null
-            if (!hasRecognizedField) {
+            if (visualRaw.isNullOrBlank() && dialogueRaw == null) {
                 return Result.failure(
-                    IllegalArgumentException("AI 改写 JSON 缺少可识别字段（需包含 visualPrompt/cameraMovement/dialogue/rationale）")
+                    IllegalArgumentException("AI 改写未提供有效画面描述或对白")
                 )
             }
 
             val proposal = ShotRewriteProposal(
                 visualPrompt = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt,
-                cameraMovement = cameraRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "",
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE
             )
@@ -444,63 +440,17 @@ class SingleShotAiRewriter(
                     '{', '[' -> stack.addLast(ch)
                     '}' -> if (stack.isNotEmpty() && stack.last() == '{') stack.removeLast()
                     ']' -> if (stack.isNotEmpty() && stack.last() == '[') stack.removeLast()
-                    ',' -> lastCommaOutsideString = i
+                    ',' -> if (stack.size == 1) lastCommaOutsideString = i
                 }
             }
 
-            // Attempt 1: close open string/containers directly (salvages partial value string)
-            val directCandidate = buildString {
-                append(clean)
-                if (inString) {
-                    if (escaped) append('\\')
-                    append('"')
-                }
-                // Strip trailing comma or colon outside string if present
-                var trimmedLen = length
-                while (trimmedLen > 0 && this[trimmedLen - 1].isWhitespace()) trimmedLen--
-                if (trimmedLen > 0 && (this[trimmedLen - 1] == ',' || this[trimmedLen - 1] == ':')) {
-                    if (this[trimmedLen - 1] == ':') {
-                        setLength(trimmedLen)
-                        append(" \"\"")
-                    } else {
-                        setLength(trimmedLen - 1)
-                    }
-                }
-                for (open in stack.reversed()) {
-                    append(if (open == '{') '}' else ']')
-                }
+            if (!inString && stack.size == 1 && stack.last() == '{' && !clean.endsWith(':')) {
+                val closed = clean.removeSuffix(",") + "}"
+                if (isValidJsonObject(closed)) return closed
             }
-            if (isValidJsonObject(directCandidate)) return directCandidate
-
-            // Attempt 2: backtrack to last complete key-value comma outside string
-            if (lastCommaOutsideString > 0) {
-                val prefix = clean.substring(0, lastCommaOutsideString).trimEnd()
-                val prefixStack = ArrayDeque<Char>()
-                var pInString = false
-                var pEscaped = false
-                for (ch in prefix) {
-                    if (pInString) {
-                        if (pEscaped) pEscaped = false
-                        else if (ch == '\\') pEscaped = true
-                        else if (ch == '"') pInString = false
-                        continue
-                    }
-                    when (ch) {
-                        '"' -> pInString = true
-                        '{', '[' -> prefixStack.addLast(ch)
-                        '}' -> if (prefixStack.isNotEmpty() && prefixStack.last() == '{') prefixStack.removeLast()
-                        ']' -> if (prefixStack.isNotEmpty() && prefixStack.last() == '[') prefixStack.removeLast()
-                    }
-                }
-                val backtracked = buildString {
-                    append(prefix)
-                    for (open in prefixStack.reversed()) {
-                        append(if (open == '{') '}' else ']')
-                    }
-                }
-                if (isValidJsonObject(backtracked)) return backtracked
-            }
-            return null
+            if (lastCommaOutsideString <= 0) return null
+            val completeFields = clean.substring(0, lastCommaOutsideString) + "}"
+            return completeFields.takeIf { isValidJsonObject(it) }
         }
 
         private fun JsonObject.firstString(vararg keys: String): String? {
@@ -508,12 +458,6 @@ class SingleShotAiRewriter(
                 val element = this[key] ?: continue
                 if (element is JsonPrimitive && element.isString) {
                     return element.contentOrNull
-                }
-                if (element is JsonPrimitive && !element.isString) {
-                    val content = element.contentOrNull
-                    if (content != null && !content.equals("null", ignoreCase = true)) {
-                        return content
-                    }
                 }
             }
             return null

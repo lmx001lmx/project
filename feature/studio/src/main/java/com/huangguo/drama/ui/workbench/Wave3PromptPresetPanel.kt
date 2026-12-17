@@ -75,7 +75,7 @@ fun PromptPresetLibraryPanel(
 
     Wave3CollapsiblePanelCard(
         title = "导演镜头光影预设库",
-        subtitle = "一键套用电影级景别、运镜与光影词组至单镜或全集",
+        subtitle = "将构图、光影与配色预设应用到单格或整章",
         icon = HuangguoIcons.Tune,
         countBadgeText = "${presets.size} 套预设",
         expanded = expanded,
