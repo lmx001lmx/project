@@ -138,12 +138,6 @@ class BackgroundWorkPolicyTest {
     }
 }
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
-class BackgroundWorkConstraintMigrationTest {
-
-
-}
 
 class BlockingMigrationTestWorker(
     context: Context,

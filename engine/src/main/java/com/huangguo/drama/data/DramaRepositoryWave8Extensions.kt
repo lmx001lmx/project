@@ -365,6 +365,7 @@ fun resolveReframeTargetDimensions(targetAspectRatio: String): Pair<Int, Int> {
         "4:3" -> 1280 to 960
         "3:4" -> 960 to 1280
         "4:5" -> 1080 to 1350
+        "21:9" -> 1280 to 540
         else -> {
             val preset = ComicAspectRatio.fromRatio(targetAspectRatio)
             preset.width to preset.height

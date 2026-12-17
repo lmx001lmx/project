@@ -102,22 +102,22 @@ class LargeProjectDaoProjectionTest {
         // Intentionally insert shots out of shotIndex order to verify ORDER BY shotIndex ASC
         dao.upsertShots(
             listOf(
-                // proj-1 / ep-1-1: 5 shots total -> 2 completed with video, 1 completed without video, 1 failed, 1 draft
+                // proj-1 / ep-1-1: 5 shots total -> 2 completed with keyframe, 1 completed without, 1 failed, 1 draft
                 makeShot("s-1-1-4", "proj-1", "ep-1-1", 4, ShotStatus.DRAFT),
-                makeShot("s-1-1-2", "proj-1", "ep-1-1", 2, ShotStatus.COMPLETED),
+                makeShot("s-1-1-2", "proj-1", "ep-1-1", 2, ShotStatus.COMPLETED, "/tmp/k2.png"),
                 makeShot("s-1-1-5", "proj-1", "ep-1-1", 5, ShotStatus.FAILED),
-                makeShot("s-1-1-1", "proj-1", "ep-1-1", 1, ShotStatus.COMPLETED),
+                makeShot("s-1-1-1", "proj-1", "ep-1-1", 1, ShotStatus.COMPLETED, "/tmp/k1.png"),
                 makeShot("s-1-1-3", "proj-1", "ep-1-1", 3, ShotStatus.COMPLETED),
 
-                // proj-1 / ep-1-2: 4 shots total -> 1 completed with video, 1 completed with blank path, 2 failed
+                // proj-1 / ep-1-2: 4 shots total -> 1 completed with keyframe, 1 completed with blank path, 2 failed
                 makeShot("s-1-2-3", "proj-1", "ep-1-2", 3, ShotStatus.FAILED),
-                makeShot("s-1-2-1", "proj-1", "ep-1-2", 1, ShotStatus.COMPLETED),
+                makeShot("s-1-2-1", "proj-1", "ep-1-2", 1, ShotStatus.COMPLETED, "/tmp/k3.png"),
                 makeShot("s-1-2-4", "proj-1", "ep-1-2", 4, ShotStatus.FAILED),
                 makeShot("s-1-2-2", "proj-1", "ep-1-2", 2, ShotStatus.COMPLETED),
 
-                // proj-2 / ep-2-1: 3 shots total -> 1 completed with video, 0 failed, 2 draft/rendering
+                // proj-2 / ep-2-1: 3 shots total -> 1 completed with keyframe, 0 failed, 2 draft/rendering
                 makeShot("s-2-1-2", "proj-2", "ep-2-1", 2, ShotStatus.DRAFT),
-                makeShot("s-2-1-1", "proj-2", "ep-2-1", 1, ShotStatus.COMPLETED),
+                makeShot("s-2-1-1", "proj-2", "ep-2-1", 1, ShotStatus.COMPLETED, "/tmp/k4.png"),
                 makeShot("s-2-1-3", "proj-2", "ep-2-1", 3, ShotStatus.POLLING)
             )
         )
@@ -237,7 +237,8 @@ class LargeProjectDaoProjectionTest {
         projectId: String,
         episodeId: String,
         shotIndex: Int,
-        status: ShotStatus
+        status: ShotStatus,
+        keyframeLocalPath: String = ""
     ): StoryboardShotEntity =
         StoryboardShotEntity(
             id = id,
@@ -253,6 +254,7 @@ class LargeProjectDaoProjectionTest {
             modelName = "demo-v1",
             statusName = status.name,
             progressPercent = if (status == ShotStatus.COMPLETED) 100 else 0,
+            keyframeLocalPath = keyframeLocalPath,
             remoteTaskId = "",
             errorMessage = if (status == ShotStatus.FAILED) "生成失败" else "",
             updatedAt = 1000L + shotIndex

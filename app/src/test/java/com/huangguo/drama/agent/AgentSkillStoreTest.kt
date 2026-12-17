@@ -330,7 +330,7 @@ class AgentSkillStoreTest {
         val capped400 = store.buildActiveSkillsCatalogPrompt(maxChars = 400)
         assertTrue("目录不应为空", capped400.isNotEmpty())
         assertTrue("目录长度 ${capped400.length} 超出 400", capped400.length <= 400)
-        assertTrue("截断时应带省略提示", capped400.contains("省略"))
+        assertTrue("截断时应带省略提示", capped400.contains("截断"))
 
         val capped40 = store.buildActiveSkillsCatalogPrompt(maxChars = 40)
         assertTrue("极小上限长度 ${capped40.length} 超出 40", capped40.length <= 40)

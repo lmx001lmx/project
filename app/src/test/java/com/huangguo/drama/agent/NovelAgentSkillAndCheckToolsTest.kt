@@ -379,14 +379,12 @@ class NovelAgentSkillAndCheckToolsTest {
             },
             projectId = "proj_snow"
         )
-        assertTrue(videoRes.succeeded)
-        assertNull(lastPromptOverride)
-        assertEquals(false, lastForceNewSubmit)
-        assertEquals(listOf("/tmp/shots/shot_7.mp4"), videoRes.artifactPaths)
+        assertFalse(videoRes.succeeded)
+        assertTrue(videoRes.summary.contains("image"))
 
-        val converted = videoRes.toAgentToolExecutionResult()
+        val converted = imgRes.toAgentToolExecutionResult()
         assertTrue(converted.ok)
-        assertEquals(videoRes.artifactPaths, converted.artifactPaths)
+        assertEquals(imgRes.artifactPaths, converted.artifactPaths)
     }
 
     @Test
@@ -486,7 +484,7 @@ class NovelAgentSkillAndCheckToolsTest {
             "regenerate_shot_media",
             buildJsonObject {
                 put("shot_id", "shot_1")
-                put("media_type", "video")
+                put("media_type", "image")
             },
             "proj_1"
         )

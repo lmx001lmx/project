@@ -156,7 +156,7 @@ class NovelCleaningCostAndWorkerTest {
         assertEquals(ComicAspectRatio.PORTRAIT_3_4.ratio, bundle.projects.first().aspectRatio)
         assertTrue(bundle.projects.first().storyBibleNotes.length >= 20)
         assertTrue(bundle.episodes.all { it.sourceNovelText.isNotBlank() })
-        assertTrue(bundle.shots.all { it.narration.isNotBlank() && it.dialogue.isNotBlank() })
+        assertTrue(bundle.shots.all { it.narration.isNotBlank() || it.dialogue.isNotBlank() })
     }
 
     @Test

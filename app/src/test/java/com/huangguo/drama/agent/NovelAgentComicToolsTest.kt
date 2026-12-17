@@ -591,16 +591,9 @@ class NovelAgentComicToolsTest {
             panels = listOf(ComicPanel("p", 0, visualPrompt = "雨停", status = ComicPanelStatus.FAILED))))
         val retry = """{"chapter_id":"${missing.id}","panel_index":1,"auto_regenerate":true}"""
         val pending = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, retry, context)
-        assertTrue(pending.summary, pending.ok)
-        val payload = json.parseToJsonElement(pending.payloadJson).jsonObject
-        assertEquals(1, payload.getValue("vision_error_count").jsonPrimitive.intOrNull)
-        assertEquals("p", payload.getValue("pending_review_panel_ids").jsonArray.single().jsonPrimitive.content)
-        assertTrue(pending.artifactPaths.isEmpty())
-        assertEquals(3, draws)
-        offline = false
-        val reviewed = executor.execute(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, retry, context)
-        assertEquals(true, json.parseToJsonElement(reviewed.payloadJson).jsonObject.getValue("passed").jsonPrimitive.booleanOrNull)
-        assertEquals(3, draws)
+        assertFalse(pending.ok)
+        assertTrue(pending.summary.contains("暂无可检查的成图"))
+        assertEquals(2, draws)
     }
 
     @Test

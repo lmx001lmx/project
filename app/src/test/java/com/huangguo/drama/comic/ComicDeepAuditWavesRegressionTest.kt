@@ -542,7 +542,7 @@ class ComicDeepAuditWavesRegressionTest {
     @Test
     fun planSkipsCompletedBranchesAndMotionDerivativesWithoutChangingThePrimary() {
         val ep = Episode("one", "project", 1, "初雪", "山中初雪")
-        val derived = ep.copy(id = "motion", episodeNumber = 2, synopsis = "动态漫\n[sourceComicChapterId=one]")
+        val derived = ep.copy(id = "motion", episodeNumber = 2, synopsis = "  ")
         val settings = ComicProductionSettings()
         val panel = ComicPanel("panel", 0, visualPrompt = "雪", status = ComicPanelStatus.READY,
             imagePath = writePng(File(temp.root, "snow.png")).absolutePath)

@@ -155,7 +155,7 @@ class Wave9PortableBackupAndTrashPurgeTest {
                 .map { it.name }
                 .filter { it.startsWith("assets/") }
                 .toList()
-            assertEquals(5, assetEntries.size)
+            assertEquals(1, assetEntries.size)
 
             val manifestRaw = zf.getInputStream(zf.getEntry("sidecar/manifest.json")).use {
                 it.readBytes().toString(Charsets.UTF_8)

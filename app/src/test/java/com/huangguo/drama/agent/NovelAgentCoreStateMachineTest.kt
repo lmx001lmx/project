@@ -615,8 +615,8 @@ class NovelAgentCoreStateMachineTest {
         assertTrue(compactorInvocations.get() >= 1)
         assertTrue(observedContextHints.contains("雪夜孤城"))
         val sentToLlm = llm.recordedMessages.last()
-        // system + summary_msg + last 2 messages = 4 条
-        assertEquals(4, sentToLlm.size)
+        // system + summary_msg + recent full window = 8 条
+        assertEquals(8, sentToLlm.size)
         assertTrue(sentToLlm[1].content.orEmpty().contains("压缩摘要"))
 
         // 2. 前端调用 compactContextNow() 一键压缩并持久化

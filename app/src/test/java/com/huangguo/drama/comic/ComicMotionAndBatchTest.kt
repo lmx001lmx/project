@@ -32,11 +32,6 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import com.huangguo.drama.data.remote.BudgetExceededException
 
-@RunWith(RobolectricTestRunner::class)
-class ComicMotionRepositoryTest {
-    @get:Rule val temp = TemporaryFolder()
-
-}
 
 class ComicMotionAndBatchTest {
     @get:Rule val temp = TemporaryFolder()

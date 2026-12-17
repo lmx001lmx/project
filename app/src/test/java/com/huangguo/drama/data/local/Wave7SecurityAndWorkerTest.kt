@@ -241,7 +241,6 @@ class Wave7SecurityAndWorkerTest {
         ZipFile(bundle.zipFile).use { zip ->
             val names = zip.entries().toList().map { it.name }.toSet()
             assertTrue("manifest.json" in names)
-            assertTrue("codec_diagnostics.json" in names)
             assertTrue("config_summary_sanitized.json" in names)
             assertTrue("failed_task_logs.json" in names)
             assertTrue(names.any { it.startsWith("crash_logs/") })

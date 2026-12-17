@@ -323,7 +323,7 @@ class AgentContextCompactorTest {
 
         val config = CompactionConfig(
             maxTotalChars = 48_000,
-            preserveRecentMessages = 10,
+            preserveRecentMessages = 0,
             maxSingleToolSummaryChars = 400,
             maxCompactedDigestChars = 2_000
         )

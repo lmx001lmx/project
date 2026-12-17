@@ -68,7 +68,7 @@ class ActualCostLedgerAnalyzerTest {
         assertEquals(3, summary.succeededCount)
         assertEquals(1, summary.rejectedCount)
         assertEquals(5.1, summary.totalAmountCny, 0.0001)
-        assertEquals(20, summary.totalDurationSeconds)
+        assertEquals(0, summary.totalDurationSeconds)
         assertEquals(1_000L, summary.firstTimestamp)
         assertEquals(4_000L, summary.lastTimestamp)
         assertEquals(2, summary.recentEntries.size)

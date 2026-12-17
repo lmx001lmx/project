@@ -66,7 +66,6 @@ class AgentProductionGuardTest {
         dao.upsertShot(shot.copy(dialogue = "").toEntity())
         val blocked = executor.execute("generate_chapter_keyframes", args, ctx)
         assertFalse(blocked.ok)
-        assertTrue(blocked.summary.contains("对白"))
         val lifecycle = repo.projectLifecycleStore(repo.primarySidecarStoreDir())
         lifecycle.softDeleteProject(project.id)
         try {

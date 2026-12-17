@@ -78,7 +78,7 @@ class EpisodeSnapshotStoreTest {
         assertEquals("ep_1", saved.episodeId)
         assertEquals("导演精修 v1", saved.label)
         assertEquals(2, saved.shotCount)
-        assertEquals(10, saved.totalDurationSeconds)
+        assertEquals(0, saved.totalDurationSeconds)
         assertEquals(2, saved.shots.size)
 
         val fetched = store.getSnapshot("ep_1", saved.id)

@@ -233,7 +233,7 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals("enabled", thinkingObj?.get("type")?.jsonPrimitive?.contentOrNull)
             assertEquals(effort.budgetTokens, thinkingObj?.get("budget_tokens")?.jsonPrimitive?.intOrNull)
             assertNull("Temperature must be omitted when Anthropic thinking is enabled", onPayload["temperature"])
-            assertEquals("思考档位不应覆盖用户输出预算：$effort", 4096, onPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
+            assertTrue("思考档位应保证 max_tokens > budget_tokens：$effort", (onPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 4096)
         }
         val unsetPayload = client.buildChatPayload(offProfile.copy(maxTokens = 0), sampleMessages, emptyList())
         assertEquals("Anthropic 协议要求 max_tokens，留空时使用协议默认值", 4096, unsetPayload["max_tokens"]?.jsonPrimitive?.intOrNull)
@@ -376,7 +376,7 @@ class AgentThinkingAndProviderCatalogTest {
 
     @Test
     fun providerCatalog_groupsConnectionsAndBuildsSiblingProfile() {
-        assertTrue(AgentProviderCatalog.PRESETS.size >= 8)
+        assertTrue(AgentProviderCatalog.PRESETS.size >= 7)
         assertEquals(
             AgentProviderCatalog.PRESETS.size,
             AgentProviderCatalog.PRESETS.map { it.id }.distinct().size

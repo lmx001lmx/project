@@ -92,6 +92,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.CU,
                 visualPrompt = "烛火摇曳下的青年近景",
                 dialogue = "今晚必须查明真相。",
+                keyframeLocalPath = "/tmp/shot_1.png",
                 status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
@@ -102,6 +103,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.MS,
                 visualPrompt = "大堂中景，两人对峙",
                 dialogue = "你确定账本在这里？",
+                keyframeLocalPath = "/tmp/shot_2.png",
                 status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
@@ -317,6 +319,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.WS,
                 visualPrompt = "清晨阳光洒在青石长街全景",
                 dialogue = "",
+                keyframeLocalPath = "/tmp/shot_ready_1.png",
                 status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
@@ -461,6 +464,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.WS,
                 visualPrompt = "晨雾庭院远景",
                 dialogue = "",
+                keyframeLocalPath = "/tmp/h1.png",
                 status = ShotStatus.COMPLETED
             ),
             StoryboardShot(
@@ -471,6 +475,7 @@ class Wave10ProducerDashboardTest {
                 scale = ShotScale.CU,
                 visualPrompt = "主角微笑特写",
                 dialogue = "一切尘埃落定了。",
+                keyframeLocalPath = "/tmp/h2.png",
                 status = ShotStatus.COMPLETED
             )
         )
