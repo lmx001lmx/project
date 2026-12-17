@@ -1988,7 +1988,7 @@ object ProjectBackupManager {
     }
 
     /**
-     * 合并导入的自定义镜头光影预设 JSON 与现有预设 JSON：
+     * 合并导入的自定义画面预设 JSON 与现有预设 JSON：
      * 保留全部现有预设，按 id（缺省按 name）去重后追加新导入预设。
      * 支持顶层 JsonArray 或包含 presets/items 数组的 JsonObject。
      */

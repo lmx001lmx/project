@@ -47,7 +47,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
     lockedShotIds: Set<String>,
-    selectedPresetShotId: String?,
     canUndo: Boolean,
     canRedo: Boolean,
     undoCount: Int,
@@ -274,26 +273,15 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                     onAutoExtractFromChapter = onAutoExtractContinuity
                 )
 
-                val targetPresetShot = shots.firstOrNull { it.id == selectedPresetShotId } ?: shots.firstOrNull()
-                val unlockedCount = shots.count { it.id !in lockedShotIds }
                 PromptPresetLibraryPanel(
                     presets = promptPresets,
-                    selectedShotLabel = targetPresetShot?.let { "镜 #${it.shotIndex}" },
-                    unlockedShotCount = unlockedCount,
+                    episodeId = selectedEpisodeId,
+                    shots = shots,
+                    lockedShotIds = lockedShotIds,
                     initiallyExpanded = false,
-                    onApplyToSelectedShot = { preset ->
-                        if (targetPresetShot != null) {
-                            onApplyPresetToShot(targetPresetShot.id, preset)
-                        } else {
-                            onStatusMessage("当前集暂无可套用的分镜")
-                        }
-                    },
-                    onApplyToUnlockedShots = { preset ->
-                        onApplyPresetToEpisode(preset)
-                    },
-                    onSaveCustomPreset = { name, category, promptSnippet ->
-                        onSaveCustomPresetFromShot(name, category, promptSnippet)
-                    },
+                    onApplyToSelectedShot = onApplyPresetToShot,
+                    onApplyToUnlockedShots = onApplyPresetToEpisode,
+                    onSaveCustomPreset = onSaveCustomPresetFromShot,
                     onDeleteCustomPreset = onDeleteCustomPreset
                 )
 

@@ -153,7 +153,6 @@ internal fun StoryboardPipelineTab(
     var expandedReviewShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var reviewNoteTagDraft by remember(selectedEpisodeId) { mutableStateOf(ReviewIssueTag.entries.first()) }
     var reviewNoteCommentDraft by remember(selectedEpisodeId) { mutableStateOf("") }
-    val selectedPresetShotId = shots.firstOrNull()?.id
     val clipboardManager = LocalClipboardManager.current
 
     val unresolvedReviewShotIds = remember(episodeReviewNotes) {
@@ -311,7 +310,6 @@ internal fun StoryboardPipelineTab(
                         shots = shots,
                         filteredShots = filteredShots,
                         lockedShotIds = lockedShotIds,
-                        selectedPresetShotId = selectedPresetShotId,
                         canUndo = canUndo,
                         canRedo = canRedo,
                         undoCount = undoCount,

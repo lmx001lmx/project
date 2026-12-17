@@ -4,11 +4,7 @@ import kotlinx.coroutines.flow.first
 import java.io.File
 
 /**
- * 将导演镜头语言与光影预设 [preset] 批量应用至指定章节的未锁定镜头。
- *
- * - 严格跳过已锁定镜头（通过 [DramaRepository.getLockedShotIds] 校验）。
- * - 存在实际待修改镜头时，在写回前自动调用 [DramaRepository.saveEpisodeSnapshot] 创建回滚快照。
- * - 返回实际被修改并落库的镜头数量。
+ * 将画面预设 [preset] 套用到本章未锁定的分镜，返回实际修改的格数。
  */
 suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
     projectId: String,
@@ -62,7 +58,7 @@ fun DramaRepository.continuityStore(baseDir: File): ContinuityStateStore =
     ContinuityStateStore.shared(baseDir)
 
 /**
- * 获取基于 [baseDir] 的导演镜头语言与光影预设模板库存储实例。
+ * 获取基于 [baseDir] 的画面预设库。
  */
 fun DramaRepository.presetStore(baseDir: File): PromptPresetStore =
     PromptPresetStore(baseDir)

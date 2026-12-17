@@ -49,11 +49,20 @@ class PromptPresetStoreTest {
     )
 
     @Test
-    fun `built-in presets contain at least 12 distinct live-action director templates`() {
+    fun `comic presets come first and preserve existing live action choices`() {
         val store = newStore()
         val all = store.listAllPresets()
 
-        assertTrue("Built-in preset count should be >= 12", all.size >= 12)
+        val comics = all.takeWhile { it.id.startsWith("builtin_comic_") }
+        assertEquals(3, comics.size)
+        assertTrue(all.size - comics.size >= 12)
+        comics.forEach { preset ->
+            val prompt = store.applyPresetToPrompt("", preset)
+            assertFalse(Regex("真人|实拍|电影|\\d+mm|\\d+:\\d+").containsMatchIn(prompt))
+            assertEquals(prompt, store.applyPresetToPrompt(prompt, preset))
+            val shot = sampleShotEntity(visualPrompt = prompt)
+            assertEquals(shot, store.applyPresetToShot(shot, preset))
+        }
         assertEquals(all.size, all.map { it.id }.toSet().size)
         assertTrue(all.all { it.isBuiltIn })
         assertTrue(all.all { it.name.isNotBlank() && it.lensSpec.isNotBlank() && it.lightingSpec.isNotBlank() })
@@ -63,6 +72,47 @@ class PromptPresetStoreTest {
         assertTrue(PresetCategory.CINEMA_LIGHTING in categories)
         assertTrue(PresetCategory.CAMERA_GRAMMAR in categories)
         assertTrue(PresetCategory.GENRE_MOOD in categories)
+    }
+
+    @Test
+    fun `extracted comic presets keep composition and avoid imposing a photographic style`() {
+        val store = newStore()
+        val fallback = store.createPresetFromShot("巷口", sampleShotEntity(visualPrompt = "女孩站在巷口", emotionMood = ""))
+        val prompt = store.applyPresetToPrompt("", fallback)
+        assertTrue(prompt.contains(ShotScale.CU.label))
+        assertTrue(prompt.contains("女孩站在巷口"))
+        assertFalse(Regex("电影|写实|实拍|\\d+:\\d+").containsMatchIn(prompt))
+        val ink = store.createPresetFromShot("黑白", sampleShotEntity(visualPrompt = "右上留白，细密网点，主人公抬头"))
+        assertEquals("右上留白", ink.lensSpec)
+        assertEquals("细密网点", ink.colorGradeSpec)
+        assertEquals("主人公抬头", ink.promptSuffix)
+    }
+
+    @Test
+    fun `custom category survives storage and export without becoming a drawing instruction`() {
+        val store = newStore()
+        val saved = store.saveCustomPreset(
+            PromptPreset("", "山谷", PresetCategory.CUSTOM, "", "", "", " 远山淡墨 ", customCategoryLabel = "  水墨风景  ")
+        )
+        assertEquals("水墨风景", newStore().getPresetById(saved.id)?.categoryLabel)
+        val target = newStore("import")
+        assertEquals(1, target.importCustomPresetsJson(store.exportCustomPresetsJson()))
+        val imported = target.listCustomPresets().single()
+        assertEquals(saved, imported)
+        assertEquals("远山淡墨", target.applyPresetToPrompt("", imported))
+    }
+
+    @Test
+    fun `legacy custom placeholder is hidden while actual composition survives`() {
+        val store = newStore()
+        val json = """[{"id":"old","name":"黑白","category":"CUSTOM","lensSpec":"自定义","lightingSpec":"","colorGradeSpec":"","promptSuffix":"黑白线稿"}]"""
+        val old = PromptPresetStore.parsePresetsJson(json).single()
+        assertEquals(PresetCategory.CUSTOM.label, old.categoryLabel)
+        assertEquals("", old.compositionSpec)
+        assertEquals("黑白线稿", store.applyPresetToPrompt("", old))
+        assertEquals("前景留白，黑白线稿", store.applyPresetToPrompt("", old.copy(lensSpec = "前景留白")))
+        assertEquals(1, store.importCustomPresetsJson(json))
+        assertEquals("", store.listCustomPresets().single().lensSpec)
     }
 
     @Test

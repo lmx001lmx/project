@@ -270,7 +270,7 @@ object ProjectSidecarRegistry {
         SidecarStoreDescriptor(
             id = ID_PROMPT_PRESETS,
             storeClassName = "PromptPresetStore",
-            displayName = "导演镜头语言与光影预设库 (PromptPresetStore)",
+            displayName = "漫画画面预设库 (PromptPresetStore)",
             scope = SidecarScope.GLOBAL_APP,
             storageLayout = SidecarStorageLayout.APP_GLOBAL_FILE,
             subdirectory = "",

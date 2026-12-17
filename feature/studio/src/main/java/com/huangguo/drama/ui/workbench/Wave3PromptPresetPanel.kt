@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -40,21 +42,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
-/**
- * 面板 2：导演镜头光影预设库面板。
- * 支持内置预设 / 自定义预设切换、一键套用到当前选中镜头或本集未锁定镜头，以及保存自定义预设。
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PromptPresetLibraryPanel(
     presets: List<PromptPresetUiItem>,
-    selectedShotLabel: String? = null,
-    unlockedShotCount: Int = 0,
+    episodeId: String,
+    shots: List<StoryboardShot>,
+    lockedShotIds: Set<String>,
     initiallyExpanded: Boolean = true,
-    onApplyToSelectedShot: (preset: PromptPresetUiItem) -> Unit,
+    onApplyToSelectedShot: (shotId: String, preset: PromptPresetUiItem) -> Unit,
     onApplyToUnlockedShots: (preset: PromptPresetUiItem) -> Unit,
     onSaveCustomPreset: (name: String, category: String, promptSnippet: String) -> Unit,
     onDeleteCustomPreset: ((presetId: String) -> Unit)? = null,
@@ -64,17 +64,19 @@ fun PromptPresetLibraryPanel(
     var activeTab by remember { mutableIntStateOf(0) } // 0 = 内置预设, 1 = 自定义预设
     var showSaveForm by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("") }
-    var presetCategoryInput by remember { mutableStateOf("自定义光影") }
+    var presetCategoryInput by remember { mutableStateOf("") }
     var presetPromptInput by remember { mutableStateOf("") }
 
     val builtInPresets = remember(presets) { presets.filter { it.isBuiltIn } }
     val customPresets = remember(presets) { presets.filter { !it.isBuiltIn } }
     val displayedPresets = if (activeTab == 0) builtInPresets else customPresets
-    val safeUnlockedCount = unlockedShotCount.coerceAtLeast(0)
-    val cleanSelectedLabel = selectedShotLabel?.trim().orEmpty()
+    var selectedShotId by remember(episodeId) { mutableStateOf<String?>(null) }
+    val availableShots = shots.filter { it.episodeId == episodeId && it.id !in lockedShotIds }
+    val selectedShot = availableShots.firstOrNull { it.id == selectedShotId }
+    val selectedLabel = selectedShot?.let { "第 ${it.shotIndex} 格" }.orEmpty()
 
     Wave3CollapsiblePanelCard(
-        title = "导演镜头光影预设库",
+        title = "漫画画面预设库",
         subtitle = "将构图、光影与配色预设应用到单格或整章",
         icon = HuangguoIcons.Tune,
         countBadgeText = "${presets.size} 套预设",
@@ -110,6 +112,20 @@ fun PromptPresetLibraryPanel(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        if (availableShots.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(availableShots, key = { it.id }) { shot ->
+                    Wave3TabButton(
+                        label = "第 ${shot.shotIndex} 格",
+                        selected = selectedShot?.id == shot.id,
+                        onClick = { selectedShotId = shot.id }
+                    )
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -117,10 +133,10 @@ fun PromptPresetLibraryPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (cleanSelectedLabel.isNotEmpty()) {
-                    "当前选中：$cleanSelectedLabel · 未锁定 $safeUnlockedCount 镜"
-                } else {
-                    "未选中单镜 · 本集未锁定 $safeUnlockedCount 镜"
+                text = when {
+                    selectedShot != null -> "已选中$selectedLabel · ${selectedShot.visualPrompt}"
+                    availableShots.isEmpty() -> "本章暂无未锁定的分镜"
+                    else -> "请选择单格 · 本章未锁定 ${availableShots.size} 格"
                 },
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.5.sp,
@@ -168,7 +184,7 @@ fun PromptPresetLibraryPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "新建自定义镜头光影预设",
+                    text = "新建画面预设",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -178,7 +194,7 @@ fun PromptPresetLibraryPanel(
                     value = presetNameInput,
                     onValueChange = { presetNameInput = it },
                     label = { Text("预设名称", fontSize = 12.sp) },
-                    placeholder = { Text("例如：霓虹雨夜慢推", fontSize = 12.sp) },
+                    placeholder = { Text("水墨远山", fontSize = 12.sp) },
                     singleLine = true,
                     colors = wave3TextFieldColors(),
                     modifier = Modifier
@@ -190,6 +206,7 @@ fun PromptPresetLibraryPanel(
                     value = presetCategoryInput,
                     onValueChange = { presetCategoryInput = it },
                     label = { Text("分类标签", fontSize = 12.sp) },
+                    placeholder = { Text("自定义预设", fontSize = 12.sp) },
                     singleLine = true,
                     colors = wave3TextFieldColors(),
                     modifier = Modifier
@@ -200,8 +217,8 @@ fun PromptPresetLibraryPanel(
                 OutlinedTextField(
                     value = presetPromptInput,
                     onValueChange = { presetPromptInput = it },
-                    label = { Text("镜头与光影提示词片段", fontSize = 12.sp) },
-                    placeholder = { Text("例如：35mm 变形镜头，冷蓝顶光与暖琥珀逆光，缓慢推近特写", fontSize = 12.sp) },
+                    label = { Text("画面提示词片段", fontSize = 12.sp) },
+                    placeholder = { Text("近景浓墨，远山淡墨，云雾处留白", fontSize = 12.sp) },
                     maxLines = 3,
                     colors = wave3TextFieldColors(),
                     modifier = Modifier
@@ -216,11 +233,12 @@ fun PromptPresetLibraryPanel(
                     Button(
                         onClick = {
                             val cleanName = presetNameInput.trim()
-                            val cleanCategory = presetCategoryInput.trim().ifBlank { "自定义光影" }
+                            val cleanCategory = presetCategoryInput.trim().ifBlank { "自定义预设" }
                             val cleanPrompt = presetPromptInput.trim()
                             if (cleanName.isNotEmpty() && cleanPrompt.isNotEmpty()) {
                                 onSaveCustomPreset(cleanName, cleanCategory, cleanPrompt)
                                 presetNameInput = ""
+                                presetCategoryInput = ""
                                 presetPromptInput = ""
                                 showSaveForm = false
                                 activeTab = 1
@@ -261,9 +279,9 @@ fun PromptPresetLibraryPanel(
             ) {
                 Text(
                     text = if (activeTab == 0) {
-                        "暂无内置镜头光影预设。"
+                        "暂无内置画面预设。"
                     } else {
-                        "暂无自定义预设，点击上方「保存自定义预设」即可沉淀专属导演光影模板。"
+                        "暂无自定义预设，点击上方「保存自定义预设」添加常用的画面提示词。"
                     },
                     color = HuangguoColors.TextMuted,
                     fontSize = 12.5.sp,
@@ -278,9 +296,9 @@ fun PromptPresetLibraryPanel(
                 displayedPresets.forEach { preset ->
                     PromptPresetCard(
                         preset = preset,
-                        selectedShotLabel = cleanSelectedLabel,
-                        unlockedShotCount = safeUnlockedCount,
-                        onApplyToSelectedShot = { onApplyToSelectedShot(preset) },
+                        selectedShotLabel = selectedLabel,
+                        unlockedShotCount = availableShots.size,
+                        onApplyToSelectedShot = { selectedShot?.let { onApplyToSelectedShot(it.id, preset) } },
                         onApplyToUnlockedShots = { onApplyToUnlockedShots(preset) },
                         onDeleteCustomPreset = if (!preset.isBuiltIn && onDeleteCustomPreset != null) {
                             { onDeleteCustomPreset(preset.id) }
@@ -333,7 +351,9 @@ private fun PromptPresetCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = preset.category.ifBlank { "光影" },
+                    text = preset.category.ifBlank { if (preset.isBuiltIn) "画面预设" else "自定义预设" },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = HuangguoColors.MangoGold,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -403,9 +423,9 @@ private fun PromptPresetCard(
             ) {
                 Text(
                     text = if (selectedShotLabel.isNotBlank()) {
-                        "套用到选中镜头（$selectedShotLabel）"
+                        "套用到$selectedShotLabel"
                     } else {
-                        "套用到当前选中镜头"
+                        "请选择单格"
                     },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -429,7 +449,7 @@ private fun PromptPresetCard(
                 modifier = Modifier.testTag("${Wave3TestTags.PRESET_APPLY_UNLOCKED_PREFIX}${preset.id}")
             ) {
                 Text(
-                    text = "套用到本集未锁定镜头 ($unlockedShotCount)",
+                    text = "套用到本章未锁定的 $unlockedShotCount 格",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

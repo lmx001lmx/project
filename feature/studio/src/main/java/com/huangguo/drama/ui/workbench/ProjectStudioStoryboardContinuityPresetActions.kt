@@ -92,12 +92,12 @@ internal fun storyboardWiringOnApplyPresetToShot(
 ): (shotId: String, preset: PromptPresetUiItem) -> Unit = { shotId, preset ->
             val applier = wave3Actions.onApplyPresetToShot
             if (applier == null) {
-                session.statusBanner = "当前环境暂未接入光影预设套用服务"
+                session.statusBanner = "当前环境暂不支持单格套用画面预设"
             } else {
                 scope.launch {
                     try {
                         applier(shotId, preset).fold(
-                            onSuccess = { updated -> session.statusBanner = "已将「${preset.name}」套用至镜 #${updated.shotIndex}" },
+                            onSuccess = { updated -> session.statusBanner = "已将「${preset.name}」套用至第 ${updated.shotIndex} 格" },
                             onFailure = { err -> session.statusBanner = "套用预设失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
@@ -117,12 +117,15 @@ internal fun storyboardWiringOnApplyPresetToEpisode(
 ): (preset: PromptPresetUiItem) -> Unit = { preset ->
             val applier = wave3Actions.onApplyPresetToEpisode
             if (applier == null) {
-                session.statusBanner = "当前环境暂未接入全集光影预设套用服务"
+                session.statusBanner = "当前环境暂不支持整章套用画面预设"
             } else if (selectedEpisodeId.isNotBlank()) {
                 scope.launch {
                     try {
                         applier(selectedEpisodeId, preset).fold(
-                            onSuccess = { count -> session.statusBanner = "已将「${preset.name}」批量套用至 $count 个未锁定镜头" },
+                            onSuccess = { count ->
+                                session.statusBanner = if (count > 0) "已将「${preset.name}」套用至本章 $count 格"
+                                    else "本章没有需要更新的未锁定分镜"
+                            },
                             onFailure = { err -> session.statusBanner = "批量套用预设失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {

@@ -22,7 +22,7 @@ object Wave3TestTags {
     const val CONTINUITY_TOGGLE_ACTIVE_PREFIX = "wave3_continuity_toggle_active_"
     const val CONTINUITY_INACTIVE_BADGE_PREFIX = "wave3_continuity_inactive_badge_"
 
-    // 面板 2：导演镜头光影预设库
+    // 面板 2：漫画画面预设库
     const val PRESET_PANEL = "wave3_preset_panel"
     const val PRESET_HEADER = "wave3_preset_header"
     const val PRESET_CONTENT = "wave3_preset_content"
@@ -63,7 +63,7 @@ data class ContinuityStateUiItem(
 data class PromptPresetUiItem(
     val id: String,
     val name: String,
-    val category: String = "电影光影",
+    val category: String = "",
     val promptSnippet: String,
     val cameraSpec: String = "",
     val isBuiltIn: Boolean = true

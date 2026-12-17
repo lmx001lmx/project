@@ -129,15 +129,8 @@ internal fun buildStudioWave3Actions(
                 val shot = shots.firstOrNull { it.id == shotId }
                     ?: error("未找到指定分镜")
                 val pStore = repository.presetStore(context.filesDir)
-                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) } ?: PromptPreset(
-                    id = presetUi.id,
-                    name = presetUi.name,
-                    category = PresetCategory.CUSTOM,
-                    lensSpec = presetUi.cameraSpec,
-                    lightingSpec = "",
-                    colorGradeSpec = "",
-                    promptSuffix = presetUi.promptSnippet
-                )
+                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) }
+                    ?: error("预设已删除或不可用，请刷新后重试")
                 val isLocked = repository.isShotLocked(shotId)
                 if (isLocked) {
                     error("该分镜已定稿锁定，请先解锁后再套用预设")
@@ -166,15 +159,8 @@ internal fun buildStudioWave3Actions(
         onApplyPresetToEpisode = { epId, presetUi ->
             try {
                 val pStore = repository.presetStore(context.filesDir)
-                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) } ?: PromptPreset(
-                    id = presetUi.id,
-                    name = presetUi.name,
-                    category = PresetCategory.CUSTOM,
-                    lensSpec = presetUi.cameraSpec,
-                    lightingSpec = "",
-                    colorGradeSpec = "",
-                    promptSuffix = presetUi.promptSnippet
-                )
+                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) }
+                    ?: error("预设已删除或不可用，请刷新后重试")
                 val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset) { step ->
                     undoRedoManager.recordEdit(step)
                     onUndoStateBump()
@@ -186,30 +172,21 @@ internal fun buildStudioWave3Actions(
                 Result.failure(e)
             }
         },
-        onSaveCustomPresetFromShot = { _, name, _, snippet ->
+        onSaveCustomPresetFromShot = { _, name, category, snippet ->
             try {
                 val preset = PromptPreset(
-                        id = "custom_${java.util.UUID.randomUUID()}",
-                        name = name.trim(),
-                        category = PresetCategory.CUSTOM,
-                        lensSpec = "自定义",
-                        lightingSpec = "",
-                        colorGradeSpec = "",
-                        promptSuffix = snippet.trim(),
-                        isBuiltIn = false
-                    )
+                    id = "",
+                    name = name,
+                    category = PresetCategory.CUSTOM,
+                    lensSpec = "",
+                    lightingSpec = "",
+                    colorGradeSpec = "",
+                    promptSuffix = snippet,
+                    customCategoryLabel = category
+                )
                 val saved = withContext(Dispatchers.IO) { repository.presetStore(context.filesDir).saveCustomPreset(preset) }
                 onWave3Refresh()
-                Result.success(
-                    PromptPresetUiItem(
-                        id = saved.id,
-                        name = saved.name,
-                        category = saved.category.label,
-                        promptSnippet = saved.promptSuffix,
-                        cameraSpec = saved.lensSpec,
-                        isBuiltIn = false
-                    )
-                )
+                Result.success(saved.toPresetUiItem())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -413,6 +390,15 @@ internal fun mapContinuityCategoryFromUi(categoryUi: ContinuityCategoryUi): Cont
     ContinuityCategoryUi.WEATHER -> ContinuityCategory.WEATHER_TIME
     ContinuityCategoryUi.OTHER -> ContinuityCategory.LOCATION_STATE
 }
+
+internal fun PromptPreset.toPresetUiItem() = PromptPresetUiItem(
+    id = id,
+    name = name,
+    category = categoryLabel,
+    promptSnippet = promptSuffix,
+    cameraSpec = formatPromptPresetCameraSpec(compositionSpec, lightingSpec),
+    isBuiltIn = isBuiltIn
+)
 
 internal fun formatPromptPresetCameraSpec(
     lensSpec: String,

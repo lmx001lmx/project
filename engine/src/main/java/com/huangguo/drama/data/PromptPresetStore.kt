@@ -13,20 +13,14 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-/**
- * 导演镜头语言与光影预设分类。
- */
 @Serializable
 enum class PresetCategory(val label: String) {
     CINEMA_LIGHTING("光影布光"),
-    CAMERA_GRAMMAR("镜头语法"),
+    CAMERA_GRAMMAR("画面构图"),
     GENRE_MOOD("题材氛围"),
     CUSTOM("自定义预设")
 }
 
-/**
- * 单条导演镜头语言与光影预设模板。
- */
 @Serializable
 data class PromptPreset(
     val id: String,
@@ -36,16 +30,29 @@ data class PromptPreset(
     val lightingSpec: String,
     val colorGradeSpec: String,
     val promptSuffix: String,
-    val isBuiltIn: Boolean = false
+    val isBuiltIn: Boolean = false,
+    val customCategoryLabel: String = ""
+) {
+    val categoryLabel: String
+        get() = if (category == PresetCategory.CUSTOM) customCategoryLabel.trim().ifBlank { category.label } else category.label
+
+    val compositionSpec: String
+        get() = if (category == PresetCategory.CUSTOM && lensSpec.trim() == "自定义" &&
+            lightingSpec.isBlank() && colorGradeSpec.isBlank() && customCategoryLabel.isBlank()
+        ) "" else lensSpec
+}
+
+private fun PromptPreset.normalizedCustom(id: String) = copy(
+    id = id,
+    name = name.trim(),
+    lensSpec = compositionSpec.trim(),
+    lightingSpec = lightingSpec.trim(),
+    colorGradeSpec = colorGradeSpec.trim(),
+    promptSuffix = promptSuffix.trim(),
+    customCategoryLabel = customCategoryLabel.trim(),
+    isBuiltIn = false
 )
 
-/**
- * 「导演镜头语言与光影预设模板库（Prompt Preset Library）」持久化与拼装引擎。
- *
- * - 内置 12 套精选真人影视导演预设，受保护不可删除或覆盖。
- * - 自定义预设原子持久化至 [baseDir]/prompt_presets.json，损坏文件安全降级为空列表。
- * - 提供从分镜提取预设、去重拼装 Prompt、安全应用至镜头（支持锁定保护）以及 JSON 导入导出。
- */
 class PromptPresetStore(private val baseDir: File) {
 
     private val storageFile: File = File(baseDir, PRESETS_FILE_NAME)
@@ -84,23 +91,12 @@ class PromptPresetStore(private val baseDir: File) {
      * 若 ID 为空则自动生成；禁止覆盖内置预设 ID，且强制标记 `isBuiltIn = false`。
      */
     fun saveCustomPreset(preset: PromptPreset): PromptPreset {
-        val normalizedName = preset.name.trim()
-        require(normalizedName.isNotEmpty()) { "预设名称不能为空" }
-
+        require(preset.name.isNotBlank()) { "预设名称不能为空" }
         val candidateId = preset.id.trim().ifEmpty { "custom_${UUID.randomUUID()}" }
         require(candidateId !in BUILT_IN_PRESET_IDS) {
-            "不能覆盖内置导演预设: $candidateId"
+            "不能覆盖内置画面预设 $candidateId"
         }
-
-        val normalized = preset.copy(
-            id = candidateId,
-            name = normalizedName,
-            lensSpec = preset.lensSpec.trim(),
-            lightingSpec = preset.lightingSpec.trim(),
-            colorGradeSpec = preset.colorGradeSpec.trim(),
-            promptSuffix = preset.promptSuffix.trim(),
-            isBuiltIn = false
-        )
+        val normalized = preset.normalizedCustom(candidateId)
 
         return synchronized(lock) {
             val existing = readCustomPresetsLocked().toMutableList()
@@ -135,7 +131,7 @@ class PromptPresetStore(private val baseDir: File) {
     }
 
     /**
-     * 从数据库分镜实体 [StoryboardShotEntity] 提取镜头语言与光影要素，生成并保存为自定义预设。
+     * 从数据库分镜实体 [StoryboardShotEntity] 提取构图、光影与配色要素，生成并保存为自定义预设。
      */
     fun createPresetFromShot(
         name: String,
@@ -156,7 +152,7 @@ class PromptPresetStore(private val baseDir: File) {
     }
 
     /**
-     * 从领域模型 [StoryboardShot] 提取镜头语言与光影要素，生成并保存为自定义预设。
+     * 从领域模型 [StoryboardShot] 提取构图、光影与配色要素，生成并保存为自定义预设。
      */
     fun createPresetFromShot(
         name: String,
@@ -171,7 +167,7 @@ class PromptPresetStore(private val baseDir: File) {
     )
 
     /**
-     * 将预设的镜头语言、布光、调色与风格后缀去重拼装到 [basePrompt]，重复应用保持幂等不重复追加。
+     * 将预设的构图、光影、配色与风格后缀去重拼装到 [basePrompt]。
      */
     fun applyPresetToPrompt(basePrompt: String, preset: PromptPreset): String {
         val trimmedBase = basePrompt.trim()
@@ -185,7 +181,7 @@ class PromptPresetStore(private val baseDir: File) {
         }
 
         val presetFragments = listOf(
-            preset.lensSpec,
+            preset.compositionSpec,
             preset.lightingSpec,
             preset.colorGradeSpec,
             preset.promptSuffix
@@ -213,10 +209,6 @@ class PromptPresetStore(private val baseDir: File) {
         return "$cleanedBase，$suffix"
     }
 
-    /**
-     * 将预设应用至数据库分镜实体 [StoryboardShotEntity]，更新 `visualPrompt` 与 `cameraMovementName`。
-     * 当调用方传入 `isLocked = true` 时，尊重锁定状态原样返回不修改镜头。
-     */
     fun applyPresetToShot(
         shot: StoryboardShotEntity,
         preset: PromptPreset,
@@ -224,16 +216,13 @@ class PromptPresetStore(private val baseDir: File) {
     ): StoryboardShotEntity {
         if (isLocked) return shot
         val updatedPrompt = applyPresetToPrompt(shot.visualPrompt, preset)
+        if (updatedPrompt == shot.visualPrompt) return shot
         return shot.copy(
             visualPrompt = updatedPrompt,
             updatedAt = System.currentTimeMillis()
         )
     }
 
-    /**
-     * 将预设应用至领域分镜模型 [StoryboardShot]，更新 `visualPrompt` 与 `cameraMovement`。
-     * 当调用方传入 `isLocked = true` 时，尊重锁定状态原样返回不修改镜头。
-     */
     fun applyPresetToShot(
         shot: StoryboardShot,
         preset: PromptPreset,
@@ -241,6 +230,7 @@ class PromptPresetStore(private val baseDir: File) {
     ): StoryboardShot {
         if (isLocked) return shot
         val updatedPrompt = applyPresetToPrompt(shot.visualPrompt, preset)
+        if (updatedPrompt == shot.visualPrompt) return shot
         return shot.copy(
             visualPrompt = updatedPrompt,
             updatedAt = System.currentTimeMillis()
@@ -267,22 +257,11 @@ class PromptPresetStore(private val baseDir: File) {
             val toAdd = mutableListOf<PromptPreset>()
 
             for (candidate in parsed) {
-                val normalizedName = candidate.name.trim()
-                if (normalizedName.isEmpty()) continue
-
+                if (candidate.name.isBlank()) continue
                 val candidateId = candidate.id.trim().ifEmpty { "custom_${UUID.randomUUID()}" }
                 if (candidateId in BUILT_IN_PRESET_IDS) continue
                 if (!seenIds.add(candidateId)) continue
-
-                toAdd += candidate.copy(
-                    id = candidateId,
-                    name = normalizedName,
-                    lensSpec = candidate.lensSpec.trim(),
-                    lightingSpec = candidate.lightingSpec.trim(),
-                    colorGradeSpec = candidate.colorGradeSpec.trim(),
-                    promptSuffix = candidate.promptSuffix.trim(),
-                    isBuiltIn = false
-                )
+                toAdd += candidate.normalizedCustom(candidateId)
             }
 
             if (toAdd.isEmpty()) return@synchronized 0
@@ -315,14 +294,14 @@ class PromptPresetStore(private val baseDir: File) {
         }
 
         val lensSpec = lensClauses.joinToString("，").ifBlank {
-            "${scale.label}电影镜头构图"
+            "${scale.label}构图，主体轮廓清晰"
         }
         val lightingSpec = lightingClauses.joinToString("，").ifBlank {
-            "电影级自然戏剧布光"
+            "明暗层次自然"
         }
         val colorGradeSpec = colorClauses.joinToString("，").ifBlank {
             val mood = emotionMood.trim()
-            if (mood.isNotEmpty()) "${mood}氛围电影调色" else "电影写实自然调色"
+            if (mood.isNotEmpty()) "用色调表现${mood}的氛围" else "保持原有配色或灰阶"
         }
         val promptSuffix = extraClauses.joinToString("，").ifBlank {
             visualPrompt.trim().ifBlank { "${scale.label}" }
@@ -403,7 +382,7 @@ class PromptPresetStore(private val baseDir: File) {
         private val CLAUSE_SPLIT_REGEX = Regex("[,，。;；\n]+")
 
         private val LENS_KEYWORDS = listOf(
-            "mm", "定焦", "广角", "长焦", "特写", "景深", "机位", "构图",
+            "mm", "定焦", "广角", "长焦", "特写", "景深", "机位", "构图", "留白", "前景",
             "镜头", "焦段", "荷兰角", "变形", "手摇", "跟拍", "arri", "lens", "focal"
         )
         private val LIGHTING_KEYWORDS = listOf(
@@ -411,7 +390,7 @@ class PromptPresetStore(private val baseDir: File) {
             "过曝", "伦勃朗", "丁达尔", "霓虹", "light", "shadow", "backlight", "chiaroscuro"
         )
         private val COLOR_KEYWORDS = listOf(
-            "色", "调", "暖金", "冷月", "青橙", "饱和", "对比", "反差",
+            "色", "调", "暖金", "冷月", "青橙", "饱和", "对比", "反差", "网点", "灰阶", "浓墨", "淡墨",
             "胶片", "复古", "滤镜", "暮色", "grade", "tone", "palette", "film"
         )
 
@@ -425,10 +404,37 @@ class PromptPresetStore(private val baseDir: File) {
 
         private val presetListSerializer = ListSerializer(PromptPreset.serializer())
 
-        /**
-         * 内置 12 套精选真人影视导演镜头语言与光影预设。
-         */
         val BUILT_IN_PRESETS: List<PromptPreset> = listOf(
+            PromptPreset(
+                id = "builtin_comic_screentone",
+                name = "黑白线稿与网点",
+                category = PresetCategory.CAMERA_GRAMMAR,
+                lensSpec = "用前景轮廓框住主体，视线方向留白",
+                lightingSpec = "背光面用整块黑影概括，受光边缘留白",
+                colorGradeSpec = "黑白灰三阶，疏密网点区分远近",
+                promptSuffix = "外轮廓粗线收笔，细线刻画表情和衣褶",
+                isBuiltIn = true
+            ),
+            PromptPreset(
+                id = "builtin_comic_ink",
+                name = "水墨留白",
+                category = PresetCategory.GENRE_MOOD,
+                lensSpec = "主体偏置，背景大幅留白",
+                lightingSpec = "以纸白表现亮部，淡墨铺出暗面",
+                colorGradeSpec = "近景浓墨，远景淡墨渐隐",
+                promptSuffix = "干笔勾勒主体，湿笔晕染背景，保留纸纹",
+                isBuiltIn = true
+            ),
+            PromptPreset(
+                id = "builtin_comic_cel",
+                name = "彩漫冷暖光影",
+                category = PresetCategory.CINEMA_LIGHTING,
+                lensSpec = "主体轮廓清晰，背景简化为分层色块",
+                lightingSpec = "暖色侧光照亮主体，投影边缘利落",
+                colorGradeSpec = "冷蓝暗部衬托暖橙亮部，背景降低饱和度",
+                promptSuffix = "清晰墨线搭配平涂色块，高光集中在视觉焦点",
+                isBuiltIn = true
+            ),
             PromptPreset(
                 id = "builtin_cold_moon_ancient_backlight",
                 name = "冷月古装逆光",

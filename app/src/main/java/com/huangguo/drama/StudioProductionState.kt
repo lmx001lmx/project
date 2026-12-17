@@ -75,16 +75,7 @@ internal fun studioProductionActions(
                 warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
             )
         }
-        wave3PromptPresets = presets.map { p ->
-            PromptPresetUiItem(
-                id = p.id,
-                name = p.name,
-                category = p.category.label,
-                promptSnippet = p.promptSuffix,
-                cameraSpec = formatPromptPresetCameraSpec(p.lensSpec, p.lightingSpec),
-                isBuiltIn = p.isBuiltIn
-            )
-        }
+        wave3PromptPresets = presets.map { it.toPresetUiItem() }
     }
     LaunchedEffect(projectId, eps, shots, chars, wave3RefreshTick) {
         kotlinx.coroutines.delay(150)

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -131,6 +132,11 @@ class Wave3UiIntegrationTest {
         composeRule.onNodeWithTag("${Wave3TestTags.CONTINUITY_ITEM_PREFIX}c1").assertDoesNotExist()
     }
 
+    private fun panel(index: Int, episodeId: String = "ep") = StoryboardShot(
+        id = "shot_$index", episodeId = episodeId, projectId = "project", shotIndex = index,
+        visualPrompt = "画面 $index", dialogue = ""
+    )
+
     @Test
     fun promptPresetLibraryPanelSwitchesTabsAppliesAndSavesCustomPreset() {
         var presets by mutableStateOf(
@@ -152,7 +158,9 @@ class Wave3UiIntegrationTest {
                 )
             )
         )
-        val appliedToSelected = mutableListOf<String>()
+        val shots = listOf(panel(1), panel(2), panel(3, "other"), panel(4))
+        var lockedIds by mutableStateOf(setOf("shot_4"))
+        val appliedToSelected = mutableListOf<Pair<String, String>>()
         val appliedToUnlocked = mutableListOf<String>()
         val savedCustom = mutableListOf<Triple<String, String, String>>()
         val deletedCustom = mutableListOf<String>()
@@ -161,9 +169,10 @@ class Wave3UiIntegrationTest {
             HuangguoTheme {
                 PromptPresetLibraryPanel(
                     presets = presets,
-                    selectedShotLabel = "镜 #2",
-                    unlockedShotCount = 6,
-                    onApplyToSelectedShot = { appliedToSelected += it.id },
+                    episodeId = "ep",
+                    shots = shots,
+                    lockedShotIds = lockedIds,
+                    onApplyToSelectedShot = { id, preset -> appliedToSelected += (id to preset.id) },
                     onApplyToUnlockedShots = { appliedToUnlocked += it.id },
                     onSaveCustomPreset = { name, category, prompt ->
                         savedCustom += Triple(name, category, prompt)
@@ -193,12 +202,20 @@ class Wave3UiIntegrationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_CONTENT).assertIsDisplayed()
 
-        // 默认在内置预设标签页，验证套用到选中镜头与套用到未锁定镜头
         composeRule.onNodeWithText("雨夜冷蓝逆光").assertIsDisplayed()
-        composeRule.onNodeWithTag("${Wave3TestTags.PRESET_APPLY_SELECTED_PREFIX}builtin_noir").performClick()
+        val applySelected = composeRule.onNodeWithTag("${Wave3TestTags.PRESET_APPLY_SELECTED_PREFIX}builtin_noir")
+        applySelected.assertIsNotEnabled()
+        composeRule.onNodeWithText("第 3 格").assertDoesNotExist()
+        composeRule.onNodeWithText("第 4 格").assertDoesNotExist()
+        composeRule.onNodeWithText("第 2 格").performClick()
+        composeRule.onNodeWithText("套用到第 2 格").assertIsDisplayed()
+        applySelected.performClick()
+        composeRule.runOnIdle { lockedIds = lockedIds + "shot_2" }
+        applySelected.assertIsNotEnabled()
+        composeRule.onNodeWithText("第 2 格").assertDoesNotExist()
         composeRule.onNodeWithTag("${Wave3TestTags.PRESET_APPLY_UNLOCKED_PREFIX}builtin_noir").performClick()
         composeRule.waitForIdle()
-        assertEquals(listOf("builtin_noir"), appliedToSelected)
+        assertEquals(listOf("shot_2" to "builtin_noir"), appliedToSelected)
         assertEquals(listOf("builtin_noir"), appliedToUnlocked)
 
         // 切换到自定义预设标签页并删除已有自定义预设
@@ -214,12 +231,14 @@ class Wave3UiIntegrationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_SAVE_FORM).assertIsDisplayed()
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_INPUT_NAME).performTextInput("古风烛火特写")
-        composeRule.onNodeWithTag(Wave3TestTags.PRESET_INPUT_PROMPT).performTextInput("85mm 人像特写，摇曳暖橙烛光，低照度电影质感")
+        composeRule.onNodeWithTag(Wave3TestTags.PRESET_INPUT_CATEGORY).performTextInput("  古风彩漫  ")
+        composeRule.onNodeWithTag(Wave3TestTags.PRESET_INPUT_PROMPT).performTextInput("人物特写，暖橙烛光，深色平涂阴影")
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_CONFIRM_SAVE_BTN).performClick()
         composeRule.waitForIdle()
 
         assertEquals(1, savedCustom.size)
-        assertEquals("古风烛火特写", savedCustom.first().first)
+        assertEquals(Triple("古风烛火特写", "古风彩漫", "人物特写，暖橙烛光，深色平涂阴影"), savedCustom.single())
+        composeRule.onNodeWithText("古风彩漫").assertIsDisplayed()
         composeRule.onNodeWithText("古风烛火特写").assertIsDisplayed()
     }
 
@@ -261,9 +280,10 @@ class Wave3UiIntegrationTest {
                                     isBuiltIn = true
                                 )
                             ),
-                            selectedShotLabel = "镜 #1",
-                            unlockedShotCount = 3,
-                            onApplyToSelectedShot = {},
+                            episodeId = "ep",
+                            shots = listOf(panel(1), panel(2), panel(3)),
+                            lockedShotIds = emptySet(),
+                            onApplyToSelectedShot = { _, _ -> },
                             onApplyToUnlockedShots = {},
                             onSaveCustomPreset = { _, _, _ -> }
                         )
