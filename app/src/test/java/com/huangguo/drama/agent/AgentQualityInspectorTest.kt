@@ -52,7 +52,7 @@ class AgentQualityInspectorTest {
     private fun buildSampleProject(title: String = "逆天剑尊"): DramaProject = DramaProject(
         id = "proj_01",
         title = title,
-        genre = DramaGenre.XIANXIA,
+        genre = DramaGenre.XIANXIA_FANTASY,
         logline = "暴雨夜断剑重逢。",
         visualStyle = "精致国漫厚涂质感",
         aspectRatio = "3:4"
@@ -62,7 +62,7 @@ class AgentQualityInspectorTest {
         val director = AgentModelProfile(
             id = "p_dir",
             name = "总脑模型",
-            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             modelName = "gpt-4o",
             apiKeyAlias = "k_dir"
@@ -70,7 +70,7 @@ class AgentQualityInspectorTest {
         val script = AgentModelProfile(
             id = "p_scr",
             name = "编剧模型",
-            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             modelName = "gpt-4o-mini",
             apiKeyAlias = "k_scr"
@@ -78,7 +78,7 @@ class AgentQualityInspectorTest {
         val image = AgentModelProfile(
             id = "p_img",
             name = "生图模型",
-            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             modelName = "gpt-image-1",
             apiKeyAlias = "k_img"
@@ -86,7 +86,7 @@ class AgentQualityInspectorTest {
         val vision = AgentModelProfile(
             id = "p_vis",
             name = "视觉质检模型",
-            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             modelName = "gpt-4o-mini",
             apiKeyAlias = "k_vis"
