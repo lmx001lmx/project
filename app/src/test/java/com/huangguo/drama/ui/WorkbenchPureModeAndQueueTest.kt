@@ -184,7 +184,7 @@ class WorkbenchPureModeAndQueueTest {
     fun mainNavigationIncludesDirectorOnlyWhenAvailable() {
         val tabs = mainTabs(agentEnabled = true)
         assertEquals(listOf("agent_director", "workbench", "queue", "models"), tabs.map { it.route })
-        assertEquals(listOf("总导演", "工作台", "队列", "模型"), tabs.map { it.label })
+        assertEquals(listOf("AI漫改", "漫画书架", "队列", "模型"), tabs.map { it.label })
         assertEquals(listOf(TopTab.WORKBENCH, TopTab.QUEUE, TopTab.MODELS), mainTabs(agentEnabled = false))
 
         assertFalse(tabs.any { it.label.contains("剧场") || it.label.contains("刷剧") })

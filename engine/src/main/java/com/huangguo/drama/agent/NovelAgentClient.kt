@@ -820,12 +820,7 @@ class NovelAgentClient(
                 throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
                 currentCoroutineContext().ensureActive()
-                if (attempt < maxRetries && submission?.unresolved != true) {
-                    val delayMs = computeBackoffDelayMs(attempt, null)
-                    delay(delayMs)
-                } else {
-                    throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
-                }
+                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")

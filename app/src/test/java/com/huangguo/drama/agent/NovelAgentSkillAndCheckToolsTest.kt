@@ -135,7 +135,7 @@ class NovelAgentSkillAndCheckToolsTest {
             ?.get("enum")?.jsonArray
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
             .orEmpty()
-        assertEquals(listOf("image", "video", "voiceover"), mediaTypeEnum)
+        assertEquals(listOf("image"), mediaTypeEnum)
     }
 
     @Test

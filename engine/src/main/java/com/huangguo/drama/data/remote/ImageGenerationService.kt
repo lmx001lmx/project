@@ -1130,7 +1130,7 @@ class ImageGenerationService(
 
     private suspend fun downloadImageToFile(url: String, outputFile: File, providerBase: String) = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
-        if (!isValidPublicHttpUrl(trimmedUrl)) {
+        if (!isValidDownloadUrl(trimmedUrl, providerBase)) {
             throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
         }
         val request = try {
@@ -1834,6 +1834,19 @@ class ImageHostUploader(
         const val DEFAULT_LITTERBOX_UPLOAD_URL =
             "https://litterbox.catbox.moe/resources/internals/api.php"
     }
+}
+
+private fun isValidDownloadUrl(url: String, providerBase: String): Boolean {
+    if (isValidPublicHttpUrl(url)) return true
+    val parsedUrl = url.trim().toHttpUrlOrNull() ?: return false
+    val parsedBase = providerBase.trim().toHttpUrlOrNull() ?: return false
+    if (!parsedUrl.scheme.equals("http", ignoreCase = true) && !parsedUrl.scheme.equals("https", ignoreCase = true)) {
+        return false
+    }
+    val urlHost = parsedUrl.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
+    val baseHost = parsedBase.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
+    val isLoopback = urlHost == "localhost" || urlHost == "127.0.0.1" || urlHost == "::1"
+    return isLoopback && urlHost == baseHost
 }
 
 private fun isValidPublicHttpUrl(url: String): Boolean {

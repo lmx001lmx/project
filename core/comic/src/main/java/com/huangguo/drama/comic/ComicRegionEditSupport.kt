@@ -296,7 +296,7 @@ object ComicRegionMaskCompositor {
         outputFile: File
     ): Boolean {
         val bitmap = try {
-            Bitmap.createBitmap(dstWidth, dstHeight, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(dstWidth, dstHeight, Bitmap.Config.ARGB_8888) ?: return false
         } catch (_: Throwable) {
             return false
         }
