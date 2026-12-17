@@ -83,11 +83,9 @@ internal fun AgentComicRuntime.splitPanel(panelId: String) {
     val current = activeComicChapter ?: return
     launchComicTask("拆格") {
         val updated = withContext(Dispatchers.IO) { store.splitPanel(pid, current.id, panelId, current) }
-        if (updated != null) {
-            activeComicChapter = updated
-            refreshComicSummaries(store)
-            Toast.makeText(context, "已拆分为相邻两格", Toast.LENGTH_SHORT).show()
-        }
+        activeComicChapter = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
+        refreshComicSummaries(store)
+        Toast.makeText(context, "已拆分为相邻两格", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -96,11 +94,9 @@ internal fun AgentComicRuntime.mergeAdjacentPanels(firstPanelId: String, secondP
     val current = activeComicChapter ?: return
     launchComicTask("合并分格") {
         val updated = withContext(Dispatchers.IO) { store.mergeAdjacentPanels(pid, current.id, firstPanelId, secondPanelId, current) }
-        if (updated != null) {
-            activeComicChapter = updated
-            refreshComicSummaries(store)
-            Toast.makeText(context, "已合并两格内容", Toast.LENGTH_SHORT).show()
-        }
+        activeComicChapter = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
+        refreshComicSummaries(store)
+        Toast.makeText(context, "已合并两格内容", Toast.LENGTH_SHORT).show()
     }
 }
 

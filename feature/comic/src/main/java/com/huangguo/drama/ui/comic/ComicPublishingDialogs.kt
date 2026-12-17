@@ -66,12 +66,13 @@ internal fun ComicInsertPanelDialog(
     chapter: ComicChapter,
     isBusy: Boolean,
     onDismiss: () -> Unit,
+    initialIndex: Int = chapter.panels.size,
     onConfirm: (ComicPanel, Int) -> Unit
 ) {
     var prompt by remember(chapter.id) { mutableStateOf("") }
     var characters by remember(chapter.id) { mutableStateOf("") }
     var scene by remember(chapter.id) { mutableStateOf("") }
-    var position by remember(chapter.id) { mutableStateOf((chapter.panels.size + 1).toString()) }
+    var position by remember(chapter.id, initialIndex) { mutableStateOf((initialIndex + 1).toString()) }
     val index = position.toIntOrNull()?.minus(1)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -96,8 +97,10 @@ internal fun ComicInsertPanelDialog(
                 onClick = {
                     val insert = requireNotNull(index)
                     onConfirm(ComicPanel(id = "panel_${UUID.randomUUID()}", panelIndex = insert,
-                        aspect = chapter.panels.getOrNull(insert)?.aspect ?: chapter.panels.lastOrNull()?.aspect
-                            ?: ComicPanelAspect.WIDE_16_9,
+                        aspect = chapter.panels.sortedBy { it.panelIndex }.let { ordered ->
+                            ordered.getOrNull(insert - 1)?.aspect ?: ordered.firstOrNull()?.aspect
+                                ?: ComicPanelAspect.PORTRAIT_3_4
+                        },
                         visualPrompt = prompt.trim(), sceneName = scene.trim(),
                         characterNames = characters.split(",", "，").map(String::trim).filter(String::isNotEmpty).distinct()), insert)
                 }) { Text("创建分格") }

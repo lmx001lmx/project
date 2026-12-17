@@ -111,12 +111,16 @@ fun ComicPanelEditorDialog(
     onOpenInpaintOrCandidates: ((panelId: String, initialTab: Int) -> Unit)? = null,
     onApplyBubbleStyleToChapter: ((bubble: ComicSpeechBubble) -> Unit)? = null,
     onReview: (() -> Unit)? = null,
-    onConfirmReplacement: (() -> Unit)? = null
+    onConfirmReplacement: (() -> Unit)? = null,
+    onSplit: (() -> Unit)? = null,
+    onMergeNext: (() -> Unit)? = null,
+    onInsertAfter: (() -> Unit)? = null
 ) {
     val expected = remember(panel.id, panel.revision) { panel }
     val scope = rememberCoroutineScope()
     var saving by remember(panel.id, panel.revision) { mutableStateOf(false) }
-    var saveFailed by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    var saveError by remember(panel.id, panel.revision) { mutableStateOf<String?>(null) }
+    var structureAction by remember(panel, chapterVersion) { mutableStateOf<PanelStructureAction?>(null) }
     val editableBubbles = remember(panel.id, panel.revision) {
         mutableStateListOf<ComicSpeechBubble>().apply { addAll(panel.bubbles) }
     }
@@ -137,6 +141,8 @@ fun ComicPanelEditorDialog(
     val trimmedCamera = cameraAngleDraft.trim()
     val drawingChanged = trimmedPrompt != expected.visualPrompt || trimmedCamera != expected.cameraAngle ||
         parsedCharacters != expected.characterNames || aspectDraft != expected.aspect
+    val hasDraft = drawingChanged || editableBubbles != expected.bubbles
+    val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id, panel.revision) { mutableIntStateOf(0) }
     var dragTailMode by remember(panel.id, panel.revision) { mutableStateOf(false) }
 
@@ -174,7 +180,8 @@ fun ComicPanelEditorDialog(
                         )
                         Text(
                             text = when {
-                                saveFailed -> "保存失败，分格可能已变化。修改已保留，请核对后重试。"
+                                saving -> "正在保存分格…"
+                                saveError != null -> "保存失败，修改已保留。$saveError"
                                 isBusy -> "漫画任务进行中，完成后可保存修改"
                                 else -> "修改气泡与元数据不重新生图，0 费用即时生效"
                             },
@@ -248,11 +255,23 @@ fun ComicPanelEditorDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 460.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (onSplit != null || onMergeNext != null || onInsertAfter != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (onSplit != null) PanelActionChip(PanelStructureAction.SPLIT.label, enabled = canRestructure,
+                                onClick = { structureAction = PanelStructureAction.SPLIT })
+                            if (onMergeNext != null) PanelActionChip(PanelStructureAction.MERGE.label, enabled = canRestructure,
+                                onClick = { structureAction = PanelStructureAction.MERGE })
+                            if (onInsertAfter != null) PanelActionChip("后插一格", enabled = canRestructure,
+                                onClick = onInsertAfter)
+                        }
+                        if (hasDraft) Text("请先保存当前修改，再拆分、合并或插入分格。", color = HuangguoColors.TextMuted)
+                    }
                     if (panel.canConfirmReplacement && onConfirmReplacement != null) {
                         Text("请核对替换图与已保存的画面描述。确认后可单独送检。", color = HuangguoColors.WarningInk)
                         TextButton(onClick = onConfirmReplacement, enabled = !isBusy && !saving && !drawingChanged) {
@@ -711,8 +730,13 @@ fun ComicPanelEditorDialog(
                             saving = true
                             scope.launch {
                                 try {
-                                    saveFailed = onSave(expected, draft).isFailure
-                                    if (!saveFailed) onDismiss()
+                                    saveError = null
+                                    onSave(expected, draft).getOrThrow()
+                                    onDismiss()
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    saveError = failure.message?.take(120)?.takeIf { it.isNotBlank() } ?: "请核对分格版本后重试。"
                                 } finally { saving = false }
                             }
                         },
@@ -738,6 +762,23 @@ fun ComicPanelEditorDialog(
         }
     }
 
+    structureAction?.let { action ->
+        val split = action == PanelStructureAction.SPLIT
+        AlertDialog(
+            onDismissRequest = { structureAction = null },
+            title = { Text("${action.label}？") },
+            text = { Text(if (split) "对白将分到相邻两格，新分格需要绘制。" else "将合并画面描述及对白并移除下一格，请重新核对画稿。") },
+            confirmButton = {
+                TextButton(enabled = canRestructure, onClick = {
+                    if (structureAction != null) {
+                        structureAction = null
+                        if (split) onSplit?.invoke() else onMergeNext?.invoke()
+                    }
+                }) { Text("确认${action.label}") }
+            },
+            dismissButton = { TextButton(onClick = { structureAction = null }) { Text("保留原样") } }
+        )
+    }
     if (showDeletePanelConfirm) {
         AlertDialog(
             onDismissRequest = { showDeletePanelConfirm = false },
@@ -781,6 +822,11 @@ fun ComicPanelEditorDialog(
         )
     }
 }
+
+private enum class PanelStructureAction(val label: String) {
+    SPLIT("拆分此格"), MERGE("合并下一格")
+}
+
 @Composable
 private fun PanelActionChip(
     label: String,

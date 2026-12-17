@@ -126,7 +126,7 @@ fun ComicReaderScreen(
         }
     }
     var publicationChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
-    var insertChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
+    var insertTarget by remember(chapter.projectId, chapter.id) { mutableStateOf<Pair<ComicChapter, Int>?>(null) }
     var showOmnibus by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showReaderMenu by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
@@ -181,12 +181,9 @@ fun ComicReaderScreen(
     }
     val readyCount = measuredReady?.coerceAtMost(chapter.panels.size)
     val missingCount = chapter.panels.size - (readyCount ?: chapter.panels.size)
-    val editingPanelIndex = remember(chapter.panels, editingPanelId) {
-        editingPanelId?.let { targetId -> chapter.panels.indexOfFirst { it.id == targetId } } ?: -1
-    }
-    val editingPanel = remember(chapter.panels, editingPanelIndex) {
-        chapter.panels.getOrNull(editingPanelIndex)
-    }
+    val orderedPanels = remember(chapter.panels) { chapter.panels.sortedBy { it.panelIndex } }
+    val editingPanelIndex = editingPanelId?.let { targetId -> orderedPanels.indexOfFirst { it.id == targetId } } ?: -1
+    val editingPanel = orderedPanels.getOrNull(editingPanelIndex)
     val viewingPanel = remember(chapter.panels, viewingPanelId) {
         viewingPanelId?.let { targetId -> chapter.panels.firstOrNull { it.id == targetId } }
     }
@@ -347,7 +344,7 @@ fun ComicReaderScreen(
                     ReaderDialog.Snapshots -> showSnapshotsDialog = true
                     ReaderDialog.Aspect -> showAspectDialog = true
                     ReaderDialog.Layout -> showAdvancedLayoutDialog = true
-                    ReaderDialog.Insert -> insertChapter = chapter
+                    ReaderDialog.Insert -> insertTarget = chapter to chapter.panels.size
                     ReaderDialog.Omnibus -> showOmnibus = true
                     ReaderDialog.Rename -> showRenameDialog = true
                     ReaderDialog.Delete -> showDeleteChapterConfirm = true
@@ -385,6 +382,20 @@ fun ComicReaderScreen(
             onRegenerate = { promptOverride ->
                 onRegeneratePanel(editingPanel.id, promptOverride)
                 editingPanelId = null
+            },
+            onSplit = {
+                editingPanelId = null
+                studioCallbacks.onSplitPanel(editingPanel.id)
+            },
+            onMergeNext = orderedPanels.getOrNull(editingPanelIndex + 1)?.let { next ->
+                {
+                    editingPanelId = null
+                    studioCallbacks.onMergeAdjacentPanels(editingPanel.id, next.id)
+                }
+            },
+            onInsertAfter = {
+                editingPanelId = null
+                insertTarget = chapter to (editingPanelIndex + 1)
             },
             onMoveUp = { onMovePanelUp(editingPanel.id) },
             onMoveDown = { onMovePanelDown(editingPanel.id) },
@@ -721,11 +732,11 @@ fun ComicReaderScreen(
                 publicationChapter = null
             })
     }
-    insertChapter?.let { expected ->
-        ComicInsertPanelDialog(expected, isBusy, onDismiss = { insertChapter = null },
+    insertTarget?.let { (expected, indexAfter) ->
+        ComicInsertPanelDialog(expected, isBusy, initialIndex = indexAfter, onDismiss = { insertTarget = null },
             onConfirm = { panel, index ->
                 onInsertPanel(expected, panel, index)
-                insertChapter = null
+                insertTarget = null
             })
     }
     if (showOmnibus) {

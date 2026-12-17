@@ -79,7 +79,10 @@ class ComicReaderEditingRegressionTest {
                     onDismiss = {},
                     onSave = { _, _ -> saveResult.await() },
                     onRegenerate = { regenerations++ },
-                    onReplacePanelImage = { replacements++ }
+                    onReplacePanelImage = { replacements++ },
+                    onSplit = {},
+                    onMergeNext = {},
+                    onInsertAfter = {}
                 )
             }
         }
@@ -88,13 +91,44 @@ class ComicReaderEditingRegressionTest {
         composeRule.onNodeWithText("保存修改（0 费用即时生效）").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("从相册换图").assertIsNotEnabled()
+        listOf("拆分此格", "合并下一格", "后插一格", "从相册换图").forEach {
+            composeRule.onNodeWithText(it).assertIsNotEnabled()
+        }
         composeRule.onNodeWithText("按提示词重绘此格").performScrollTo().assertIsNotEnabled()
         assertEquals(0, replacements)
         assertEquals(0, regenerations)
 
         composeRule.runOnIdle { saveResult.complete(Result.success(Unit)) }
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun splitAndMergeRequireConfirmationAndDispatchOnlyTheChosenAction() {
+        val actions = mutableListOf<String>()
+        val current = panel("panel", 0)
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicPanelEditorDialog(
+                    panel = current,
+                    chapterVersion = 1,
+                    onDismiss = {},
+                    onSave = { _, _ -> Result.success(Unit) },
+                    onRegenerate = {},
+                    onSplit = { actions += "split" },
+                    onMergeNext = { actions += "merge" },
+                    onInsertAfter = { actions += "insert" }
+                )
+            }
+        }
+        composeRule.onNodeWithText("拆分此格").performScrollTo().performClick()
+        composeRule.onNodeWithText("保留原样").performClick()
+        composeRule.onNodeWithText("合并下一格").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(emptyList<String>(), actions) }
+        composeRule.onNodeWithText("确认合并下一格").performClick()
+        composeRule.onNodeWithText("拆分此格").performScrollTo().performClick()
+        composeRule.onNodeWithText("确认拆分此格").performClick()
+        composeRule.onNodeWithText("后插一格").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(listOf("merge", "split", "insert"), actions) }
     }
 
     private fun showReader(chapter: ComicChapter) {
