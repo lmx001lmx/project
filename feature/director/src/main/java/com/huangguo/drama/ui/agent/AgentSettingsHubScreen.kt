@@ -55,7 +55,7 @@ fun AgentSettingsHubScreen(
     enabledSkillCount: Int = 0,
     totalSkillCount: Int = 0,
     onOpenQueue: (() -> Unit)? = null,
-    onOpenLegacyStudio: (() -> Unit)? = null,
+    onOpenProjectStudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showApprovalDialog by remember { mutableStateOf(false) }
@@ -169,12 +169,12 @@ fun AgentSettingsHubScreen(
                 )
             }
 
-            if (onOpenLegacyStudio != null) {
+            if (onOpenProjectStudio != null) {
                 WarmPaperSettingRow(
                     title = "专业精细工作台",
                     subtitle = "进入分格排版、逐镜重绘、角色设定集与 PDF / CBZ 漫画导出。",
                     value = if (projectCount > 0) "共 $projectCount 部作品 · 进入工作台" else "进入工作台",
-                    onClick = onOpenLegacyStudio
+                    onClick = onOpenProjectStudio
                 )
             }
 

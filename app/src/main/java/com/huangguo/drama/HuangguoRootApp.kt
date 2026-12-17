@@ -228,7 +228,7 @@ fun HuangguoRootApp(
                 projects.filterNot { records[it.id]?.isTrashed == true }
             }.orEmpty(),
             onImportNovelFile = importNovel,
-            onOpenLegacyStudio = { activeProjectId ->
+            onOpenProjectStudio = { activeProjectId ->
                 if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
                 else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
             },

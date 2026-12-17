@@ -56,7 +56,7 @@ fun AgentPipelineStatusSheet(
     onPauseRun: () -> Unit,
     onOpenBible: () -> Unit,
     onOpenQueue: (() -> Unit)? = null,
-    onOpenLegacyStudio: (() -> Unit)? = null,
+    onOpenProjectStudio: (() -> Unit)? = null,
     onInspectTool: (com.huangguo.drama.agent.AgentToolInvocation) -> Unit,
     onTriggerQualityCheck: (() -> Unit)? = null
 ) {
@@ -149,7 +149,7 @@ fun AgentPipelineStatusSheet(
                 onPauseRun = onPauseRun,
                 onOpenBible = onOpenBible,
                 onOpenQueue = onOpenQueue,
-                onOpenLegacyStudio = onOpenLegacyStudio,
+                onOpenProjectStudio = onOpenProjectStudio,
                 onDismiss = onDismiss
             )
         }

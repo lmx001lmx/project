@@ -110,9 +110,10 @@ internal fun ComicInsertPanelDialog(
 }
 
 @Composable
-internal fun ComicOmnibusDialog(
+fun ComicOmnibusDialog(
     chapters: List<ComicChapterSummary>,
     isBusy: Boolean,
+    initialTitle: String = "漫画合集",
     onDismiss: () -> Unit,
     onConfirm: (List<String>, String, Boolean, Boolean, Boolean) -> Unit
 ) {
@@ -123,8 +124,8 @@ internal fun ComicOmnibusDialog(
             versions.mapIndexed { index, chapter -> chapter.id to index + 1 }
         }.toMap()
     }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
-    var title by remember { mutableStateOf("漫画合集") }
+    var selected by remember(chapters) { mutableStateOf(emptySet<String>()) }
+    var title by remember(initialTitle) { mutableStateOf(initialTitle.trim().ifBlank { "漫画合集" }.take(100)) }
     var pdf by remember { mutableStateOf(true) }
     var cbz by remember { mutableStateOf(false) }
     var includeCoverAndToc by remember { mutableStateOf(true) }
@@ -145,7 +146,9 @@ internal fun ComicOmnibusDialog(
                 ordered.forEachIndexed { index, chapter ->
                     Column {
                         Row(modifier = Modifier.fillMaxWidth()) {
-                            Checkbox(checked = chapter.id in selected, onCheckedChange = { checked ->
+                            Checkbox(checked = chapter.id in selected,
+                                enabled = !isBusy && chapter.panelCount > 0 && chapter.readyPanelCount == chapter.panelCount,
+                                onCheckedChange = { checked ->
                                 selected = if (checked) selected + chapter.id else selected - chapter.id
                             })
                             Text("第 ${chapter.chapterNumber} 话 · ${chapter.title}\n${chapter.readyPanelCount}/${chapter.panelCount} 格就绪 · 版本 ${editions[chapter.id]}\n" +

@@ -59,7 +59,7 @@ fun AgentNovelBibleSheet(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     episodes: List<Episode>,
-    onPlayVideo: (String) -> Unit,
+    onOpenComicFile: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -202,9 +202,9 @@ fun AgentNovelBibleSheet(
                             ) { episode ->
                                 EpisodeBibleCard(
                                     episode = episode,
-                                    onPlayVideo = { path ->
+                                    onOpenComicFile = { path ->
                                         onDismiss()
-                                        onPlayVideo(path)
+                                        onOpenComicFile(path)
                                     }
                                 )
                             }
@@ -400,7 +400,7 @@ private fun SceneBibleCard(scene: SceneAsset) {
 @Composable
 private fun EpisodeBibleCard(
     episode: Episode,
-    onPlayVideo: (String) -> Unit
+    onOpenComicFile: (String) -> Unit
 ) {
     val isExported = episode.exportedComicPath.isNotBlank()
     val hasSource = episode.sourceNovelText.isNotBlank()
@@ -485,7 +485,7 @@ private fun EpisodeBibleCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(HuangguoColors.SuccessSoftBg)
-                        .clickable { onPlayVideo(episode.exportedComicPath) }
+                        .clickable { onOpenComicFile(episode.exportedComicPath) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)

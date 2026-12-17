@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -132,9 +131,10 @@ fun AgentBookshelfDrawerContent(
     episodes: List<Episode>,
     onSelectProject: (String) -> Unit,
     onCreateNewNovelChat: () -> Unit,
-    onPlayVideo: (String) -> Unit,
-    onMergeLongFilm: () -> Unit,
-    onOpenLegacyStudio: (() -> Unit)? = null,
+    onOpenComicFile: (String) -> Unit,
+    onOpenOmnibus: (() -> Unit)?,
+    panelProgress: String?,
+    onOpenProjectStudio: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier,
     validExports: List<Episode>,
@@ -398,10 +398,17 @@ fun AgentBookshelfDrawerContent(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 if (showBooks) {
-                    items(projects.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) ||
-                        it.genre.label.contains(searchQuery.trim(), ignoreCase = true) }, key = { "book_${it.id}" }) { book ->
+                    val books = projects.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) ||
+                        it.genre.label.contains(searchQuery.trim(), ignoreCase = true) }
+                    if (books.isEmpty()) {
+                        item(key = "empty_books") {
+                            Text(if (projects.isEmpty()) "书架暂无项目，导入小说后可在这里切换" else "没有匹配的项目")
+                        }
+                    }
+                    items(books, key = { "book_${it.id}" }) { book ->
                         TextButton(onClick = { onSelectProject(book.id); onCloseDrawer() }) {
-                            Text("${book.title} · ${book.aspectRatio}")
+                            val progress = if (book.id == activeProjectId && panelProgress != null) " · $panelProgress" else ""
+                            Text("${book.title} · ${book.aspectRatio}$progress")
                         }
                     }
                 } else if (history.isEmpty()) {
@@ -553,7 +560,7 @@ fun AgentBookshelfDrawerContent(
 
                 // 已导出漫画章节快捷入口
                 if (completedEpisodes.isNotEmpty()) {
-                    item(key = "section_completed_videos") {
+                    item(key = "section_exported_comics") {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "已导出漫画 (${completedEpisodes.size})",
@@ -564,7 +571,7 @@ fun AgentBookshelfDrawerContent(
                         )
                     }
 
-                    items(completedEpisodes, key = { "video_${it.id}" }) { ep ->
+                    items(completedEpisodes, key = { "exported_comic_${it.id}" }) { ep ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -572,7 +579,7 @@ fun AgentBookshelfDrawerContent(
                                 .background(HuangguoColors.SurfaceCard)
                                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    onPlayVideo(ep.exportedComicPath)
+                                    onOpenComicFile(ep.exportedComicPath)
                                     onCloseDrawer()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -587,7 +594,7 @@ fun AgentBookshelfDrawerContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
+                                    imageVector = HuangguoIcons.Bookmark,
                                     contentDescription = "打开",
                                     tint = HuangguoColors.EmeraldDone,
                                     modifier = Modifier.size(16.dp)
@@ -611,10 +618,12 @@ fun AgentBookshelfDrawerContent(
                         }
                     }
 
-                    item(key = "merge_long_film_button") {
+                }
+                if (onOpenOmnibus != null) {
+                    item(key = "export_comic_omnibus") {
                         OutlinedButton(
                             onClick = {
-                                onMergeLongFilm()
+                                onOpenOmnibus()
                                 onCloseDrawer()
                             },
                             shape = RoundedCornerShape(999.dp),
@@ -628,13 +637,13 @@ fun AgentBookshelfDrawerContent(
                                 .padding(top = 4.dp)
                         ) {
                             Icon(
-                                imageVector = HuangguoIcons.VideoLibrary,
+                                imageVector = HuangguoIcons.Bookmark,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "导出全本合订本 (${completedEpisodes.size} 章)",
+                                text = "选择话次导出合订本",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -644,7 +653,7 @@ fun AgentBookshelfDrawerContent(
             }
 
             // 5. 底部快捷入口条（模型 / 队列 / 工作台）
-            if (onOpenModelSettings != null || onOpenQueue != null || onOpenLegacyStudio != null) {
+            if (onOpenModelSettings != null || onOpenQueue != null || onOpenProjectStudio != null) {
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -671,12 +680,12 @@ fun AgentBookshelfDrawerContent(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    if (onOpenLegacyStudio != null) {
+                    if (onOpenProjectStudio != null) {
                         DrawerFooterChip(
                             label = "工作台",
                             onClick = {
                                 onCloseDrawer()
-                                onOpenLegacyStudio()
+                                onOpenProjectStudio()
                             },
                             modifier = Modifier.weight(1f)
                         )

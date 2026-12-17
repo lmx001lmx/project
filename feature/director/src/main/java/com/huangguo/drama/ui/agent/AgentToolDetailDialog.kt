@@ -51,7 +51,7 @@ fun AgentToolDetailDialog(
     invocation: AgentToolInvocation,
     onDismiss: () -> Unit,
     onCopyText: (String) -> Unit,
-    onPlayVideo: ((String) -> Unit)? = null
+    onOpenComicFile: ((String) -> Unit)? = null
 ) {
     val displayTitle = invocation.displayTitle.ifBlank { invocation.toolName }.ifBlank { "工具调用" }
     val statusStyle = remember(invocation.status) { resolveToolStatusStyle(invocation.status) }
@@ -260,7 +260,7 @@ fun AgentToolDetailDialog(
                         assetItems.forEach { asset ->
                             ToolDetailAssetRow(
                                 asset = asset,
-                                onPlayVideo = onPlayVideo
+                                onOpenComicFile = onOpenComicFile
                             )
                         }
                     }

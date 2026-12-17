@@ -35,6 +35,32 @@ class ComicUiAuditRegressionTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun omnibusExcludesDraftsAndResetsSelectionAfterRevision() {
+        val chapter = com.huangguo.drama.comic.ComicChapterSummary(
+            "ready", "p", 1, "春", ComicFormat.entries.first(), com.huangguo.drama.comic.ComicArtStyle.entries.first(), 2, 2, 1L
+        )
+        val chapters = androidx.compose.runtime.mutableStateOf(listOf(chapter, chapter.copy(id = "draft", readyPanelCount = 1)))
+        var submitted = emptyList<String>()
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicOmnibusDialog(chapters.value, false, "四季", onDismiss = {}) { ids, title, _, _, _ ->
+                    assertEquals("四季", title)
+                    submitted = ids
+                }
+            }
+        }
+        val choices = composeRule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+        choices[1].assertIsNotEnabled()
+        choices[0].assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("导出 1 话").assertIsEnabled()
+        composeRule.runOnIdle { chapters.value = listOf(chapter.copy(contentVersion = 2L)) }
+        composeRule.onNodeWithText("导出 0 话").assertIsNotEnabled()
+        choices[0].performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("导出 1 话").performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf("ready"), submitted)
+    }
+
+    @Test
     fun legacyCreationCannotSilentlyDropAdditionalSelectedChapters() {
         val confirmed = mutableListOf<Int>()
         composeRule.setContent {

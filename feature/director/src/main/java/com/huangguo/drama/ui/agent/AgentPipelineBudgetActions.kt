@@ -107,7 +107,7 @@ internal fun QuickActionsSection(
     onPauseRun: () -> Unit,
     onOpenBible: () -> Unit,
     onOpenQueue: (() -> Unit)?,
-    onOpenLegacyStudio: (() -> Unit)?,
+    onOpenProjectStudio: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,7 +166,7 @@ internal fun QuickActionsSection(
                     }
                 )
             }
-            if (onOpenLegacyStudio != null) {
+            if (onOpenProjectStudio != null) {
                 WarmCapsuleActionButton(
                     label = "传统工作室",
                     containerColor = HuangguoColors.SurfaceCard,
@@ -174,7 +174,7 @@ internal fun QuickActionsSection(
                     borderColor = HuangguoColors.BorderSubtle,
                     onClick = {
                         onDismiss()
-                        onOpenLegacyStudio()
+                        onOpenProjectStudio()
                     }
                 )
             }

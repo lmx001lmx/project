@@ -67,7 +67,6 @@ import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSessionSummary
 import com.huangguo.drama.agent.AgentToolInvocation
-import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
@@ -85,6 +84,7 @@ import com.huangguo.drama.ui.comic.ComicBibleSheet
 import com.huangguo.drama.ui.comic.ComicCreationDialog
 import com.huangguo.drama.ui.comic.ComicCreationRequest
 import com.huangguo.drama.ui.comic.ComicLibraryData
+import com.huangguo.drama.ui.comic.ComicOmnibusDialog
 import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
 import com.huangguo.drama.ui.comic.ComicThumbnail
@@ -117,10 +117,9 @@ fun AgentDirectorScreen(
     onSelectProject: (String) -> Unit,
     onCreateNewNovelChat: () -> Unit,
     onOpenModelSettings: () -> Unit,
-    onOpenLegacyStudio: (() -> Unit)? = null,
-    onPlayVideo: (String) -> Unit,
-    onExportVideo: (String) -> Unit,
-    onMergeLongFilm: () -> Unit,
+    onOpenProjectStudio: (() -> Unit)? = null,
+    onOpenComicFile: (String) -> Unit,
+    onShareComicFile: (String) -> Unit,
     bottomNavigation: @Composable () -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     modifier: Modifier = Modifier,
@@ -147,8 +146,7 @@ fun AgentDirectorScreen(
     openComicPanel: String? = null,
     onComicProjectOpened: () -> Unit = {},
     comicStatusMessage: String = "",
-    onCreateComicChapter: ((chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit)? = null,
-    onCreateComicRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
+    onCreateComicRequest: suspend (ComicCreationRequest) -> Unit,
     onSelectComicChapter: (String) -> Unit = {},
     onToggleComicFormat: (ComicFormat) -> Unit = {},
     onSaveComicPanel: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
@@ -259,12 +257,33 @@ fun AgentDirectorScreen(
             it.projectId == sessionState.projectId && ComicBookPlanner.sourceText(it).isNotEmpty()
         }.map { it.episodeNumber }.distinct().sorted()
     }
-    val activeComic = activeComicChapter
+    val activeComic = activeComicChapter?.takeIf { it.projectId == sessionState.projectId }
+    val currentChapters = remember(comicChapters, sessionState.projectId) {
+        comicChapters.filter { it.projectId == sessionState.projectId }
+    }
+    val panelProgress = if (currentChapters.isEmpty()) null else
+        "${currentChapters.sumOf { it.readyPanelCount }}/${currentChapters.sumOf { it.panelCount }} 格"
+    var showOmnibus by remember(sessionState.projectId) { mutableStateOf(false) }
+    val openOmnibus: (() -> Unit)? = if (busy || currentChapters.isEmpty()) null else ({ showOmnibus = true })
+    if (showOmnibus && currentChapters.isNotEmpty()) {
+        ComicOmnibusDialog(
+            chapters = currentChapters,
+            initialTitle = activeProject?.title.orEmpty(),
+            isBusy = busy,
+            onDismiss = { showOmnibus = false },
+            onConfirm = { ids, title, pdf, cbz, cover ->
+                if (!busy) {
+                    showOmnibus = false
+                    onExportComicOmnibus(ids, title, pdf, cbz, cover)
+                }
+            }
+        )
+    }
     val hasComicSourceText = activeProject != null && availableComicChapterNumbers.isNotEmpty()
-    val comicWorkCount = maxOf(comicChapters.size, if (activeComic != null) 1 else 0)
+    val comicWorkCount = maxOf(currentChapters.size, if (activeComic != null) 1 else 0)
     val hasComicWorks = comicWorkCount > 0
-    val comicTargetSummary = remember(comicChapters) {
-        comicChapters.minWithOrNull(compareBy<ComicChapterSummary>({ it.chapterNumber }, { it.updatedAtMs }))
+    val comicTargetSummary = remember(currentChapters) {
+        currentChapters.minWithOrNull(compareBy<ComicChapterSummary>({ it.chapterNumber }, { it.updatedAtMs }))
     }
     val comicEntrySubtitle = when {
         activeComic != null -> {
@@ -302,17 +321,17 @@ fun AgentDirectorScreen(
     val openComicEntry: () -> Unit = {
         focusManager.clearFocus()
         when {
-            activeComicChapter != null -> {
+            activeComic != null -> {
                 initialComicTarget = null
                 activeSubPage = AgentSubPage.COMIC_READER
             }
-            comicChapters.isEmpty() -> {
+            currentChapters.isEmpty() -> {
                 showComicCreationDialog = true
             }
             else -> {
                 initialComicTarget = null
                 if (!isComicBusy) {
-                    val targetId = comicTargetSummary?.id ?: comicChapters.first().id
+                    val targetId = comicTargetSummary?.id ?: currentChapters.first().id
                     onSelectComicChapter(targetId)
                 }
                 activeSubPage = AgentSubPage.COMIC_READER
@@ -321,12 +340,12 @@ fun AgentDirectorScreen(
     }
     LaunchedEffect(openComicExport, openComicPanel, isComicBusy) {
         if ((openComicExport || openComicPanel != null) && !isComicBusy) {
-            if (activeComicChapter == null && comicStatusMessage.isNotBlank()) {
+            if (activeComic == null && comicStatusMessage.isNotBlank()) {
                 Toast.makeText(context, comicStatusMessage, Toast.LENGTH_LONG).show()
                 onComicProjectOpened()
             } else {
                 openComicEntry()
-                if (comicChapters.isEmpty() && activeComicChapter == null) onComicProjectOpened()
+                if (currentChapters.isEmpty() && activeComic == null) onComicProjectOpened()
             }
         }
     }
@@ -348,9 +367,10 @@ fun AgentDirectorScreen(
                     validExports = completedEpisodes,
                     onSelectProject = onSelectProject,
                     onCreateNewNovelChat = onCreateNewNovelChat,
-                    onPlayVideo = onPlayVideo,
-                    onMergeLongFilm = onMergeLongFilm,
-                    onOpenLegacyStudio = onOpenLegacyStudio,
+                    onOpenComicFile = onOpenComicFile,
+                    onOpenOmnibus = openOmnibus,
+                    panelProgress = panelProgress,
+                    onOpenProjectStudio = onOpenProjectStudio,
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                     visible = drawerState.isOpen,
                     activeSessionId = sessionState.sessionId,
@@ -435,11 +455,7 @@ fun AgentDirectorScreen(
                                 activeSubPage = AgentSubPage.SKILLS
                             }
                             WarmPaperSandChip(
-                                label = if (episodes.isNotEmpty()) {
-                                    "监控(${completedEpisodes.size}/${episodes.size})"
-                                } else {
-                                    "监控"
-                                }
+                                label = panelProgress?.let { "监控($it)" } ?: "监控"
                             ) {
                                 showPipelineSheet = true
                             }
@@ -453,10 +469,8 @@ fun AgentDirectorScreen(
                                     openSettingsHub()
                                 }
                             }
-                            if (completedEpisodes.isNotEmpty()) {
-                                WarmPaperSandChip(label = "导出合订本", accentText = true) {
-                                    onMergeLongFilm()
-                                }
+                            if (openOmnibus != null) {
+                                WarmPaperSandChip(label = "导出合订本", accentText = true) { openOmnibus() }
                             }
                         }
 
@@ -487,7 +501,7 @@ fun AgentDirectorScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(HuangguoColors.MangoGold)
-                                        .clickable { deliver(latestExport, onPlayVideo) }
+                                        .clickable { deliver(latestExport, onOpenComicFile) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -505,7 +519,7 @@ fun AgentDirectorScreen(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(HuangguoColors.SurfaceCard)
                                         .border(1.dp, HuangguoColors.MangoGold, RoundedCornerShape(999.dp))
-                                        .clickable { deliver(latestExport, onExportVideo) }
+                                        .clickable { deliver(latestExport, onShareComicFile) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -633,7 +647,7 @@ fun AgentDirectorScreen(
                                                 { sendPrompt(lastPrompt.content) }
                                             } else null,
                                             onInspectTool = { inspectedToolInvocation = it },
-                                            liveChapters = comicChapters,
+                                            liveChapters = currentChapters,
                                             onOpenComicReader = { chapterId ->
                                                 if (isComicBusy) {
                                                     Toast.makeText(context, "请等待当前漫画任务结束后切换话次", Toast.LENGTH_SHORT).show()
@@ -722,7 +736,7 @@ fun AgentDirectorScreen(
                         openQ()
                     }
                 },
-                onOpenLegacyStudio = onOpenLegacyStudio?.let { openS ->
+                onOpenProjectStudio = onOpenProjectStudio?.let { openS ->
                     {
                         activeSubPage = AgentSubPage.NONE
                         openS()
@@ -747,14 +761,14 @@ fun AgentDirectorScreen(
 
         // 覆盖层：暖纸漫画阅读器与单格气泡编辑器（ComicReaderScreen）
         if (activeSubPage == AgentSubPage.COMIC_READER) {
-            if (activeComicChapter != null) {
+            if (activeComic != null) {
                 ComicReaderScreen(
-                    chapter = activeComicChapter,
+                    chapter = activeComic,
                     projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle } ?: sessionState.projectTitle,
                     openPublication = openComicExport && !isComicBusy,
                     openPanelId = openComicPanel.takeUnless { isComicBusy },
                     onReaderTargetOpened = onComicProjectOpened,
-                    chapters = comicChapters,
+                    chapters = currentChapters,
                     isBusy = isComicBusy,
                     statusMessage = comicStatusMessage,
                     onBack = {
@@ -770,22 +784,22 @@ fun AgentDirectorScreen(
                     onReadingProgress = onComicReadingProgress,
                     onRegeneratePanel = onRegenerateComicPanel,
                     onRenderMissingPanels = onRenderMissingComicPanels,
-                    onExportStrips = { onExportComic(activeComicChapter.id, false, false) },
-                    onExportPdf = { onExportComic(activeComicChapter.id, true, false) },
-                    onExportCbz = { onExportComic(activeComicChapter.id, false, true) },
-                    isRightToLeft = activeComicChapter.readingDirection == ComicReadingDirection.RTL,
-                    bookmarkedPages = activeComicChapter.bookmarkedPageIndices.toSet(),
-                    initialPanelIndex = initialComicTarget?.resolvePanelIndex(activeComicChapter),
+                    onExportStrips = { onExportComic(activeComic.id, false, false) },
+                    onExportPdf = { onExportComic(activeComic.id, true, false) },
+                    onExportCbz = { onExportComic(activeComic.id, false, true) },
+                    isRightToLeft = activeComic.readingDirection == ComicReadingDirection.RTL,
+                    bookmarkedPages = activeComic.bookmarkedPageIndices.toSet(),
+                    initialPanelIndex = initialComicTarget?.resolvePanelIndex(activeComic),
                     onToggleBookmark = onToggleComicBookmark,
                     onCreateNewChapter = { showComicCreationDialog = true },
                     onRenameChapter = onRenameComicChapter,
-                    onDeleteChapter = { onDeleteComicChapter(activeComicChapter) },
-                    onShareChapter = { onShareComic(activeComicChapter.id, activeComicChapter.exportPaths()) },
+                    onDeleteChapter = { onDeleteComicChapter(activeComic) },
+                    onShareChapter = { onShareComic(activeComic.id, activeComic.exportPaths()) },
                     onCancelBusy = onCancelComicBusy,
                     onChangePageLayout = onChangeComicPageLayout,
                     onMovePanelUp = onMoveComicPanelUp,
                     onMovePanelDown = onMoveComicPanelDown,
-                    onDeletePanel = { onDeleteComicPanel(activeComicChapter, it) },
+                    onDeletePanel = { onDeleteComicPanel(activeComic, it) },
                     onSharePanel = onShareComicPanel,
                     onPublicationSettings = onComicPublicationSettings,
                     onInsertPanel = onInsertComicPanel,
@@ -799,7 +813,7 @@ fun AgentDirectorScreen(
                 )
             } else {
                 AgentComicEmptyPage(
-                    comicChapters = comicChapters,
+                    comicChapters = currentChapters,
                     isComicBusy = isComicBusy,
                     statusMessage = comicStatusMessage,
                     incompleteComicBatches = incompleteComicBatches,
@@ -856,33 +870,15 @@ fun AgentDirectorScreen(
             onDismiss = { showComicCreationDialog = false },
             onConfirm = { chapterNumber, format, artStyle ->
                 showComicCreationDialog = false
-                when {
-                    onCreateComicChapter != null -> {
-                        onCreateComicChapter(chapterNumber, format, artStyle)
-                        activeSubPage = AgentSubPage.COMIC_READER
-                    }
-                    onCreateComicRequest != null -> {
-                        scope.launch {
-                            onCreateComicRequest(
-                                ComicCreationRequest(
-                                    chapterNumbers = listOf(chapterNumber),
-                                    format = format,
-                                    artStyle = artStyle
-                                )
-                            )
-                        }
-                        activeSubPage = AgentSubPage.COMIC_READER
-                    }
+                scope.launch {
+                    onCreateComicRequest(ComicCreationRequest(chapterNumbers = listOf(chapterNumber), format = format, artStyle = artStyle))
                 }
+                activeSubPage = AgentSubPage.COMIC_READER
             },
-            onConfirmRequest = if (onCreateComicRequest != null) {
-                { request ->
-                    onCreateComicRequest(request)
-                    showComicCreationDialog = false
-                    activeSubPage = AgentSubPage.COMIC_READER
-                }
-            } else {
-                null
+            onConfirmRequest = { request ->
+                onCreateComicRequest(request)
+                showComicCreationDialog = false
+                activeSubPage = AgentSubPage.COMIC_READER
             }
         )
     }
@@ -905,7 +901,7 @@ fun AgentDirectorScreen(
             characters = characters,
             scenes = scenes,
             episodes = episodes,
-            onPlayVideo = onPlayVideo,
+            onOpenComicFile = onOpenComicFile,
             onDismiss = { showBibleSheet = false }
         )
     }
@@ -929,7 +925,7 @@ fun AgentDirectorScreen(
                     openQ()
                 }
             },
-            onOpenLegacyStudio = onOpenLegacyStudio?.let { openS ->
+            onOpenProjectStudio = onOpenProjectStudio?.let { openS ->
                 {
                     showPipelineSheet = false
                     openS()
@@ -955,9 +951,9 @@ fun AgentDirectorScreen(
                 clipboardManager.setText(AnnotatedString(textToCopy))
                 Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
             },
-            onPlayVideo = { path ->
+            onOpenComicFile = { path ->
                 inspectedToolInvocation = null
-                onPlayVideo(path)
+                onOpenComicFile(path)
             }
         )
     }
@@ -997,13 +993,13 @@ fun AgentDirectorScreen(
                     showPlusMenuDialog = false
                     openModelSettings()
                 }
-                if (onOpenLegacyStudio != null) {
+                if (onOpenProjectStudio != null) {
                     WarmPaperOptionItem(
                         title = "打开专业精细工作台",
                         subtitle = "进入分格排版、逐镜重绘与漫画成品导出"
                     ) {
                         showPlusMenuDialog = false
-                        onOpenLegacyStudio()
+                        onOpenProjectStudio()
                     }
                 }
                 TextButton(onClick = { showPlusMenuDialog = false }, modifier = Modifier.align(Alignment.End)) { Text("关闭") }

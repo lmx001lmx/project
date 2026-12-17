@@ -740,7 +740,7 @@ fun ComicReaderScreen(
             })
     }
     if (showOmnibus) {
-        ComicOmnibusDialog(chapters, isBusy, onDismiss = { showOmnibus = false },
+        ComicOmnibusDialog(chapters, isBusy, initialTitle = projectTitle, onDismiss = { showOmnibus = false },
             onConfirm = { ids, title, pdf, cbz, includeCoverAndToc ->
                 onExportOmnibus(ids, title, pdf, cbz, includeCoverAndToc)
                 showOmnibus = false

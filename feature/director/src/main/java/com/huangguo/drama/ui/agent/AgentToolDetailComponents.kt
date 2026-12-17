@@ -77,7 +77,7 @@ internal fun ToolDetailCodeBox(
 @Composable
 internal fun ToolDetailAssetRow(
     asset: ToolAssetEntry,
-    onPlayVideo: ((String) -> Unit)?
+    onOpenComicFile: ((String) -> Unit)?
 ) {
     val fileName = remember(asset.path) {
         asset.path.substringAfterLast('/').substringAfterLast('\\').ifBlank { asset.path }
@@ -123,13 +123,13 @@ internal fun ToolDetailAssetRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (asset.canOpen && onPlayVideo != null) {
+        if (asset.canOpen && onOpenComicFile != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(HuangguoColors.MangoGold)
-                    .clickable { onPlayVideo(asset.path) }
+                    .clickable { onOpenComicFile(asset.path) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {

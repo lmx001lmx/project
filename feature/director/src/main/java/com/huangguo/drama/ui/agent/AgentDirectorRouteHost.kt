@@ -65,7 +65,7 @@ fun rememberAgentDirectorRoute(
     comicGenerationPipeline: ComicGenerationPipeline? = null,
     projects: List<DramaProject>,
     onImportNovelFile: () -> Unit,
-    onOpenLegacyStudio: (projectId: String?) -> Unit,
+    onOpenProjectStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
     pendingComicProject: String? = null,
@@ -350,11 +350,11 @@ fun rememberAgentDirectorRoute(
             },
             onOpenModelSettings = onOpenModelSettings,
             bottomNavigation = bottomNavigation,
-            onOpenLegacyStudio = {
-                onOpenLegacyStudio(activeProject?.id)
+            onOpenProjectStudio = {
+                onOpenProjectStudio(activeProject?.id)
             },
             onOpenQueue = onOpenQueue,
-            onPlayVideo = { rawPath ->
+            onOpenComicFile = { rawPath ->
                 val trimmed = rawPath.trim()
                 if (trimmed.isEmpty()) {
                     Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
@@ -407,7 +407,7 @@ fun rememberAgentDirectorRoute(
                     }
                 }
             },
-            onExportVideo = { path ->
+            onShareComicFile = { path ->
                 val trimmed = path.trim()
                 if (trimmed.isEmpty()) {
                     Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
@@ -458,18 +458,6 @@ fun rememberAgentDirectorRoute(
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
-                }
-            },
-            onMergeLongFilm = {
-                val epoch = agentCore.currentSessionEpoch
-                val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
-                launchAgentAction {
-                    agentCore.sendUserMessage(
-                        text = "请把《$title》所有已完成漫画章节按顺序导出为合订本 PDF 与 CBZ，并回报输出路径。",
-                        expectedSessionId = sessionId,
-                        expectedProjectId = activeProjectId,
-                        expectedSessionEpoch = epoch
-                    )
                 }
             },
             onUpdateApprovalPolicy = { policy ->
