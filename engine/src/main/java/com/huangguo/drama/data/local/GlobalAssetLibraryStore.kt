@@ -1,6 +1,8 @@
 package com.huangguo.drama.data.local
 
 import android.content.Context
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -10,9 +12,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-/**
- * 全局跨项目演员资产（含外貌、服饰、音色、三视图及默认变体模板）。
- */
+/** 跨项目角色视觉资产。语音字段仅用于兼容历史资产。 */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GlobalActorAsset(
     val id: String,
@@ -24,10 +25,10 @@ data class GlobalActorAsset(
     val portraitLocalPath: String = "",
     val portraitRemoteUrl: String = "",
     val turnaroundLocalPath: String = "",
-    val voiceId: String = "",
-    val voiceStyle: String = "",
-    val voiceSpeed: Float = 1.0f,
-    val voiceRefLocalPath: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val voiceId: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val voiceStyle: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val voiceSpeed: Float = 1.0f,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val voiceRefLocalPath: String = "",
     val defaultVariants: List<CharacterVisualVariant> = emptyList(),
     val sourceProjectId: String = "",
     val updatedAtMs: Long = System.currentTimeMillis()
@@ -57,7 +58,7 @@ private data class GlobalAssetLibraryIndex(
 )
 
 /**
- * 全局演员与场景资产库端侧 sidecar 存储引擎（`sidecarRootDir/global_asset_library/`）。
+ * 全局角色与场景资产库端侧 sidecar 存储引擎（`sidecarRootDir/global_asset_library/`）。
  *
  * - 索引原子持久化至 `library_index.json`（`.tmp` + `fsync` + 原子替换）。
  * - 媒体文件深拷贝隔离至 `actors/<id>/` 与 `scenes/<id>/`，删除来源项目不会破坏全局资产库媒体。
@@ -85,7 +86,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
 
     fun saveActor(actor: GlobalActorAsset): GlobalActorAsset = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedName = actor.displayName.trim()
-        require(normalizedName.isNotEmpty()) { "演员名称不能为空" }
+        require(normalizedName.isNotEmpty()) { "角色名称不能为空" }
 
         val normalizedId = actor.id.trim().ifEmpty { UUID.randomUUID().toString() }
         val targetDir = actorMediaDir(normalizedId)
@@ -164,7 +165,11 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
                 actor.roleTag.lowercase().contains(normalizedQuery) ||
                 actor.appearancePrompt.lowercase().contains(normalizedQuery) ||
                 actor.wardrobePrompt.lowercase().contains(normalizedQuery) ||
-                actor.voiceStyle.lowercase().contains(normalizedQuery) ||
+                actor.defaultVariants.any { variant ->
+                    variant.label.lowercase().contains(normalizedQuery) ||
+                        variant.appearanceDelta.lowercase().contains(normalizedQuery) ||
+                        variant.wardrobeOverride.lowercase().contains(normalizedQuery)
+                } ||
                 actor.tags.any { it.lowercase().contains(normalizedQuery) }
         }
     }

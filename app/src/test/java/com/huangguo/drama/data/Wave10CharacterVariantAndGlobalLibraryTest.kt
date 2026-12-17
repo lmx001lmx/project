@@ -215,6 +215,17 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
     }
 
     @Test
+    fun `comic actors omit default voice fields from the library index`() {
+        val store = GlobalAssetLibraryStore(tempRoot)
+        val saved = store.saveActor(GlobalActorAsset(id = "comic", displayName = "林默"))
+        val index = store.getIndexFile().readText()
+        for (key in listOf("voiceId", "voiceStyle", "voiceSpeed", "voiceRefLocalPath")) {
+            assertFalse(index.contains("\"$key\""))
+        }
+        assertEquals(saved, GlobalAssetLibraryStore(tempRoot).getActor(saved.id))
+    }
+
+    @Test
     fun `GlobalAssetLibraryStore deep-copies media for project deletion isolation and supports search`() {
         val store = GlobalAssetLibraryStore(tempRoot)
 
@@ -246,6 +257,7 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
                 wardrobePrompt = "深灰羊绒长风衣",
                 portraitLocalPath = srcPortrait.absolutePath,
                 turnaroundLocalPath = srcTurnaround.absolutePath,
+                voiceStyle = "低沉沙哑",
                 voiceSpeed = 0.95f,
                 voiceRefLocalPath = srcVoiceRef.absolutePath,
                 defaultVariants = listOf(
@@ -256,6 +268,7 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
                         variantType = CharacterVariantType.INJURY_MAKEUP,
                         label = "雨夜战损",
                         appearanceDelta = "额角擦伤渗血",
+                        wardrobeOverride = "破损的雨衣",
                         localImagePath = srcVariantImg.absolutePath
                     )
                 ),
@@ -304,6 +317,12 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
         assertEquals("SCENE_ALLEY_BYTES", File(loadedScene!!.localImagePath).readText())
 
         // Search & tag filter
+        assertEquals("低沉沙哑", loadedActor.voiceStyle)
+        assertEquals(0.95f, loadedActor.voiceSpeed, 0.001f)
+        assertTrue(reloadedStore.listActors(query = "低沉沙哑").isEmpty())
+        assertEquals("actor_lin", reloadedStore.listActors(query = "雨夜战损").single().id)
+        assertEquals("actor_lin", reloadedStore.listActors(query = "雨衣").single().id)
+        assertEquals("actor_lin", reloadedStore.listActors(query = "额角擦伤", tag = "悬疑").single().id)
         assertEquals(1, reloadedStore.listActors(query = "侦探", tag = "悬疑").size)
         assertEquals(0, reloadedStore.listActors(query = "侦探", tag = "古装").size)
         assertEquals(1, reloadedStore.listScenes(query = "霓虹", tag = "雨夜").size)
