@@ -29,9 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ProjectStyleControls
-import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
-import java.io.File
 
 private val ScriptDisclosureCardBg = Color(0xFFFFFFFF)
 private val ScriptDisclosureBorder = Color(0xFFE2E8F0)
@@ -80,7 +78,7 @@ internal fun AdvancedScriptToolsDisclosureHeader(
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "词典 $glossaryRuleCount 条 · 模板 $templateCount 套 · 有声书切镜 · 情绪板锚定",
+                text = "词典 $glossaryRuleCount 条 · 模板 $templateCount 套 · 情绪板锚定",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -113,10 +111,6 @@ internal fun ProjectGlossaryConfigCard(
     onPronunciationDraftChange: (String) -> Unit,
     negativePromptDraft: String,
     onNegativePromptDraftChange: (String) -> Unit,
-    introVideoPathDraft: String,
-    onIntroVideoPathDraftChange: (String) -> Unit,
-    outroVideoPathDraft: String,
-    onOutroVideoPathDraftChange: (String) -> Unit,
     isSavingGlossary: Boolean,
     onSaveProjectGlossary: (ProjectGlossaryConfig) -> Unit
 ) {
@@ -149,7 +143,7 @@ internal fun ProjectGlossaryConfigCard(
                 )
                 val ruleCount = projectGlossary?.pronunciationMap?.size ?: 0
                 Text(
-                    text = "多音字纠偏（已配 $ruleCount 条）· 全局负向词 · 统一片头片尾",
+                    text = "多音字纠偏（已配 $ruleCount 条）· 全局负向词",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -182,22 +176,6 @@ internal fun ProjectGlossaryConfigCard(
                 colors = studioFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = introVideoPathDraft,
-                onValueChange = onIntroVideoPathDraftChange,
-                label = { Text("统一片头视频路径 (选填)") },
-                singleLine = true,
-                colors = studioFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = outroVideoPathDraft,
-                onValueChange = onOutroVideoPathDraftChange,
-                label = { Text("统一片尾视频路径 (选填)") },
-                singleLine = true,
-                colors = studioFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -208,130 +186,13 @@ internal fun ProjectGlossaryConfigCard(
                     enabled = !isSavingGlossary
                 ) {
                     onSaveProjectGlossary(
-                        ProjectGlossaryConfig(
+                        (projectGlossary ?: ProjectGlossaryConfig()).copy(
                             pronunciationMap = parsePronunciationDraft(pronunciationDraft),
                             customNegativePrompt = negativePromptDraft.trim(),
-                            introVideoPath = introVideoPathDraft.trim(),
-                            outroVideoPath = outroVideoPathDraft.trim()
                         )
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun AudioFirstChapterSplitCard(
-    showAudioFirstPanel: Boolean,
-    onToggleAudioFirstPanel: () -> Unit,
-    audioFirstTitle: String,
-    onAudioFirstTitleChange: (String) -> Unit,
-    audioFirstFile: File?,
-    audioFirstFileName: String,
-    onPickAudioFirstFile: () -> Unit,
-    onClearAudioFirstFile: () -> Unit,
-    audioFirstSubtitleText: String,
-    onAudioFirstSubtitleTextChange: (String) -> Unit,
-    isCopyingAudioFirst: Boolean,
-    isImportingAudioFirst: Boolean,
-    onSubmitAudioFirst: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(ScriptDisclosureCardBg)
-            .border(
-                1.dp,
-                if (showAudioFirstPanel) ScriptDisclosureAccent.copy(alpha = 0.45f) else ScriptDisclosureBorder,
-                RoundedCornerShape(16.dp)
-            )
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleAudioFirstPanel() },
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = "有声书自动切镜 (Audio-First)",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "选取音频或粘贴 SRT/LRC 字幕，自动按停顿与节奏切镜建章",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text(
-                text = if (showAudioFirstPanel) "收起" else "展开",
-                color = ScriptDisclosureAccent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        if (showAudioFirstPanel) {
-            OutlinedTextField(
-                value = audioFirstTitle,
-                onValueChange = onAudioFirstTitleChange,
-                label = { Text("章节标题（可选）") },
-                singleLine = true,
-                colors = studioFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ChipButton(
-                    label = if (isCopyingAudioFirst) "读取音频中..." else "选取本地音频",
-                    selected = audioFirstFile != null,
-                    enabled = !isCopyingAudioFirst && !isImportingAudioFirst
-                ) {
-                    onPickAudioFirstFile()
-                }
-                Text(
-                    text = if (audioFirstFileName.isNotBlank()) "已选：$audioFirstFileName" else "未选择音频（可仅粘贴字幕）",
-                    color = if (audioFirstFileName.isNotBlank()) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (audioFirstFile != null) {
-                    Text(
-                        text = "清除",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(enabled = !isImportingAudioFirst && !isCopyingAudioFirst) { onClearAudioFirstFile() }
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = audioFirstSubtitleText,
-                onValueChange = onAudioFirstSubtitleTextChange,
-                label = { Text("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）") },
-                minLines = 3,
-                maxLines = 6,
-                colors = studioFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            MangoGradientButton(
-                text = if (isImportingAudioFirst) "切镜建章中..." else "开始切镜建章",
-                enabled = !isImportingAudioFirst && !isCopyingAudioFirst && (audioFirstFile != null || audioFirstSubtitleText.isNotBlank()),
-                onClick = onSubmitAudioFirst,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 }

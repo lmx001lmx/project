@@ -62,7 +62,6 @@ internal class ProjectStudioSessionState {
     var isGeneratingScript by mutableStateOf(false)
     var isImportingNovel by mutableStateOf(false)
     var isImportingNovelFile by mutableStateOf(false)
-    var isImportingAudioFirst by mutableStateOf(false)
     var isAdaptingFaithfully by mutableStateOf(false)
     var isBatchAdaptingFaithfully by mutableStateOf(false)
     var isExtractingStoryBible by mutableStateOf(false)

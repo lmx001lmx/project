@@ -19,29 +19,6 @@ internal fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
     cursorColor = HuangguoColors.MangoGold
 )
 
-private val SUPPORTED_BGM_EXTENSIONS = setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
-
-/**
- * 解析本地配乐的目标扩展名：优先使用文件显示名，其次回退到 MIME 子类型。
- */
-internal fun resolveBgmExtension(displayName: String?, mimeType: String?): String {
-    val fromName = displayName
-        ?.substringAfterLast('.', "")
-        ?.trim()
-        ?.lowercase(Locale.US)
-        ?.takeIf { it in SUPPORTED_BGM_EXTENSIONS }
-    if (fromName != null) return fromName
-
-    return when (mimeType?.substringAfter('/', "")?.trim()?.lowercase(Locale.US).orEmpty()) {
-        "mpeg", "mp3" -> "mp3"
-        "wav", "wave", "x-wav" -> "wav"
-        "mp4", "m4a", "x-m4a", "aac" -> "m4a"
-        "ogg", "vorbis" -> "ogg"
-        "flac", "x-flac" -> "flac"
-        else -> "audio"
-    }
-}
-
 internal fun formatProductionCostCny(costCny: Double): String =
     if (costCny <= 0.0) "免费演练 ¥0.00" else String.format(Locale.US, "¥%.2f", costCny)
 

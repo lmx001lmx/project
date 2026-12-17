@@ -46,7 +46,6 @@ internal fun ProjectStudioScriptTabHost(
     projectGlossary: ProjectGlossaryConfig?,
     onSaveProjectGlossary: (suspend (projectId: String, config: ProjectGlossaryConfig) -> Unit)? = null,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
-    onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
     wave2Actions: ProjectStudioWave2Actions,
     wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
@@ -483,32 +482,6 @@ internal fun ProjectStudioScriptTabHost(
             }
         },
         episodeProgressById = episodeProgressById,
-        isImportingAudioFirst = session.isImportingAudioFirst,
-        onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
-            if (session.isImportingAudioFirst) {
-                Result.failure(IllegalStateException("正在执行有声书自动切镜，请稍候"))
-            } else {
-                session.isImportingAudioFirst = true
-                session.statusBanner = "正在按有声书节奏自动切镜建章..."
-                try {
-                    val res = onImportAudioFirstChapter(title, audioFile, subtitleText, subtitleFormat)
-                    res.onSuccess { ep ->
-                        selectEpisode(ep.id)
-                        session.statusBanner = "已通过有声书自动切镜新建章节：${ep.title}"
-                    }.onFailure { err ->
-                        session.statusBanner = "有声书自动切镜失败：${err.message ?: "未知错误"}"
-                    }
-                    res
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    session.statusBanner = "有声书自动切镜失败：${e.message ?: "未知错误"}"
-                    Result.failure(e)
-                } finally {
-                    session.isImportingAudioFirst = false
-                }
-            }
-        },
         styleControls = session.styleControls,
         isSavingStyleControls = session.isSavingStyleControls,
         onSaveStyleControls = { moodboardLocalPath, moodboardUrl, globalSeed ->

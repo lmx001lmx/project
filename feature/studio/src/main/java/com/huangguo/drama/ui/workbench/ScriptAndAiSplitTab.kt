@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,8 +79,6 @@ internal fun ScriptAndAiSplitTab(
     isSavingGlossary: Boolean = false,
     onSaveProjectGlossary: (ProjectGlossaryConfig) -> Unit = {},
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
-    isImportingAudioFirst: Boolean = false,
-    onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
     styleControls: ProjectStyleControls = ProjectStyleControls(),
     isSavingStyleControls: Boolean = false,
     onSaveStyleControls: (moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> Unit = { _, _, _ -> },
@@ -133,15 +130,6 @@ internal fun ScriptAndAiSplitTab(
     var moodboardUrlDraft by remember(project.id, styleControls.moodboardUrl) { mutableStateOf(styleControls.moodboardUrl) }
     var moodboardLocalPathDraft by remember(project.id, styleControls.moodboardLocalPath) { mutableStateOf(styleControls.moodboardLocalPath) }
     var globalSeedDraft by remember(project.id, styleControls.globalSeed) { mutableStateOf(styleControls.globalSeed?.toString().orEmpty()) }
-    var showAudioFirstPanel by remember(project.id) { mutableStateOf(false) }
-    var audioFirstTitle by remember(project.id) { mutableStateOf("") }
-    var audioFirstSubtitleText by remember(project.id) { mutableStateOf("") }
-    var audioFirstFile by remember(project.id) { mutableStateOf<File?>(null) }
-    DisposableEffect(project.id) {
-        onDispose { runCatching { audioFirstFile?.delete() } }
-    }
-    var audioFirstFileName by remember(project.id) { mutableStateOf("") }
-    var isCopyingAudioFirst by remember(project.id) { mutableStateOf(false) }
     var pronunciationDraft by remember(project.id, projectGlossary) {
         mutableStateOf(
             projectGlossary?.pronunciationMap?.entries
@@ -151,12 +139,6 @@ internal fun ScriptAndAiSplitTab(
     }
     var negativePromptDraft by remember(project.id, projectGlossary) {
         mutableStateOf(projectGlossary?.customNegativePrompt.orEmpty())
-    }
-    var introVideoPathDraft by remember(project.id, projectGlossary) {
-        mutableStateOf(projectGlossary?.introVideoPath.orEmpty())
-    }
-    var outroVideoPathDraft by remember(project.id, projectGlossary) {
-        mutableStateOf(projectGlossary?.outroVideoPath.orEmpty())
     }
     val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
     val bookProgress = if (episodes.isNotEmpty()) {
@@ -256,55 +238,6 @@ internal fun ScriptAndAiSplitTab(
                 onStatusMessage("读取分镜脚本 (.md) 失败：${e.message ?: "未知错误"}")
             } finally {
                 isReadingMarkdownFile = false
-            }
-        }
-    }
-
-    val audioFirstPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri == null || isCopyingAudioFirst) return@rememberLauncherForActivityResult
-        scope.launch {
-            isCopyingAudioFirst = true
-            var pendingAudio: File? = null
-            try {
-                val picked = withContext(Dispatchers.IO) {
-                    val displayName = runCatching {
-                        context.contentResolver.query(
-                            uri,
-                            arrayOf(OpenableColumns.DISPLAY_NAME),
-                            null,
-                            null,
-                            null
-                        )?.use { cursor ->
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-                        }
-                    }.getOrNull()?.trim().orEmpty()
-                    val ext = resolveBgmExtension(displayName, context.contentResolver.getType(uri))
-                    val dest = File.createTempFile("audio_first_", ".$ext", context.cacheDir)
-                    pendingAudio = dest
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.stageWorkbenchImport(dest, "audio")
-                        dest to displayName.ifBlank { dest.name }
-                    }
-                }
-                if (picked != null) {
-                    runCatching { audioFirstFile?.delete() }
-                    audioFirstFile = picked.first
-                    pendingAudio = null
-                    audioFirstFileName = picked.second
-                    onStatusMessage("已选择音频文件：${picked.second}")
-                } else {
-                    onStatusMessage("读取本地音频文件失败")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onStatusMessage("读取本地音频异常：${e.message ?: "未知错误"}")
-            } finally {
-                runCatching { pendingAudio?.delete() }
-                isCopyingAudioFirst = false
             }
         }
     }
@@ -500,51 +433,8 @@ internal fun ScriptAndAiSplitTab(
                     onPronunciationDraftChange = { pronunciationDraft = it },
                     negativePromptDraft = negativePromptDraft,
                     onNegativePromptDraftChange = { negativePromptDraft = it },
-                    introVideoPathDraft = introVideoPathDraft,
-                    onIntroVideoPathDraftChange = { introVideoPathDraft = it },
-                    outroVideoPathDraft = outroVideoPathDraft,
-                    onOutroVideoPathDraftChange = { outroVideoPathDraft = it },
                     isSavingGlossary = isSavingGlossary,
                     onSaveProjectGlossary = onSaveProjectGlossary
-                )
-            }
-
-            item(key = "audio_first_chapter_split_card") {
-                AudioFirstChapterSplitCard(
-                    showAudioFirstPanel = showAudioFirstPanel,
-                    onToggleAudioFirstPanel = { showAudioFirstPanel = !showAudioFirstPanel },
-                    audioFirstTitle = audioFirstTitle,
-                    onAudioFirstTitleChange = { audioFirstTitle = it },
-                    audioFirstFile = audioFirstFile,
-                    audioFirstFileName = audioFirstFileName,
-                    onPickAudioFirstFile = { audioFirstPicker.launch("audio/*") },
-                    onClearAudioFirstFile = {
-                        runCatching { audioFirstFile?.delete() }
-                        audioFirstFile = null
-                        audioFirstFileName = ""
-                    },
-                    audioFirstSubtitleText = audioFirstSubtitleText,
-                    onAudioFirstSubtitleTextChange = { audioFirstSubtitleText = it },
-                    isCopyingAudioFirst = isCopyingAudioFirst,
-                    isImportingAudioFirst = isImportingAudioFirst,
-                    onSubmitAudioFirst = {
-                        scope.launch {
-                            val res = onImportAudioFirstChapter(
-                                audioFirstTitle.trim(),
-                                audioFirstFile,
-                                audioFirstSubtitleText.ifBlank { null },
-                                null
-                            )
-                            if (res.isSuccess) {
-                                showAudioFirstPanel = false
-                                audioFirstTitle = ""
-                                audioFirstSubtitleText = ""
-                                runCatching { audioFirstFile?.delete() }
-                                audioFirstFile = null
-                                audioFirstFileName = ""
-                            }
-                        }
-                    }
                 )
             }
 
