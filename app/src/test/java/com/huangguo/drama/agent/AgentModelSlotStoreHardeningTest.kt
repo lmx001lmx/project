@@ -6,18 +6,15 @@ import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
-import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -186,69 +183,17 @@ class AgentModelSlotStoreHardeningTest {
     }
 
     @Test
-    fun `syncBackToLegacyConfig preserves independent hard stops across all agent policies`() = runTest {
+    fun `syncBackToLegacyConfig preserves cost data and cannot enable budget approvals`() = runTest {
         val store = AgentModelSlotStore(tempDir, FakeSecretCipher())
         val original = CostGovernanceConfig(monthlyBudgetCapCny = 80.0, projectBudgetCapCny = 150.0, hardStopEnabled = true)
         legacyConfigStore.saveCostGovernanceConfig(original)
-
-        // Agent pause disabled
-        store.saveApprovalPolicy(
-            AgentApprovalPolicy(
-                pauseOnBudgetLimit = false,
-                budgetCapCny = 200.0
-            )
-        )
-        store.syncBackToLegacyConfig(legacyConfigStore)
-        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
-
-        // Agent cap zero
-        store.saveApprovalPolicy(
-            AgentApprovalPolicy(
-                pauseOnBudgetLimit = true,
-                budgetCapCny = 0.0
-            )
-        )
-        store.syncBackToLegacyConfig(legacyConfigStore)
-        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
-
-        // Case 3: pauseOnBudgetLimit = true and budgetCapCny > 0 -> hardStopEnabled = true
-        store.saveApprovalPolicy(
-            AgentApprovalPolicy(
-                pauseOnBudgetLimit = true,
-                budgetCapCny = 150.0
-            )
-        )
-        store.syncBackToLegacyConfig(legacyConfigStore)
-        val costActive = legacyConfigStore.getCostGovernanceConfig()
-        assertEquals(150.0, costActive.projectBudgetCapCny, 0.001)
-        assertTrue(costActive.hardStopEnabled)
-
-        // Case 4: 一次性审批放行只绑定调用上下文，不再改写共享的持久化硬停开关
-        var insideBypass = false
-        var insideHardStop = false
-        var insideCapPreserved = 0.0
-        store.withBudgetHardStopBypassed(legacyConfigStore) {
-            insideBypass = currentCoroutineContext()[BudgetHardStopBypass] != null
-            val during1 = legacyConfigStore.getCostGovernanceConfig()
-            insideCapPreserved = during1.projectBudgetCapCny
-
-            // 工具链路内部再次触发常规同步：全局开关必须保持开启，其他项目/Worker 仍受保护
+        for ((pause, cap) in listOf(false to 200.0, true to 0.0, true to 150.0)) {
+            store.saveApprovalPolicy(AgentApprovalPolicy(pauseOnBudgetLimit = pause, budgetCapCny = cap))
             store.syncBackToLegacyConfig(legacyConfigStore)
-            insideHardStop = legacyConfigStore.getCostGovernanceConfig().hardStopEnabled
+            assertFalse(store.approvalPolicyState.value.pauseOnBudgetLimit)
+            assertFalse(store.loadApprovalPolicy().pauseOnBudgetLimit)
+            assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
         }
-        assertTrue("放行标记应只在审批块内可见", insideBypass)
-        assertTrue("全局硬停开关不得被审批块改写", insideHardStop)
-        assertEquals(150.0, insideCapPreserved, 0.001)
-
-        // 退出后上下文标记消失，全局配置未被触碰
-        assertNull(currentCoroutineContext()[BudgetHardStopBypass])
-        val costRestored = legacyConfigStore.getCostGovernanceConfig()
-        assertTrue(costRestored.hardStopEnabled)
-        assertEquals(150.0, costRestored.projectBudgetCapCny, 0.001)
-
-        // Even the legacy overload must leave the independent settings intact.
-        store.syncBackToLegacyConfig(legacyConfigStore, bypassBudgetHardStop = true)
-        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
     }
 
     @Test

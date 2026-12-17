@@ -1204,7 +1204,7 @@ suspend fun runFaithfulBatch(
             is CancellationException -> throw err
             is BudgetExceededException -> {
                 paused = err
-                pending += "$label（预算暂停：${err.message}）"
+                pending += "$label（请求已中止：${err.message}）"
             }
             null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
             else -> failures += "$label（${err.message ?: "未知错误"}）"
@@ -1213,7 +1213,7 @@ suspend fun runFaithfulBatch(
     if (failures.isNotEmpty() || pending.isNotEmpty()) {
         val summary = listOf("成功" to succeeded, "跳过" to skipped, "失败" to failures, "未开始或暂停" to pending)
             .joinToString("\n") { (state, labels) -> "$state ${labels.size}：${labels.joinToString("、").ifEmpty { "无" }}" }
-        if (paused != null) throw BudgetExceededException("预算暂停，后续章节未请求。\n$summary")
+        if (paused != null) throw BudgetExceededException("请求已中止，后续章节未请求。\n$summary")
         throw IllegalStateException(summary)
     }
     return succeeded.size

@@ -3,7 +3,6 @@ package com.huangguo.drama.agent
 import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
-import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.CompletableDeferred
@@ -705,20 +704,8 @@ class AgentModelSlotStore(
         }
     }
 
-    suspend fun <T> withBudgetHardStopBypassed(
-        secureConfigStore: SecureConfigStore,
-        block: suspend () -> T
-    ): T {
-        return withContext(BudgetHardStopBypass()) { block() }
-    }
-
     /** Explicit export only. Normal tool execution must never persist its overrides. */
     suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore) {
-        syncBackToLegacyConfig(secureConfigStore, bypassBudgetHardStop = false)
-    }
-
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore, bypassBudgetHardStop: Boolean) {
         val config = executionConfig(secureConfigStore, inheritMatchingKeys = true)
         config.script?.let { secureConfigStore.saveLlmConfig(it) }
         config.image?.let { secureConfigStore.saveImageConfig(it) }
