@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import com.huangguo.drama.data.CorruptedProjectRoutingException
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ProjectModelRoutingStore
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -100,6 +101,69 @@ class ProjectModelRoutingUiTest {
             assertEquals("生图服务", findSecretViolationField(unsafe))
             assertTrue(runCatching { store.saveRouting(unsafe) }.isFailure)
             assertEquals(saved, store.getRouting(config.projectId))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun comicRoutingOmitsEmptyLegacyFieldsButPreservesExistingOverrides() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = ProjectModelRoutingStore(dir)
+            val comic = store.saveRouting(ProjectModelRoutingConfig(projectId = "漫画/一", imageModelName = "flux"))
+            val raw = store.routingFileFor(comic.projectId).readText()
+            for (key in listOf("videoProviderId", "videoModelName", "videoResolution", "ttsProviderType", "lipSyncProviderType")) {
+                assertFalse(raw.contains(key))
+            }
+            val mixed = store.saveRouting(comic.copy(videoModelName = "legacy", ttsProviderType = "edge_tts"))
+            assertEquals(mixed, store.getRouting(comic.projectId))
+            val legacy = store.saveRouting(mixed.copy(imageModelName = ""))
+            assertFalse(legacy.hasComicOverride())
+            assertEquals(listOf(legacy), store.listAllRoutings())
+            assertTrue(store.clearRouting(comic.projectId))
+            assertFalse(store.clearRouting(comic.projectId))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun invalidRoutingCannotFallBackOrExposeCredentials() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = ProjectModelRoutingStore(dir)
+            val file = store.routingFileFor("comic")
+            file.parentFile!!.mkdirs()
+            for (raw in listOf(
+                "{}",
+                """{"projectId":"comic","unknown":"data"}""",
+                """{"projectId":"other","imageModelName":"flux"}""",
+                """{"projectId":"comic","imageModelName":"Bearer private-value"}""",
+                """{"projectId":"comic","videoModelName":"Bearer private-value"}"""
+            )) {
+                file.writeText(raw)
+                val error = runCatching { store.getEffectiveRouting("comic") }.exceptionOrNull()
+                assertTrue(error is CorruptedProjectRoutingException)
+                assertFalse(error?.message.orEmpty().contains("private-value"))
+                assertTrue(runCatching { store.listAllRoutings() }.exceptionOrNull() is CorruptedProjectRoutingException)
+                assertEquals(raw, file.readText())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearingOrSavingEmptyRoutingReportsDeletionFailure() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = ProjectModelRoutingStore(dir)
+            val directory = store.routingFileFor("comic")
+            assertTrue(directory.mkdirs())
+            assertTrue(runCatching { store.clearRouting("comic") }.isFailure)
+            assertTrue(runCatching { store.saveRouting(ProjectModelRoutingConfig(projectId = "comic")) }.isFailure)
+            assertTrue(directory.isDirectory)
         } finally {
             dir.deleteRecursively()
         }

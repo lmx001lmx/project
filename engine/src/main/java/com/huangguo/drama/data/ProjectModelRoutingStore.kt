@@ -92,7 +92,7 @@ class ProjectModelRoutingStore(baseDir: File) {
         if (cleanId.isEmpty()) return null
         val file = routingFileFor(cleanId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            readFileLocked(file)
+            readFileLocked(file, cleanId)
         }
     }
 
@@ -111,10 +111,24 @@ class ProjectModelRoutingStore(baseDir: File) {
         config: ProjectModelRoutingConfig,
         nowMs: Long = System.currentTimeMillis()
     ): ProjectModelRoutingConfig {
+        val normalized = normalizeRouting(config).copy(
+            updatedAtMs = if (nowMs > 0L) nowMs else System.currentTimeMillis()
+        )
+        val targetFile = routingFileFor(normalized.projectId)
+        return ProjectSidecarRegistry.withCanonicalPathLock(targetFile) {
+            if (normalized.hasAnyOverride()) {
+                writeAtomicallyLocked(targetFile, normalized)
+            } else {
+                deleteRoutingLocked(targetFile)
+            }
+            normalized
+        }
+    }
+
+    private fun normalizeRouting(config: ProjectModelRoutingConfig): ProjectModelRoutingConfig {
         val cleanId = config.projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
-
-        val normalized = ProjectModelRoutingConfig(
+        return config.copy(
             projectId = cleanId,
             videoProviderId = sanitizeRefField("videoProviderId", config.videoProviderId),
             videoModelName = sanitizeRefField("videoModelName", config.videoModelName),
@@ -123,22 +137,8 @@ class ProjectModelRoutingStore(baseDir: File) {
             imageModelName = sanitizeRefField("imageModelName", config.imageModelName),
             llmModelName = sanitizeRefField("llmModelName", config.llmModelName),
             ttsProviderType = sanitizeRefField("ttsProviderType", config.ttsProviderType),
-            lipSyncProviderType = sanitizeRefField("lipSyncProviderType", config.lipSyncProviderType),
-            updatedAtMs = if (nowMs > 0L) nowMs else System.currentTimeMillis()
+            lipSyncProviderType = sanitizeRefField("lipSyncProviderType", config.lipSyncProviderType)
         )
-
-        val targetFile = routingFileFor(cleanId)
-        return ProjectSidecarRegistry.withCanonicalPathLock(targetFile) {
-            if (!normalized.hasAnyOverride()) {
-                if (targetFile.exists()) {
-                    runCatching { targetFile.delete() }
-                }
-                return@withCanonicalPathLock normalized
-            }
-
-            writeAtomicallyLocked(targetFile, normalized)
-            normalized
-        }
     }
 
     /**
@@ -149,9 +149,14 @@ class ProjectModelRoutingStore(baseDir: File) {
         if (cleanId.isEmpty()) return false
         val file = routingFileFor(cleanId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            if (!file.exists()) return@withCanonicalPathLock false
-            runCatching { file.delete() }.getOrDefault(false)
+            deleteRoutingLocked(file)
         }
+    }
+
+    private fun deleteRoutingLocked(file: File): Boolean {
+        if (!file.exists()) return false
+        check(file.isFile && file.delete()) { "清除项目模型路由失败，请检查存储后重试" }
+        return true
     }
 
     /**
@@ -172,7 +177,7 @@ class ProjectModelRoutingStore(baseDir: File) {
             .sortedByDescending { it.updatedAtMs }
     }
 
-    private fun readFileLocked(file: File): ProjectModelRoutingConfig? {
+    private fun readFileLocked(file: File, expectedProjectId: String? = null): ProjectModelRoutingConfig? {
         if (!file.exists()) return null
         if (!file.isFile) {
             throw CorruptedProjectRoutingException(
@@ -186,12 +191,15 @@ class ProjectModelRoutingStore(baseDir: File) {
                     "项目模型路由文件为空（${file.name}），已阻止回退默认配置，请恢复或清除项目路由覆盖"
                 )
             }
-            json.decodeFromString(ProjectModelRoutingConfig.serializer(), raw)
+            val config = normalizeRouting(json.decodeFromString(ProjectModelRoutingConfig.serializer(), raw))
+            require(config.hasAnyOverride())
+            require(if (expectedProjectId != null) config.projectId == expectedProjectId else routingFileFor(config.projectId) == file)
+            config
         } catch (e: CorruptedProjectRoutingException) {
             throw e
         } catch (e: Exception) {
             throw CorruptedProjectRoutingException(
-                "项目模型路由文件已损坏或不可读（${file.name}），已阻止回退默认配置：${e.message ?: "decode_failed"}",
+                "项目模型路由文件已损坏或不可读（${file.name}），请恢复或清除项目路由覆盖",
                 e
             )
         }
@@ -249,7 +257,7 @@ class ProjectModelRoutingStore(baseDir: File) {
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
-            encodeDefaults = true
+            encodeDefaults = false
             prettyPrint = true
         }
 
