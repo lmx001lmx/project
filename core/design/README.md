@@ -13,7 +13,6 @@
 
 - `CommonComponents.kt`
   - `MangoGradientButton`：陶土渐变主操作按钮，支持禁用态与可选图标。
-  - `DramaPosterArtwork`：剧集海报卡片，支持排名/新作徽标、追剧按钮、封面图与评分展示。
   - `ShotStatusBadge`：镜头生成状态徽标（结合 `ShotStatus` 与进度百分比）。
   - `DanmakuOverlay`：弹幕叠加层（最多 8 条、三轨滚动）。
   - `resolveValidCoverModel` / `resolveValidCoverModelOnIo`：封面 URI/本地文件校验工具，供跨模块与测试调用。

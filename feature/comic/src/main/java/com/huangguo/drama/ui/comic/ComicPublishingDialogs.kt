@@ -1,15 +1,26 @@
 package com.huangguo.drama.ui.comic
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,12 +29,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.UUID
 import java.text.DateFormat
@@ -120,7 +135,7 @@ fun ComicOmnibusDialog(
     // IDs distinguish alternate versions of the same chapter number.
     var ordered by remember(chapters) { mutableStateOf(chapters) }
     val editions = remember(chapters) {
-        ordered.groupBy { (it.parentChapterNumber ?: it.chapterNumber) to it.subEpisodeIndex }.values.flatMap { versions ->
+        chapters.groupBy { (it.parentChapterNumber ?: it.chapterNumber) to it.subEpisodeIndex }.values.flatMap { versions ->
             versions.mapIndexed { index, chapter -> chapter.id to index + 1 }
         }.toMap()
     }
@@ -133,53 +148,115 @@ fun ComicOmnibusDialog(
         val destination = index + offset
         if (destination in ordered.indices) ordered = ordered.toMutableList().apply { add(destination, removeAt(index)) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        title = { Text("导出多话合集") },
-        text = {
-            Column(modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true,
-                    label = { Text("合集书名") }, isError = title.trim().length > 100)
-                Text("勾选要收录的话次，可用上移、下移调整装订顺序。各话须完成出图且阅读方向一致。")
-                ordered.forEachIndexed { index, chapter ->
-                    Column {
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Checkbox(checked = chapter.id in selected,
-                                enabled = !isBusy && chapter.panelCount > 0 && chapter.readyPanelCount == chapter.panelCount,
-                                onCheckedChange = { checked ->
-                                selected = if (checked) selected + chapter.id else selected - chapter.id
-                            })
-                            Text("第 ${chapter.chapterNumber} 话 · ${chapter.title}\n${chapter.readyPanelCount}/${chapter.panelCount} 格就绪 · 版本 ${editions[chapter.id]}\n" +
-                                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(chapter.updatedAtMs)),
-                                modifier = Modifier.weight(1f))
-                        }
-                        Row {
-                            TextButton(enabled = index > 0, onClick = { move(index, -1) }) { Text("上移") }
-                            TextButton(enabled = index < ordered.lastIndex, onClick = { move(index, 1) }) { Text("下移") }
-                        }
+    StudioBottomSheet(onDismiss = { if (!isBusy) onDismiss() }) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 690.dp)
+                .imePadding(),
+            shape = RoundedCornerShape(24.dp),
+            color = HuangguoColors.ObsidianBg,
+            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "导出多话合集",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(enabled = !isBusy, onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
-                Row {
-                    Text("PDF", Modifier.weight(1f))
-                    Switch(checked = pdf, onCheckedChange = { pdf = it })
-                    Text("CBZ", Modifier.weight(1f))
-                    Switch(checked = cbz, onCheckedChange = { cbz = it })
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        enabled = !isBusy,
+                        singleLine = true,
+                        label = { Text("合集书名") },
+                        isError = title.trim().length > 100,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("勾选要收录的话次，可用上移、下移调整装订顺序。各话须完成出图且阅读方向一致。")
+                    ordered.forEachIndexed { index, chapter ->
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = chapter.id in selected,
+                                    enabled = !isBusy && chapter.panelCount > 0 && chapter.readyPanelCount == chapter.panelCount,
+                                    onCheckedChange = { checked ->
+                                        selected = if (checked) selected + chapter.id else selected - chapter.id
+                                    }
+                                )
+                                Text(
+                                    "第 ${chapter.chapterNumber} 话 · ${chapter.title}\n${chapter.readyPanelCount}/${chapter.panelCount} 格就绪 · 版本 ${editions[chapter.id]}\n" +
+                                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(chapter.updatedAtMs)),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row {
+                                TextButton(enabled = !isBusy && index > 0, onClick = { move(index, -1) }) { Text("上移") }
+                                TextButton(enabled = !isBusy && index < ordered.lastIndex, onClick = { move(index, 1) }) { Text("下移") }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("PDF", Modifier.weight(1f))
+                        Switch(checked = pdf, enabled = !isBusy, onCheckedChange = { pdf = it })
+                        Text("CBZ", Modifier.weight(1f))
+                        Switch(checked = cbz, enabled = !isBusy, onCheckedChange = { cbz = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("附带单行本封面与目录页", Modifier.weight(1f))
+                        Switch(checked = includeCoverAndToc, enabled = !isBusy, onCheckedChange = { includeCoverAndToc = it })
+                    }
+                    Text("只执行本地排版和打包，不会调用生图模型。")
                 }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("附带单行本封面与目录页", Modifier.weight(1f))
-                    Switch(checked = includeCoverAndToc, onCheckedChange = { includeCoverAndToc = it })
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(enabled = !isBusy, onClick = onDismiss) {
+                        Text("取消", color = HuangguoColors.TextSecondary)
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = !isBusy && selected.isNotEmpty() && title.isNotBlank() && title.trim().length <= 100 && (pdf || cbz),
+                        onClick = { onConfirm(ordered.filter { it.id in selected }.map { it.id }, title.trim(), pdf, cbz, includeCoverAndToc) }
+                    ) {
+                        Text("导出 ${selected.size} 话")
+                    }
                 }
-                Text("只执行本地排版和打包，不会调用生图模型。")
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !isBusy && selected.isNotEmpty() && title.isNotBlank() && title.trim().length <= 100 && (pdf || cbz),
-                onClick = { onConfirm(ordered.filter { it.id in selected }.map { it.id }, title.trim(), pdf, cbz, includeCoverAndToc) }) {
-                Text("导出 ${selected.size} 话")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+        }
+    }
 }

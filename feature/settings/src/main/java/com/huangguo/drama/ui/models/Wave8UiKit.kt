@@ -23,9 +23,9 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 // ==================== Wave-8 Light Studio Tokens ====================
 
-internal val Wave8CardBg = Color(0xFFFFFFFF)
-internal val Wave8CardBorder = Color(0xFFE2E8F0)
-internal val Wave8AccentBlue = Color(0xFF2563EB)
+internal val Wave8CardBg = HuangguoColors.SurfaceCard
+internal val Wave8CardBorder = HuangguoColors.BorderSubtle
+internal val Wave8AccentBlue = HuangguoColors.MangoGold
 internal val Wave8CardShape = RoundedCornerShape(16.dp)
 internal val Wave8ControlShape = RoundedCornerShape(10.dp)
 

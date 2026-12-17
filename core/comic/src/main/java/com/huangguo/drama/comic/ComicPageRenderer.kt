@@ -81,10 +81,6 @@ object ComicLayoutEngine {
                 top < other.bottom - epsilon &&
                 bottom > other.top + epsilon
         }
-
-        fun shifted(dx: Float, dy: Float): PanelRectF {
-            return PanelRectF(left + dx, top + dy, right + dx, bottom + dy)
-        }
     }
 
     data class ComicTypographyWarning(

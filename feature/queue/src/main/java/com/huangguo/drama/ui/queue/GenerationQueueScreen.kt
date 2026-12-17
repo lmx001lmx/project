@@ -236,7 +236,7 @@ fun GenerationQueueScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = HuangguoIcons.MovieCreation,
+                            imageVector = HuangguoIcons.Tune,
                             contentDescription = null,
                             tint = HuangguoColors.TextPrimary,
                             modifier = Modifier.size(16.dp)
@@ -623,7 +623,7 @@ fun GenerationQueueScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = HuangguoIcons.MovieCreation,
+                                    imageVector = HuangguoIcons.Bookmark,
                                     contentDescription = null,
                                     tint = HuangguoColors.MangoGold,
                                     modifier = Modifier.size(14.dp)

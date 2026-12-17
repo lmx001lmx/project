@@ -142,7 +142,7 @@ internal fun buildPipelineStages(
         PipelineStageItem(
             stepIndex = 1,
             title = "小说解析",
-            detail = if (episodes.isNotEmpty()) "${episodes.size} 集已解析" else stageFallbackLabel(parseStatus),
+            detail = if (episodes.isNotEmpty()) "${episodes.size} 章已解析" else stageFallbackLabel(parseStatus),
             status = parseStatus
         ),
         PipelineStageItem(

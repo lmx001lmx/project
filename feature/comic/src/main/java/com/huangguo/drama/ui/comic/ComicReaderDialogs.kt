@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Share
@@ -121,31 +120,6 @@ internal fun RenameChapterDialog(
             }
         }
     )
-}
-@Composable
-internal fun ExportMenuRow(
-    title: String,
-    exported: Boolean
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = title,
-            color = HuangguoColors.TextPrimary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium
-        )
-        if (exported) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "已导出",
-                tint = HuangguoColors.EmeraldDone,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
 }
 
 /**

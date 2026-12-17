@@ -21,8 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -245,87 +243,6 @@ internal fun ComicCreationPanelCountSection(
                         color = if (selected) Color.White else HuangguoColors.TextPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ComicCreationCharactersSection(
-    characterOptions: List<String>,
-    selectedCharacterSet: Set<String>,
-    onSelectedCharacterSetChange: (Set<String>) -> Unit
-) {
-    if (characterOptions.isNotEmpty()) {
-        var expanded by remember { mutableStateOf(false) }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(HuangguoColors.InsetSurface)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(HuangguoColors.SandContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "5",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                ) {
-                    Text(
-                        text = "出场参考角色锁脸",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "已锁 ${selectedCharacterSet.size}/${characterOptions.size} 位 · 默认收起，按需展开",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起角色锁脸" else "展开角色锁脸",
-                    tint = HuangguoColors.MangoGold,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            if (expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(HuangguoColors.InsetSurface)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    CharacterLockControls(
-                        characterOptions = characterOptions,
-                        selectedCharacterSet = selectedCharacterSet,
-                        onSelectedCharacterSetChange = onSelectedCharacterSetChange
                     )
                 }
             }

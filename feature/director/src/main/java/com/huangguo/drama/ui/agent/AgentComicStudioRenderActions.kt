@@ -85,10 +85,14 @@ internal fun AgentComicRuntime.renderSelectedPanels(selectedIds: Set<String>) {
 }
 
 internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: File, instruction: String, regionSummary: String) {
-    val pipeline = comicGenerationPipeline ?: return
-    val store = comicBookStore ?: return
-    val current = activeComicChapter ?: return
-    launchComicTask("局部涂抹重绘", paid = true) { progress ->
+    val pipeline = comicGenerationPipeline
+    val store = comicBookStore
+    val current = activeComicChapter
+    if (pipeline == null || store == null || current == null) {
+        runCatching { maskPng.delete() }
+        return
+    }
+    launchComicTask("局部涂抹重绘", paid = true, onFinally = { runCatching { maskPng.delete() } }) { progress ->
         val expected = current.panels.single { it.id == panelId }
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
@@ -98,29 +102,25 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
             ComicGenerationPipeline.estimateVisionCheckCny(expected, vision, expected.visualPrompt + instruction + regionSummary)
         progress("正在局部精修第 ${panelId.takeLast(6)} 格…")
         var regionReport: com.huangguo.drama.comic.ComicRegionEditReport? = null
-        val updated = try {
-            paidChapter(NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL,
-                "${config.modelName} · 局部重绘分格", est, current) {
-                pipeline.generatePanelRegionEdit(
-                    projectId = pid,
-                    chapterId = current.id,
-                    expectedChapter = current,
-                    panelId = panelId,
-                    editInstruction = instruction,
-                    maskPngFile = maskPng,
-                    maskCoverageDescription = regionSummary,
-                    characterPortraitMap = ctx.characterPortraitMap,
-                    sceneReferenceMap = ctx.sceneReferenceMap,
-                    characterAppearanceAnchors = ctx.characterAppearanceAnchors,
-                    seed = null,
-                    qualityGate = gate,
-                    qualityLlmProfile = vision?.first,
-                    qualityApiKey = vision?.second.orEmpty(),
-                    onRegionEditResolved = { regionReport = it }
-                )
-            }
-        } finally {
-            runCatching { maskPng.delete() }
+        val updated = paidChapter(NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL,
+            "${config.modelName} · 局部重绘分格", est, current) {
+            pipeline.generatePanelRegionEdit(
+                projectId = pid,
+                chapterId = current.id,
+                expectedChapter = current,
+                panelId = panelId,
+                editInstruction = instruction,
+                maskPngFile = maskPng,
+                maskCoverageDescription = regionSummary,
+                characterPortraitMap = ctx.characterPortraitMap,
+                sceneReferenceMap = ctx.sceneReferenceMap,
+                characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                seed = null,
+                qualityGate = gate,
+                qualityLlmProfile = vision?.first,
+                qualityApiKey = vision?.second.orEmpty(),
+                onRegionEditResolved = { regionReport = it }
+            )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
         activeComicChapter = updated

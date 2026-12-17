@@ -1,5 +1,3 @@
 <resources>
-    <color name="comic_background">#F4F6F9</color>
-    <color name="comic_accent">#2563EB</color>
-    <color name="mango_orange">#4F46E5</color>
+    <color name="comic_background">#FBF8F3</color>
 </resources>

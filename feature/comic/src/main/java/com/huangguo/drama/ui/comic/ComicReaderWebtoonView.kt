@@ -37,17 +37,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -130,6 +136,8 @@ internal fun WebtoonStripReaderView(
     }
     val initialListIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
+    val zoom = remember(chapterId) { ComicZoomState() }
+    val scope = rememberCoroutineScope()
 
     // 支持从聊天缩略图直达指定分格，以及切换章节时恢复上次阅读位置
     LaunchedEffect(chapterId, initialPanelIndex) {
@@ -144,13 +152,19 @@ internal fun WebtoonStripReaderView(
         }
     }
 
-    val currentVisiblePanelIdx by remember(orderedPanels.size, bannerOffset) {
-        derivedStateOf {
-            (listState.firstVisibleItemIndex - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
-        }
+    // 顶部 Banner 占据列表第 0 项，其原始分格索引为 -1，此时进度必须是 0
+    val rawVisiblePanelIdx by remember(bannerOffset) {
+        derivedStateOf { listState.firstVisibleItemIndex - bannerOffset }
     }
-    val readingProgress = remember(currentVisiblePanelIdx, orderedPanels.size) {
-        (currentVisiblePanelIdx + 1).toFloat() / orderedPanels.size.toFloat()
+    val readingProgress by remember(orderedPanels.size) {
+        derivedStateOf {
+            if (rawVisiblePanelIdx < 0 || orderedPanels.isEmpty()) {
+                0f
+            } else {
+                (rawVisiblePanelIdx.coerceAtMost(orderedPanels.lastIndex) + 1)
+                    .toFloat() / orderedPanels.size.toFloat()
+            }
+        }
     }
 
     var hasScrolled by remember(chapterId) { mutableStateOf(false) }
@@ -178,7 +192,32 @@ internal fun WebtoonStripReaderView(
             }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // 左右 18% 边缘翻页：上一格可回到顶部 Banner（原始索引 -1）
+    fun navigateByPanel(leftEdge: Boolean) {
+        if (zoom.isZoomed) return
+        val current = listState.firstVisibleItemIndex - bannerOffset
+        val target = current + if (leftEdge) -1 else 1
+        val minPanel = if (bannerOffset > 0) -1 else 0
+        if (target < minPanel || target > orderedPanels.lastIndex) return
+        scope.launch { listState.animateScrollToItem(target + bannerOffset) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .comicZoomGestures(
+                state = zoom,
+                onTap = { offset ->
+                    handleComicReaderTap(
+                        x = offset.x,
+                        width = zoom.viewportSize.width.toFloat(),
+                        onLeftEdge = { navigateByPanel(leftEdge = true) },
+                        onRightEdge = { navigateByPanel(leftEdge = false) },
+                        onCenter = onToggleImmersive
+                    )
+                }
+            )
+    ) {
         LinearProgressIndicator(
             progress = { readingProgress.coerceIn(0f, 1f) },
             modifier = Modifier
@@ -190,10 +229,15 @@ internal fun WebtoonStripReaderView(
 
         LazyColumn(
             state = listState,
+            userScrollEnabled = !zoom.isZoomed,
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { onToggleImmersive() })
+                .clipToBounds()
+                .graphicsLayer {
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.pan.x
+                    translationY = zoom.pan.y
                 },
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -248,6 +292,7 @@ internal fun WebtoonStripReaderView(
                 WebtoonPanelCard(
                     panel = panel,
                     isBusy = isBusy,
+                    zoom = zoom,
                     onImageClick = {
                         if (panel.imagePath.isNotBlank()) {
                             onPanelPreviewClick(panel)
@@ -255,6 +300,8 @@ internal fun WebtoonStripReaderView(
                             onPanelEditClick(panel)
                         }
                     },
+                    onLeftEdgeClick = { navigateByPanel(leftEdge = true) },
+                    onRightEdgeClick = { navigateByPanel(leftEdge = false) },
                     onEditClick = { onPanelEditClick(panel) },
                     onReview = { onReviewPanel(panel.id) },
                     onRenderMissingPanels = onRenderMissingPanels,
@@ -285,7 +332,10 @@ internal fun WebtoonStripReaderView(
 private fun WebtoonPanelCard(
     panel: ComicPanel,
     isBusy: Boolean,
+    zoom: ComicZoomState,
     onImageClick: () -> Unit,
+    onLeftEdgeClick: () -> Unit,
+    onRightEdgeClick: () -> Unit,
     onEditClick: () -> Unit,
     onReview: () -> Unit,
     onRenderMissingPanels: () -> Unit,
@@ -294,6 +344,7 @@ private fun WebtoonPanelCard(
 ) {
     val context = LocalContext.current
     val imagePath = panel.imagePath
+    var imageWidthPx by remember { mutableFloatStateOf(0f) }
     val aspectRatio = remember(panel.aspect) {
         val w = panel.aspect.widthRatio.coerceAtLeast(1f)
         val h = panel.aspect.heightRatio.coerceAtLeast(1f)
@@ -312,7 +363,16 @@ private fun WebtoonPanelCard(
                 .fillMaxWidth()
                 .aspectRatio(aspectRatio)
                 .background(HuangguoColors.InsetSurface)
-                .clickable(onClick = onImageClick)
+                .onSizeChanged { imageWidthPx = it.width.toFloat() }
+                .comicZoomTapGestures(state = zoom) { offset ->
+                    handleComicReaderTap(
+                        x = offset.x,
+                        width = imageWidthPx,
+                        onLeftEdge = onLeftEdgeClick,
+                        onRightEdge = onRightEdgeClick,
+                        onCenter = onImageClick
+                    )
+                }
         ) {
             val containerWidth = maxWidth
             val containerHeight = maxHeight

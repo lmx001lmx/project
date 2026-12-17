@@ -369,12 +369,6 @@ class ComicBookStore(
         }
     }
 
-    internal fun commitEmpty(task: Task) = lock.withLock {
-        val live = current(task)
-        check(live.panels.isEmpty())
-        writeChapterLocked(task.file, live, task = task)
-    }
-
     fun createOmnibusStaging(): File = lock.withLock {
         safeChild(comicsRootDir, ".staging/${UUID.randomUUID()}").also(::ensureDirectory)
     }

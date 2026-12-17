@@ -136,7 +136,7 @@ internal fun WorkbenchProjectCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = HuangguoIcons.MovieCreation,
+                    imageVector = HuangguoIcons.Bookmark,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(28.dp)

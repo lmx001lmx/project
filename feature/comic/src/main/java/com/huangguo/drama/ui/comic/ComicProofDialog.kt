@@ -1,15 +1,12 @@
 package com.huangguo.drama.ui.comic
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -77,6 +74,7 @@ internal fun ComicProofDialog(chapter: ComicChapter, onDismiss: () -> Unit) {
     val indices = groups.getOrNull(group) ?: IntRange.EMPTY
     val visible = indices.map { files[it] }.let { if (chapter.rightToLeft) it.reversed() else it }
     val spread = !strips && (visible.size > 1 || spreads.getOrNull(indices.first) == true)
+    val zoom = remember(visible) { ComicZoomState(maxScale = 8f) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(HuangguoColors.SurfaceCard).padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -90,25 +88,16 @@ internal fun ComicProofDialog(chapter: ComicChapter, onDismiss: () -> Unit) {
                 Checkbox(binding, { binding = it })
                 Text("装订线")
             }
-            Text("双指缩放检查裁切与气泡。缺图时显示占位图，校样不会发布。", color = HuangguoColors.TextMuted)
+            Text("双指缩放或双击放大检查裁切与气泡，可拖动平移并用“重置”还原。缺图时显示占位图，校样不会发布。", color = HuangguoColors.TextMuted)
             Box(Modifier.fillMaxWidth().weight(1f).graphicsLayer { clip = true }, contentAlignment = Alignment.Center) {
                 if (error != null) Text(error.orEmpty())
                 else if (visible.isEmpty()) CircularProgressIndicator()
                 else {
-                    var scale by remember(visible) { mutableFloatStateOf(1f) }
-                    var pan by remember(visible) { mutableStateOf(Offset.Zero) }
-                    Box(Modifier.fillMaxSize().pointerInput(visible) {
-                        detectTransformGestures { _, move, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 8f)
-                            val dx = size.width * (scale - 1f) / 2f
-                            val dy = size.height * (scale - 1f) / 2f
-                            pan = Offset((pan.x + move.x).coerceIn(-dx, dx), (pan.y + move.y).coerceIn(-dy, dy))
-                        }
-                    }.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = pan.x
-                        translationY = pan.y
+                    Box(Modifier.fillMaxSize().comicZoomGestures(state = zoom).graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.pan.x
+                        translationY = zoom.pan.y
                     }, contentAlignment = Alignment.Center) {
                         Row(Modifier.fillMaxSize()) {
                             visible.forEachIndexed { position, file ->
@@ -127,6 +116,7 @@ internal fun ComicProofDialog(chapter: ComicChapter, onDismiss: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { group-- }, enabled = group > 0) { Text("上一组") }
                 if (files.isNotEmpty()) {
+                    TextButton(onClick = { zoom.reset() }, enabled = zoom.isZoomed) { Text("重置") }
                     val coverCount = if (chapter.includeCoverPage) 1 else 0
                     val first = indices.first + 1 - coverCount
                     val last = indices.last + 1 - coverCount

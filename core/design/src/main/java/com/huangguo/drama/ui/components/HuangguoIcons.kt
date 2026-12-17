@@ -38,34 +38,6 @@ object HuangguoIcons {
         }
     }
 
-    val MovieCreation: ImageVector by lazy {
-        icon("MovieCreation") {
-            path(fill = SolidColor(Color.Black)) {
-                moveTo(18f, 4f)
-                lineToRelative(2f, 4f)
-                horizontalLineToRelative(-3f)
-                lineToRelative(-2f, -4f)
-                horizontalLineToRelative(-2f)
-                lineToRelative(2f, 4f)
-                horizontalLineToRelative(-3f)
-                lineToRelative(-2f, -4f)
-                horizontalLineTo(8f)
-                lineToRelative(2f, 4f)
-                horizontalLineTo(7f)
-                lineTo(5f, 4f)
-                horizontalLineTo(4f)
-                curveToRelative(-1.1f, 0f, -1.99f, 0.9f, -1.99f, 2f)
-                lineTo(2f, 18f)
-                curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
-                horizontalLineToRelative(16f)
-                curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
-                verticalLineTo(4f)
-                horizontalLineToRelative(-4f)
-                close()
-            }
-        }
-    }
-
     val Tune: ImageVector by lazy {
         icon("Tune") {
             path(fill = SolidColor(Color.Black)) {
@@ -546,37 +518,6 @@ object HuangguoIcons {
                 curveToRelative(0.84f, 1.18f, 0.84f, 2.71f, 0f, 3.89f)
                 lineToRelative(1.68f, 1.69f)
                 curveToRelative(2.02f, -2.02f, 2.02f, -5.07f, 0f, -7.27f)
-                close()
-            }
-        }
-    }
-
-    val VideoLibrary: ImageVector by lazy {
-        icon("VideoLibrary") {
-            path(fill = SolidColor(Color.Black)) {
-                moveTo(4f, 6f)
-                horizontalLineTo(2f)
-                verticalLineToRelative(14f)
-                curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
-                horizontalLineToRelative(14f)
-                verticalLineToRelative(-2f)
-                horizontalLineTo(4f)
-                verticalLineTo(6f)
-                close()
-                moveTo(20f, 2f)
-                horizontalLineTo(8f)
-                curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
-                verticalLineToRelative(12f)
-                curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
-                horizontalLineToRelative(12f)
-                curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
-                verticalLineTo(4f)
-                curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
-                close()
-                moveTo(12f, 14.5f)
-                verticalLineToRelative(-9f)
-                lineToRelative(6f, 4.5f)
-                lineToRelative(-6f, 4.5f)
                 close()
             }
         }

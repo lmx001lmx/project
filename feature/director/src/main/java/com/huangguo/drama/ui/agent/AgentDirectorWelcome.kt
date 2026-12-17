@@ -79,7 +79,7 @@ internal fun AgentEmptyWelcomeHero(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = HuangguoIcons.MovieCreation,
+                imageVector = HuangguoIcons.AutoAwesome,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(28.dp)

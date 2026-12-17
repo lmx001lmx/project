@@ -67,7 +67,7 @@ internal fun AgentComposerBar(
             }
             if (hasProject) {
                 WarmPaperSandChip(label = "角色定妆") {
-                    onQuickPrompt("请检查当前小说主要角色并生成真人定妆照供我确认")
+                    onQuickPrompt("请检查当前小说主要角色并生成漫画角色定妆图供我确认")
                 }
                 WarmPaperSandChip(label = "绘制第1章") {
                     onQuickPrompt("请按项目实际画幅忠实改编并绘制第 1 章漫画，完成质检并导出 PDF")

@@ -8,10 +8,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,9 +45,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,17 +53,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -86,7 +79,6 @@ import com.huangguo.drama.comic.ComicExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 @Composable
@@ -195,7 +187,7 @@ internal fun MangaPageReaderView(
 
     val safePageIdx = pagerState.currentPage.coerceIn(0, effectivePages.lastIndex)
     val currentPage = effectivePages[safePageIdx]
-    val activeZoom = remember(currentPage.pageIndex, currentPage.renderedPagePath) { mutableFloatStateOf(1f) }
+    val activeZoom = remember(currentPage.pageIndex, currentPage.renderedPagePath) { ComicZoomState() }
     val isBookmarked = currentPage.pageIndex in bookmarkedPages
     val pageProgress = (safePageIdx + 1).toFloat() / effectivePages.size.toFloat()
 
@@ -249,7 +241,7 @@ internal fun MangaPageReaderView(
         HorizontalPager(
             state = pagerState,
             reverseLayout = isRightToLeft,
-            userScrollEnabled = activeZoom.floatValue <= ZOOM_THRESHOLD,
+            userScrollEnabled = !activeZoom.isZoomed,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -258,7 +250,7 @@ internal fun MangaPageReaderView(
             val pagePanels = remember(page, panelById) {
                 page.panelIds.mapNotNull { panelById[it] }
             }
-            val fallbackZoom = remember(pagePos) { mutableFloatStateOf(1f) }
+            val fallbackZoom = remember(pagePos) { ComicZoomState() }
             MangaSinglePageContent(
                 page = page,
                 rightToLeft = isRightToLeft,
@@ -273,7 +265,10 @@ internal fun MangaPageReaderView(
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
-                onRenderMissingPanels = onRenderMissingPanels
+                onRenderMissingPanels = onRenderMissingPanels,
+                onNavigateToPage = { target ->
+                    coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                }
             )
         }
 
@@ -295,7 +290,7 @@ internal fun MangaPageReaderView(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val leftIsNext = isRightToLeft
-                    fun target(left: Boolean) = comicPageTarget(safePageIdx, effectivePages.size, isRightToLeft, left, activeZoom.floatValue)
+                    fun target(left: Boolean) = comicPageTarget(safePageIdx, effectivePages.size, isRightToLeft, left, activeZoom.scale)
                     val leftEnabled = target(true) != null
                     val rightEnabled = target(false) != null
 
@@ -431,11 +426,12 @@ private fun MangaSinglePageContent(
     previousChapter: ComicChapterSummary? = null,
     nextChapter: ComicChapterSummary? = null,
     onSelectChapter: (String) -> Unit = {},
-    zoom: MutableFloatState,
+    zoom: ComicZoomState,
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
-    onRenderMissingPanels: () -> Unit
+    onRenderMissingPanels: () -> Unit,
+    onNavigateToPage: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val renderedPagePath = page.renderedPagePath
@@ -445,17 +441,42 @@ private fun MangaSinglePageContent(
             ComicExporter.isDecodableImage(File(renderedPagePath))
         }
     }
-    var zoomScale by zoom
-    var panOffset by remember(page.pageIndex, renderedPagePath, zoom) { mutableStateOf(Offset.Zero) }
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val zoomScale = zoom.scale
+
+    fun navigate(leftButton: Boolean) {
+        val target = comicPageTarget(
+            index = displayPageNumber - 1,
+            count = totalPages,
+            rightToLeft = rightToLeft,
+            leftButton = leftButton,
+            scale = zoom.scale
+        ) ?: return
+        onNavigateToPage(target)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState(), enabled = zoomScale <= ZOOM_THRESHOLD)
-            .pointerInput(page.pageIndex) {
-                detectTapGestures(onTap = { onToggleImmersive() })
+            .clipToBounds()
+            .comicZoomGestures(
+                state = zoom,
+                onTap = { offset ->
+                    handleComicReaderTap(
+                        x = offset.x,
+                        width = zoom.viewportSize.width.toFloat(),
+                        onLeftEdge = { navigate(leftButton = true) },
+                        onRightEdge = { navigate(leftButton = false) },
+                        onCenter = onToggleImmersive
+                    )
+                }
+            )
+            .graphicsLayer {
+                scaleX = zoom.scale
+                scaleY = zoom.scale
+                translationX = zoom.pan.x
+                translationY = zoom.pan.y
             }
+            .verticalScroll(rememberScrollState(), enabled = !zoom.isZoomed)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -467,48 +488,6 @@ private fun MangaSinglePageContent(
                     .clip(RoundedCornerShape(16.dp))
                     .background(HuangguoColors.SurfaceCard)
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .onSizeChanged { viewportSize = it }
-                    .pointerInput(page.pageIndex, renderedPagePath, zoom) {
-                        detectTapGestures(
-                            onTap = { onToggleImmersive() },
-                            onDoubleTap = {
-                                if (zoomScale > ZOOM_THRESHOLD) {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                } else {
-                                    zoomScale = 2f
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(page.pageIndex, renderedPagePath, zoom) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            do {
-                                val event = awaitPointerEvent()
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val isPinching = event.changes.size >= 2 && abs(zoomChange - 1f) > 0.005f
-                                if (isPinching || zoomScale > ZOOM_THRESHOLD) {
-                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 3f)
-                                    zoomScale = nextScale
-                                    if (nextScale <= ZOOM_THRESHOLD) {
-                                        panOffset = Offset.Zero
-                                    } else {
-                                        val maxX = (viewportSize.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
-                                        val maxY = (viewportSize.height * (nextScale - 1f) / 2f).coerceAtLeast(0f)
-                                        panOffset = Offset(
-                                            x = (panOffset.x + panChange.x).coerceIn(-maxX, maxX),
-                                            y = (panOffset.y + panChange.y).coerceIn(-maxY, maxY)
-                                        )
-                                    }
-                                    event.changes.forEach { change ->
-                                        if (change.pressed) change.consume()
-                                    }
-                                }
-                            } while (event.changes.any { it.pressed })
-                        }
-                    }
                     .padding(6.dp)
             ) {
                 AsyncImage(
@@ -521,25 +500,16 @@ private fun MangaSinglePageContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .graphicsLayer(
-                            scaleX = zoomScale,
-                            scaleY = zoomScale,
-                            translationX = panOffset.x,
-                            translationY = panOffset.y
-                        )
                 )
 
-                if (zoomScale > ZOOM_THRESHOLD) {
+                if (zoom.isZoomed) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(HuangguoColors.TextPrimary.copy(alpha = 0.72f))
-                            .clickable {
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            }
+                            .clickable { zoom.reset() }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
@@ -632,17 +602,42 @@ private fun MangaSinglePageContent(
                 }
             }
 
-            val rects = ComicLayoutEngine.computePagePanelRects(page.layoutTemplate, 1080f, 1500f, rightToLeft = rightToLeft)
+            val borderless = page.borderless
+            val bleedOut = page.bleedOut
+            val outerMargin = if (borderless || bleedOut) 0f else 36f * page.marginScale.coerceIn(0f, 2.5f)
+            val gutter = if (borderless) 0f else 20f * page.gutterScale.coerceIn(0f, 2.5f)
+            val rects = ComicLayoutEngine.computePagePanelRects(
+                template = page.layoutTemplate,
+                pageWidth = 1080f,
+                pageHeight = 1500f,
+                outerMargin = outerMargin,
+                gutter = gutter,
+                rightToLeft = rightToLeft,
+                customPanelWeights = page.customPanelWeights
+            )
+            val frameBorderless = borderless || bleedOut
             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.72f)) {
+                val pageWidthPx = constraints.maxWidth.toFloat()
                 pagePanels.take(rects.size).zip(rects).forEach { (panel, rect) ->
+                    val cellLeftPx = pageWidthPx * (rect.left / 1080f)
                     MangaGridPreviewCell(
                         panel = panel,
-                        onImageClick = {
-                            if (panel.imagePath.isNotBlank()) {
-                                onPanelPreviewClick(panel)
-                            } else {
-                                onPanelEditClick(panel)
-                            }
+                        zoom = zoom,
+                        borderless = frameBorderless,
+                        onImageTap = { offset ->
+                            handleComicReaderTap(
+                                x = cellLeftPx + offset.x,
+                                width = pageWidthPx,
+                                onLeftEdge = { navigate(leftButton = true) },
+                                onRightEdge = { navigate(leftButton = false) },
+                                onCenter = {
+                                    if (panel.imagePath.isNotBlank()) {
+                                        onPanelPreviewClick(panel)
+                                    } else {
+                                        onPanelEditClick(panel)
+                                    }
+                                }
+                            )
                         },
                         onEditClick = { onPanelEditClick(panel) },
                         modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
@@ -654,17 +649,27 @@ private fun MangaSinglePageContent(
             if (overflowPanels.isNotEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (frameBorderless) 0.dp else 8.dp)
                 ) {
                     overflowPanels.forEach { panel ->
                         MangaGridPreviewCell(
                             panel = panel,
-                            onImageClick = {
-                                if (panel.imagePath.isNotBlank()) {
-                                    onPanelPreviewClick(panel)
-                                } else {
-                                    onPanelEditClick(panel)
-                                }
+                            zoom = zoom,
+                            borderless = frameBorderless,
+                            onImageTap = { offset ->
+                                handleComicReaderTap(
+                                    x = offset.x,
+                                    width = zoom.viewportSize.width.toFloat(),
+                                    onLeftEdge = { navigate(leftButton = true) },
+                                    onRightEdge = { navigate(leftButton = false) },
+                                    onCenter = {
+                                        if (panel.imagePath.isNotBlank()) {
+                                            onPanelPreviewClick(panel)
+                                        } else {
+                                            onPanelEditClick(panel)
+                                        }
+                                    }
+                                )
                             },
                             onEditClick = { onPanelEditClick(panel) },
                             modifier = Modifier
@@ -687,25 +692,34 @@ private fun MangaSinglePageContent(
 @Composable
 private fun MangaGridPreviewCell(
     panel: ComicPanel,
-    onImageClick: () -> Unit,
+    zoom: ComicZoomState,
+    onImageTap: (Offset) -> Unit,
     onEditClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    borderless: Boolean = false
 ) {
     val context = LocalContext.current
     val imagePath = panel.imagePath
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .then(
+                if (borderless) {
+                    Modifier
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                }
+            )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.85f)
-                .background(HuangguoColors.InsetSurface)
-                .clickable(onClick = onImageClick),
+                .weight(1f)
+                .then(if (borderless) Modifier else Modifier.background(HuangguoColors.InsetSurface))
+                .comicZoomTapGestures(state = zoom) { offset -> onImageTap(offset) },
             contentAlignment = Alignment.Center
         ) {
             if (imagePath.isNotBlank()) {
