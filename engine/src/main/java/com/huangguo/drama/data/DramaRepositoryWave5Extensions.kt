@@ -178,6 +178,27 @@ suspend fun DramaRepository.autoOptimizeEpisodePacing(
     return result.copy(updatedShots = saved)
 }
 
+data class ProjectTemplateDraft(
+    val templateId: String,
+    val name: String,
+    val genre: DramaGenre,
+    val logline: String,
+    val aspectRatio: ComicAspectRatio
+)
+
+fun ProjectStyleTemplate.toProjectDraft() = ProjectTemplateDraft(
+    templateId = templateId,
+    name = name,
+    genre = inferGenreFromTemplate(this),
+    logline = description.trim().ifEmpty { "基于风格模板「${name.trim().ifEmpty { templateId }}」创建" },
+    aspectRatio = when (val key = defaultPlatformName.trim().uppercase()) {
+        "COMIC_STRIP" -> ComicAspectRatio.PORTRAIT_9_16
+        "LANDSCAPE" -> ComicAspectRatio.LANDSCAPE_16_9
+        "COMIC_PAGE" -> ComicAspectRatio.PORTRAIT_3_4
+        else -> ComicAspectRatio.fromRatio(key)
+    }
+)
+
 /**
  * 基于风格模板 [template] 创建新项目，并自动套用模板的视觉风格、Moodboard、全局随机种子及自定义导演预设。
  */
@@ -185,30 +206,23 @@ suspend fun DramaRepository.createProjectFromStyleTemplate(
     title: String,
     template: ProjectStyleTemplate,
     baseDir: File,
-    providerId: String = "local_demo"
+    providerId: String = "local_demo",
+    draft: ProjectTemplateDraft = template.toProjectDraft()
 ): DramaProject {
+    require(draft.templateId == template.templateId) { "立项信息与风格模板不匹配" }
     val cleanTitle = title.trim().ifEmpty {
         template.name.trim().ifEmpty { "未命名漫画" }
     }
     val visualStyle = template.visualStyleTag.trim()
         .ifEmpty { "精致国漫厚涂质感，35mm自然光影" }
-    val logline = template.description.trim()
-        .ifEmpty { "基于风格模板「${template.name.trim().ifEmpty { template.templateId }}」创建" }
-    val inferredGenre = inferGenreFromTemplate(template)
-    val ratio = when (val key = template.defaultPlatformName.trim().uppercase()) {
-        "COMIC_STRIP" -> ComicAspectRatio.PORTRAIT_9_16
-        "LANDSCAPE" -> ComicAspectRatio.LANDSCAPE_16_9
-        "COMIC_PAGE" -> ComicAspectRatio.PORTRAIT_3_4
-        else -> ComicAspectRatio.fromRatio(key)
-    }
 
     val created = createProject(
         title = cleanTitle,
-        genre = inferredGenre,
-        logline = logline,
+        genre = draft.genre,
+        logline = draft.logline.trim(),
         visualStyle = visualStyle,
         providerId = providerId,
-        aspectRatio = ratio.ratio
+        aspectRatio = draft.aspectRatio.ratio
     )
 
     val moodboardPrompt = template.moodboardPrompt.trim()
@@ -307,15 +321,16 @@ suspend fun DramaRepository.exportCurrentProjectAsTemplate(
 private fun inferGenreFromTemplate(template: ProjectStyleTemplate): DramaGenre {
     val text = "${template.name} ${template.visualStyleTag} ${template.description}"
     return when {
-        listOf("古装", "武侠", "仙侠", "玄幻", "权谋", "长安").any { text.contains(it) } ->
-            DramaGenre.ANCIENT_MYSTERY
-        listOf("赛博", "科幻", "末世", "霓虹", "机甲").any { text.contains(it) } ->
-            DramaGenre.CYBER_SCI_FI
-        listOf("漫剧", "二次元", "国漫", "动漫").any { text.contains(it) } ->
-            DramaGenre.AI_COMIC
-        listOf("战神", "逆袭", "热血").any { text.contains(it) } ->
-            DramaGenre.GOD_OF_WAR
-        else -> DramaGenre.DOMINEERING_CEO
+        listOf("仙侠", "玄幻").any { it in text } -> DramaGenre.XIANXIA_FANTASY
+        listOf("赛博", "末世").any { it in text } -> DramaGenre.CYBER_SCI_FI
+        listOf("科幻", "机甲").any { it in text } -> DramaGenre.SCI_FI_EPIC
+        "古装" in text && "悬疑" in text -> DramaGenre.ANCIENT_MYSTERY
+        listOf("悬疑", "推理", "谍战").any { it in text } -> DramaGenre.SUSPENSE_MYSTERY
+        listOf("古装", "武侠", "历史", "权谋").any { it in text } -> DramaGenre.HISTORICAL_EPIC
+        "战神" in text -> DramaGenre.GOD_OF_WAR
+        listOf("霸总", "豪门", "总裁").any { it in text } -> DramaGenre.DOMINEERING_CEO
+        listOf("漫画", "二次元", "国漫", "动漫", "页漫", "条漫").any { it in text } -> DramaGenre.AI_COMIC
+        else -> DramaGenre.NOVEL_GENERAL
     }
 }
 

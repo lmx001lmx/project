@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectLifecycleRecord
+import com.huangguo.drama.data.ProjectTemplateDraft
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -70,8 +71,8 @@ fun WorkbenchProjectsScreen(
     onUpdateProjectMetadata: (suspend (projectId: String, title: String, genre: DramaGenre, aspectRatio: String) -> Result<DramaProject>)? = null,
     projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
     modifier: Modifier = Modifier,
-    availableTemplates: List<Pair<String, String>> = emptyList(),
-    onCreateProjectWithTemplate: ((title: String, templateId: String) -> Unit)? = null,
+    templateDrafts: List<ProjectTemplateDraft> = emptyList(),
+    onCreateProjectWithTemplate: ((title: String, draft: ProjectTemplateDraft) -> Unit)? = null,
     lifecycleRecords: Map<String, ProjectLifecycleRecord> = emptyMap(),
     onTogglePinProject: (projectId: String, pinned: Boolean) -> Unit = { _, _ -> },
     onToggleArchiveProject: (projectId: String, archived: Boolean) -> Unit = { _, _ -> },
@@ -87,7 +88,10 @@ fun WorkbenchProjectsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCreateDialog by remember { mutableStateOf(false) }
-    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
+    val availableTemplates = remember(templateDrafts, onCreateProjectWithTemplate != null) {
+        if (onCreateProjectWithTemplate == null) emptyList() else templateDrafts.map { it.templateId to it.name }
+    }
+    var templateDraft by remember { mutableStateOf<ProjectTemplateDraft?>(null) }
     var draftTitle by remember { mutableStateOf("") }
     var draftGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var draftLogline by remember { mutableStateOf("") }
@@ -114,6 +118,22 @@ fun WorkbenchProjectsScreen(
     var editingTagsProject by remember { mutableStateOf<DramaProject?>(null) }
     var draftTagsList by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftTagInput by remember { mutableStateOf("") }
+
+    fun openCreateDialog(
+        template: ProjectTemplateDraft? = null,
+        title: String = "",
+        genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
+        logline: String = "",
+        style: String = "清晰的漫画线稿，细腻的光影，统一的角色造型"
+    ) {
+        draftTitle = title
+        draftGenre = genre
+        draftLogline = logline
+        draftStyle = style
+        draftAspectRatio = ComicAspectRatio.PORTRAIT_3_4
+        templateDraft = template
+        showCreateDialog = true
+    }
 
     val lifecycleCounts = remember(projects, lifecycleRecords) {
         computeProjectLifecycleCounts(projects, lifecycleRecords)
@@ -235,15 +255,7 @@ fun WorkbenchProjectsScreen(
                 ) {
                     WorkbenchProjectsTopBar(
                         projectCount = projects.size,
-                        onCreateProjectClick = {
-                            draftTitle = ""
-                            draftGenre = DramaGenre.NOVEL_GENERAL
-                            draftLogline = ""
-                            draftStyle = "清晰的漫画线稿，细腻的光影，统一的角色造型"
-                            draftAspectRatio = ComicAspectRatio.PORTRAIT_3_4
-                            selectedTemplateId = null
-                            showCreateDialog = true
-                        }
+                        onCreateProjectClick = { openCreateDialog() }
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -280,13 +292,9 @@ fun WorkbenchProjectsScreen(
                             )
                         },
                         availableTemplates = availableTemplates,
-                        selectedTemplateId = selectedTemplateId,
-                        onTemplateClick = { templateId, templateName ->
-                            selectedTemplateId = templateId
-                            if (draftTitle.isBlank()) {
-                                draftTitle = templateName
-                            }
-                            showCreateDialog = true
+                        selectedTemplateId = templateDraft?.templateId,
+                        onTemplateClick = { templateId, _ ->
+                            templateDrafts.firstOrNull { it.templateId == templateId }?.let { openCreateDialog(it) }
                         },
                         statusBanner = statusBanner,
                         onDismissStatusBanner = { statusBanner = null }
@@ -298,13 +306,7 @@ fun WorkbenchProjectsScreen(
             item {
                 WorkbenchQuickTropeTemplatesSection(
                     onTropeClick = { title, genre, logline, style ->
-                        draftTitle = title
-                        draftGenre = genre
-                        draftLogline = logline
-                        draftStyle = style
-                        draftAspectRatio = ComicAspectRatio.PORTRAIT_3_4
-                        selectedTemplateId = null
-                        showCreateDialog = true
+                        openCreateDialog(title = title, genre = genre, logline = logline, style = style)
                     }
                 )
             }
@@ -325,9 +327,9 @@ fun WorkbenchProjectsScreen(
                         val hasInlineFilter = trimmedSearchQuery.isNotEmpty() || effectiveSelectedTag != null
                         Text(
                             text = if (!hasInlineFilter) {
-                                "我的影视项目 ($currentTabTotal)"
+                                "我的漫画项目 ($currentTabTotal)"
                             } else {
-                                "我的影视项目 (${filteredProjects.size}/$currentTabTotal)"
+                                "我的漫画项目 (${filteredProjects.size}/$currentTabTotal)"
                             },
                             color = HuangguoColors.TextPrimary,
                             fontSize = 16.sp,
@@ -604,32 +606,39 @@ fun WorkbenchProjectsScreen(
         if (showCreateDialog) {
             CreateDramaProjectDialog(
                 draftTitle = draftTitle,
-                draftGenre = draftGenre,
-                draftLogline = draftLogline,
-                draftAspectRatio = draftAspectRatio,
+                draftGenre = templateDraft?.genre ?: draftGenre,
+                draftLogline = templateDraft?.logline ?: draftLogline,
+                draftAspectRatio = templateDraft?.aspectRatio ?: draftAspectRatio,
                 draftProviderId = draftProviderId,
                 configuredImageProviderId = configuredImageProviderId,
-                selectedTemplateId = selectedTemplateId,
+                selectedTemplateId = templateDraft?.templateId,
                 availableTemplates = availableTemplates,
                 onDraftTitleChange = { draftTitle = it },
-                onDraftGenreChange = { draftGenre = it },
-                onDraftLoglineChange = { draftLogline = it },
-                onDraftAspectRatioChange = { draftAspectRatio = it },
+                onDraftGenreChange = {
+                    if (templateDraft == null) draftGenre = it else templateDraft = templateDraft?.copy(genre = it)
+                },
+                onDraftLoglineChange = {
+                    if (templateDraft == null) draftLogline = it else templateDraft = templateDraft?.copy(logline = it)
+                },
+                onDraftAspectRatioChange = {
+                    if (templateDraft == null) draftAspectRatio = it else templateDraft = templateDraft?.copy(aspectRatio = it)
+                },
                 onDraftProviderIdChange = { draftProviderId = it },
-                onSelectedTemplateIdChange = { selectedTemplateId = it },
-                onDismiss = { showCreateDialog = false },
+                onSelectedTemplateIdChange = { id ->
+                    if (id != templateDraft?.templateId) {
+                        if (id == null) templateDraft = null
+                        else templateDrafts.firstOrNull { it.templateId == id }?.let { templateDraft = it }
+                    }
+                },
+                onDismiss = {
+                    templateDraft = null
+                    showCreateDialog = false
+                },
                 onConfirmCreate = {
-                    val chosenTemplateId = selectedTemplateId
+                    val selected = templateDraft
                     val templateCreator = onCreateProjectWithTemplate
-                    if (chosenTemplateId != null && templateCreator != null) {
-                        val chosenTemplateName = availableTemplates
-                            .firstOrNull { it.first == chosenTemplateId }
-                            ?.second
-                            .orEmpty()
-                        templateCreator(
-                            draftTitle.trim().ifBlank { chosenTemplateName.ifBlank { "未命名小说项目" } },
-                            chosenTemplateId
-                        )
+                    if (selected != null && templateCreator != null) {
+                        templateCreator(draftTitle.trim().ifBlank { selected.name }, selected)
                     } else if (onCreateProjectWithAspectRatio != null) {
                         onCreateProjectWithAspectRatio(
                             draftTitle.trim(),
@@ -648,7 +657,7 @@ fun WorkbenchProjectsScreen(
                             draftProviderId
                         )
                     }
-                    selectedTemplateId = null
+                    templateDraft = null
                     showCreateDialog = false
                 }
             )

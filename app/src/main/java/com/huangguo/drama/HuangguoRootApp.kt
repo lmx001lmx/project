@@ -43,6 +43,7 @@ import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.data.toProjectDraft
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.data.isProjectTrashed
@@ -161,7 +162,7 @@ fun HuangguoRootApp(
     var templateRefreshTick by remember { mutableIntStateOf(0) }
     var availableStyleTemplates by remember {
         mutableStateOf(
-            ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+            ProjectTemplateManager.builtInTemplates().map { it.toProjectDraft() }
         )
     }
     LaunchedEffect(context, templateRefreshTick) {
@@ -170,9 +171,9 @@ fun HuangguoRootApp(
                 (ProjectTemplateManager.builtInTemplates() +
                     ProjectTemplateManager.listSavedTemplates(File(context.filesDir, "templates")))
                     .distinctBy { it.templateId }
-                    .map { it.templateId to it.name }
+                    .map { it.toProjectDraft() }
             }.getOrElse {
-                ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+                ProjectTemplateManager.builtInTemplates().map { it.toProjectDraft() }
             }
         }
     }
@@ -331,7 +332,9 @@ fun HuangguoRootApp(
                         scope = scope,
                         backgroundPolicy = backgroundPolicy,
                         undoRedoManager = repository.undoRedoManager,
-                        availableStyleTemplates = availableStyleTemplates,
+                        availableStyleTemplates = remember(availableStyleTemplates) {
+                            availableStyleTemplates.map { it.templateId to it.name }
+                        },
                         onTemplateRefresh = { templateRefreshTick++ },
                         onBack = { navController.popBackStack() },
                         onGoToModelHub = { modelProjectId = studioId; navigateTopTab(TopTab.MODELS.route) },

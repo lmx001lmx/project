@@ -9,6 +9,7 @@ import com.huangguo.drama.data.ProjectStyleTemplate
 import com.huangguo.drama.data.ProjectTemplateManager
 import com.huangguo.drama.data.createProjectFromStyleTemplate
 import com.huangguo.drama.data.exportCurrentProjectAsTemplate
+import com.huangguo.drama.data.toProjectDraft
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -74,6 +75,28 @@ class AgentProductionGuardTest {
         }
         val legacy = ProjectStyleTemplate(templateId = "wide", name = "横版", defaultPlatformName = "landscape")
         assertEquals("16:9", repo.createProjectFromStyleTemplate("", legacy, files.root).aspectRatio)
+    }
+
+    @Test fun templateDraftOverridesArePersistedOnCreation() = runTest {
+        val template = ProjectStyleTemplate(
+            templateId = "ink", name = "水墨", description = "古装权谋",
+            visualStyleTag = "细腻线稿", defaultPlatformName = "COMIC_STRIP"
+        )
+        val defaults = template.toProjectDraft()
+        assertEquals(ComicAspectRatio.PORTRAIT_9_16, defaults.aspectRatio)
+        assertEquals(DramaGenre.HISTORICAL_EPIC, defaults.genre)
+        val draft = defaults.copy(
+            genre = DramaGenre.SUSPENSE_MYSTERY, logline = "  雨夜旧案  ", aspectRatio = ComicAspectRatio.SQUARE_1_1
+        )
+        val created = repo.createProjectFromStyleTemplate("归途", template, files.root, draft = draft)
+        assertEquals(DramaGenre.SUSPENSE_MYSTERY, created.genre)
+        assertEquals("雨夜旧案", created.logline)
+        assertEquals(template.visualStyleTag, created.visualStyle)
+        assertEquals("1:1", db.dramaDao().getProject(created.id)?.aspectRatio)
+        val mismatch = runCatching {
+            repo.createProjectFromStyleTemplate("归途", template, files.root, draft = draft.copy(templateId = "other"))
+        }
+        assertTrue(mismatch.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test fun novelImportsReturnTheStoredCanvasEvenWhenTitleDoesNotChange() = runTest {

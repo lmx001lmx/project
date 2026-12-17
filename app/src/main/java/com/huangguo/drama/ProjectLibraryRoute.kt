@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.data.ProjectTemplateDraft
 import com.huangguo.drama.data.createProjectFromStyleTemplate
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.data.projectLifecycleStore
@@ -36,7 +37,7 @@ internal fun ProjectLibraryRoute(
     repository: DramaRepository,
     scope: CoroutineScope,
     projects: List<DramaProject>,
-    availableStyleTemplates: List<Pair<String, String>>,
+    availableStyleTemplates: List<ProjectTemplateDraft>,
     projectProgressMap: Map<String, Pair<Int, Int>>,
     projectShotProgress: Map<String, ProjectShotProgressRow>,
     library: ProjectLibraryState,
@@ -147,22 +148,23 @@ internal fun ProjectLibraryRoute(
             repository.updateProjectMetadata(projectId, title, genre, aspectRatio)
         },
         projectShotProgress = projectShotProgress,
-        availableTemplates = availableStyleTemplates,
-        onCreateProjectWithTemplate = { title, templateId ->
+        templateDrafts = availableStyleTemplates,
+        onCreateProjectWithTemplate = { title, draft ->
             if (!isCreatingProject) {
+                isCreatingProject = true
                 scope.launch {
-                    isCreatingProject = true
                     try {
                         val templatesDir = File(context.filesDir, "templates")
                         val allTemplates = withContext(Dispatchers.IO) {
                             ProjectTemplateManager.builtInTemplates() +
                                 ProjectTemplateManager.listSavedTemplates(templatesDir)
                         }
-                        val matchedTemplate = allTemplates.firstOrNull { it.templateId == templateId }
-                            ?: ProjectTemplateManager.builtInTemplates().first()
+                        val matchedTemplate = allTemplates.firstOrNull { it.templateId == draft.templateId }
+                            ?: error("所选风格模板已删除或损坏，请重新选择")
                         val created = repository.createProjectFromStyleTemplate(
                             title = title,
                             template = matchedTemplate,
+                            draft = draft,
                             baseDir = context.filesDir,
                         )
                         onOpenProject(created.id)

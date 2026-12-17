@@ -72,11 +72,12 @@ internal fun CreateDramaProjectDialog(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("立项新小说项目", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("新建漫画项目", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = draftTitle,
                 onValueChange = onDraftTitleChange,
-                label = { Text("小说项目名称") },
+                label = { Text("漫画项目名称") },
+                placeholder = { Text(availableTemplates.firstOrNull { it.first == selectedTemplateId }?.second ?: "未命名漫画") },
                 singleLine = true,
                 colors = workbenchFieldColors(),
                 modifier = Modifier.fillMaxWidth()
@@ -150,7 +151,7 @@ internal fun CreateDramaProjectDialog(
                 colors = workbenchFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
-            Text("成片画幅比例", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            Text("漫画画幅", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -208,7 +209,7 @@ internal fun ProjectPermanentDeleteDialog(
             )
         },
         text = {
-            Text(text = "将永久删除该项目及本地音视频素材，此操作不可恢复。")
+            Text(text = "将永久删除该项目及其本地漫画素材，此操作不可恢复。")
         },
         confirmButton = {
             TextButton(onClick = { onConfirmDelete(target.id) }) {
@@ -248,7 +249,7 @@ internal fun ProjectPurgeTrashDialog(
             )
         },
         text = {
-            Text(text = "将永久清除该项目、本地音视频素材及回收站记录，此操作不可恢复。")
+            Text(text = "将永久清除该项目、项目本地素材及回收站记录，此操作不可恢复。")
         },
         confirmButton = {
             TextButton(onClick = { onConfirmPurge(target) }) {

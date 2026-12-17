@@ -257,7 +257,7 @@ internal fun WorkbenchProjectCard(
                         ""
                     }
                     Text(
-                        text = "已成片 $doneChapters / $totalChapters 章$shotSuffix",
+                        text = "已导出 $doneChapters / $totalChapters 章$shotSuffix",
                         color = if ((totalChapters > 0 && doneChapters >= totalChapters) ||
                             (totalChapters == 0 && totalShotCount > 0 && completedShotCount >= totalShotCount)
                         ) {
@@ -608,7 +608,7 @@ internal fun ProjectInlineMetadataEditor(
                 )
             }
         }
-        Text("成片画幅", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+        Text("漫画画幅", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),

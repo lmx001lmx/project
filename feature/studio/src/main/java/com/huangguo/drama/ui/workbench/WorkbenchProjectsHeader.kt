@@ -46,30 +46,30 @@ private val QUICK_TROPES = listOf(
     TropeTemplate(
         tagLabel = "历史正剧",
         title = "大明风华：万历变法",
-        genre = DramaGenre.ANCIENT_MYSTERY,
+        genre = DramaGenre.HISTORICAL_EPIC,
         logline = "万历初年国库空虚，内阁首辅力排众议推行一条鞭法，朝堂与地方暗流汹涌。",
-        style = "历史正剧电影质感，35mm自然烛光与朝堂纵深构图，16:9长篇小说影视化写实风格"
+        style = "历史写实漫画，烛光映照朝堂，细密线稿刻画官服纹样与殿内纵深"
     ),
     TropeTemplate(
         tagLabel = "都市悬疑",
         title = "长夜难明：江城旧案",
-        genre = DramaGenre.GOD_OF_WAR,
+        genre = DramaGenre.SUSPENSE_MYSTERY,
         logline = "十年前尘封的地铁站失踪案再现证物，检察官与刑警联手抽丝剥茧追寻真相。",
-        style = "冷峻都市悬疑电影风，雨夜街景与低饱和冷灰光影，16:9电影宽屏叙事"
+        style = "都市悬疑漫画，冷灰色雨夜街景，明暗对比突出证物细节"
     ),
     TropeTemplate(
         tagLabel = "硬核科幻",
         title = "深空回响：红岸纪元",
-        genre = DramaGenre.CYBER_SCI_FI,
+        genre = DramaGenre.SCI_FI_EPIC,
         logline = "射电天文台深夜截获四光年外的异常信号，人类文明命运就此转折。",
-        style = "硬核科幻史诗写实，冷峻工业美学与宏大太空视效，16:9宽银幕构图"
+        style = "硬科幻漫画，精细机械线稿，冷色工业设施与深空星云形成强烈对比"
     ),
     TropeTemplate(
         tagLabel = "民国谍战",
         title = "孤城暗战：1941上海",
-        genre = DramaGenre.DOMINEERING_CEO,
+        genre = DramaGenre.SUSPENSE_MYSTERY,
         logline = "租界风雨欲来，潜伏于密码破译科的双面特工必须在72小时内传递绝密情报。",
-        style = "民国谍战胶片质感，湿润石库门光影与低角度特写张力，16:9电影宽屏"
+        style = "民国谍战漫画，雨后石库门巷弄，低角度特写与浓重墨色阴影"
     )
 )
 
@@ -112,7 +112,7 @@ internal fun WorkbenchProjectsTopBar(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "小说影视工作台",
+                text = "小说漫画工作台",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -393,7 +393,7 @@ internal fun WorkbenchQuickTropeTemplatesSection(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "长篇小说影视化立项模板",
+                text = "小说改编漫画模板",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
