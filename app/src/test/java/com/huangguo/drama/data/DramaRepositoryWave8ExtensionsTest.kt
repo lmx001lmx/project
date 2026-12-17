@@ -1,8 +1,10 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.agent.currentAgentExports
+import com.huangguo.drama.domain.model.ComicAspectRatio
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -150,12 +152,12 @@ class DramaRepositoryWave8ExtensionsTest {
     @Test
     fun buildArchiveEpisodeFileName_formatsSanitizedProjectAndEpisode() {
         assertEquals(
-            "战神归来_终章_EP01.mp4",
-            buildArchiveEpisodeFileName("战神归来: 终章?", episodeNumber = 1, extension = ".MP4")
+            "战神归来_终章_EP01.cbz",
+            buildArchiveEpisodeFileName("战神归来: 终章?", episodeNumber = 1, extension = ".CBZ")
         )
         assertEquals(
-            "战神归来_EP01.mp4",
-            buildArchiveEpisodeFileName("战神归来", episodeNumber = 1, extension = "mp4")
+            "战神归来_EP01.cbz",
+            buildArchiveEpisodeFileName("战神归来", episodeNumber = 1, extension = "cbz")
         )
         assertEquals(
             "project_EP03.pdf",
@@ -166,74 +168,53 @@ class DramaRepositoryWave8ExtensionsTest {
     @Test
     fun allocateUniqueArchiveFileName_avoidsCollisionsCaseInsensitively() {
         val used = HashSet<String>()
-        val first = allocateUniqueArchiveFileName("逆袭人生", 1, "mp4", used)
-        val second = allocateUniqueArchiveFileName("逆袭人生", 1, "MP4", used)
-        val third = allocateUniqueArchiveFileName("逆袭人生", 1, "mp4", used)
+        val first = allocateUniqueArchiveFileName("逆袭人生", 1, "cbz", used)
+        val second = allocateUniqueArchiveFileName("逆袭人生", 1, "CBZ", used)
+        val third = allocateUniqueArchiveFileName("逆袭人生", 1, "cbz", used)
 
-        assertEquals("逆袭人生_EP01.mp4", first)
-        assertEquals("逆袭人生_EP01_2.mp4", second)
-        assertEquals("逆袭人生_EP01_3.mp4", third)
-    }
-
-    // ==================== 3. Audio extension & file validation ====================
-
-    @Test
-    fun isSupportedAudioExtension_acceptsKnownFormatsAndRejectsOthers() {
-        val supported = listOf("wav", "WAV", ".mp3", "m4a", "aac", "ogg", "opus", "flac", "  FlAc ")
-        supported.forEach { ext ->
-            assertTrue("Expected supported extension: $ext", isSupportedAudioExtension(ext))
-        }
-
-        val unsupported = listOf("", "   ", "mp4", "mov", "png", "txt", "json", "exe", ".")
-        unsupported.forEach { ext ->
-            assertFalse("Expected unsupported extension: $ext", isSupportedAudioExtension(ext))
-        }
+        assertEquals("逆袭人生_EP01.cbz", first)
+        assertEquals("逆袭人生_EP01_2.cbz", second)
+        assertEquals("逆袭人生_EP01_3.cbz", third)
     }
 
     @Test
-    fun validateCustomAudioFile_validNonEmptyAudio_succeedsWithNormalizedExtension() {
-        val wavFile = tempFolder.newFile("voice_sample.WAV").apply {
-            writeBytes(ByteArray(128) { 1 })
-        }
+    fun currentExports_requireMatchingProjectAndFreshExportDistinctFromKeyframe() {
+        val pdf = tempFolder.newFile("chapter.PDF").apply { writeText("%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n") }
+        val episode = Episode("ep_1", "proj_1", 1, "第一章", "", exportedComicPath = pdf.absolutePath, exportedAt = 1000L)
+        val shot = makeShot("s1", 1)
+        fun exports(ep: Episode = episode, item: StoryboardShot = shot) =
+            currentAgentExports("proj_1", listOf(ep), listOf(item))
 
-        val result = validateCustomAudioFile(wavFile)
-
-        assertTrue(result.isSuccess)
-        assertEquals("wav", result.getOrNull())
+        assertEquals(listOf(episode), exports())
+        assertTrue(exports(episode.copy(projectId = "other")).isEmpty())
+        assertTrue(exports(episode.copy(exportedAt = 0L)).isEmpty())
+        assertTrue(exports(item = shot.copy(updatedAt = 1001L)).isEmpty())
+        assertTrue(exports(item = shot.copy(keyframeLocalPath = pdf.absolutePath)).isEmpty())
     }
 
     @Test
-    fun validateCustomAudioFile_emptyOrMissingOrUnsupported_fails() {
-        val emptyFile = tempFolder.newFile("empty.mp3")
-        assertTrue(validateCustomAudioFile(emptyFile).isFailure)
-
-        val missingFile = File(tempFolder.root, "does_not_exist.wav")
-        assertTrue(validateCustomAudioFile(missingFile).isFailure)
-
-        val dirFile = tempFolder.newFolder("audio_dir.wav")
-        assertTrue(validateCustomAudioFile(dirFile).isFailure)
-
-        val wrongExtFile = tempFolder.newFile("clip.mp4").apply {
-            writeBytes(ByteArray(64) { 2 })
+    fun currentExports_rejectMissingEmptyCorruptAndLegacyFiles() {
+        val episode = Episode("ep_1", "proj_1", 1, "第一章", "", exportedAt = 1000L)
+        val files = listOf(
+            File(tempFolder.root, "missing.pdf"), tempFolder.newFile("empty.pdf"),
+            tempFolder.newFile("broken.pdf").apply { writeText("%PDF-1.4 incomplete document") },
+            tempFolder.newFile("broken.cbz").apply { writeText("invalid archive") },
+            tempFolder.newFile("legacy.mp4").apply { writeText("%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n") }
+        )
+        files.forEach { file ->
+            val candidate = episode.copy(exportedComicPath = file.absolutePath)
+            assertTrue(file.name, currentAgentExports("proj_1", listOf(candidate), emptyList()).isEmpty())
         }
-        assertTrue(validateCustomAudioFile(wrongExtFile).isFailure)
     }
-
-    // ==================== 4. Camera movement & reframe dimensions ====================
-
 
     @Test
-    fun resolveReframeTargetDimensions_mapsCommonRatios() {
-        assertEquals(1280 to 720, resolveReframeTargetDimensions("16:9"))
-        assertEquals(720 to 1280, resolveReframeTargetDimensions("9:16"))
-        assertEquals(1280 to 540, resolveReframeTargetDimensions("21:9"))
-        assertEquals(1080 to 1080, resolveReframeTargetDimensions("1:1"))
-        assertEquals(1280 to 960, resolveReframeTargetDimensions("4:3"))
-        assertEquals(960 to 1280, resolveReframeTargetDimensions("3:4"))
-        assertEquals(1080 to 1350, resolveReframeTargetDimensions("4:5"))
+    fun comicAspectRatios_useComicCanvasDimensions() {
+        val sizes = mapOf(
+            "3:4" to "960x1280", "9:16" to "720x1280", "16:9" to "1280x720",
+            "4:3" to "1024x768", "1:1" to "1024x1024", "21:9" to "1344x576"
+        )
+        sizes.forEach { (ratio, size) -> assertEquals(size, ComicAspectRatio.fromRatio(ratio).imageSize) }
     }
-
-    // ==================== 5. Archive report aggregation ====================
 
     @Test
     fun aggregateBatchArchiveReport_aggregatesCountsBytesAndDefensivelyCopies() {
@@ -242,17 +223,17 @@ class DramaRepositoryWave8ExtensionsTest {
             ArchivedEpisodeEntry(
                 episodeId = "ep_1",
                 episodeNumber = 1,
-                episodeTitle = "第一集",
-                sourceFilePath = "/tmp/ep1.mp4",
-                archivedFilePath = File(outDir, "短剧_EP01.mp4").absolutePath,
+                episodeTitle = "第一章",
+                sourceFilePath = "/tmp/ep1.cbz",
+                archivedFilePath = File(outDir, "漫画_EP01.cbz").absolutePath,
                 bytesCopied = 1024L
             ),
             ArchivedEpisodeEntry(
                 episodeId = "ep_2",
                 episodeNumber = 2,
-                episodeTitle = "第二集",
-                sourceFilePath = "/tmp/ep2.mp4",
-                archivedFilePath = File(outDir, "短剧_EP02.mp4").absolutePath,
+                episodeTitle = "第二章",
+                sourceFilePath = "/tmp/ep2.cbz",
+                archivedFilePath = File(outDir, "漫画_EP02.cbz").absolutePath,
                 bytesCopied = 2048L
             )
         )
@@ -261,7 +242,7 @@ class DramaRepositoryWave8ExtensionsTest {
 
         val report = aggregateBatchArchiveReport(
             projectId = "proj_1",
-            projectTitle = "短剧",
+            projectTitle = "漫画",
             outputDir = outDir,
             requestedCount = 4,
             succeeded = succeededInput,
@@ -275,7 +256,7 @@ class DramaRepositoryWave8ExtensionsTest {
         failedInput.clear()
 
         assertEquals("proj_1", report.projectId)
-        assertEquals("短剧", report.projectTitle)
+        assertEquals("漫画", report.projectTitle)
         assertEquals(outDir.absolutePath, report.outputDirPath)
         assertEquals(4, report.requestedCount)
         assertEquals(2, report.succeededCount)
@@ -299,8 +280,8 @@ class DramaRepositoryWave8ExtensionsTest {
                     episodeId = "ep_x",
                     episodeNumber = 1,
                     episodeTitle = "测试",
-                    sourceFilePath = "/tmp/x.mp4",
-                    archivedFilePath = File(outDir, "空项目_EP01.mp4").absolutePath,
+                    sourceFilePath = "/tmp/x.cbz",
+                    archivedFilePath = File(outDir, "空项目_EP01.cbz").absolutePath,
                     bytesCopied = -50L
                 )
             ),

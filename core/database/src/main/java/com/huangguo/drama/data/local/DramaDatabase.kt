@@ -325,7 +325,8 @@ interface DramaDao {
         FROM episodes e LEFT JOIN (
             SELECT s.episodeId, COUNT(*) AS total,
                    SUM(CASE WHEN s.statusName = 'COMPLETED' AND TRIM(s.keyframeLocalPath) != '' THEN 1 ELSE 0 END) AS completed,
-                   MAX(CASE WHEN s.updatedAt > b.exportedAt  THEN 1 ELSE 0 END) AS stale
+                   MAX(CASE WHEN s.updatedAt > b.exportedAt OR TRIM(s.keyframeLocalPath) = TRIM(b.exportedComicPath)
+                            THEN 1 ELSE 0 END) AS stale
             FROM storyboard_shots s JOIN episodes b ON b.id = s.episodeId
             WHERE s.projectId = :projectId GROUP BY s.episodeId
         ) p ON p.episodeId = e.id

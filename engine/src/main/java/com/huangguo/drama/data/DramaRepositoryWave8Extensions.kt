@@ -1,9 +1,8 @@
 package com.huangguo.drama.data
-import com.huangguo.drama.domain.model.ComicAspectRatio
 
-import android.content.Context
+import com.huangguo.drama.agent.AgentQualityInspector
 import com.huangguo.drama.data.local.toDomain
-import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.ExportDeliveryHelper
 import kotlinx.coroutines.CancellationException
@@ -16,18 +15,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 自定义分镜音频导入类型。
- */
-enum class ShotAudioImportKind(
-    val label: String,
-    val filePrefix: String
-) {
-    VOICEOVER("配音/旁白", "custom_voice"),
-    SFX("自定义音效", "custom_sfx")
-}
-
-/**
- * 批量归档单集成功条目。
+ * 批量归档章节成功条目。
  */
 data class ArchivedEpisodeEntry(
     val episodeId: String,
@@ -39,7 +27,7 @@ data class ArchivedEpisodeEntry(
 )
 
 /**
- * 批量归档已合成剧集报告。
+ * 批量归档漫画章节报告。
  */
 data class BatchArchiveEpisodeReport(
     val projectId: String,
@@ -58,18 +46,7 @@ data class BatchArchiveEpisodeReport(
 }
 
 /**
- * Wave-8 仓库扩展协调层。
- *
- * 在严禁修改 `DramaRepository.kt` 与 Room Schema (`version = 5`) 的前提下，提供：
- * - 分镜拖拽重排（[reorderStoryboardShot]）
- * - 分镜自定义配音/音效导入（[importCustomAudioForShot]）
- * - 单分镜 AI 改写提案应用（[applySingleShotRewrite]）
- * - 单集跨画幅重构图（[reframeEpisodeVideo]）与 FCPXML 自包含工程包 ZIP 导出（[exportEpisodeFcpXmlZip]）
- * - 多集已成片批量归档（[batchArchiveAssembledEpisodes]）
- */
-
-/**
- * 将指定剧集内索引为 [fromIndex] 的分镜移动至 [toIndex]（均基于当前按 `shotIndex` 排序后的 0-based 位置），
+ * 将指定章节内索引为 [fromIndex] 的分镜移动至 [toIndex]（均基于当前按 `shotIndex` 排序后的 0-based 位置），
  * 重新连续编排 1-based `shotIndex` 并原子持久化。
  */
 suspend fun DramaRepository.reorderStoryboardShot(
@@ -78,11 +55,11 @@ suspend fun DramaRepository.reorderStoryboardShot(
     toIndex: Int
 ): Result<List<StoryboardShot>> = runWave8Catching {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val orderedShots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
-    require(orderedShots.isNotEmpty()) { "当前剧集暂无可重排的分镜" }
+    require(orderedShots.isNotEmpty()) { "当前章节暂无可重排的分镜" }
     require(fromIndex in orderedShots.indices) {
         "源位置索引越界: fromIndex=$fromIndex, total=${orderedShots.size}"
     }
@@ -103,17 +80,11 @@ suspend fun DramaRepository.reorderStoryboardShot(
 }
 
 /**
- * 校验并导入本地自定义音频文件到分镜托管音频目录，同时更新对应分镜的配音或音效字段：
- * - [ShotAudioImportKind.VOICEOVER] -> 更新 `localAudioPath`（若为 WAV 则同步更新 `audioDurationMs`）
- * - [ShotAudioImportKind.SFX] -> 更新 `sfxCue` 为本地托管音效路径（兼容 FCPXML 导出识别）
- */
-/**
  * 将 AI 单分镜改写提案应用至指定未锁定分镜并持久化。
  */
 suspend fun DramaRepository.applySingleShotRewrite(
     shotId: String,
     visualPrompt: String,
-    cameraMovement: String,
     dialogue: String,
     expectedShot: StoryboardShot? = null
 ): Result<StoryboardShot> = runWave8Catching {
@@ -139,17 +110,7 @@ suspend fun DramaRepository.applySingleShotRewrite(
     }
 }
 
-/**
- */
-fun fcpPackageDirectory(root: File, projectId: String, episodeId: String): File {
-    fun key(id: String) = java.util.UUID.nameUUIDFromBytes(id.toByteArray(Charsets.UTF_8))
-    return File(root, "fcpxml/${key(projectId)}/${key(episodeId)}")
-}
-
-/**
- * 自动合成未就绪的剧集，完整收集所有选中成片后才打包。按消毒后的 `项目名_EP01.mp4` 命名归档复制至 [outputDir]，
- * 并返回包含成功、缺失、失败统计的 [BatchArchiveEpisodeReport]。
- */
+/** 复制选中章节的有效漫画导出文件，全部成功后才打包为 ZIP。 */
 suspend fun DramaRepository.batchArchiveAssembledEpisodes(
     projectId: String,
     episodeIds: List<String>,
@@ -167,10 +128,7 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
         .distinct()
         .toList()
 
-    require(requestedIds.isNotEmpty()) { "请选择待归档剧集" }
-
-    val episodesById = observeEpisodes(cleanProjectId).first()
-        .associateBy { it.id }
+    require(requestedIds.isNotEmpty()) { "请选择待归档章节" }
 
     withContext(Dispatchers.IO) {
         if (!outputDir.exists()) {
@@ -183,60 +141,40 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
         val succeeded = mutableListOf<ArchivedEpisodeEntry>()
         val missing = mutableListOf<String>()
         val failed = LinkedHashMap<String, String>()
-        val usedFileNames = HashSet<String>()
-        val archivedVersions = mutableMapOf<String, com.huangguo.drama.domain.model.Episode>()
+        val usedFileNames = outputDir.list().orEmpty().mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        val archivedVersions = mutableMapOf<String, Episode>()
 
         for (epId in requestedIds) {
             currentCoroutineContext().ensureActive()
-            val episode = episodesById[epId]
+            val episode = dao.getEpisodeReadRow(epId)?.episode?.toDomain()?.takeIf { it.projectId == cleanProjectId }
             if (episode == null) {
                 missing += epId
                 continue
             }
-            val rawComicPath = episode.exportedComicPath.trim()
-            if (rawComicPath.isEmpty()) {
-                missing += epId
-                continue
-            }
-            val sourceFile = File(rawComicPath)
-            if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead() || sourceFile.length() <= 0L) {
-                missing += epId
-                continue
-            }
-
-            val ext = sourceFile.extension.lowercase(Locale.ROOT).ifBlank { "pdf" }
-            val uniqueFileName = allocateUniqueArchiveFileName(
-                projectTitle = project.title,
-                episodeNumber = episode.episodeNumber,
-                extension = ext,
-                usedNames = usedFileNames
+            val sourceFile = AgentQualityInspector.currentComicExport(
+                cleanProjectId, episode, dao.getEpisodeShots(epId).map { it.toDomain() }
             )
-            val destFile = File(outputDir, uniqueFileName)
+            if (sourceFile == null) {
+                missing += epId
+                continue
+            }
 
+            val ext = sourceFile.extension.lowercase(Locale.ROOT)
+            val baseName = buildArchiveEpisodeFileName(project.title, episode.episodeNumber, ext)
+            var reserved: File? = null
             try {
-                val sameFile = runCatching {
-                    sourceFile.canonicalFile == destFile.canonicalFile
-                }.getOrDefault(false)
-                if (!sameFile) {
-                    val tmpFile = File(outputDir, ".tmp_${System.nanoTime()}_$uniqueFileName")
-                    try {
-                        sourceFile.copyTo(tmpFile, overwrite = true)
-                        check(tmpFile.exists() && tmpFile.length() > 0L) { "归档文件写入为空" }
-                        if (destFile.exists()) {
-                            destFile.delete()
-                        }
-                        if (!tmpFile.renameTo(destFile)) {
-                            tmpFile.copyTo(destFile, overwrite = true)
-                            runCatching { tmpFile.delete() }
-                        }
-                    } finally {
-                        if (tmpFile.exists()) {
-                            runCatching { tmpFile.delete() }
-                        }
+                val destFile = reserveArchiveFile(outputDir, baseName, usedFileNames)
+                reserved = destFile
+                val tmpFile = File.createTempFile(".archive_", ".tmp", outputDir)
+                try {
+                    sourceFile.copyTo(tmpFile, overwrite = true)
+                    check(tmpFile.length() > 0L && sourceFile.length() == tmpFile.length() &&
+                        dao.getEpisodeReadRow(epId)?.episode?.toDomain() == episode) {
+                        "归档期间漫画导出文件版本已变更"
                     }
-                }
-                check(sourceFile.length() == destFile.length() && dao.getEpisode(epId)?.toDomain() == episode) {
-                    "归档期间成片版本已变更"
+                    check(tmpFile.renameTo(destFile)) { "归档文件写入失败" }
+                } finally {
+                    tmpFile.delete()
                 }
                 archivedVersions[epId] = episode
                 succeeded += ArchivedEpisodeEntry(
@@ -249,33 +187,35 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (t: Throwable) {
-                failed[epId] = t.message?.takeIf { it.isNotBlank() } ?: "归档复制失败"
+            } catch (e: Exception) {
+                failed[epId] = e.message?.takeIf { it.isNotBlank() } ?: "归档复制失败"
+            } finally {
+                if (epId !in archivedVersions) reserved?.delete()
             }
         }
 
         check(succeeded.isNotEmpty()) {
-            (failed.map { (id, reason) -> "$id：$reason" } + missing.map { "$it：剧集或成片缺失" })
-                .joinToString("；", prefix = "没有可归档成片：")
+            (failed.map { (id, reason) -> "$id：$reason" } + missing.map { "$it：章节缺失或漫画导出文件无效、已过期" })
+                .joinToString("；", prefix = "没有可归档漫画导出文件：")
         }
         val archivedFiles = succeeded.map { File(it.archivedFilePath) }
             .filter { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
         val archiveZipPath = if (succeeded.size == requestedIds.size) {
             check(archivedFiles.size == requestedIds.size) { "部分归档文件已丢失" }
             val safeProject = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
-            val outputZip = File(outputDir, "${safeProject}_archive_${archivedFiles.size}ep.zip")
-            ExportDeliveryHelper.streamPackFilesToStoredZip(
-                files = archivedFiles,
-                outputZip = outputZip
-            ).getOrThrow()
+            val outputZip = reserveArchiveFile(outputDir, "${safeProject}_archive_${archivedFiles.size}ep.zip", usedFileNames)
             try {
+                ExportDeliveryHelper.streamPackFilesToStoredZip(archivedFiles, outputZip).getOrThrow()
                 java.util.zip.ZipFile(outputZip).use { zip ->
                     val expected = succeeded.associate { File(it.archivedFilePath).name to it.bytesCopied }
                     check(zip.size() == requestedIds.size && expected.size == requestedIds.size &&
-                        expected.all { (name, bytes) -> bytes > 0L && zip.getEntry(name)?.size == bytes }) { "ZIP 清单与所选剧集不一致" }
+                        expected.all { (name, bytes) -> bytes > 0L && zip.getEntry(name)?.size == bytes }) { "ZIP 清单与所选章节不一致" }
                 }
-                val current = dao.getProjectEpisodes(project.id).associateBy { it.id }
-                check(archivedVersions.all { (id, version) -> current[id]?.toDomain() == version }) { "打包期间成片已变更" }
+                check(archivedVersions.all { (id, version) ->
+                    dao.getEpisodeReadRow(id)?.episode?.toDomain() == version && AgentQualityInspector.currentComicExport(
+                        project.id, version, dao.getEpisodeShots(id).map { it.toDomain() }
+                    ) != null
+                }) { "打包期间漫画导出文件已变更" }
                 outputZip.absolutePath
             } catch (e: Exception) {
                 outputZip.delete()
@@ -297,11 +237,6 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
         )
     }
 }
-
-// ==================== Internal pure helpers (unit-tested) ====================
-
-internal val SUPPORTED_CUSTOM_AUDIO_EXTENSIONS: Set<String> =
-    setOf("wav", "mp3", "m4a", "aac", "ogg", "opus", "flac")
 
 fun computeReorderedShots(
     shots: List<StoryboardShot>,
@@ -328,47 +263,6 @@ fun computeReorderedShots(
             shot
         } else {
             shot.copy(shotIndex = expectedShotIndex, updatedAt = updatedAt)
-        }
-    }
-}
-
-fun isSupportedAudioExtension(extension: String): Boolean {
-    val normalized = extension.trim().trimStart('.').lowercase(Locale.ROOT)
-    return normalized.isNotEmpty() && normalized in SUPPORTED_CUSTOM_AUDIO_EXTENSIONS
-}
-
-fun validateCustomAudioFile(file: File): Result<String> {
-    if (!file.exists() || !file.isFile) {
-        return Result.failure(IllegalArgumentException("音频文件不存在: ${file.absolutePath}"))
-    }
-    if (!file.canRead()) {
-        return Result.failure(IllegalArgumentException("音频文件不可读: ${file.absolutePath}"))
-    }
-    if (file.length() <= 0L) {
-        return Result.failure(IllegalArgumentException("音频文件为空: ${file.name}"))
-    }
-    val ext = file.extension.trim().lowercase(Locale.ROOT)
-    if (!isSupportedAudioExtension(ext)) {
-        return Result.failure(
-            IllegalArgumentException(
-                "不支持的音频格式: .$ext（支持 ${SUPPORTED_CUSTOM_AUDIO_EXTENSIONS.sorted().joinToString(", ")}）"
-            )
-        )
-    }
-    return Result.success(ext)
-}
-
-fun resolveReframeTargetDimensions(targetAspectRatio: String): Pair<Int, Int> {
-    val cleaned = targetAspectRatio.trim().lowercase(Locale.ROOT)
-    return when (cleaned) {
-        "1:1", "square" -> 1080 to 1080
-        "4:3" -> 1280 to 960
-        "3:4" -> 960 to 1280
-        "4:5" -> 1080 to 1350
-        "21:9" -> 1280 to 540
-        else -> {
-            val preset = ComicAspectRatio.fromRatio(targetAspectRatio)
-            preset.width to preset.height
         }
     }
 }
@@ -411,8 +305,16 @@ fun allocateUniqueArchiveFileName(
     episodeNumber: Int,
     extension: String = "pdf",
     usedNames: MutableSet<String>
-): String {
-    val baseFileName = buildArchiveEpisodeFileName(projectTitle, episodeNumber, extension)
+): String = uniqueArchiveName(buildArchiveEpisodeFileName(projectTitle, episodeNumber, extension), usedNames)
+
+private fun reserveArchiveFile(directory: File, name: String, usedNames: MutableSet<String>): File {
+    while (true) {
+        val file = File(directory, uniqueArchiveName(name, usedNames))
+        if (file.createNewFile()) return file
+    }
+}
+
+private fun uniqueArchiveName(baseFileName: String, usedNames: MutableSet<String>): String {
     if (usedNames.add(baseFileName.lowercase(Locale.ROOT))) {
         return baseFileName
     }
@@ -452,25 +354,6 @@ fun aggregateBatchArchiveReport(
         archiveZipPath = archiveZipPath
     )
 }
-
-private fun sanitizeWave8FilenameToken(raw: String, fallback: String): String {
-    val cleaned = raw.trim()
-        .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        .replace(Regex("_+"), "_")
-        .trim('_', '.')
-    return cleaned.ifEmpty { fallback }
-}
-
-private fun DramaRepository.readPrivateFileFieldWave8(fieldName: String): File? =
-    readPrivateFieldWave8<File>(fieldName)
-
-@Suppress("UNCHECKED_CAST")
-private fun <T> DramaRepository.readPrivateFieldWave8(fieldName: String): T? =
-    runCatching {
-        val field = DramaRepository::class.java.getDeclaredField(fieldName)
-        field.isAccessible = true
-        field.get(this) as? T
-    }.getOrNull()
 
 private inline fun <T> runWave8Catching(block: () -> T): Result<T> =
     try {

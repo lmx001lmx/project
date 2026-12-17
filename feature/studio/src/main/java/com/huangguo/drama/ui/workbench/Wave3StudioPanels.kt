@@ -38,17 +38,6 @@ object Wave3TestTags {
     const val PRESET_APPLY_SELECTED_PREFIX = "wave3_preset_apply_selected_"
     const val PRESET_APPLY_UNLOCKED_PREFIX = "wave3_preset_apply_unlocked_"
     const val PRESET_DELETE_PREFIX = "wave3_preset_delete_"
-
-    // 面板 3：专业后期导出与多平台发行
-    const val EXPORT_PANEL = "wave3_export_panel"
-    const val EXPORT_HEADER = "wave3_export_header"
-    const val EXPORT_CONTENT = "wave3_export_content"
-    const val EXPORT_FCPXML_BTN = "wave3_export_fcpxml_btn"
-    const val EXPORT_PROJECT_FCPXML_BTN = "wave3_export_project_fcpxml_btn"
-    const val EXPORT_ASS_BTN = "wave3_export_ass_btn"
-    const val EXPORT_PUBLISH_PACK_BTN = "wave3_export_publish_pack_btn"
-    const val EXPORT_STATUS_BANNER = "wave3_export_status_banner"
-    const val EXPORT_PLATFORM_PREFIX = "wave5_platform_"
 }
 
 enum class ContinuityCategoryUi(val label: String) {
@@ -78,19 +67,4 @@ data class PromptPresetUiItem(
     val promptSnippet: String,
     val cameraSpec: String = "",
     val isBuiltIn: Boolean = true
-)
-
-enum class ProExportActionUi(val label: String) {
-    FCPXML_1_10("导出 FCPXML 1.10（达芬奇/FCP）"),
-    FCPXML_MULTI_CHAPTER("全项目多章 FCPXML 1.10"),
-    ASS_SUBTITLE("导出 ASS 样式字幕"),
-    MULTI_PLATFORM_PUBLISH_PACK("生成多平台发行包（B站/YouTube/抖音/小红书）")
-}
-
-data class ProExportStatusUi(
-    val isBusy: Boolean = false,
-    val activeAction: ProExportActionUi? = null,
-    val lastMessage: String = "",
-    val lastOutputPath: String = "",
-    val isError: Boolean = false
 )

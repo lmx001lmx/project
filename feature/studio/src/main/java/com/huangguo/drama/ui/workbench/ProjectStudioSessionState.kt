@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.huangguo.drama.data.BatchReplacePreview
@@ -65,14 +64,9 @@ internal class ProjectStudioSessionState {
     var isAdaptingFaithfully by mutableStateOf(false)
     var isBatchAdaptingFaithfully by mutableStateOf(false)
     var isExtractingStoryBible by mutableStateOf(false)
-    var isMergingLongFilm by mutableStateOf(false)
-    var isBuildingChapterTimestamps by mutableStateOf(false)
-    var lastLongFilmOutput by mutableStateOf<Pair<File, File>?>(null)
-    var lastLongFilmPath by mutableStateOf<String?>(null)
     var isUpdatingNovelSource by mutableStateOf(false)
     var isInsertingShot by mutableStateOf(false)
     var isExportingMarkdown by mutableStateOf(false)
-    var isExportingLongFilmToGallery by mutableStateOf(false)
     var isCleaningCache by mutableStateOf(false)
     var isContinuingNextEpisode by mutableStateOf(false)
     var isInspectingQa by mutableStateOf(false)
@@ -86,16 +80,9 @@ internal class ProjectStudioSessionState {
     var lastPortableZipFile by mutableStateOf<File?>(null)
     var isBatchGenerating by mutableStateOf(false)
     var isBatchGeneratingAssets by mutableStateOf(false)
-    var isAssembling by mutableStateOf(false)
-    var isExportingJianying by mutableStateOf(false)
-    var isExportingSrt by mutableStateOf(false)
-    var isPublishing by mutableStateOf(false)
     var isReorderingShots by mutableStateOf(false)
-    var isGeneratingCover by mutableStateOf(false)
-    var isExportingZip by mutableStateOf(false)
     var busyShotActions by mutableStateOf(emptySet<String>())
     var busyAssetActions by mutableStateOf(emptySet<String>())
-    var mergeProgress by mutableIntStateOf(0)
     var isAnalyzingFidelity by mutableStateOf(false)
     var fidelityReportsByEpisode by mutableStateOf<Map<String, NovelFidelityReport>>(emptyMap())
     var isUpdatingStoryMemory by mutableStateOf(false)
@@ -103,15 +90,6 @@ internal class ProjectStudioSessionState {
     var isSavingGlossary by mutableStateOf(false)
     var isCleaningUnusedAssets by mutableStateOf(false)
     var compiledPromptsByShot by mutableStateOf<Map<String, CompiledPromptPreview>>(emptyMap())
-    var isInspectingSync by mutableStateOf(false)
-    var isCalibratingDurations by mutableStateOf(false)
-    var isExportingAudiobook by mutableStateOf(false)
-    var isExportingWebVtt by mutableStateOf(false)
-    var isImportingEditedSrt by mutableStateOf(false)
-    var isExportingStoryboardHtml by mutableStateOf(false)
-    var isExportingMultiJianying by mutableStateOf(false)
-    var isGeneratingCustomCover by mutableStateOf(false)
-    var isBuildingPublishKit by mutableStateOf(false)
     var turnaroundCharacterIds by mutableStateOf<Set<String>>(emptySet())
     var styleControls by mutableStateOf(ProjectStyleControls())
     var isSavingSnapshot by mutableStateOf(false)
@@ -119,15 +97,11 @@ internal class ProjectStudioSessionState {
     var isBatchReplacing by mutableStateOf(false)
     var isSavingStyleControls by mutableStateOf(false)
     var isExtractingContinuity by mutableStateOf(false)
-    var proExportStatus by mutableStateOf(ProExportStatusUi())
-    var isExportingStoryboardPdf by mutableStateOf(false)
     var isApplyingStyleTemplate by mutableStateOf(false)
     var isExportingStyleTemplate by mutableStateOf(false)
     var isUndoingOrRedoingShot by mutableStateOf(false)
     var isRunningPromptLint by mutableStateOf(false)
     var isAnalyzingPacing by mutableStateOf(false)
-    var lastWave8ExportFile by mutableStateOf<File?>(null)
-    var lastWave8ExportLabel by mutableStateOf("")
     val exportJobTracker = StudioExportJobTracker()
 }
 
@@ -135,9 +109,6 @@ internal data class ShotPreview(val number: Int, val path: String)
 
 internal class ProjectStudioEpisodeState {
     var preview by mutableStateOf<ShotPreview?>(null)
-    var lastExportedSrtFile by mutableStateOf<File?>(null)
-    var lastCoverPosterFile by mutableStateOf<File?>(null)
-    var lastJianyingZipFile by mutableStateOf<File?>(null)
     var episodeReviewNotes by mutableStateOf<List<ShotReviewNote>>(emptyList())
     var episodeSnapshots by mutableStateOf<List<EpisodeSnapshot>>(emptyList())
     var batchReplacePreview by mutableStateOf<BatchReplacePreview?>(null)

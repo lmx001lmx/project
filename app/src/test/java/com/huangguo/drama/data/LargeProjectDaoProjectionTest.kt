@@ -57,8 +57,9 @@ class LargeProjectDaoProjectionTest {
     fun oversizedChapterRoundTripsAcrossByteBoundariesAndTargetedUpdates() = runTest {
         val project = makeProject("large", "长章", 1L).copy(aspectRatio = "21:9")
         val source = "章🌕句".repeat(310_000)
+        val export = "/tmp/comic.png"
         val episode = makeEpisode("long", project.id, 2, "第二章").copy(
-            sourceNovelText = source, exportedAt = 99L)
+            sourceNovelText = source, exportedComicPath = export, exportedAt = 99L)
         dao.upsertProject(project)
         dao.upsertEpisode(episode)
         assertEquals(listOf(episode.id), dao.episodeIdsAtNumber(project.id, 2))
@@ -70,7 +71,11 @@ class LargeProjectDaoProjectionTest {
         assertEquals(930_000, index.sourceCodePoints)
         val clip = makeShot("clip", project.id, episode.id, 1, ShotStatus.COMPLETED)
         dao.upsertShot(clip.copy(updatedAt = 100L))
+        assertEquals("", dao.getEpisodeIndex(project.id).single().exportedComicPath)
+        dao.upsertShot(clip.copy(updatedAt = 90L, keyframeLocalPath = export))
+        assertEquals("", dao.getEpisodeIndex(project.id).single().exportedComicPath)
         dao.upsertShot(clip.copy(updatedAt = 90L))
+        assertEquals(export, dao.getEpisodeIndex(project.id).single().exportedComicPath)
         assertEquals(episode, dao.observeEpisodes(project.id).first().single())
         assertEquals(1, dao.updateProjectVisualStyle(project.id, "新风格", 10L))
         assertEquals(project.copy(visualStyle = "新风格", updatedAt = 10L), dao.getProject(project.id))

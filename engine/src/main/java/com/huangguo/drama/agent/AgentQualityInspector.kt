@@ -65,9 +65,7 @@ fun currentAgentExports(
     if (projectId.isBlank()) return emptyList()
     val byEpisode = shots.groupBy { it.episodeId }
     return episodes.filter { ep ->
-        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedComicPath.isNotBlank() &&
-            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.keyframeLocalPath == ep.exportedComicPath } &&
-            AgentQualityInspector.validMedia(ep.exportedComicPath)
+        AgentQualityInspector.currentComicExport(projectId, ep, byEpisode[ep.id].orEmpty()) != null
     }
 }
 
@@ -486,6 +484,17 @@ object AgentQualityInspector {
             issues = issues,
             summary = summary
         )
+    }
+
+    internal fun currentComicExport(projectId: String, episode: Episode, shots: List<StoryboardShot>): File? {
+        if (projectId.isBlank() || episode.projectId != projectId || episode.exportedAt <= 0L) return null
+        val file = resolveLocalFile(episode.exportedComicPath) ?: return null
+        val stale = shots.any { shot ->
+            shot.episodeId == episode.id &&
+                (shot.updatedAt > episode.exportedAt || resolveLocalFile(shot.keyframeLocalPath) == file)
+        }
+        if (stale) return null
+        return file.takeIf { ComicShareHelper.isValidComicFile(it) }
     }
 
     internal fun validMedia(path: String) = resolveLocalFile(path)?.let { ComicShareHelper.isValidComicFile(it) } == true

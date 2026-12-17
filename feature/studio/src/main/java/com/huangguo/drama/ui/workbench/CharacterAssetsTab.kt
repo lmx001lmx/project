@@ -265,7 +265,7 @@ internal fun CharacterAssetsTab(
             }
             Spacer(modifier = Modifier.height(8.dp))
             DirectorDisclosureCard(
-                title = "批量美术与配音",
+                title = "批量生成角色与场景图",
                 summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与场景参考"
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

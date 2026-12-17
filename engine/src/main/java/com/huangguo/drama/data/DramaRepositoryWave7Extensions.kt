@@ -22,54 +22,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Wave-7 孤立存储巡检报告。
- */
-data class OrphanedStorageReport(
-    val orphanedFilePaths: List<String>,
-    val orphanedFileCount: Int,
-    val orphanedTotalBytes: Long,
-    val tempFileCount: Int,
-    val tempTotalBytes: Long,
-    val cacheFileCount: Int,
-    val cacheTotalBytes: Long,
-    val reclaimableBytes: Long
-) {
-    companion object {
-        val EMPTY = OrphanedStorageReport(
-            orphanedFilePaths = emptyList(),
-            orphanedFileCount = 0,
-            orphanedTotalBytes = 0L,
-            tempFileCount = 0,
-            tempTotalBytes = 0L,
-            cacheFileCount = 0,
-            cacheTotalBytes = 0L,
-            reclaimableBytes = 0L
-        )
-    }
-}
-
-/**
- * Wave-7 孤立存储清理结果。
- */
-data class OrphanedStorageCleanupResult(
-    val deletedFileCount: Int,
-    val freedBytes: Long,
-    val failedPaths: List<String> = emptyList()
-)
-
-/**
- * Wave-7 仓库扩展协调层（Lane 8）。
- *
- * 在严禁修改 `DramaRepository.kt` 的前提下，通过同包扩展函数提供：
- * - 分镜拆分（[splitStoryboardShot]）与相邻分镜合并（[mergeAdjacentStoryboardShots]）
- * - 分镜批量锁定、批量切换引擎/模型、批量调整时长（自动跳过已锁分镜）与批量删除并重排 `shotIndex`
- * - 对口型回滚至对口型前原始视频（[rollbackLipSyncToOriginal]）
- * - 孤立存储巡检（[inspectOrphanedStorage]）与安全清理（[cleanupOrphanedStorage]）
- * - [ProjectLifecycleStore] 与 [ProjectModelRoutingStore] 工厂入口
- */
-
-/**
- * 按句末/句中标点或中点拆分单个未锁定分镜的台词、旁白与时长，并在原位后插入新分镜后重排整集 `shotIndex`。
+ * 按句末/句中标点或中点拆分单个未锁定分镜的台词和旁白，并在原位后插入新分镜后重排整章 `shotIndex`。
  */
 suspend fun DramaRepository.splitStoryboardShot(
     shotId: String
@@ -139,9 +92,9 @@ suspend fun DramaRepository.splitStoryboardShot(
 /**
  * 合并同一剧集内相邻的两个未锁定分镜：
  * - 校验同集、相邻且均未锁定
- * - 拼接台词、旁白、画面提示词、音效与角色列表，累加时长
+ * - 拼接台词、旁白、画面提示词与角色列表
  * - 将后一分镜的审片批注迁移至保留分镜
- * - 删除被合并分镜并重排整集 `shotIndex`
+ * - 删除被合并分镜并重排整章 `shotIndex`
  */
 suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     firstShotId: String,
@@ -245,7 +198,7 @@ suspend fun DramaRepository.batchSetShotsLocked(
 }
 
 /**
- * 批量修改指定剧集内目标分镜的视频供应商与模型名，跳过锁定和生成中的分镜。
+ * 批量修改指定章节内目标分镜的供应商与模型名，跳过锁定和生成中的分镜。
  */
 suspend fun DramaRepository.batchUpdateShotsProvider(
     episodeId: String,
@@ -280,9 +233,6 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
     }
 }
 
-/**
- * 批量修改指定剧集内目标分镜的时长（自动跳过已锁分镜），返回实际更新的分镜数量。
- */
 /**
  * 批量删除指定剧集内的未锁定分镜，并在删除后重新连续编排剩余分镜的 `shotIndex`（1..N）。
  */

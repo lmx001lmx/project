@@ -61,8 +61,6 @@ data class ProjectStudioWave3Actions(
     val onAutoSanitizePrompts: (suspend (episodeId: String) -> Result<Int>)? = null,
     val onAnalyzePacing: (suspend (episodeId: String) -> Result<String>)? = null,
     val onAutoOptimizePacing: (suspend (episodeId: String) -> Result<Int>)? = null,
-    // 方案 X4：重做标签、自定义预设删除与全书 FCPXML 导出
     val nextRedoLabel: String? = null,
-    val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null,
-    val onExportProjectFcpXml: (suspend (projectId: String) -> Result<String>)? = null
+    val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null
 )

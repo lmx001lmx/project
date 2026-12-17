@@ -38,8 +38,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 
-// TTS audio, lip-sync, keyframes, frame extraction, video assembly/takes, and cost estimation/ledger.
-
 internal suspend fun DramaRepository.generateShotKeyframeImpl(
     shotId: String,
     expected: StoryboardShot? = null
