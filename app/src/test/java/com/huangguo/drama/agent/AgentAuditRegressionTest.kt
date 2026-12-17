@@ -28,6 +28,19 @@ class AgentAuditRegressionTest {
     private val chapter = Episode("ep", "book", 1, "归途", "", sourceNovelText = "“等我回来。”")
     private val shot = StoryboardShot("shot", "ep", "book", 1, visualPrompt = "雨夜", dialogue = "等我回来。")
 
+    @Test fun sceneConceptArtRequiresUniqueProjectScopedMatch() {
+        val first = com.huangguo.drama.domain.model.SceneAsset("one", "book", "客栈", "雨夜")
+        val second = first.copy(id = "two")
+        val scenes = listOf(first, second, first.copy(id = "other", projectId = "other"))
+        fun select(id: String, name: String) = selectSceneForConceptArt("book", scenes, id, name)
+        assertEquals(second, select("two", "客栈"))
+        assertEquals(first, selectSceneForConceptArt("book", listOf(first), "", "客栈"))
+        assertTrue(runCatching { select("", "客栈") }.isFailure)
+        assertTrue(runCatching { select("", "") }.isFailure)
+        assertTrue(runCatching { select("one", "码头") }.isFailure)
+        assertTrue(runCatching { select("other", "") }.isFailure)
+    }
+
     @Test fun reviewedStructureOverridesExcerptsAndDamageNeverFallsBackToInline() = runTest {
         val book = ParsedNovelBook("雨夜", 100003, listOf(
             ParsedNovelChapter(1, "卷首 · 雨", "雨".repeat(100000), 100000),

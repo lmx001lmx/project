@@ -96,7 +96,7 @@ internal fun buildPipelineStages(
     val portraitStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHARACTER_PORTRAITS ||
-                it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_KEYFRAMES
+                it.toolName == RepositoryNovelToolExecutor.TOOL_GENERATE_SCENE_CONCEPT_ART
         },
         assetCompleted = portraitReadyCount > 0 || sceneImageReadyCount > 0,
         isSessionRunning = isSessionRunning

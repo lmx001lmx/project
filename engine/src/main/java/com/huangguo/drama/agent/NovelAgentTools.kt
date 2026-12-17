@@ -154,6 +154,14 @@ fun portraitVersion(projectId: String, characters: List<CharacterAsset>, scenes:
         Json.encodeToString(sortedScenes), Json.encodeToString(versions))).toByteArray()).sha256().hex()
 }
 
+fun selectSceneForConceptArt(projectId: String, scenes: List<SceneAsset>, id: String, name: String): SceneAsset {
+    require(id.isNotBlank() || name.isNotBlank()) { "请指定 scene_id 或 scene_name" }
+    return requireNotNull(scenes.singleOrNull {
+        it.projectId == projectId && (id.isBlank() || it.id == id) &&
+            (name.isBlank() || it.name.trim().equals(name, ignoreCase = true))
+    }) { "未找到唯一匹配的场景，请核对本项目的 scene_id" }
+}
+
 fun authorizedVisionPath(path: String, assets: Collection<String>): String? {
     if (path.isBlank() || assets.none { it.trim() == path }) return null
     if (path.startsWith("https://", true) || path.startsWith("http://", true)) return path
@@ -259,6 +267,7 @@ class RepositoryNovelToolExecutor(
                         "故事圣经提炼", 0.0, context
                     ) { handleBuildStoryBible(args, context) }
                     TOOL_GENERATE_CHARACTER_PORTRAITS -> handleGenerateCharacterPortraits(args, context)
+                    TOOL_GENERATE_SCENE_CONCEPT_ART -> handleGenerateSceneConceptArt(args, context)
                     TOOL_ADAPT_CHAPTER_STORYBOARD -> handleAdaptChapterStoryboard(args, context)
                     TOOL_GENERATE_CHAPTER_KEYFRAMES -> handleGenerateChapterKeyframes(args, context)
                     TOOL_INSPECT_VISUAL_CONSISTENCY -> handleInspectVisualConsistency(args, context)
@@ -512,6 +521,54 @@ class RepositoryNovelToolExecutor(
             summary = "故事圣经增量更新：$coverage；共 ${characters.size} 名角色、${scenes.size} 个核心场景",
             payloadJson = payload.toString()
         )
+    }
+
+    private suspend fun handleGenerateSceneConceptArt(
+        args: JsonObject, context: ToolExecutionContext
+    ): AgentToolExecutionResult {
+        val projectId = resolveProjectId(args, context)
+        require(projectId.isNotBlank() && projectId == context.projectId.trim()) { "请先打开目标项目" }
+        val scene = selectSceneForConceptArt(projectId, repository.observeScenes(projectId).first(),
+            args.str("scene_id").trim(), args.str("scene_name").trim())
+        fun version(asset: SceneAsset) = portraitVersion(projectId, emptyList(), listOf(asset))
+        fun path(asset: SceneAsset): String? {
+            val paths = listOf(asset.localImagePath.trim(), asset.referenceImageUrl.trim())
+            return paths.firstOrNull { authorizedVisionPath(it, paths) != null }
+        }
+        suspend fun result(asset: SceneAsset, reused: Boolean) = withContext(Dispatchers.IO) {
+            val imagePath = checkNotNull(path(asset)) { "未能读取场景概念图" }
+            AgentToolExecutionResult(
+                ok = true,
+                summary = "${if (reused) "复用" else "生成"}场景概念图：${asset.name}",
+                payloadJson = buildJsonObject {
+                    put("project_id", projectId)
+                    put("scene_id", asset.id)
+                    put("scene_name", asset.name)
+                    put("scene_version", version(asset))
+                    put("image_path", imagePath)
+                    put("reused", reused)
+                }.toString(),
+                artifactPaths = listOf(imagePath)
+            )
+        }
+        if (args.bool("redraw") != true && withContext(Dispatchers.IO) { path(scene) != null }) {
+            return result(scene, true)
+        }
+        val expected = withContext(Dispatchers.IO) { version(scene) }
+        if (args.bool("redraw") == true) {
+            require(args.str("scene_version") == expected) { "重绘前请先查询当前场景图，核对 scene_version" }
+        }
+        val image = repository.resolveImageConfigForProject(projectId)
+        val (scope, plan) = mediaPlan(projectId, emptyList(), image, portraits = true) {
+            val latest = repository.observeScenes(projectId).first().singleOrNull { it.id == scene.id }
+            check(latest == scene && version(scene) == expected) { "场景或参考图已变化，请重新查询" }
+        }
+        return runBudgeted(projectId, operationScope(scope, expected), TOOL_GENERATE_SCENE_CONCEPT_ART,
+            "场景概念图", repository.estimateImageCallCostCny(image), context) {
+            context.onStatusUpdate("正在生成场景概念图：${scene.name}")
+            val updated = withContext(plan) { repository.generateSceneConceptArtImpl(scene.id, scene).getOrThrow() }
+            result(updated, false)
+        }
     }
 
     private suspend fun handleGenerateCharacterPortraits(
@@ -1104,6 +1161,7 @@ class RepositoryNovelToolExecutor(
         const val TOOL_READ_CHAPTER_SOURCE = "read_chapter_source"
         const val TOOL_BUILD_STORY_BIBLE = "build_story_bible"
         const val TOOL_GENERATE_CHARACTER_PORTRAITS = "generate_character_portraits"
+        const val TOOL_GENERATE_SCENE_CONCEPT_ART = "generate_scene_concept_art"
         const val TOOL_ADAPT_CHAPTER_STORYBOARD = "adapt_chapter_storyboard"
         const val TOOL_GENERATE_CHAPTER_KEYFRAMES = "generate_chapter_keyframes"
         const val TOOL_INSPECT_VISUAL_CONSISTENCY = "inspect_visual_consistency"
@@ -1130,7 +1188,7 @@ class RepositoryNovelToolExecutor(
             AgentToolSpec(
                 name = TOOL_IMPORT_NOVEL_TEXT,
                 displayTitle = "导入小说正文",
-                description = "将完整小说文本按原著章节无损解析并导入项目（若无项目则自动创建 16:9 真人电影级项目），绝不截断章节。会话附件始终优先，请省略 novel_text 直接导入。",
+                description = "将完整小说文本按原著章节无损解析并导入项目（若无项目则自动创建 3:4 漫画项目），绝不截断章节。会话附件始终优先，请省略 novel_text 直接导入。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
@@ -1138,7 +1196,7 @@ class RepositoryNovelToolExecutor(
                         "project_id": { "type": "string", "description": "已有项目 ID，留空则新建项目" },
                         "title": { "type": "string", "description": "小说书名或项目标题" },
                         "novel_text": { "type": "string", "description": "完整原著小说正文（若会话已附带大文件可留空自动读取）" },
-                        "visual_style": { "type": "string", "description": "视觉画风，新建项目默认 16:9 精致国漫厚涂质感" }
+                        "visual_style": { "type": "string", "description": "视觉画风，新建项目默认 3:4 精致国漫厚涂质感" }
                       }
                     }
                 """.trimIndent()
@@ -1184,6 +1242,22 @@ class RepositoryNovelToolExecutor(
                         "character_id": { "type": "string", "description": "可选，仅重绘单个角色 ID" },
                         "character_name": { "type": "string", "description": "可选，按角色名重绘" },
                         "appearance_feedback": { "type": "string", "description": "可选，用户反馈的造型修改要求，会更新角色外貌提示词并强制重绘" }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            AgentToolSpec(
+                name = TOOL_GENERATE_SCENE_CONCEPT_ART,
+                displayTitle = "生成场景概念图",
+                description = "仅为当前项目中指定 ID 或唯一同名场景补图，已有图时返回图片和版本。仅在用户要求重绘后传 redraw=true 及上次返回的 scene_version。",
+                parametersSchemaJson = """
+                    {
+                      "type": "object",
+                      "properties": {
+                        "scene_id": { "type": "string" },
+                        "scene_name": { "type": "string" },
+                        "redraw": { "type": "boolean" },
+                        "scene_version": { "type": "string" }
                       }
                     }
                 """.trimIndent()
