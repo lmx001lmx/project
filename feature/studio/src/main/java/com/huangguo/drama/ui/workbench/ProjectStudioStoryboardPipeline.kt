@@ -49,8 +49,7 @@ import java.io.File
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun StoryboardPipelineTab(
-    enableAutoLipSync: Boolean,
-    onToggleAutoLipSync: () -> Unit,
+    onOpenQueue: () -> Unit,
     project: DramaProject,
     episodes: List<Episode>,
     selectedEpisodeId: String,
@@ -70,9 +69,6 @@ internal fun StoryboardPipelineTab(
     onGenerateShotAudio: (String) -> Unit,
     onApplyLipSync: (String) -> Unit,
     onUploadLocalImage: suspend (File) -> Result<String>,
-    onAutoProduceEpisode: (String, Boolean) -> Unit,
-    onEnqueueBackgroundBatch: (String) -> Unit,
-    onEnqueueBackgroundProduction: (String) -> Unit = {},
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
     isOptimizingPacing: Boolean = false,
@@ -80,8 +76,6 @@ internal fun StoryboardPipelineTab(
     productionCostEstimate: ProductionCostEstimate? = null,
     onRetryFailed: (episodeId: String) -> Unit = {},
     onEstimateEpisodeCost: (episodeId: String) -> Unit = {},
-    isAutoProducingAll: Boolean = false,
-    onAutoProduceAllEpisodes: () -> Unit = {},
     isInsertingShot: Boolean = false,
     onInsertStoryboardShot: (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Unit = { _, _, _, _, _ -> },
     onUpdateShotAssetBindings: (shotId: String, characterIds: List<String>, sceneId: String) -> Unit = { _, _, _ -> },
@@ -358,7 +352,6 @@ internal fun StoryboardPipelineTab(
                 item(key = "batch_actions_header") {
                     StoryboardBatchAndDirectorSection(
                         project = project,
-                        episodes = episodes,
                         selectedEpisodeId = selectedEpisodeId,
                         currentEp = currentEp,
                         shots = shots,
@@ -381,14 +374,9 @@ internal fun StoryboardPipelineTab(
                         onInsertStoryboardShot = onInsertStoryboardShot,
                         onRetryFailed = onRetryFailed,
                         productionCostEstimate = productionCostEstimate,
-                        enableAutoLipSync = enableAutoLipSync,
                         isEstimatingCost = isEstimatingCost,
                         onEstimateEpisodeCost = onEstimateEpisodeCost,
-                        isAutoProducingAll = isAutoProducingAll,
-                        onAutoProduceAllEpisodes = onAutoProduceAllEpisodes,
-                        onAutoProduceEpisode = onAutoProduceEpisode,
-                        onEnqueueBackgroundProduction = onEnqueueBackgroundProduction,
-                        onToggleAutoLipSync = onToggleAutoLipSync
+                        onOpenQueue = onOpenQueue,
                     )
                 }
             }
@@ -422,7 +410,6 @@ internal fun StoryboardPipelineTab(
                         wave8Busy = wave8Busy,
                         onWave8BusyChange = { wave8Busy = it },
                         wave8Actions = wave8Actions,
-                        onEnqueueBackgroundBatch = onEnqueueBackgroundBatch,
                         continuityStates = continuityStates,
                         continuityWarningsCount = continuityWarningsCount,
                         continuityWarningSummary = continuityWarningSummary,

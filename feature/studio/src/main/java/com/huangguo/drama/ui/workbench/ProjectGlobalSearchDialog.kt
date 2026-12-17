@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.huangguo.drama.domain.ComicSearchPanel
 import com.huangguo.drama.domain.ProjectGlobalSearchEngine
 import com.huangguo.drama.domain.SearchScopeFilter
 import com.huangguo.drama.domain.ShotSearchHit
@@ -76,12 +77,15 @@ fun ProjectGlobalSearchDialog(
     initialFilter: SearchScopeFilter = SearchScopeFilter.ALL,
     maxResults: Int = 100,
     onDismiss: () -> Unit,
+    comicPanels: List<ComicSearchPanel>,
+    onSelectComic: (String, String) -> Unit,
     onSelectHit: (episodeId: String, shotId: String) -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var selectedFilter by rememberSaveable { mutableStateOf(initialFilter) }
 
     val hits = remember(
+        comicPanels,
         episodes,
         shotsByEpisodeId,
         reviewNotesByShotId,
@@ -92,6 +96,7 @@ fun ProjectGlobalSearchDialog(
         maxResults
     ) {
         ProjectGlobalSearchEngine.searchProjectShots(
+            comicPanels = comicPanels,
             episodes = episodes,
             shotsByEpisodeId = shotsByEpisodeId,
             reviewNotesByShotId = reviewNotesByShotId,
@@ -144,7 +149,7 @@ fun ProjectGlobalSearchDialog(
                             color = HuangguoColors.TextPrimary
                         )
                         Text(
-                            text = "覆盖全剧 ${episodes.size} 章分镜 · 一键定位",
+                            text = "漫画 ${comicPanels.size} 格 · 分镜 ${episodes.size} 章",
                             fontSize = 12.sp,
                             color = HuangguoColors.TextMuted
                         )
@@ -236,8 +241,8 @@ fun ProjectGlobalSearchDialog(
                 ) {
                     val countText = when {
                         query.isBlank() && !isBrowseFilter -> "输入关键词或选择状态筛选项"
-                        hits.size >= maxResults -> "显示前 $maxResults 条匹配分镜"
-                        else -> "共找到 ${hits.size} 个匹配分镜"
+                        hits.size >= maxResults -> "显示前 $maxResults 条匹配结果"
+                        else -> "共找到 ${hits.size} 条匹配结果"
                     }
                     Text(
                         text = countText,
@@ -296,12 +301,15 @@ fun ProjectGlobalSearchDialog(
                             ) {
                                 items(
                                     items = hits,
-                                    key = { "${it.episodeId}_${it.shotId}" }
+                                    key = { "${it.isComic}:${it.episodeId.length}:${it.episodeId}:${it.shotId}" }
                                 ) { hit ->
                                     ShotSearchHitCard(
                                         hit = hit,
                                         highlightTokens = highlightTokens,
-                                        onClick = { onSelectHit(hit.episodeId, hit.shotId) }
+                                        onClick = {
+                                            if (hit.isComic) onSelectComic(hit.episodeId, hit.shotId)
+                                            else onSelectHit(hit.episodeId, hit.shotId)
+                                        }
                                     )
                                 }
                             }
@@ -347,7 +355,9 @@ private fun ShotSearchHitCard(
     highlightTokens: List<String>,
     onClick: () -> Unit
 ) {
-    val badgeText = ProjectGlobalSearchEngine.formatEpisodeShotBadge(
+    val badgeText = if (hit.isComic) {
+        "第 ${hit.episodeNumber} 话 · 第 ${hit.shotNumber} 格"
+    } else ProjectGlobalSearchEngine.formatEpisodeShotBadge(
         episodeNumber = hit.episodeNumber,
         shotNumber = hit.shotNumber
     )
@@ -463,7 +473,7 @@ private fun ShotSearchHitCard(
                 )
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "跳转到分镜",
+                    contentDescription = "打开搜索结果",
                     tint = HuangguoColors.MangoGold,
                     modifier = Modifier.size(14.dp)
                 )
@@ -547,7 +557,7 @@ private fun SearchNoMatchState(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "未找到匹配分镜",
+            text = "未找到匹配结果",
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = HuangguoColors.TextPrimary
@@ -556,7 +566,7 @@ private fun SearchNoMatchState(
         val hint = if (query.isNotBlank()) {
             "在「$filterLabel」范围内未命中「$query」"
         } else {
-            "当前「$filterLabel」下暂无符合条件的分镜"
+            "当前「$filterLabel」下暂无符合条件的结果"
         }
         Text(
             text = hint,

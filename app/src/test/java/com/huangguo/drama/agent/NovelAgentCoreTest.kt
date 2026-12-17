@@ -856,7 +856,7 @@ class NovelAgentCoreTest {
 
         val defaultPolicy = store.loadApprovalPolicy()
         assertTrue(defaultPolicy.pauseAfterCharacterPortraits)
-        assertTrue(defaultPolicy.pauseOnBudgetLimit)
+        assertFalse(defaultPolicy.pauseOnBudgetLimit)
         assertFalse(defaultPolicy.pauseAfterChapterStoryboard)
         assertEquals(200.0, defaultPolicy.budgetCapCny, 0.001)
 
@@ -872,7 +872,7 @@ class NovelAgentCoreTest {
         assertFalse(store.isProfileConfigured(profile))
         store.upsertProfile(profile, apiKey = secretKey)
         store.assignSlot(AgentModelSlot.DIRECTOR, profile.id)
-        store.saveApprovalPolicy(defaultPolicy.copy(budgetCapCny = 350.0))
+        store.saveApprovalPolicy(defaultPolicy.copy(pauseOnBudgetLimit = true, budgetCapCny = 350.0))
 
         assertTrue(store.hasApiKey("alias_deepseek_main"))
         assertTrue("alias_deepseek_main" in store.configuredKeyAliasesState.value)
@@ -893,7 +893,10 @@ class NovelAgentCoreTest {
         assertNotNull(reloadedProfile)
         assertEquals("deepseek-chat", reloadedProfile?.modelName)
         assertEquals(secretKey, reloadedStore.getApiKey("alias_deepseek_main"))
-        assertEquals(350.0, reloadedStore.loadApprovalPolicy().budgetCapCny, 0.001)
+        val reloadedPolicy = reloadedStore.loadApprovalPolicy()
+        assertFalse(reloadedPolicy.pauseOnBudgetLimit)
+        assertTrue(reloadedPolicy.pauseAfterCharacterPortraits)
+        assertEquals(350.0, reloadedPolicy.budgetCapCny, 0.001)
 
         // Corrupt secrets file and verify quarantine + refusal to silently overwrite
         val secretsFile = File(filesDir, AgentModelSlotStore.SECRETS_FILE_NAME)

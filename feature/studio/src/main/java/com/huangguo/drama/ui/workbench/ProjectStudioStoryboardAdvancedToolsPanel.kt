@@ -66,7 +66,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     wave8Busy: Boolean,
     onWave8BusyChange: (Boolean) -> Unit,
     wave8Actions: StudioWave8Actions,
-    onEnqueueBackgroundBatch: (String) -> Unit,
     continuityStates: List<ContinuityStateUiItem>,
     continuityWarningsCount: Int,
     continuityWarningSummary: String,
@@ -282,26 +281,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                             }
                         )
                     }
-                }
-            }
-
-            if (selectedEpisodeId.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (shots.isNotEmpty()) HuangguoColors.InfoSoftBg else HuangguoColors.SurfaceElevated)
-                        .clickable(enabled = shots.isNotEmpty()) { onEnqueueBackgroundBatch(selectedEpisodeId) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "后台持久化队列出片 (WorkManager · 切后台/锁屏不中断)",
-                        color = HuangguoColors.SkyProcessing,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
 

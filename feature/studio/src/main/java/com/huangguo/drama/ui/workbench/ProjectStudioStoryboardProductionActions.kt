@@ -4,30 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-internal fun storyboardWiringOnEnqueueBackgroundBatch(
-    onEnqueueBackgroundBatch: suspend (String) -> Unit,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-): (String) -> Unit = { epId ->
-            scope.enqueueStudioWork(session) {
-                onEnqueueBackgroundBatch(epId)
-                "已加入后台分镜生成队列"
-            }
-        }
-
-internal fun storyboardWiringOnEnqueueBackgroundProduction(
-    onEnqueueBackgroundProduction: suspend (episodeId: String) -> String,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)?,
-    enableAutoLipSync: Boolean,
-): (String) -> Unit = { epId ->
-            scope.enqueueStudioWork(session) {
-                val workId = onEnqueueProductionWithOptions?.invoke(epId, enableAutoLipSync) ?: onEnqueueBackgroundProduction(epId)
-                if (workId.isNotBlank()) "已加入后台制片队列（任务ID：$workId）" else "未配置后台制片队列"
-            }
-        }
-
 internal fun storyboardWiringOnRetryFailed(
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)?,
     scope: CoroutineScope,

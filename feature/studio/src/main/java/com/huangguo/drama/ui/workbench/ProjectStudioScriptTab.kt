@@ -36,13 +36,12 @@ internal fun ProjectStudioScriptTabHost(
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
-    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> String)? = null,
+    onOpenQueue: () -> Unit,
     bookRemainingCost: ProductionCostEstimate?,
     projectActualCostCny: Double?,
     longFormReadinessItems: List<PreflightCheckItem>,
     onSplitEpisodeInHalf: (suspend (episodeId: String) -> Result<Pair<Episode, Episode>>)? = null,
     onMergeEpisodeWithNext: (suspend (episodeId: String) -> Result<Episode>)? = null,
-    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> String)? = null,
     onAnalyzeNovelFidelity: (suspend (episodeId: String) -> Result<NovelFidelityReport>)? = null,
     onUpdateEpisodeStoryMemory: (suspend (episodeId: String, summary: String) -> Result<Episode>)? = null,
     onBatchDeleteEpisodes: (suspend (projectId: String, episodeIds: List<String>) -> Result<Int>)? = null,
@@ -381,31 +380,7 @@ internal fun ProjectStudioScriptTabHost(
                 }
             }
         },
-        onEnqueueAutoProduceProject = { maxBudgetCny ->
-            val budgetEnqueuer = onEnqueueAutoProduceProjectWithBudget
-            val legacyEnqueuer = onEnqueueAutoProduceProject
-            val targetEpisodeIds = episodes.map { it.id }
-            scope.enqueueStudioWork(session) {
-                require(targetEpisodeIds.isNotEmpty()) { "当前没有可制作的章节" }
-                if (budgetEnqueuer != null) {
-                    val workId = budgetEnqueuer(project.id, targetEpisodeIds, maxBudgetCny)
-                    if (workId.isBlank()) {
-                        "当前环境不支持此后台多章连制任务"
-                    } else {
-                        "已加入后台多章连制队列"
-                    }
-                } else if (legacyEnqueuer != null && maxBudgetCny == 0.0) {
-                    val workId = legacyEnqueuer(project.id, targetEpisodeIds)
-                    if (workId.isBlank()) {
-                        "当前环境不支持此后台多章连制任务"
-                    } else {
-                        "已加入后台多章连制队列"
-                    }
-                } else {
-                    "当前环境不支持此后台多章连制任务"
-                }
-            }
-        },
+        onOpenQueue = onOpenQueue,
         isAnalyzingFidelity = session.isAnalyzingFidelity,
         fidelityReport = session.fidelityReportsByEpisode[selectedEpisodeId],
         fidelityReportsByEpisode = session.fidelityReportsByEpisode,

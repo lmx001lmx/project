@@ -144,6 +144,7 @@ fun AgentDirectorScreen(
     activeComicChapter: ComicChapter? = null,
     isComicBusy: Boolean = false,
     openComicExport: Boolean = false,
+    openComicPanel: String? = null,
     onComicProjectOpened: () -> Unit = {},
     comicStatusMessage: String = "",
     onCreateComicChapter: ((chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit)? = null,
@@ -299,8 +300,8 @@ fun AgentDirectorScreen(
             }
         }
     }
-    LaunchedEffect(openComicExport, isComicBusy) {
-        if (openComicExport && !isComicBusy) {
+    LaunchedEffect(openComicExport, openComicPanel, isComicBusy) {
+        if ((openComicExport || openComicPanel != null) && !isComicBusy) {
             if (activeComicChapter == null && comicStatusMessage.isNotBlank()) {
                 Toast.makeText(context, comicStatusMessage, Toast.LENGTH_LONG).show()
                 onComicProjectOpened()
@@ -740,7 +741,8 @@ fun AgentDirectorScreen(
                     chapter = activeComicChapter,
                     projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle } ?: sessionState.projectTitle,
                     openPublication = openComicExport && !isComicBusy,
-                    onPublicationOpened = onComicProjectOpened,
+                    openPanelId = openComicPanel.takeUnless { isComicBusy },
+                    onReaderTargetOpened = onComicProjectOpened,
                     chapters = comicChapters,
                     isBusy = isComicBusy,
                     statusMessage = comicStatusMessage,

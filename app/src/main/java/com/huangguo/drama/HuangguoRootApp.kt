@@ -149,6 +149,8 @@ fun HuangguoRootApp(
             }
         )
     }
+    var pendingComicChapter by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingComicPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingComicProject by rememberSaveable { mutableStateOf<String?>(null) }
     var modelProjectId by rememberSaveable { mutableStateOf("") }
     val cleanupPending by repository.pendingDeletionCleanup.collectAsState()
@@ -233,7 +235,13 @@ fun HuangguoRootApp(
             onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
             onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
             pendingComicProject = pendingComicProject,
-            onComicProjectOpened = { pendingComicProject = null },
+            pendingComicChapter = pendingComicChapter,
+            pendingComicPanel = pendingComicPanel,
+            onComicProjectOpened = {
+                pendingComicProject = null
+                pendingComicChapter = null
+                pendingComicPanel = null
+            },
             bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
         )
     } else null
@@ -327,7 +335,8 @@ fun HuangguoRootApp(
                         onTemplateRefresh = { templateRefreshTick++ },
                         onBack = { navController.popBackStack() },
                         onGoToModelHub = { modelProjectId = studioId; navigateTopTab(TopTab.MODELS.route) },
-                        onOpenComicStudio = {
+                        onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
+                        onOpenComicStudio = { chapterId, panelId ->
                             scope.launch {
                                 runCatchingCancellable {
                                     val core = checkNotNull(agentCore) { "漫画工坊未初始化" }
@@ -340,6 +349,8 @@ fun HuangguoRootApp(
                                         core.switchProjectSession(studioId, target.title)
                                     }
                                     check(core.sessionState.value.projectId == studioId) { "无法打开当前作品" }
+                                    pendingComicChapter = chapterId
+                                    pendingComicPanel = panelId
                                     pendingComicProject = studioId
                                     navigateTopTab(TopTab.DIRECTOR.route)
                                 }.onFailure { backgroundNotice = it.message ?: "无法打开漫画工坊" }

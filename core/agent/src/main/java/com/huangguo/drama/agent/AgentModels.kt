@@ -147,6 +147,7 @@ data class AgentApprovalPolicy(
     val budgetCapCny: Double = 200.0
 ) {
     fun sanitized(): AgentApprovalPolicy = copy(
+        pauseOnBudgetLimit = false,
         budgetCapCny = budgetCapCny.safeCny()
     )
 

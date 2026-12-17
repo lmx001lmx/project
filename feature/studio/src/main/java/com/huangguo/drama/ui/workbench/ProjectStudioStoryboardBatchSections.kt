@@ -43,7 +43,6 @@ import java.util.UUID
 @Composable
 internal fun StoryboardBatchAndDirectorSection(
     project: DramaProject,
-    episodes: List<Episode>,
     selectedEpisodeId: String,
     currentEp: Episode?,
     shots: List<StoryboardShot>,
@@ -63,14 +62,9 @@ internal fun StoryboardBatchAndDirectorSection(
     onInsertStoryboardShot: (String, Int?, String, String, String) -> Unit,
     onRetryFailed: (String) -> Unit,
     productionCostEstimate: ProductionCostEstimate?,
-    enableAutoLipSync: Boolean,
     isEstimatingCost: Boolean,
     onEstimateEpisodeCost: (String) -> Unit,
-    isAutoProducingAll: Boolean,
-    onAutoProduceAllEpisodes: () -> Unit,
-    onAutoProduceEpisode: (String, Boolean) -> Unit,
-    onEnqueueBackgroundProduction: (String) -> Unit,
-    onToggleAutoLipSync: () -> Unit,
+    onOpenQueue: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -178,80 +172,11 @@ internal fun StoryboardBatchAndDirectorSection(
         EpisodeCostEstimateCard(
             episodeId = currentEp.id,
             shots = shots,
-            enableAutoLipSync = enableAutoLipSync,
             isEstimatingCost = isEstimatingCost,
             productionCostEstimate = productionCostEstimate,
             onEstimateEpisodeCost = onEstimateEpisodeCost
         )
         Spacer(modifier = Modifier.height(6.dp))
     }
-    DirectorDisclosureCard(
-        title = "自动制片与后台任务",
-        summary = "自动对口型${if (enableAutoLipSync) "已开" else "已关"} · 本集制作、全剧连产与后台执行"
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(HuangguoColors.AccentSoftBg)
-                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                    .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
-                        onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isBatchGenerating) "全自动导演制片中..." else "自动制作本集 · 从配音到成片",
-                    color = HuangguoColors.MangoGold,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ChipButton(
-                label = if (isAutoProducingAll) "全剧连产中..." else "全剧多集连产",
-                selected = !isAutoProducingAll,
-                enabled = !isBatchGenerating && !isAutoProducingAll && episodes.isNotEmpty()
-            ) {
-                onAutoProduceAllEpisodes()
-            }
-            ChipButton(
-                label = "后台挂起制片",
-                selected = false,
-                enabled = currentEp != null
-            ) {
-                currentEp?.let { ep -> onEnqueueBackgroundProduction(ep.id) }
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ChipButton(
-                label = if (enableAutoLipSync) "自动对口型：开" else "自动对口型：关",
-                selected = enableAutoLipSync,
-                enabled = !isBatchGenerating
-            ) { onToggleAutoLipSync() }
-            if (enableAutoLipSync) {
-                Text(
-                    text = "自动为近景/特写台词镜触发口型同步",
-                    color = HuangguoColors.WarningInk,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
+    ChipButton(label = "查看后台队列", selected = false, onClick = onOpenQueue)
 }

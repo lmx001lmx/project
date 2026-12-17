@@ -109,7 +109,8 @@ fun ComicReaderScreen(
     studioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
     projectTitle: String = "",
     openPublication: Boolean = false,
-    onPublicationOpened: () -> Unit = {},
+    openPanelId: String? = null,
+    onReaderTargetOpened: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var editingPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) { mutableStateOf<String?>(null) }
@@ -143,10 +144,16 @@ fun ComicReaderScreen(
     var showBibleSheet by remember(chapter.projectId) { mutableStateOf(false) }
     var showWorksHub by remember(chapter.projectId) { mutableStateOf(false) }
     var publicationSelection by remember(chapter.projectId) { mutableStateOf<ComicPublicationSelection?>(null) }
+    LaunchedEffect(openPanelId, chapter.id) {
+        if (openPanelId != null) {
+            editingPanelId = openPanelId
+            onReaderTargetOpened()
+        }
+    }
     LaunchedEffect(openPublication, chapter.projectId) {
         if (openPublication) {
             publicationSelection = ComicPublicationSelection(listOf(chapter))
-            onPublicationOpened()
+            onReaderTargetOpened()
         }
     }
     var inpaintTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<Pair<String, Int>?>(null) }

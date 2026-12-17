@@ -43,9 +43,8 @@ internal fun ProjectStudioStoryboardTabHost(
     onGenerateShotAudio: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
-    onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
+    onOpenQueue: () -> Unit,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
-    onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)? = null,
@@ -70,27 +69,21 @@ internal fun ProjectStudioStoryboardTabHost(
     highlightShotId: String? = null,
     onConsumedHighlightShot: () -> Unit = {},
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
-    onEstimateEpisodeWithOptions: (suspend (String, Boolean) -> ProductionCostEstimate)? = null,
-    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null,
     estimateConfigKey: Any = Unit,
     projectVideoOverride: String = "",
     projectModelOverride: String = "",
-    onAutoLipSyncChange: ((Boolean) -> Unit)? = null,
     onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
 ) {
     val episodeShots = remember(allShots, selectedEpisodeId) {
         allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex }
     }
-    var localLipSync by remember(project.id) { mutableStateOf(false) }
-    val enableAutoLipSync = localLipSync
     val estimateInputs = Triple(selectedEpisodeId, episodeShots.size, estimateConfigKey)
     var estimate by remember(estimateInputs) { mutableStateOf<ProductionCostEstimate?>(null) }
     var estimating by remember(estimateInputs) { mutableStateOf(false) }
     LaunchedEffect(estimateInputs, estimating) {
         if (!estimating) return@LaunchedEffect
         try {
-            val result = onEstimateEpisodeWithOptions?.invoke(selectedEpisodeId, enableAutoLipSync)
-                ?: checkNotNull(onEstimateEpisodeCost)(selectedEpisodeId)
+            val result = checkNotNull(onEstimateEpisodeCost)(selectedEpisodeId)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             estimate = result
             val costLabel = formatProductionCostCny(result.totalCostCny)
@@ -105,11 +98,7 @@ internal fun ProjectStudioStoryboardTabHost(
         }
     }
     StoryboardPipelineTab(
-        enableAutoLipSync = enableAutoLipSync,
-        onToggleAutoLipSync = {
-            localLipSync = !localLipSync
-            onAutoLipSyncChange?.invoke(localLipSync)
-        },
+        onOpenQueue = onOpenQueue,
         onSaveEditedShot = onSaveEditedShot,
         onCreateShot = onCreateShot,
         projectVideoOverride = projectVideoOverride,
@@ -157,21 +146,6 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
         ),
         onUploadLocalImage = onUploadLocalImage,
-        onAutoProduceEpisode = { _, _ ->
-            session.statusBanner = "当前版本专注 AI 漫画创作，请在漫画工坊生成漫画章节"
-        },
-        onEnqueueBackgroundBatch = storyboardWiringOnEnqueueBackgroundBatch(
-            onEnqueueBackgroundBatch,
-            scope,
-            session,
-        ),
-        onEnqueueBackgroundProduction = storyboardWiringOnEnqueueBackgroundProduction(
-            onEnqueueBackgroundProduction,
-            scope,
-            session,
-            onEnqueueProductionWithOptions,
-            enableAutoLipSync,
-        ),
         isReorderingShots = session.isReorderingShots,
         onReorderShot = storyboardWiringOnReorderShot(
             onReorderShot,
@@ -186,15 +160,11 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
         ),
         onEstimateEpisodeCost = {
-            if (onEstimateEpisodeCost == null && onEstimateEpisodeWithOptions == null) {
-                session.statusBanner = "未配置出片成本预估服务"
+            if (onEstimateEpisodeCost == null) {
+                session.statusBanner = "未配置成本预估服务"
             } else {
                 estimating = true
             }
-        },
-        isAutoProducingAll = session.isAutoProducingAll,
-        onAutoProduceAllEpisodes = {
-            session.statusBanner = "纯漫画工作台模式请前往「AI漫画工坊」批量生成章节漫画"
         },
         isInsertingShot = session.isInsertingShot,
         onInsertStoryboardShot = storyboardWiringOnInsertStoryboardShot(

@@ -13,6 +13,24 @@ import org.junit.Test
 
 class ProjectGlobalSearchEngineTest {
 
+    @Test
+    fun comicOnlyProjectMatchesBubblesAndPreservesChapterAndPanelIds() {
+        val panel = ComicSearchPanel("chapter", 2, "夜航", "panel", 3, "阿兰：起航", "Blue sky", "阿兰 港口",
+            pending = false, failed = true, statusLabel = "生成失败")
+        fun search(text: String, scope: SearchScopeFilter) = ProjectGlobalSearchEngine.searchProjectShots(
+            emptyList(), emptyMap(), query = text, filter = scope, comicPanels = listOf(panel)
+        )
+        val hit = search("起航 港口", SearchScopeFilter.ALL).single()
+        assertTrue(hit.isComic)
+        assertEquals("chapter", hit.episodeId)
+        assertEquals("panel", hit.shotId)
+        assertEquals(1, search("blue", SearchScopeFilter.VISUAL_PROMPT).size)
+        assertTrue(search("港口", SearchScopeFilter.DIALOGUE).isEmpty())
+        assertTrue(search("", SearchScopeFilter.PENDING).isEmpty())
+        assertEquals(1, search("", SearchScopeFilter.FAILED).size)
+        assertTrue(search("", SearchScopeFilter.HAS_REVIEW_NOTE).isEmpty())
+    }
+
     private fun episode(
         id: String,
         number: Int,

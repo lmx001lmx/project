@@ -69,6 +69,8 @@ fun rememberAgentDirectorRoute(
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
     pendingComicProject: String? = null,
+    pendingComicChapter: String? = null,
+    pendingComicPanel: String? = null,
     onComicProjectOpened: () -> Unit = {},
     bottomNavigation: @Composable () -> Unit
 ): @Composable () -> Unit {
@@ -205,17 +207,27 @@ fun rememberAgentDirectorRoute(
                 .map { jobs -> finishedComicBatchIds(pid, jobs) }
         }.getOrElse { flowOf(emptySet()) }
     }.collectAsState(initial = emptySet())
-    var openComicExport by remember(pendingComicProject, pid, sessionId) { mutableStateOf(false) }
+    var openComicTarget by remember(pendingComicProject, pendingComicChapter, pendingComicPanel, pid, sessionId) { mutableStateOf(false) }
     LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision,
-        latestComicResult, finishedComicBatches, pendingComicProject) {
+        latestComicResult, finishedComicBatches, pendingComicProject, pendingComicChapter, pendingComicPanel,
+        pendingComicProject == resolvedProjectId && runtime.isComicBusy) {
         val pendingReload = runtime.comicReloadJob
         pendingReload?.join()
-        if (runtime.comicReloadJob === pendingReload && !runtime.isComicBusy) {
-            runtime.reloadComicChapters()
+        val opening = pendingComicProject == resolvedProjectId
+        if (runtime.isComicBusy) return@LaunchedEffect
+        if (opening || runtime.comicReloadJob === pendingReload) {
+            runtime.reloadComicChapters(preferredChapterId = pendingComicChapter.takeIf { opening })
         }
-        if (pendingComicProject == resolvedProjectId) {
+        if (opening) {
             runtime.comicReloadJob?.join()
-            openComicExport = true
+            val chapter = runtime.activeComicChapter
+            if (pendingComicChapter != null && (chapter == null || chapter.id != pendingComicChapter ||
+                    chapter.panels.none { it.id == pendingComicPanel })) {
+                Toast.makeText(context, "分格已删除或无法加载，请重新搜索", Toast.LENGTH_LONG).show()
+                onComicProjectOpened()
+            } else {
+                openComicTarget = true
+            }
         }
     }
 
@@ -275,7 +287,8 @@ fun rememberAgentDirectorRoute(
 
         AgentDirectorScreen(
             sessionState = sessionState,
-            openComicExport = openComicExport,
+            openComicExport = openComicTarget && pendingComicChapter == null,
+            openComicPanel = pendingComicPanel.takeIf { openComicTarget && runtime.activeComicChapter?.id == pendingComicChapter },
             onComicProjectOpened = onComicProjectOpened,
             projects = projects,
             activeProject = activeProject,

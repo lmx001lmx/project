@@ -89,7 +89,6 @@ internal class ProjectStudioSessionState {
     var lastPortableZipFile by mutableStateOf<File?>(null)
     var isBatchGenerating by mutableStateOf(false)
     var isBatchGeneratingAssets by mutableStateOf(false)
-    var isAutoProducingAll by mutableStateOf(false)
     var activeVoicePlayer by mutableStateOf<MediaPlayer?>(null)
     var isAssembling by mutableStateOf(false)
     var isExportingJianying by mutableStateOf(false)

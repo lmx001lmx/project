@@ -55,8 +55,6 @@ internal fun NovelImportAndSettingsCard(
     isBatchAdaptingFaithfully: Boolean,
     faithfulTargetShots: Int,
     onFaithfulTargetShotsChange: (Int) -> Unit,
-    maxBudgetCny: Double,
-    onMaxBudgetCnyChange: (Double) -> Unit,
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
@@ -65,7 +63,7 @@ internal fun NovelImportAndSettingsCard(
     onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit,
     onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
     onImportStoryboardMarkdown: ((String) -> Unit)?,
-    onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit
+    onOpenQueue: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     Column(
@@ -211,13 +209,7 @@ internal fun NovelImportAndSettingsCard(
                     onLaunchMarkdownFilePicker()
                 }
             }
-            ChipButton(
-                label = "后台多章连制",
-                selected = false,
-                enabled = episodes.isNotEmpty()
-            ) {
-                onEnqueueAutoProduceProject(0.0)
-            }
+            ChipButton(label = "查看后台队列", selected = false, onClick = onOpenQueue)
         }
     }
 }

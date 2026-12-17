@@ -66,8 +66,9 @@ internal fun StudioRouteContent(
     availableStyleTemplates: List<Pair<String, String>>,
     onTemplateRefresh: () -> Unit,
     onBack: () -> Unit,
-        onGoToModelHub: () -> Unit,
-        onOpenComicStudio: () -> Unit,
+    onGoToModelHub: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenComicStudio: (String?, String?) -> Unit,
     onRenderingActiveChanged: (Boolean) -> Unit,
 ) {
     fun launchEdit(action: suspend () -> Unit) {
@@ -185,7 +186,8 @@ internal fun StudioRouteContent(
             allShots = shots,
             onBack = onBack,
             onUpdateProjectSettings = { id, ratio, notes -> repository.updateProjectProductionSettings(id, ratio, notes) },
-            onOpenComicStudio = onOpenComicStudio,
+            onOpenQueue = onOpenQueue,
+            onOpenComicStudio = { onOpenComicStudio(null, null) },
             onGenerateScript = { premise, epCount, shotsPerEp ->
                 repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
             },
@@ -263,9 +265,6 @@ internal fun StudioRouteContent(
             onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-            onEnqueueBackgroundBatch = { _ ->
-                throw UnsupportedOperationException("当前版本专注 AI 漫画创作，请使用「一键生成本集」批量生成分镜关键帧")
-            },
             onExportJianyingDraft = { _ -> Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作")) },
             onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
             onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
@@ -290,8 +289,7 @@ internal fun StudioRouteContent(
             onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
                 repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
             },
-            onEnqueueProductionWithOptions = { _, _ -> "" },
-            onEstimateEpisodeWithOptions = { episodeId, _ -> repository.estimateRemainingProduction(projectId, episodeId) },
+            onEstimateEpisodeCost = { episodeId -> repository.estimateRemainingProduction(projectId, episodeId) },
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
             },
@@ -381,7 +379,6 @@ internal fun StudioRouteContent(
                     episodeId = epId
                 )
             },
-            onEnqueueAutoProduceProject = { _, _ -> "" },
             bookRemainingCost = status.bookRemainingCost,
             projectActualCostCny = status.projectActualCostCny,
             longFormReadinessItems = status.longFormReadinessItems,
@@ -404,7 +401,6 @@ internal fun StudioRouteContent(
                     targetCharacterId = targetCharacterId
                 )
             },
-            onEnqueueAutoProduceProjectWithBudget = { _, _, _ -> "" },
             onExportPortableZip = { projId ->
                 repository.exportPortableProjectZip(projId)
             },
@@ -592,6 +588,7 @@ internal fun StudioRouteContent(
             globalDefaultImageModel = studioImageConfig.modelName,
             showGlobalSearch = showWave8GlobalSearch,
             onDismissGlobalSearch = { showWave8GlobalSearch = false },
+            onJumpToComic = onOpenComicStudio,
             onJumpToEpisodeShot = { epId, shotId -> wave8JumpTarget = epId to shotId },
             rewriteTargetShotId = wave8RewriteShotId,
             onDismissSingleShotRewrite = { wave8RewriteShotId = null },

@@ -161,7 +161,6 @@ internal fun QuickInsertShotPanel(
 internal fun EpisodeCostEstimateCard(
     episodeId: String,
     shots: List<StoryboardShot>,
-    enableAutoLipSync: Boolean,
     isEstimatingCost: Boolean,
     productionCostEstimate: ProductionCostEstimate?,
     onEstimateEpisodeCost: (episodeId: String) -> Unit

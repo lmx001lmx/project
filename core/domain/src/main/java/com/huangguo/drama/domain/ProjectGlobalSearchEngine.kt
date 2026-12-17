@@ -18,6 +18,20 @@ enum class SearchScopeFilter(val label: String) {
     HAS_REVIEW_NOTE("含批注")
 }
 
+data class ComicSearchPanel(
+    val chapterId: String,
+    val chapterNumber: Int,
+    val chapterTitle: String,
+    val panelId: String,
+    val panelNumber: Int,
+    val dialogue: String,
+    val visualPrompt: String,
+    val charactersAndScene: String,
+    val pending: Boolean,
+    val failed: Boolean,
+    val statusLabel: String
+)
+
 data class ShotSearchHit(
     val episodeId: String,
     val episodeNumber: Int,
@@ -27,11 +41,12 @@ data class ShotSearchHit(
     val matchedFieldLabel: String,
     val snippet: String,
     val statusLabel: String,
-    val hasReviewNote: Boolean
+    val hasReviewNote: Boolean,
+    val isComic: Boolean = false
 )
 
 /**
- * 全局跨章节分镜检索引擎（P1-1）。
+ * 漫画分格与分镜的跨章节检索。
  *
  * 支持中英文大小写不敏感子串与多词联合检索，覆盖台词、旁白、画面提示词、
  * 景别/画面动作、角色与场景名/ID、章节标题及导演审片批注，并生成紧凑的命中上下文摘要。
@@ -56,9 +71,10 @@ object ProjectGlobalSearchEngine {
         filter: SearchScopeFilter = SearchScopeFilter.ALL,
         maxResults: Int = 100,
         characterNamesById: Map<String, String> = emptyMap(),
-        sceneNamesById: Map<String, String> = emptyMap()
+        sceneNamesById: Map<String, String> = emptyMap(),
+        comicPanels: List<ComicSearchPanel> = emptyList()
     ): List<ShotSearchHit> {
-        if (maxResults <= 0 || episodes.isEmpty()) return emptyList()
+        if (maxResults <= 0 || (episodes.isEmpty() && comicPanels.isEmpty())) return emptyList()
 
         val normalizedQuery = query.trim()
         val tokens = tokenizeQuery(normalizedQuery)
@@ -75,6 +91,32 @@ object ProjectGlobalSearchEngine {
         )
 
         val hits = ArrayList<ShotSearchHit>(minOf(maxResults, 32))
+
+        for (panel in comicPanels) {
+            if (filter == SearchScopeFilter.HAS_REVIEW_NOTE ||
+                (filter == SearchScopeFilter.PENDING && !panel.pending) ||
+                (filter == SearchScopeFilter.FAILED && !panel.failed)) continue
+            val dialogue = SearchField("气泡", panel.dialogue)
+            val visual = SearchField("画面提示词", panel.visualPrompt)
+            val cast = SearchField("角色/场景", panel.charactersAndScene)
+            val fields = when (filter) {
+                SearchScopeFilter.DIALOGUE -> listOf(dialogue)
+                SearchScopeFilter.VISUAL_PROMPT -> listOf(visual)
+                SearchScopeFilter.CHARACTER_OR_SCENE -> listOf(cast)
+                else -> listOf(dialogue, visual, cast, SearchField("章节", panel.chapterTitle))
+            }
+            val match = if (tokens.isEmpty()) {
+                val text = fields.firstOrNull { it.displayText.isNotBlank() }?.displayText.orEmpty()
+                panel.statusLabel to buildBoundedSnippet(text, normalizedQuery, tokens)
+            } else matchFields(fields, normalizedQuery, tokens) ?: continue
+            hits += ShotSearchHit(
+                episodeId = panel.chapterId, episodeNumber = panel.chapterNumber,
+                episodeTitle = panel.chapterTitle, shotId = panel.panelId, shotNumber = panel.panelNumber,
+                matchedFieldLabel = match.first, snippet = match.second, statusLabel = panel.statusLabel,
+                hasReviewNote = false, isComic = true
+            )
+            if (hits.size >= maxResults) return hits
+        }
 
         for (episode in sortedEpisodes) {
             val episodeShots = shotsByEpisodeId[episode.id].orEmpty()

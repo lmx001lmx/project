@@ -705,25 +705,6 @@ class AgentModelSlotStore(
         }
     }
 
-    /**
-     * 历史策略换算，仅为兼容旧调用保留。槽位同步不再写入全局预算。
-     */
-    fun resolveLegacyHardStopEnabled(
-        policy: AgentApprovalPolicy = _approvalPolicyState.value,
-        bypassBudgetHardStop: Boolean = false
-    ): Boolean {
-        val safePolicy = policy.sanitized()
-        if (!safePolicy.pauseOnBudgetLimit) return false
-        if (safePolicy.budgetCapCny <= 0.0) return false
-        if (bypassBudgetHardStop) return false
-        return true
-    }
-
-    /**
-     * 兼容旧调用的审批标记。仓库始终独立检查项目与月度硬限额。
-     *
-     * @param secureConfigStore 保留参数以兼容现有调用方；放行不再写入该存储。
-     */
     suspend fun <T> withBudgetHardStopBypassed(
         secureConfigStore: SecureConfigStore,
         block: suspend () -> T

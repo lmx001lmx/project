@@ -2,6 +2,10 @@ package com.huangguo.drama.ui.workbench
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import com.huangguo.drama.domain.ComicSearchPanel
+import com.huangguo.drama.data.loadComicSearchPanels
 import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
@@ -130,6 +134,7 @@ fun Wave8StudioModalHost(
     globalDefaultImageModel: String,
     showGlobalSearch: Boolean,
     onDismissGlobalSearch: () -> Unit,
+    onJumpToComic: (String, String) -> Unit,
     onJumpToEpisodeShot: (episodeId: String, shotId: String) -> Unit,
     rewriteTargetShotId: String?,
     onDismissSingleShotRewrite: () -> Unit,
@@ -142,6 +147,16 @@ fun Wave8StudioModalHost(
     onMessage: (String) -> Unit = {}
 ) {
     if (showGlobalSearch) {
+        val comicPanels = remember(project.id) { mutableStateOf(emptyList<ComicSearchPanel>()) }
+        LaunchedEffect(project.id) {
+            try {
+                comicPanels.value = repo.loadComicSearchPanels(project.id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onMessage("漫画检索数据读取失败：${error.message.orEmpty()}")
+            }
+        }
         val shotsByEp = allShots.groupBy { it.episodeId }
         val charNames = characters.associate { it.id to it.name }
         val sceneNames = scenes.associate { it.id to it.name }
@@ -154,6 +169,11 @@ fun Wave8StudioModalHost(
             }
             .filterValues { it.isNotEmpty() }
         ProjectGlobalSearchDialog(
+            comicPanels = comicPanels.value,
+            onSelectComic = { chapterId, panelId ->
+                onDismissGlobalSearch()
+                onJumpToComic(chapterId, panelId)
+            },
             episodes = episodes,
             shotsByEpisodeId = shotsByEp,
             reviewNotesByShotId = reviewNoteTextByShotId,

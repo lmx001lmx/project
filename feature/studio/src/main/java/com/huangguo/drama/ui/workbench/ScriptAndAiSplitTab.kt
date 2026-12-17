@@ -67,7 +67,7 @@ internal fun ScriptAndAiSplitTab(
     isMergingEpisodeWithNext: Boolean = false,
     onSplitEpisodeInHalf: (episodeId: String) -> Unit = {},
     onMergeEpisodeWithNext: (episodeId: String) -> Unit = {},
-    onEnqueueAutoProduceProject: (maxBudgetCny: Double) -> Unit = {},
+    onOpenQueue: () -> Unit,
     isAnalyzingFidelity: Boolean = false,
     fidelityReport: NovelFidelityReport? = null,
     fidelityReportsByEpisode: Map<String, NovelFidelityReport> = emptyMap(),
@@ -110,7 +110,6 @@ internal fun ScriptAndAiSplitTab(
     var isCopyingNovelFile by remember(project.id) { mutableStateOf(false) }
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
-    var maxBudgetCny by remember(project.id) { mutableStateOf(0.0) }
     val activeAspectRatio = ComicAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
     var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
@@ -363,8 +362,6 @@ internal fun ScriptAndAiSplitTab(
                 isBatchAdaptingFaithfully = isBatchAdaptingFaithfully,
                 faithfulTargetShots = faithfulTargetShots,
                 onFaithfulTargetShotsChange = { faithfulTargetShots = it },
-                maxBudgetCny = maxBudgetCny,
-                onMaxBudgetCnyChange = { maxBudgetCny = it },
                 onLaunchNovelFilePicker = {
                     novelFileLauncher.launch(
                         arrayOf(
@@ -386,7 +383,7 @@ internal fun ScriptAndAiSplitTab(
                 onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
                 onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,
                 onImportStoryboardMarkdown = onImportStoryboardMarkdown,
-                onEnqueueAutoProduceProject = onEnqueueAutoProduceProject
+                onOpenQueue = onOpenQueue,
             )
         }
 
