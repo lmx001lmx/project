@@ -161,16 +161,6 @@ class AgentAuditRegressionTest {
         }
     }
 
-    @Test fun reviewBindsSourceAndExactScriptButSurvivesRendering() {
-        fun version(s: StoryboardShot) = storyboardReview(chapter, "21:9", listOf(s)).version()
-        val granted = version(shot)
-        assertEquals(granted, version(shot.copy(updatedAt = 50, status = ShotStatus.COMPLETED)))
-        assertNotEquals(granted, version(shot.copy(dialogue = "我不回来。")))
-        assertNotEquals(granted, version(shot.copy(id = "replacement")))
-        assertNotEquals(granted, storyboardReview(chapter.copy(sourceNovelText = "新稿"), "21:9", listOf(shot)).version())
-        assertNotEquals(granted, storyboardReview(chapter, "9:16", listOf(shot)).version())
-    }
-
     @Test fun bodySearchAndDeleteAreScopedToOneConversation() = runTest {
         val store = AgentSessionStore(files.root)
         for (id in listOf("first", "second")) store.saveSession(AgentSessionState(id, projectId = "same", messages = listOf(

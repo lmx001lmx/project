@@ -177,6 +177,7 @@ class Wave10ProducerDashboardTest {
                     entryCount = 10,
                     succeededCount = 7,
                     rejectedCount = 3,
+                    durationSeconds = 0,
                     amountCny = 65.0
                 ),
                 LedgerGroupSummary(
@@ -185,6 +186,7 @@ class Wave10ProducerDashboardTest {
                     entryCount = 10,
                     succeededCount = 8,
                     rejectedCount = 9,
+                    durationSeconds = 0,
                     amountCny = 999.0
                 )
             ),

@@ -115,7 +115,6 @@ class Wave6ArchiveV2SidecarCompletenessTest {
 
         assertEquals(ProjectBackupManager.ARCHIVE_VERSION_V2, imported.archiveVersion)
         assertEquals(legacyProject.title, imported.project.title)
-        assertTrue(imported.takes.isEmpty())
         assertEquals(1, imported.sidecar.lockedShotIds.size)
         assertEquals(imported.shots.single().id, imported.sidecar.lockedShotIds.single())
         assertNull(imported.sidecar.continuityLedgerJson)

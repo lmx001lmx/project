@@ -36,6 +36,7 @@ class ContinuityStateStoreTest {
         title = title,
         synopsis = "剧情概要 $episodeNumber",
         hookEnding = "悬念结尾 $episodeNumber",
+        exportedComicPath = "",
         exportedAt = 0L
     )
 

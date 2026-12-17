@@ -126,6 +126,7 @@ class Wave3PipelineAndArchiveTest {
                 title = "雨夜惊变",
                 synopsis = "沈砚受伤",
                 hookEnding = "玉佩碎裂",
+                exportedComicPath = "",
                 exportedAt = 0L
             ),
             EpisodeEntity(
@@ -135,6 +136,7 @@ class Wave3PipelineAndArchiveTest {
                 title = "暗巷追凶",
                 synopsis = "追踪幕后黑手",
                 hookEnding = "密信现身",
+                exportedComicPath = "",
                 exportedAt = 0L
             )
         )

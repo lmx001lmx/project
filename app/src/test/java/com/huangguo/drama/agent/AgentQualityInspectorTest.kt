@@ -49,6 +49,60 @@ class AgentQualityInspectorTest {
     }
 
 
+    private fun buildSampleProject(title: String = "逆天剑尊"): DramaProject = DramaProject(
+        id = "proj_01",
+        title = title,
+        genre = DramaGenre.XIANXIA,
+        logline = "暴雨夜断剑重逢。",
+        visualStyle = "精致国漫厚涂质感",
+        aspectRatio = "3:4"
+    )
+
+    private fun buildFullReadyRegistry(): Pair<AgentModelRegistryState, Set<String>> {
+        val director = AgentModelProfile(
+            id = "p_dir",
+            name = "总脑模型",
+            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o",
+            apiKeyAlias = "k_dir"
+        )
+        val script = AgentModelProfile(
+            id = "p_scr",
+            name = "编剧模型",
+            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o-mini",
+            apiKeyAlias = "k_scr"
+        )
+        val image = AgentModelProfile(
+            id = "p_img",
+            name = "生图模型",
+            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-image-1",
+            apiKeyAlias = "k_img"
+        )
+        val vision = AgentModelProfile(
+            id = "p_vis",
+            name = "视觉质检模型",
+            providerKind = AgentProviderKind.OPENAI_COMPAT,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-4o-mini",
+            apiKeyAlias = "k_vis"
+        )
+        val registry = AgentModelRegistryState(
+            profiles = listOf(director, script, image, vision),
+            assignments = mapOf(
+                AgentModelSlot.DIRECTOR to director.id,
+                AgentModelSlot.SCRIPT to script.id,
+                AgentModelSlot.IMAGE to image.id,
+                AgentModelSlot.VISION to vision.id
+            )
+        )
+        return registry to setOf("k_dir", "k_scr", "k_img", "k_vis")
+    }
+
     private fun buildSampleEpisode(): Episode = Episode(
         id = "ep_01",
         projectId = "proj_01",

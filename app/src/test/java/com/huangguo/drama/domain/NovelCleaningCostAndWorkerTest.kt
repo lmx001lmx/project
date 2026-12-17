@@ -151,10 +151,10 @@ class NovelCleaningCostAndWorkerTest {
 
     @Test
     fun `SeedDataFactory provides 16_9 widescreen starter project with story bible source novel and dual-track shots`() {
-        val bundle = SeedDataFactory.createSeedBundle("/tmp/cache")
-        assertEquals("proj_cyber_son_in_law", bundle.project.id)
-        assertEquals(ComicAspectRatio.LANDSCAPE_16_9.ratio, bundle.project.aspectRatio)
-        assertTrue(bundle.project.storyBibleNotes.length >= 20)
+        val bundle = SeedDataFactory.createSeedBundle()
+        assertEquals("proj_comic_starter", bundle.projects.first().id)
+        assertEquals(ComicAspectRatio.PORTRAIT_3_4.ratio, bundle.projects.first().aspectRatio)
+        assertTrue(bundle.projects.first().storyBibleNotes.length >= 20)
         assertTrue(bundle.episodes.all { it.sourceNovelText.isNotBlank() })
         assertTrue(bundle.shots.all { it.narration.isNotBlank() && it.dialogue.isNotBlank() })
     }

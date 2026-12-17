@@ -76,7 +76,7 @@ class LargeProjectDaoProjectionTest {
         assertEquals(project.copy(visualStyle = "新风格", updatedAt = 10L), dao.getProject(project.id))
         assertEquals(1, dao.updateEpisodeMemory(episode.id, "前情"))
         assertEquals(episode.copy(storyMemorySummary = "前情"), dao.getEpisode(episode.id))
-        dao.deleteEpisodeCascade(episode.id, "te_user_long")
+        dao.deleteEpisodeCascade(episode.id)
         dao.deleteProject(project.id)
         assertEquals(0, dao.updateEpisodeMemory(episode.id, "已删除"))
         assertEquals(0, dao.updateProjectVisualStyle(project.id, "已删除", 11L))
@@ -228,6 +228,7 @@ class LargeProjectDaoProjectionTest {
             title = title,
             synopsis = "章节简介",
             hookEnding = "悬念结尾",
+            exportedComicPath = "",
             exportedAt = 0L
         )
 
