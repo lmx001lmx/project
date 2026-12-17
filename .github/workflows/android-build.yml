@@ -2,9 +2,9 @@ name: Android CI & APK Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feat/comic-studio-only ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, feat/comic-studio-only ]
   workflow_dispatch:
 
 concurrency:
@@ -42,7 +42,7 @@ jobs:
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: huangguo-drama-debug-apk
+          name: huangguo-comic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
