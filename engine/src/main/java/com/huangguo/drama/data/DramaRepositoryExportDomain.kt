@@ -1325,7 +1325,6 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
     val charactersById = dao.getCharacters(project.id).map { it.toDomain() }.associateBy { it.id }
     val scenesById = dao.getScenes(project.id).map { it.toDomain() }.associateBy { it.id }
     val reviewNotesByShotId = shotReviewNoteStore.getNotesForEpisode(episodeId).groupBy { it.shotId }
-    val totalDurationSec = 0
 
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
@@ -1369,7 +1368,6 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                     writeLine("<span>题材：${escapeHtml(project.genre.label)}</span>")
                     writeLine("<span>画幅：${escapeHtml(project.aspectRatio)}</span>")
                     writeLine("<span>总镜数：${shots.size} 镜</span>")
-                    writeLine("<span>预计时长：${totalDurationSec} 秒</span>")
                     writeLine("</div>")
                     if (episode.synopsis.isNotBlank()) {
                         writeLine("<p class=\"field\"><span class=\"label\">剧情梗概：</span>${escapeHtml(episode.synopsis)}</p>")

@@ -188,6 +188,9 @@ class SecureConfigStore(
     }
 ) {
     private val appContext: Context = context.applicationContext ?: context
+    private val agentBackupJson: Json by lazy {
+        if (json.configuration.encodeDefaults) json else Json(json) { encodeDefaults = true }
+    }
 
     @Volatile
     private var agentSlots: AgentModelSlotStore? = null
@@ -513,7 +516,7 @@ class SecureConfigStore(
                 val fields = json.parseToJsonElement(workbench) as JsonObject
                 JsonObject(fields + mapOf(
                     "schemaVersion" to JsonPrimitive(3),
-                    "agentConfig" to Json(json) { encodeDefaults = true }.encodeToJsonElement(agent)
+                    "agentConfig" to agentBackupJson.encodeToJsonElement(agent)
                 )).toString()
             }
             val encrypted = PassphraseConfigCrypto.encrypt(fullJson, passphrase)

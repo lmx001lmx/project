@@ -1838,15 +1838,14 @@ class ImageHostUploader(
 
 private fun isValidDownloadUrl(url: String, providerBase: String): Boolean {
     if (isValidPublicHttpUrl(url)) return true
-    val parsedUrl = url.trim().toHttpUrlOrNull() ?: return false
+    val trimmedUrl = url.trim()
+    if (trimmedUrl.isBlank() || trimmedUrl.any { it.isWhitespace() }) return false
+    val parsedUrl = trimmedUrl.toHttpUrlOrNull() ?: return false
     val parsedBase = providerBase.trim().toHttpUrlOrNull() ?: return false
     if (!parsedUrl.scheme.equals("http", ignoreCase = true) && !parsedUrl.scheme.equals("https", ignoreCase = true)) {
         return false
     }
-    val urlHost = parsedUrl.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
-    val baseHost = parsedBase.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
-    val isLoopback = urlHost == "localhost" || urlHost == "127.0.0.1" || urlHost == "::1"
-    return isLoopback && urlHost == baseHost
+    return hasSameOrigin(parsedUrl, parsedBase)
 }
 
 private fun isValidPublicHttpUrl(url: String): Boolean {
