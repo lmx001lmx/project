@@ -180,7 +180,7 @@ class ComicGenerationPipeline(
     private suspend fun <T> remoteCall(
         projectId: String, chapterId: String, stage: String, model: String, amount: Double,
         panelId: String = "", attempt: Int = 1, config: ImageModelConfig? = null,
-        verifyTarget: () -> Unit = {}, request: suspend () -> T
+        action: String = "COMIC_$stage", verifyTarget: () -> Unit = {}, request: suspend () -> T
     ): T {
         val operation = currentCoroutineContext()[OperationCosts]
         val repository = budgetRepository
@@ -213,7 +213,7 @@ class ComicGenerationPipeline(
                 id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(), projectId = projectId,
                 episodeId = chapterId, shotId = panelId, providerId = config?.providerType?.id ?: stage.lowercase(),
                 providerName = config?.providerType?.displayName ?: stage, modelName = model, stage = stage,
-                action = "COMIC_$stage", durationSeconds = 0, amountCny = amount, quantity = 1.0,
+                action = action, durationSeconds = 0, amountCny = amount, quantity = 1.0,
                 unit = "request", attempt = attempt, operationId = operation?.id.orEmpty(),
                 costBasis = if (stage == "IMAGE") "provider_rate_estimate" else "payload_size_estimate")
             withContext(NonCancellable) {
@@ -768,7 +768,7 @@ class ComicGenerationPipeline(
                         ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
                     val generated = remoteCall(
                         projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
-                        amount, panelId, i + 1, config,
+                        amount, panelId, i + 1, config, action = "COMIC_CANDIDATE",
                         verifyTarget = { comicStore.verifyPanel(task, original) }
                     ) {
                         suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, target, candSeed)
@@ -1108,7 +1108,7 @@ class ComicGenerationPipeline(
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
-        suspend fun draw(panel: ComicPanel): ComicPanel {
+        suspend fun draw(panel: ComicPanel, redraw: Boolean): ComicPanel {
             val input = applyAppearanceAnchors(panel, anchors, bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
             val attempts = retries.coerceIn(0, 10) + 1
             for (attempt in 1..attempts) {
@@ -1121,7 +1121,12 @@ class ComicGenerationPipeline(
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
                         ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
                     val generated = remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
-                        amount, panel.id, attempt, config, verifyTarget = { comicStore.verifyPanel(task, original) }) {
+                        amount, panel.id, attempt, config,
+                        action = when {
+                            regionEdit != null -> "COMIC_INPAINT"
+                            redraw -> "COMIC_REDRAW"
+                            else -> "COMIC_IMAGE"
+                        }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
                         suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, target, panel.seed, regionEdit)
                         if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
                     }
@@ -1137,7 +1142,7 @@ class ComicGenerationPipeline(
             }
             error("无效的生图重试次数")
         }
-        val first = draw(initial)
+        val first = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
         if (gate == null || first.status != ComicPanelStatus.READY) return first
         suspend fun inspect(panel: ComicPanel): ComicPanelQualityReport {
             comicStore.verifyPanel(task, original)
@@ -1145,8 +1150,7 @@ class ComicGenerationPipeline(
                 gate.inspectPanel(panel, chapter.artStyle, profile, key,
                     visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) })
             } catch (stop: BudgetExceededException) {
-                // The drawing has already been billed. Preserve it if only the review was stopped,
-                // without swallowing the budget pause or replacing a previous drawing.
+                // Preserve the billed drawing when only the review was interrupted.
                 if (!original.hasReadableImage()) {
                     checkProject(projectId)
                     comicStore.commitPanel(task, original, panel.copy(qualityStatus = ComicQualityStatus.VISION_ERROR,
@@ -1169,7 +1173,7 @@ class ComicGenerationPipeline(
         if (report.passed) return evaluated
         if (!heal || report.status == ComicQualityStatus.VISION_ERROR || report.suggestedPromptFix.isBlank()) return evaluated.failed(report.summary)
         val repair = buildAutoHealPrompt(first.visualPrompt, report.suggestedPromptFix)
-        val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1))
+        val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1), redraw = true)
         if (repaired.status != ComicPanelStatus.READY) {
             return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
         }

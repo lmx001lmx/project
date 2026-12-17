@@ -89,6 +89,28 @@ class ActualCostLedgerAnalyzerTest {
     }
 
     @Test
+    fun comicStagesAndChapterLabelsAreScopedToTheOwningProject() {
+        val chapters = listOf(
+            LedgerShotContext("ch", "初遇", "a", "原作"),
+            LedgerShotContext("ch", "重逢", "b", "新版")
+        )
+        val base = entry("first", "panel", 1_000, 0.5).copy(projectId = " a ", episodeId = "ch", action = "COMIC_CANDIDATE")
+        val rows = listOf(
+            base, base.copy(id = "second", action = "COMIC_INPAINT"),
+            base.copy(id = "third", action = "COMIC_REDRAW"),
+            base.copy(id = "fourth", projectId = "b", shotId = "", stage = " VISION ", action = "COMIC_VISION"),
+            base.copy(id = "fifth", projectId = "b", shotId = "", stage = "SCRIPT", action = "COMIC_SCRIPT")
+        )
+        val summary = ActualCostLedgerAnalyzer.summarize(rows, chapters = chapters)
+        assertEquals(mapOf("初遇" to 1.5, "重逢" to 1.0), summary.byEpisode.associate { it.label to it.amountCny })
+        assertEquals(setOf("candidate", "inpaint", "redraw", "vision", "script"), summary.byStage.keys)
+        val csv = ActualCostLedgerAnalyzer.toCsv(rows, chapters = chapters)
+        assertTrue(csv.contains(",原作,初遇,panel,"))
+        assertTrue(csv.contains(",新版,重逢,,"))
+        assertTrue(csv.contains(",candidate\n"))
+    }
+
+    @Test
     fun `summarize returns empty summary for no entries`() {
         val summary = ActualCostLedgerAnalyzer.summarize(emptyList())
         assertEquals(0, summary.entryCount)

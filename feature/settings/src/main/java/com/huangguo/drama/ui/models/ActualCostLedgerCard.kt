@@ -121,7 +121,7 @@ internal fun ActualCostLedgerCard(
         }
 
         if (repository != null) PendingModelCharges(repository, ledgerVersion, refreshTick, onNotice)
-        Text("清空仅移除展示和导出明细，月度、项目和批次预算仍累计已花费用。",
+        Text("清空仅移除展示和导出明细，月度、项目和批次费用统计会保留。",
             color = HuangguoColors.TextMuted, fontSize = 11.sp)
         if (data == null || data.entryCount == 0) {
             Text(
@@ -153,13 +153,33 @@ internal fun ActualCostLedgerCard(
                     modifier = Modifier.weight(1f)
                 )
                 LedgerKpiCell(
-                    value = "${data.totalDurationSeconds}s",
-                    label = "计费时长",
+                    value = "${data.entryCount}",
+                    label = "记录数",
                     accent = HuangguoColors.SkyProcessing,
                     modifier = Modifier.weight(1f)
                 )
             }
 
+            if (data.byStage.isNotEmpty()) {
+                Text("按阶段", color = HuangguoColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                data.byStage.forEach { (stage, amount) ->
+                    val label = when (stage) {
+                        "script" -> "脚本改编"
+                        "vision" -> "视觉质检"
+                        "image" -> "绘图"
+                        "candidate" -> "候选图"
+                        "inpaint" -> "局部重绘"
+                        "redraw" -> "重绘与修复"
+                        "director" -> "导演对话"
+                        "llm" -> "语言模型"
+                        else -> stage
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, color = HuangguoColors.TextPrimary, fontSize = 11.sp)
+                        Text(String.format(Locale.US, "¥%.4f", amount), color = HuangguoColors.MangoGold, fontSize = 11.sp)
+                    }
+                }
+            }
             LedgerGroupSection(title = "按项目", groups = data.byProject.take(5))
             LedgerGroupSection(title = "按章节", groups = data.byEpisode.take(5))
             LedgerGroupSection(title = "按引擎", groups = data.byProvider.take(5))
@@ -247,7 +267,7 @@ internal fun ActualCostLedgerCard(
                             try {
                                 val removed = clearer()
                                 localSummary = ActualCostLedgerSummary.EMPTY
-                                onNotice("已移除 $removed 条明细，预算累计已保留")
+                                onNotice("已移除 $removed 条明细，累计费用已保留")
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

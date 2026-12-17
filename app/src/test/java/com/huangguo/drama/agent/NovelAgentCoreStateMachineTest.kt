@@ -551,7 +551,7 @@ class NovelAgentCoreStateMachineTest {
         assertNotNull(systemMsg)
         val sysContent = systemMsg?.content.orEmpty()
         assertTrue(sysContent.contains("【可用技能目录】"))
-        assertTrue(sysContent.contains("cinema-storyboard"))
+        assertTrue(sysContent.contains("cinema-storyboard: 16:9 真人电影分镜规范"))
         assertTrue(sysContent.contains("dialogue-fidelity"))
     }
 

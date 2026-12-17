@@ -1378,7 +1378,7 @@ class NovelAgentCore(
         if (skillCatalog.isNotBlank()) {
             appendLine()
             appendLine("【可用技能目录】")
-            appendLine(skillCatalog.replace("16:9", state.projectAspectRatio))
+            appendLine(skillCatalog)
             appendLine("技能或历史对话中的旧画幅与当前项目冲突时，始终使用 ${state.projectAspectRatio}。")
         }
         appendLine()

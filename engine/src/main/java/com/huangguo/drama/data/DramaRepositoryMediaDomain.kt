@@ -267,7 +267,12 @@ suspend fun DramaRepository.readBudgetEntries(strict: Boolean = true): List<Actu
         }
     }
 
-internal suspend fun DramaRepository.buildLedgerShotContext(strict: Boolean = false): Map<String, LedgerShotContext> {
+internal suspend fun DramaRepository.buildLedgerShotContext(strict: Boolean = false): Map<String, LedgerShotContext> =
+    buildLedgerContext(strict, emptyList()).shots
+
+private data class LedgerContext(val shots: Map<String, LedgerShotContext>, val chapters: List<LedgerShotContext>)
+
+private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries: List<ActualCostLedgerEntry>): LedgerContext {
     val projects = try {
         dao.observeProjects().first()
     } catch (ce: CancellationException) {
@@ -276,6 +281,9 @@ internal suspend fun DramaRepository.buildLedgerShotContext(strict: Boolean = fa
         if (strict) throw e
         emptyList()
     }
+    val requested = entries.filter { it.projectId.isNotBlank() && !it.historicalCopy }
+        .groupBy({ it.projectId.trim() }, { it.episodeId.trim() })
+    val chapterLabels = mutableListOf<LedgerShotContext>()
     val context = HashMap<String, LedgerShotContext>()
     for (project in projects) {
         val projectLabel = project.title.ifBlank { "未命名项目" }
@@ -306,15 +314,28 @@ internal suspend fun DramaRepository.buildLedgerShotContext(strict: Boolean = fa
                 projectLabel = projectLabel
             )
         }
+        val ids = requested[project.id]?.toSet() ?: continue
+        chapterLabels += LedgerShotContext(projectId = project.id, projectLabel = projectLabel)
+        if (ids.none { it.isNotEmpty() }) continue
+        val chapters = try {
+            withContext(Dispatchers.IO) { comicBookStore.listChapters(project.id) }
+        } catch (_: java.io.IOException) {
+            continue
+        }
+        for (chapter in chapters) {
+            if (chapter.id in ids) chapterLabels += LedgerShotContext(
+                chapter.id, "第${chapter.chapterNumber}章 ${chapter.title}".trim(), project.id, projectLabel
+            )
+        }
     }
-    return context
+    return LedgerContext(context, chapterLabels)
 }
 
 internal suspend fun DramaRepository.summarizeActualCostLedgerImpl(recentLimit: Int): ActualCostLedgerSummary {
     val entries = readActualCostLedgerEntries()
     if (entries.isEmpty()) return ActualCostLedgerSummary.EMPTY
-    val context = buildLedgerShotContext()
-    return ActualCostLedgerAnalyzer.summarize(entries.filterNot { it.historicalCopy }, context, recentLimit)
+    val context = buildLedgerContext(false, entries)
+    return ActualCostLedgerAnalyzer.summarize(entries.filterNot { it.historicalCopy }, context.shots, recentLimit, context.chapters)
 }
 
 internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: String, strict: Boolean = false): Double {
@@ -471,8 +492,8 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
 internal suspend fun DramaRepository.exportActualCostLedgerCsvImpl(): Result<File> = runSuspendCatching {
     val entries = readActualCostLedgerEntries()
     require(entries.isNotEmpty()) { "账本暂无记录，无需导出" }
-    val context = buildLedgerShotContext()
-    val csv = ActualCostLedgerAnalyzer.toCsv(entries.filterNot { it.historicalCopy }, context)
+    val context = buildLedgerContext(false, entries)
+    val csv = ActualCostLedgerAnalyzer.toCsv(entries.filterNot { it.historicalCopy }, context.shots, context.chapters)
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
         val outFile = File(exportsDir, "actual_cost_ledger_${System.currentTimeMillis()}.csv")
