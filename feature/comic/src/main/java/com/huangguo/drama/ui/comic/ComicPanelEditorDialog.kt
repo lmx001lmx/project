@@ -141,7 +141,7 @@ fun ComicPanelEditorDialog(
     val trimmedCamera = cameraAngleDraft.trim()
     val drawingChanged = trimmedPrompt != expected.visualPrompt || trimmedCamera != expected.cameraAngle ||
         parsedCharacters != expected.characterNames || aspectDraft != expected.aspect
-    val hasDraft = drawingChanged || editableBubbles != expected.bubbles
+    val hasDraft = drawingChanged || editableBubbles.toList() != expected.bubbles
     val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id, panel.revision) { mutableIntStateOf(0) }
     var dragTailMode by remember(panel.id, panel.revision) { mutableStateOf(false) }

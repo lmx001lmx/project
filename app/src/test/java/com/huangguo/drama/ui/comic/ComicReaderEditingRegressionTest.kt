@@ -1,6 +1,7 @@
 package com.huangguo.drama.ui.comic
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -120,12 +121,12 @@ class ComicReaderEditingRegressionTest {
                 )
             }
         }
-        composeRule.onNodeWithText("拆分此格").performScrollTo().performClick()
+        composeRule.onNodeWithText("拆分此格").assertIsEnabled().performScrollTo().performClick()
         composeRule.onNodeWithText("保留原样").performClick()
         composeRule.onNodeWithText("合并下一格").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals(emptyList<String>(), actions) }
         composeRule.onNodeWithText("确认合并下一格").performClick()
-        composeRule.onNodeWithText("拆分此格").performScrollTo().performClick()
+        composeRule.onNodeWithText("拆分此格").assertIsEnabled().performScrollTo().performClick()
         composeRule.onNodeWithText("确认拆分此格").performClick()
         composeRule.onNodeWithText("后插一格").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals(listOf("merge", "split", "insert"), actions) }
