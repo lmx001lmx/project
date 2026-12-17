@@ -208,7 +208,15 @@ internal fun DramaRepository.findEpisodeSubtitleFilesImpl(projectId: String, epi
             if (!file.isFile || file.length() <= 0L) return@filter false
             if (file.extension.lowercase(Locale.ROOT) !in subExts) return@filter false
             val name = file.name
-            if (cleanEpisodeId.isNotEmpty()) return@filter file.isEpisodeSubtitle(cleanEpisodeId)
+            if (cleanEpisodeId.isNotEmpty()) {
+                val safeEp = sanitizeToken(cleanEpisodeId, "ep")
+                return@filter name.contains("_${cleanEpisodeId}_") ||
+                    name.startsWith("${cleanEpisodeId}_") ||
+                    name.startsWith("ep_${cleanEpisodeId}_") ||
+                    name.contains("_${safeEp}_") ||
+                    name.startsWith("${safeEp}_") ||
+                    name.startsWith("ep_${safeEp}_")
+            }
             cleanProjectId.isNotEmpty() && (
                 name.startsWith("longfilm_${cleanProjectId}_") ||
                     (safeProjectId.isNotEmpty() && name.startsWith("longfilm_${safeProjectId}_"))

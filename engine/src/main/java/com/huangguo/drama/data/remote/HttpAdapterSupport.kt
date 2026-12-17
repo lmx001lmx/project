@@ -1,6 +1,5 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.data.LocalLipSyncInput
 import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -204,9 +203,7 @@ class ModelSubmission(
         }
         attemptFingerprint = digest.hash.hex()
         if (!started) {
-            val local = coroutineContext[LocalLipSyncInput]
-            requestFingerprint = if (local == null) attemptFingerprint else
-                "$endpoint\nlocal-lip-sync\n${local.audioHash}\n${local.videoUrl}".encodeUtf8().sha256().hex()
+            requestFingerprint = attemptFingerprint
         }
         beforePost(started)
         coroutineContext.ensureActive()

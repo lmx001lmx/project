@@ -215,6 +215,23 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
     }
 }
 
+private const val BUDGET_CARRY = "budget_carry"
+
+private data class LedgerCacheKey(
+    val canonicalPath: String,
+    val lastModified: Long,
+    val length: Long,
+    val ledgerVersion: Long,
+    val strict: Boolean
+)
+
+private data class CachedLedgerSnapshot(
+    val key: LedgerCacheKey,
+    val entries: List<ActualCostLedgerEntry>
+)
+
+private val actualCostLedgerCache = java.util.concurrent.ConcurrentHashMap<String, CachedLedgerSnapshot>()
+
 internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(strict: Boolean = false): List<ActualCostLedgerEntry> =
     readBudgetEntries(strict).filterNot { it.action == BUDGET_CARRY }
 

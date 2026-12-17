@@ -35,7 +35,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
-import com.huangguo.drama.data.remote.ShotPromptContext
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -491,7 +490,7 @@ class DramaRepository(
             withContext(Dispatchers.IO) {
                 if (!theaterCacheDir.exists()) theaterCacheDir.mkdirs()
             }
-            SeedDataFactory.seedIfEmpty(dao, theaterCacheDir.absolutePath)
+            SeedDataFactory.seedIfEmpty(dao)
             recoverOrphanedInFlightShots()
         }
     }
@@ -681,9 +680,6 @@ class DramaRepository(
                 remove(owner)
                 if (retained.none { it.startsWith(prefix) }) check(dir.delete() || !dir.exists())
             }
-        }
-        task.shots.forEach { id ->
-            runCatching { BudgetLedgerCoordinator.clearAcceptedVideoTask(costLedgerFile, id) }
         }
         _readyVideoUris.update { it - removed }
         removed.forEach { synthesisLocks.remove(it) }
@@ -1377,9 +1373,17 @@ class DramaRepository(
     suspend fun adaptImportedChapterFaithfully(
         episodeId: String,
         targetShotCount: Int = 0,
-        revisionFeedback: String = ""
+        revisionFeedback: String = "",
+        onlyIfEmpty: Boolean = false,
+        expectedProjectId: String? = null
     ): Result<List<StoryboardShot>> =
-        adaptImportedChapterFaithfullyImpl(episodeId, targetShotCount, revisionFeedback)
+        adaptImportedChapterFaithfullyImpl(
+            episodeId = episodeId,
+            targetShotCount = targetShotCount,
+            revisionFeedback = revisionFeedback,
+            onlyIfEmpty = onlyIfEmpty,
+            expectedProjectId = expectedProjectId
+        )
 
     suspend fun batchAdaptChaptersFaithfully(
         projectId: String,
@@ -1911,7 +1915,7 @@ class DramaRepository(
         projectId: String,
         episodeIds: List<String> = emptyList()
     ): Result<String> =
-        buildPublishMetadataKitImpl(projectId, episodeIds)
+        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画导出，请使用 PDF/CBZ 发布前检查"))
 
     fun checkAvailableDiskSpaceBytes(): Long {
         val parentDir = exportsDir.parentFile

@@ -212,14 +212,10 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     val safeMediaPaths = laterMediaPaths.filter { path ->
         path.isNotBlank() && canonicalOrAbsolute(path) !in referencedAfterMerge
     }
-    val laterTakesDir = shotTakesDir(later.id)
-    val takesPrefix = canonicalOrAbsolute(laterTakesDir.absolutePath) + File.separator
-    val canDeleteTakesDir = referencedAfterMerge.none { path -> path.startsWith(takesPrefix) }
     withContext(Dispatchers.IO) {
         safeMediaPaths.asSequence().distinct().forEach { path ->
             runCatching { File(path).delete() }
         }
-        if (canDeleteTakesDir) runCatching { laterTakesDir.deleteRecursively() }
     }
     _readyVideoUris.update { it - safeMediaPaths }
     remaining.first { it.id == earlier.id }
