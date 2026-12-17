@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import android.media.MediaPlayer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,13 +82,11 @@ internal class ProjectStudioSessionState {
     var lastProjectBackup by mutableStateOf<ProjectBackupSummary?>(null)
     var isSplittingEpisode by mutableStateOf(false)
     var isMergingEpisodeWithNext by mutableStateOf(false)
-    var isAutoAssigningVoices by mutableStateOf(false)
     var isMergingCharacters by mutableStateOf(false)
     var isExportingPortableZip by mutableStateOf(false)
     var lastPortableZipFile by mutableStateOf<File?>(null)
     var isBatchGenerating by mutableStateOf(false)
     var isBatchGeneratingAssets by mutableStateOf(false)
-    var activeVoicePlayer by mutableStateOf<MediaPlayer?>(null)
     var isAssembling by mutableStateOf(false)
     var isExportingJianying by mutableStateOf(false)
     var isExportingSrt by mutableStateOf(false)
@@ -125,7 +122,6 @@ internal class ProjectStudioSessionState {
     var isExtractingContinuity by mutableStateOf(false)
     var proExportStatus by mutableStateOf(ProExportStatusUi())
     var isExportingStoryboardPdf by mutableStateOf(false)
-    var isAutoCastingVoices by mutableStateOf(false)
     var isApplyingStyleTemplate by mutableStateOf(false)
     var isExportingStyleTemplate by mutableStateOf(false)
     var isUndoingOrRedoingShot by mutableStateOf(false)

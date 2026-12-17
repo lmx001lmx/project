@@ -25,11 +25,7 @@ data class ProjectStudioWave2Actions(
     val onApplyBatchReplace: (suspend (projectId: String, episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope, ignoreCase: Boolean) -> Result<BatchReplacePreview>)? = null,
     val onLoadStyleControls: (suspend (projectId: String) -> ProjectStyleControls)? = null,
     val onUpdateStyleControls: (suspend (projectId: String, moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> ProjectStyleControls)? = null,
-    val onLoadCharacterVoiceSpeeds: (suspend () -> Map<String, Float>)? = null,
-    val onUpdateCharacterVoiceSpeed: (suspend (characterId: String, speed: Float) -> Float)? = null,
     val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null,
-    val loadFilmPlayback: (suspend (String, Long) -> Any?)? = null,
-    val captureFilmFrame: (suspend (Any, String, Long) -> Result<File>)? = null
 )
 
 data class ProjectStudioWave3Actions(
@@ -50,13 +46,11 @@ data class ProjectStudioWave3Actions(
     val onExportAssSubtitles: (suspend (episodeId: String) -> Result<File>)? = null,
     val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,
     val onExportStoryboardPdf: (suspend (episodeId: String) -> Result<File>)? = null,
-    val onAutoCastVoices: (suspend (projectId: String) -> Result<Int>)? = null,
     val characterAnalyticsSummary: String = "",
     // 风格模板（方案 N-2）
     val availableTemplates: List<Pair<String, String>> = emptyList(),
     val onApplyStyleTemplate: (suspend (projectId: String, templateId: String) -> Result<String>)? = null,
     val onExportCurrentTemplate: (suspend (projectId: String, templateName: String) -> Result<File>)? = null,
-    // 平台选择发行（方案 Q）
     // 撤销/重做（方案 S）
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,

@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,8 +17,6 @@ internal fun StudioSessionEffects(
 ) {
     DisposableEffect(session) {
         onDispose {
-            runCatching { session.activeVoicePlayer?.release() }
-            session.activeVoicePlayer = null
             session.exportJobTracker.clearIfSame(null)
         }
     }
@@ -46,11 +43,6 @@ internal fun StudioSessionEffects(
         val loader = wave2Actions.onLoadStyleControls
         if (loader != null) {
             session.styleControls = runCatchingCancellable { loader(projectId) }.getOrElse { ProjectStyleControls() }
-        }
-    }
-    LaunchedEffect(projectId, characterCount, wave2Actions.onLoadCharacterVoiceSpeeds) {
-        val loader = wave2Actions.onLoadCharacterVoiceSpeeds
-        if (loader != null) {
         }
     }
 }

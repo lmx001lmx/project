@@ -3,7 +3,6 @@ package com.huangguo.drama.ui.workbench
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
@@ -50,7 +48,6 @@ internal fun CharacterAssetCard(
     outfitDraft: String,
     mergingSourceCharId: String?,
     isCopyingRefImage: Boolean,
-    isCopyingVoice: Boolean,
     isMergingCharacters: Boolean,
     onGenerateCharacterPortrait: (String) -> Unit,
     onGenerateCharacterTurnaround: (String) -> Unit,
@@ -59,11 +56,8 @@ internal fun CharacterAssetCard(
     onOutfitDraftChange: (String) -> Unit,
     onCancelOutfitEdit: () -> Unit,
     onSaveOutfitEdit: (CharacterAsset) -> Unit,
-    onPickVoice: (String) -> Unit,
-    onAuditionCharacterVoice: (String) -> Unit,
     onToggleMergeSource: (String) -> Unit,
     onMergeInto: (sourceId: String, targetId: String) -> Unit,
-    onUpdateCharacterVoiceSpeed: (String, Float) -> Unit,
     onOpenTurnaroundPreview: (CharacterAsset) -> Unit,
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)?,
     onOpenCharacterVariants: ((String) -> Unit)?,
@@ -135,7 +129,6 @@ internal fun CharacterAssetCard(
                 )
             }
             val outfitBusy = "outfit:${char.id}" in busyAssetActions
-            val voiceBusy = "voice:${char.id}" in busyAssetActions
             val appearance = characterAppearanceIndex[char.id]
             if (appearance != null && (appearance.first.isNotEmpty() || appearance.second > 0)) {
                 val chaptersText = if (appearance.first.isNotEmpty()) {
@@ -195,30 +188,6 @@ internal fun CharacterAssetCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                Text(
-                    text = "语速：",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.sp
-                )
-                listOf(
-                    0.85f to "0.85x",
-                    1.0f to "1.0x",
-                    1.15f to "1.15x",
-                    1.25f to "1.25x"
-                ).forEach { (speedVal, speedLabel) ->
-                    ChipButton(
-                        label = speedLabel,
-                        selected = false
-                    ) {
-                        onUpdateCharacterVoiceSpeed(char.id, speedVal)
-                    }
-                }
-            }
             if (char.referenceImageUrl.isNotBlank()) {
                 Text("参考图：${char.referenceImageUrl}", color = HuangguoColors.SkyProcessing, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -251,21 +220,6 @@ internal fun CharacterAssetCard(
                     enabled = !outfitBusy
                 ) {
                     onToggleOutfitEditor(char)
-                }
-                ChipButton(
-                    label = if (voiceBusy) "绑定干声中..." else "绑定参考干声 (5-10s)",
-                    selected = false,
-                    enabled = false
-                ) {
-                    onPickVoice(char.id)
-                }
-                val auditionBusy = "audition:${char.id}" in busyAssetActions
-                ChipButton(
-                    label = if (auditionBusy) "生成试听中..." else "试听声纹",
-                    selected = false,
-                    enabled = !auditionBusy
-                ) {
-                    onAuditionCharacterVoice(char.id)
                 }
                 if (characters.size >= 2) {
                     ChipButton(

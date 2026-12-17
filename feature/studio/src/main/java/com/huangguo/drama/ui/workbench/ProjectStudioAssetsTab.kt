@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import android.media.MediaPlayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +13,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
 
 @Composable
 internal fun ProjectStudioAssetsTabHost(
@@ -28,15 +26,12 @@ internal fun ProjectStudioAssetsTabHost(
     onGenerateCharacterPortrait: suspend (String) -> Result<CharacterAsset> = { Result.failure(UnsupportedOperationException("未配置定妆照服务")) },
     onGenerateSceneConceptArt: suspend (String) -> Result<SceneAsset> = { Result.failure(UnsupportedOperationException("未配置场景生图服务")) },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
-    onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
-    onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onBatchGenerateVisualAssets: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onBindCharacterRefImage: (suspend (characterId: String, imageFile: File) -> Result<CharacterAsset>)? = null,
     onBindSceneRefImage: (suspend (sceneId: String, imageFile: File) -> Result<SceneAsset>)? = null,
     onMergeCharacters: (suspend (projectId: String, sourceCharacterId: String, targetCharacterId: String) -> Result<CharacterAsset>)? = null,
-    onAutoAssignCharacterVoices: (suspend (projectId: String) -> Result<Int>)? = null,
     characterAppearanceIndex: Map<String, Pair<List<Int>, Int>>,
     unusedProjectAssets: UnusedProjectAssets?,
     onCleanupUnusedAssets: (suspend (projectId: String) -> Result<Int>)? = null,
@@ -168,52 +163,7 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        onBindCharacterVoiceRef = { charId, audioFile ->
-            val lockKey = "voice:$charId"
-            if (lockKey !in session.busyAssetActions) {
-                    session.busyAssetActions = session.busyAssetActions + lockKey
-                    session.statusBanner = "正在绑定角色参考干声..."
-                    try {
-                        val res = onBindCharacterVoiceRef(charId, audioFile)
-                        session.statusBanner = res.fold(
-                            onSuccess = { "角色「${it.name}」参考干声已绑定！" },
-                            onFailure = { "参考干声绑定失败：${it.message}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "参考干声绑定失败：${e.message}"
-                    } finally {
-                        session.busyAssetActions = session.busyAssetActions - lockKey
-                    }
-            }
-        },
         isBatchGeneratingAssets = session.isBatchGeneratingAssets,
-        isAutoAssigningVoices = session.isAutoAssigningVoices,
-        onAutoAssignCharacterVoices = {
-            val assigner = onAutoAssignCharacterVoices
-            if (assigner == null) {
-                session.statusBanner = "当前环境暂未接入智能分配角色音色服务"
-            } else if (!session.isAutoAssigningVoices) {
-                scope.launch {
-                    session.isAutoAssigningVoices = true
-                    session.statusBanner = "正在为全剧角色智能分配音色..."
-                    try {
-                        val res = assigner(project.id)
-                        session.statusBanner = res.fold(
-                            onSuccess = { assignedCount -> "已为 $assignedCount 个角色智能分配音色！" },
-                            onFailure = { err -> "智能分配角色音色失败：${err.message ?: "未知错误"}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "智能分配角色音色失败：${e.message ?: "未知错误"}"
-                    } finally {
-                        session.isAutoAssigningVoices = false
-                    }
-                }
-            }
-        },
         isMergingCharacters = session.isMergingCharacters,
         onMergeCharacters = { sourceCharId, targetCharId ->
             val merger = onMergeCharacters
@@ -339,75 +289,6 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        onAuditionCharacterVoice = { charId ->
-            val lockKey = "audition:$charId"
-            if (lockKey !in session.busyAssetActions) {
-                scope.launch {
-                    session.busyAssetActions = session.busyAssetActions + lockKey
-                    val charName = characters.firstOrNull { it.id == charId }?.name.orEmpty().ifBlank { "角色" }
-                    session.statusBanner = "正在生成角色「$charName」声纹试听..."
-                    try {
-                        val res = onAuditionCharacterVoice(charId, "")
-                        session.statusBanner = res.fold(
-                            onSuccess = { audioFile ->
-                                val previousPlayer = session.activeVoicePlayer
-                                session.activeVoicePlayer = null
-                                if (previousPlayer != null) {
-                                    runCatching { previousPlayer.setOnPreparedListener(null) }
-                                    runCatching { previousPlayer.setOnCompletionListener(null) }
-                                    runCatching { previousPlayer.setOnErrorListener(null) }
-                                    runCatching { previousPlayer.release() }
-                                }
-                                val mp = MediaPlayer()
-                                session.activeVoicePlayer = mp
-                                try {
-                                    mp.setDataSource(audioFile.absolutePath)
-                                    mp.setOnPreparedListener { player ->
-                                        if (session.activeVoicePlayer !== player) {
-                                            runCatching { player.release() }
-                                            return@setOnPreparedListener
-                                        }
-                                        runCatching { player.start() }.onFailure {
-                                            runCatching { player.release() }
-                                            if (session.activeVoicePlayer === player) {
-                                                session.activeVoicePlayer = null
-                                            }
-                                        }
-                                    }
-                                    mp.setOnCompletionListener { player ->
-                                        runCatching { player.release() }
-                                        if (session.activeVoicePlayer === player) {
-                                            session.activeVoicePlayer = null
-                                        }
-                                    }
-                                    mp.setOnErrorListener { player, _, _ ->
-                                        runCatching { player.release() }
-                                        if (session.activeVoicePlayer === player) {
-                                            session.activeVoicePlayer = null
-                                        }
-                                        true
-                                    }
-                                    mp.prepareAsync()
-                                } catch (_: Exception) {
-                                    runCatching { mp.release() }
-                                    if (session.activeVoicePlayer === mp) {
-                                        session.activeVoicePlayer = null
-                                    }
-                                }
-                                "已生成角色「$charName」声纹试听"
-                            },
-                            onFailure = { "声纹试听失败：${it.message}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "声纹试听失败：${e.message}"
-                    } finally {
-                        session.busyAssetActions = session.busyAssetActions - lockKey
-                    }
-                }
-            }
-        },
         characterAppearanceIndex = characterAppearanceIndex,
         unusedProjectAssets = unusedProjectAssets,
         isCleaningUnusedAssets = session.isCleaningUnusedAssets,
@@ -494,48 +375,7 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        onUpdateCharacterVoiceSpeed = { charId, speed ->
-            val updater = wave2Actions.onUpdateCharacterVoiceSpeed
-            if (updater == null) {
-                session.statusBanner = "当前环境暂未接入语速保存服务"
-            } else {
-                scope.launch {
-                    try {
-                        val applied = updater(charId, speed)
-                        session.statusBanner = "已更新角色语速为 ${String.format(Locale.US, "%.2fx", applied).replace("0x", "x")}"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "更新角色语速失败：${e.message ?: "未知错误"}"
-                    }
-                }
-            }
-        },
-        isAutoCastingVoices = session.isAutoCastingVoices,
         characterAnalyticsSummary = wave3Actions.characterAnalyticsSummary,
-        onAutoCastVoices = {
-            val caster = wave3Actions.onAutoCastVoices
-            if (caster == null) {
-                session.statusBanner = "当前环境暂未接入智能分角配音服务"
-            } else if (!session.isAutoCastingVoices) {
-                scope.launch {
-                    session.isAutoCastingVoices = true
-                    session.statusBanner = "正在执行智能分角配音..."
-                    try {
-                        caster(project.id).fold(
-                            onSuccess = { count -> session.statusBanner = "已完成 $count 个角色的智能分角配音！" },
-                            onFailure = { err -> session.statusBanner = "智能分角配音失败：${err.message ?: "未知错误"}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "智能分角配音失败：${e.message ?: "未知错误"}"
-                    } finally {
-                        session.isAutoCastingVoices = false
-                    }
-                }
-            }
-        },
         onStatusMessage = { msg -> session.statusBanner = msg },
         turnaroundFilePaths = turnaroundFilePaths,
         onBatchGenerateTurnarounds = onBatchGenerateTurnarounds,

@@ -52,14 +52,6 @@ internal fun buildStudioWave2Actions(
         onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
             repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
         },
-        onLoadCharacterVoiceSpeeds = {
-            repository.getCharacterVoiceSpeedMap()
-        },
-        onUpdateCharacterVoiceSpeed = { charId, speed ->
-            repository.updateCharacterVoiceSpeed(charId, speed)
-        },
-        loadFilmPlayback = null,
-        captureFilmFrame = null,
         onExtractShotFrameAtMs = { _, _, _ ->
             Result.failure(UnsupportedOperationException("纯漫画工作台模式不支持视频抽帧"))
         }

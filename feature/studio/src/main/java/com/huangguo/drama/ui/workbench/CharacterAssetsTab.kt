@@ -69,17 +69,13 @@ internal fun CharacterAssetsTab(
     onGenerateCharacterPortrait: (String) -> Unit,
     onGenerateSceneConceptArt: (String) -> Unit,
     onUpdateCharacterOutfitState: (characterId: String, outfitState: String) -> Unit,
-    onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Unit,
     isBatchGeneratingAssets: Boolean = false,
-    isAutoAssigningVoices: Boolean = false,
-    onAutoAssignCharacterVoices: () -> Unit = {},
     isMergingCharacters: Boolean = false,
     onMergeCharacters: (sourceCharacterId: String, targetCharacterId: String) -> Unit = { _, _ -> },
     onBatchGenerateCharactersAndScenes: () -> Unit = {},
     onBatchGenerateVisualAssets: () -> Unit = {},
     onBindCharacterRefImage: suspend (characterId: String, imageFile: File) -> Unit = { _, _ -> },
     onBindSceneRefImage: suspend (sceneId: String, imageFile: File) -> Unit = { _, _ -> },
-    onAuditionCharacterVoice: (String) -> Unit = {},
     characterAppearanceIndex: Map<String, Pair<List<Int>, Int>> = emptyMap(),
     unusedProjectAssets: UnusedProjectAssets? = null,
     isCleaningUnusedAssets: Boolean = false,
@@ -87,10 +83,7 @@ internal fun CharacterAssetsTab(
     onDeriveSceneVariant: (sceneId: String, variantLabel: String) -> Unit = { _, _ -> },
     turnaroundCharacterIds: Set<String> = emptySet(),
     onGenerateCharacterTurnaround: (characterId: String) -> Unit = {},
-    onUpdateCharacterVoiceSpeed: (characterId: String, speed: Float) -> Unit = { _, _ -> },
-    isAutoCastingVoices: Boolean = false,
     characterAnalyticsSummary: String = "",
-    onAutoCastVoices: () -> Unit = {},
     onStatusMessage: (String) -> Unit,
     turnaroundFilePaths: Map<String, String> = emptyMap(),
     onBatchGenerateTurnarounds: (() -> Unit)? = null,
@@ -108,8 +101,6 @@ internal fun CharacterAssetsTab(
     var editingOutfitCharId by remember { mutableStateOf<String?>(null) }
     var mergingSourceCharId by remember { mutableStateOf<String?>(null) }
     var outfitDraft by remember { mutableStateOf("") }
-    var pendingVoiceCharId by remember { mutableStateOf<String?>(null) }
-    var isCopyingVoice by remember { mutableStateOf(false) }
     var pendingRefImageTarget by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var isCopyingRefImage by remember { mutableStateOf(false) }
 
@@ -139,36 +130,6 @@ internal fun CharacterAssetsTab(
                     onStatusMessage("读取相册参考图失败：${e.message}")
                 } finally {
                     isCopyingRefImage = false
-                }
-            }
-        }
-    }
-
-    val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        val targetCharId = pendingVoiceCharId
-        pendingVoiceCharId = null
-        if (uri != null && targetCharId != null && !isCopyingVoice) {
-            scope.launch {
-                isCopyingVoice = true
-                try {
-                    val ext = withContext(Dispatchers.IO) {
-                        val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-                        when {
-                            mime.contains("wav") -> "wav"
-                            mime.contains("mp3") || mime.contains("mpeg") -> "mp3"
-                            mime.contains("ogg") -> "ogg"
-                            else -> "m4a"
-                        }
-                    }
-                    cacheStudioMedia(context, uri, "voice_ref_", ".$ext", StudioMediaLimit.AUDIO).useStagedMedia {
-                        onBindCharacterVoiceRef(targetCharId, it)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    onStatusMessage("读取本地参考干声失败：${e.message}")
-                } finally {
-                    isCopyingVoice = false
                 }
             }
         }
@@ -305,7 +266,7 @@ internal fun CharacterAssetsTab(
             Spacer(modifier = Modifier.height(8.dp))
             DirectorDisclosureCard(
                 title = "批量美术与配音",
-                summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与音色分配"
+                summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与场景参考"
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChipButton(
@@ -314,20 +275,6 @@ internal fun CharacterAssetsTab(
                         enabled = !isBatchGeneratingAssets && (characters.isNotEmpty() || scenes.isNotEmpty())
                     ) {
                         onBatchGenerateCharactersAndScenes()
-                    }
-                    ChipButton(
-                        label = if (isAutoAssigningVoices) "分配音色中..." else "一键智能分配角色音色",
-                        selected = false,
-                        enabled = !isAutoAssigningVoices && characters.isNotEmpty()
-                    ) {
-                        onAutoAssignCharacterVoices()
-                    }
-                    ChipButton(
-                        label = if (isAutoCastingVoices) "智能分角配音中..." else "一键智能分角配音",
-                        selected = false,
-                        enabled = !isAutoCastingVoices && characters.isNotEmpty()
-                    ) {
-                        onAutoCastVoices()
                     }
                     if (onBatchGenerateTurnarounds != null) {
                         ChipButton(
@@ -373,7 +320,7 @@ internal fun CharacterAssetsTab(
         if (characters.isEmpty()) {
             item(key = "empty_characters") {
                 Text(
-                    text = "暂无角色资产，点击「添加角色」锁定主角外貌与音色",
+                    text = "暂无角色资产，点击「添加角色」锁定主角外貌与服装",
                     color = HuangguoColors.TextMuted,
                     fontSize = 12.sp
                 )
@@ -391,7 +338,6 @@ internal fun CharacterAssetsTab(
                 outfitDraft = outfitDraft,
                 mergingSourceCharId = mergingSourceCharId,
                 isCopyingRefImage = isCopyingRefImage,
-                isCopyingVoice = isCopyingVoice,
                 isMergingCharacters = isMergingCharacters,
                 onGenerateCharacterPortrait = onGenerateCharacterPortrait,
                 onGenerateCharacterTurnaround = onGenerateCharacterTurnaround,
@@ -414,11 +360,6 @@ internal fun CharacterAssetsTab(
                     editingOutfitCharId = null
                     onUpdateCharacterOutfitState(target.id, nextOutfit)
                 },
-                onPickVoice = { charId ->
-                    pendingVoiceCharId = charId
-                    voicePicker.launch("audio/*")
-                },
-                onAuditionCharacterVoice = onAuditionCharacterVoice,
                 onToggleMergeSource = { charId ->
                     mergingSourceCharId = if (mergingSourceCharId == charId) null else charId
                 },
@@ -426,7 +367,6 @@ internal fun CharacterAssetsTab(
                     mergingSourceCharId = null
                     onMergeCharacters(sourceId, targetId)
                 },
-                onUpdateCharacterVoiceSpeed = onUpdateCharacterVoiceSpeed,
                 onOpenTurnaroundPreview = { previewTurnaroundChar = it },
                 onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
                 onOpenCharacterVariants = onOpenCharacterVariants,
