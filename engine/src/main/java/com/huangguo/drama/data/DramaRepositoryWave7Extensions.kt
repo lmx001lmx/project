@@ -303,11 +303,6 @@ suspend fun DramaRepository.batchDeleteShots(
 }
 
 /**
- * 将已应用对口型的分镜回滚至对口型前的原始视频。
- *
- * 仅接受分镜保留的独立原片或对应的口型前备份。其他历史版本由用户手动选片。
- */
-/**
  * 巡检未被引用的孤立媒体文件、残留临时文件与可选缓存目录文件。
  */
 suspend fun DramaRepository.inspectOrphanedStorage(
@@ -335,15 +330,13 @@ suspend fun DramaRepository.inspectOrphanedStorage(
 
         fun scanManagedMediaDir(dir: File?, preserveNonTempFiles: Boolean = false) {
             if (dir == null || !dir.exists() || !dir.isDirectory) return
-            dir.walkTopDown().forEach { file ->
-                if (!file.isFile || file.name == PORTABLE_OWNER_FILE) return@forEach
-                if (isRecentMediaFile(file)) return@forEach
+            dir.walkStorageFiles().forEach { file ->
+                if (file.name == PORTABLE_OWNER_FILE || isRecentMediaFile(file)) return@forEach
+                if (isProtectedComicStorageFile(file)) return@forEach
                 val canonical = canonicalOrAbsolute(file.absolutePath)
                 if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
                 val backupDir = exportsDir?.let { File(it, "backups") }
                 if (backupDir != null && isWithinDirectory(file, backupDir)) return@forEach
-                // Export directories contain user-facing deliverables (long films,
-                // subtitles, audio drama and editing projects) without Room rows.
                 if (preserveNonTempFiles && !isWave7TempFile(file)) return@forEach
                 val size = file.length().coerceAtLeast(0L)
                 if (isWave7TempFile(file)) {
@@ -362,32 +355,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         scanManagedMediaDir(keyframesDir)
         scanManagedMediaDir(audioDir, preserveNonTempFiles = true)
         scanManagedMediaDir(exportsDir, preserveNonTempFiles = true)
-        val comicRoots = listOfNotNull(sidecarRootDir, primarySidecarStoreDir())
-            .distinctBy { canonicalOrAbsolute(it.absolutePath) }
-        comicRoots.forEach { root ->
-            scanComicMediaDir(File(root, "agent_comics"), visited, referencedPaths, ::isWave7TempFile, ::isRecentMediaFile) { file, isTemp ->
-                val size = file.length().coerceAtLeast(0L)
-                if (isTemp) {
-                    tempCount++
-                    tempBytes += size
-                } else {
-                    orphanMediaCount++
-                    orphanMediaBytes += size
-                }
-                orphanPaths += file.absolutePath
-            }
-            scanComicMediaDir(File(root, "comic_batches"), visited, referencedPaths, ::isWave7TempFile, ::isRecentMediaFile) { file, isTemp ->
-                val size = file.length().coerceAtLeast(0L)
-                if (isTemp) {
-                    tempCount++
-                    tempBytes += size
-                } else {
-                    orphanMediaCount++
-                    orphanMediaBytes += size
-                }
-                orphanPaths += file.absolutePath
-            }
-        }
+        comicStorageDirectories().forEach { scanManagedMediaDir(it) }
         sidecarRootDir?.portableAssetDirectories()?.forEach { dir ->
             if (!dir.hasPendingPortableImport()) scanManagedMediaDir(dir)
         }
@@ -406,8 +374,8 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         if (includeCacheDir) {
             fun scanCacheDir(dir: File?) {
                 if (dir == null || !dir.exists() || !dir.isDirectory) return
-                dir.walkTopDown().onEnter { it.name != "script_resume" }.forEach { file ->
-                    if (!file.isFile) return@forEach
+                dir.walkStorageFiles().forEach { file ->
+                    if (generateSequence(file.parentFile) { it.parentFile }.any { it.name == "script_resume" }) return@forEach
                     if (isRecentMediaFile(file)) return@forEach
                     val canonical = canonicalOrAbsolute(file.absolutePath)
                     if (!visited.add(canonical)) return@forEach
@@ -508,50 +476,34 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
     }
 }
 
-private val protectedComicDirNames = setOf(
-    ".trash",
-    ".adapt_resume",
-    ".candidate_resume",
-    ".bundle_imports",
-    ".staging",
-    "omnibus",
-    "exports_center",
-    "bible_media"
-)
+internal fun DramaRepository.comicStorageDirectories(): List<File> =
+    listOf(sidecarRootDir, primarySidecarStoreDir())
+        .distinctBy { canonicalOrAbsolute(it.absolutePath) }
+        .flatMap { root -> listOf(File(root, "agent_comics"), File(root, "comic_batches")) }
 
-private fun isProtectedComicDirName(name: String): Boolean =
-    name in protectedComicDirNames || name.startsWith(".import_")
+internal fun File.walkStorageFiles(): Sequence<File> = walkTopDown()
+    .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+    .filter { !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.isFile }
 
-private fun isProtectedComicStorageFile(file: File): Boolean {
-    val inComicRoot = generateSequence(file.parentFile) { it.parentFile }
-        .any { it.name == "agent_comics" || it.name == "comic_batches" }
-    if (!inComicRoot) return false
-    if (file.extension.equals("json", ignoreCase = true)) return true
-    val inProtectedDir = generateSequence(file.parentFile) { it.parentFile }
-        .any { isProtectedComicDirName(it.name) }
-    if (inProtectedDir) return true
-    return false
-}
+private val comicImageExtensions = setOf("png", "jpg", "jpeg", "webp")
+private val comicOutputDirectories = setOf("exports", "omnibus", "exports_center", "bible_media")
 
-private fun scanComicMediaDir(
-    dir: File,
-    visited: MutableSet<String>,
-    referencedPaths: Set<String>,
-    isTempFile: (File) -> Boolean,
-    isRecentFile: (File) -> Boolean,
-    onOrphan: (File, Boolean) -> Unit
-) {
-    if (!dir.exists() || !dir.isDirectory) return
-    dir.walkTopDown()
-        .onEnter { !isProtectedComicDirName(it.name) }
-        .forEach { file ->
-            if (!file.isFile) return@forEach
-            if (file.extension.equals("json", ignoreCase = true)) return@forEach
-            if (isRecentFile(file)) return@forEach
-            val canonical = canonicalOrAbsolute(file.absolutePath)
-            if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
-            onOrphan(file, isTempFile(file))
-        }
+internal fun isProtectedComicStorageFile(file: File): Boolean {
+    val parents = generateSequence(file.absoluteFile) { it.parentFile }
+    if (parents.any { java.nio.file.Files.isSymbolicLink(it.toPath()) }) return true
+    val root = parents.firstOrNull { it.name == "agent_comics" || it.name == "comic_batches" } ?: return false
+    if (isRecentMediaFile(file)) return true
+    val batches = File(root.parentFile, "comic_batches")
+    if (com.huangguo.drama.comic.ComicBatchCoordinator.hasRunningBatchIn(batches)) return true
+    if (root.name == "comic_batches") {
+        return file.absoluteFile.parentFile != root || !file.name.startsWith(".comic-") || !file.name.endsWith(".tmp")
+    }
+    val parts = file.absoluteFile.relativeTo(root).path.split(File.separatorChar)
+    if (parts.dropLast(1).any { it.startsWith('.') || it in comicOutputDirectories }) return true
+    if (parts.size !in 3..4 || (parts.size == 4 && parts[2] != "media")) return true
+    if (file.extension.lowercase() in setOf("json", "jsonl")) return true
+    if (isWave7TempFile(file)) return false
+    return parts.size != 4 || file.name.startsWith('.') || file.extension.lowercase() !in comicImageExtensions
 }
 
 /**

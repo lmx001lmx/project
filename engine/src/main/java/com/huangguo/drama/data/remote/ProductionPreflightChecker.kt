@@ -1,6 +1,9 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
@@ -30,6 +33,13 @@ import java.net.UnknownHostException
 import java.net.UnknownServiceException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+
+data class PreflightProfile(val profile: AgentModelProfile, val hasApiKey: Boolean)
+
+data class PreflightAgentSlots(
+    val director: PreflightProfile? = null,
+    val vision: PreflightProfile? = null
+)
 
 enum class PreflightStatus {
     READY,
@@ -85,11 +95,18 @@ class ProductionPreflightChecker(
         continuityWarnings: List<Pair<String, String>> = emptyList(),
         shots: List<StoryboardShot> = emptyList(),
         circuitBreakerHealths: List<ProviderHealthStatus> = emptyList(),
+        agentSlots: PreflightAgentSlots? = null,
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
         val imageHostItem = checkImageHostStage(imageHostConfig)
 
+        val slotItems = agentSlots?.let {
+            listOf(
+                checkSlot(AgentModelSlot.DIRECTOR, it.director),
+                checkSlot(AgentModelSlot.VISION, it.vision)
+            )
+        }.orEmpty()
         val baseItems = listOf(
             llmItem,
             imageItem,
@@ -120,19 +137,20 @@ class ProductionPreflightChecker(
                     providerName = "云端模型 API Key",
                     status = PreflightStatus.ERROR,
                     detail = "编剧大模型与文生图均未配置云端 API Key，无法开启云端全链路生产",
-                    actionHint = "请在「编剧LLM & 日志」填入云端 API Key 后再执行云端出片"
+                    actionHint = "请在「编剧LLM & 日志」填入云端 API Key 后再执行云端绘制漫画"
                 )
             )
         } else {
             emptyList()
         }
-        val items = baseItems + cloudAuthItems + longFormItems + continuityItems + promptSafetyItems + circuitBreakerItems
+        val items = baseItems + slotItems + cloudAuthItems + longFormItems + continuityItems + promptSafetyItems + circuitBreakerItems
 
         val overallScore = computeOverallScore(
             llmItem = llmItem,
             imageItem = imageItem,
             imageHostItem = imageHostItem,
             promptSafetyItems = promptSafetyItems,
+            slotItems = slotItems,
             circuitBreakerItems = circuitBreakerItems
         )
 
@@ -146,6 +164,7 @@ class ProductionPreflightChecker(
                 imageItem.status != PreflightStatus.ERROR &&
                 imageItem.status != PreflightStatus.LOCAL_FALLBACK &&
                 imageHostItem.status != PreflightStatus.ERROR &&
+                slotItems.none { it.status == PreflightStatus.ERROR } &&
                 !hasPromptSafetyError &&
                 longFormItems.none { it.status == PreflightStatus.ERROR }
 
@@ -163,24 +182,41 @@ class ProductionPreflightChecker(
         )
     }
 
-    /**
-     * 长篇小说真人长视频项目级体检：
-     * 检查宽屏电影画幅、旁白音色配置、全书故事圣经沉淀以及编剧 LLM 忠实拆章就绪状态。
-     */
+    private fun checkSlot(slot: AgentModelSlot, configured: PreflightProfile?): PreflightCheckItem {
+        val profile = configured?.profile
+        val issue = when {
+            configured == null || profile == null -> "尚未绑定模型"
+            !profile.supportsSlot(slot) -> "模型协议不兼容"
+            profile.modelName.isBlank() -> "缺少模型名称"
+            !isValidHttpUrl(profile.baseUrl) -> "接口地址无效"
+            profile.requiresApiKey && !configured.hasApiKey -> "缺少 API Key"
+            else -> null
+        }
+        val item = PreflightCheckItem(
+            stage = slot.label,
+            providerName = profile?.name.orEmpty().ifBlank { slot.label },
+            status = when {
+                issue == null -> PreflightStatus.READY
+                slot.isRequired -> PreflightStatus.ERROR
+                else -> PreflightStatus.WARN
+            },
+            detail = issue ?: "配置完整，未验证远端鉴权",
+            actionHint = if (issue == null) "" else "请前往模型中心检查${slot.label}配置"
+        )
+        return applyPublicCleartextWarningIfNeeded(item, profile?.baseUrl.orEmpty())
+    }
+
     fun checkLongFormReadiness(
         project: DramaProject,
         llmConfig: LlmModelConfig,
     ): List<PreflightCheckItem> {
-        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
+        val ratio = project.aspectRatio.trim()
+        val aspect = ComicAspectRatio.entries.firstOrNull { it.ratio == ratio || it.name.equals(ratio, true) }
         val aspectItem = PreflightCheckItem(
             stage = STAGE_LONGFORM_ASPECT,
-            providerName = aspect.displayName,
-            status = PreflightStatus.READY,
-            detail = if (aspect.isLandscape) {
-                "已启用横屏画幅（${aspect.ratio}，${aspect.imageSize}），适合宽幅漫改或页漫"
-            } else {
-                "已启用竖版漫画画幅（${aspect.ratio}，${aspect.imageSize}），适合条漫与移动端阅读"
-            }
+            providerName = aspect?.displayName ?: ratio.ifBlank { "未指定画幅" },
+            status = if (aspect == null) PreflightStatus.WARN else PreflightStatus.READY,
+            detail = if (aspect == null) "无法识别漫画画幅，请在项目设置中重新选择" else "已启用${aspect.displayName}"
         )
 
         val storyBible = project.storyBibleNotes.trim()
@@ -368,11 +404,11 @@ class ProductionPreflightChecker(
         }
         return listOf(
             PreflightCheckItem(
-                stage = STAGE_VIDEO,
+                stage = STAGE_CIRCUIT,
                 providerName = providerNames,
                 status = PreflightStatus.WARN,
-                detail = "检测到 ${openCircuits.size} 个云端视频引擎处于冷却熔断态（OPEN）：$circuitDetails",
-                actionHint = "熔断期间将自动跳过该引擎并尝试切换备用模型；请排查限流/余额异常或等待冷却后重试"
+                detail = "检测到 ${openCircuits.size} 个模型服务处于冷却熔断态（OPEN）：$circuitDetails",
+                actionHint = "请检查服务限流和账户状态，或等待冷却后重试"
             )
         )
     }
@@ -461,13 +497,13 @@ class ProductionPreflightChecker(
                 actionHint = "请填写以 http:// 或 https:// 开头的文生图 Base URL"
             )
         }
-        if (!probeRemote) {
+        if (!probeRemote || config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) {
             return applyPublicCleartextWarningIfNeeded(
                 PreflightCheckItem(
                     stage = STAGE_IMAGE,
                     providerName = providerName,
                     status = PreflightStatus.READY,
-                    detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+                    detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未验证远端鉴权）"
                 ),
                 baseUrl
             )
@@ -695,6 +731,7 @@ class ProductionPreflightChecker(
         imageItem: PreflightCheckItem,
         imageHostItem: PreflightCheckItem,
         promptSafetyItems: List<PreflightCheckItem> = emptyList(),
+        slotItems: List<PreflightCheckItem>,
         circuitBreakerItems: List<PreflightCheckItem> = emptyList()
     ): Int {
         fun stageScore(item: PreflightCheckItem, weight: Int, isOptional: Boolean = false): Int {
@@ -719,8 +756,10 @@ class ProductionPreflightChecker(
             0
         }
 
-        val total = stageScore(llmItem, weight = 40) +
-            stageScore(imageItem, weight = 40) +
+        val modelWeight = if (slotItems.isEmpty()) 40 else 30
+        val total = slotItems.sumOf { stageScore(it, weight = 10) } +
+            stageScore(llmItem, weight = modelWeight) +
+            stageScore(imageItem, weight = modelWeight) +
             stageScore(imageHostItem, weight = 20, isOptional = true) -
             promptSafetyPenalty -
             circuitBreakerPenalty
@@ -738,13 +777,13 @@ class ProductionPreflightChecker(
 
         return when {
             errorCount > 0 ->
-                "发现 $errorCount 项阻塞错误（$readyCount/${items.size} 已就绪），请先按修复建议处理后再批量出片"
+                "发现 $errorCount 项阻塞错误（$readyCount/${items.size} 已就绪），请先按修复建议处理后再批量绘制漫画"
             readyForCloudProduction && warnCount == 0 ->
-                "云端全链路已就绪（$readyCount/${items.size} 云端可用），可直接开启批量成片"
+                "云端全链路已就绪（$readyCount/${items.size} 云端可用），可直接开启批量绘制漫画"
             readyForCloudProduction ->
-                "云端主链路可用，但有 $warnCount 项优化警告，建议补齐以防批量出片异常"
+                "云端主链路可用，但有 $warnCount 项优化警告，建议补齐以防批量绘制漫画异常"
             else ->
-                "当前为本地演练模式（免 Key 可跑通流程），填入云端模型 API Key 即可切换高清云端出片"
+                "当前为本地演练模式（免 Key 可跑通流程），填入云端模型 API Key 即可切换高清云端绘制漫画"
         }
     }
 
@@ -789,10 +828,10 @@ class ProductionPreflightChecker(
 
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "文生图/定妆照"
-        const val STAGE_VIDEO = "云端视频生成"
+        const val STAGE_CIRCUIT = "模型服务熔断"
         const val STAGE_IMAGE_HOST = "图床外链"
 
-        const val STAGE_LONGFORM_ASPECT = "长篇电影画幅"
+        const val STAGE_LONGFORM_ASPECT = "漫画画幅"
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
         const val STAGE_CONTINUITY = "跨集连续性预警"

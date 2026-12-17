@@ -47,7 +47,10 @@ enum class ComicAspectRatio(
 ) {
     PORTRAIT_3_4("3:4", "3:4 页漫竖版", 960, 1280),
     PORTRAIT_9_16("9:16", "9:16 条漫长图", 720, 1280),
-    LANDSCAPE_16_9("16:9", "16:9 横版跨页", 1280, 720);
+    LANDSCAPE_16_9("16:9", "16:9 横版跨页", 1280, 720),
+    LANDSCAPE_4_3("4:3", "4:3 页漫横版", 1024, 768),
+    SQUARE_1_1("1:1", "1:1 正方形", 1024, 1024),
+    LANDSCAPE_21_9("21:9", "21:9 超宽跨页", 1344, 576);
 
     val imageSize: String get() = "${width}x${height}"
     val isLandscape: Boolean get() = width >= height

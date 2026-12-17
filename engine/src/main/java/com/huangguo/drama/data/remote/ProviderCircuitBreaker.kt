@@ -8,6 +8,35 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+internal suspend fun ProviderCircuitBreaker?.withProviderRequest(
+    providerId: String,
+    support: HttpAdapterSupport,
+    request: suspend () -> HttpCallResult
+): HttpCallResult {
+    val breaker = this ?: return request()
+    val permit = breaker.tryAcquireRequest(providerId)
+        ?: throw AdapterException(503, "模型服务熔断中，请稍后重试 ($providerId)")
+    var success = false
+    var fatalReason: String? = null
+    try {
+        val result = request()
+        success = result.isSuccessful
+        if (!success && breaker.isFatalCircuitFailure(result.code, result.body)) {
+            fatalReason = support.extractErrorMessage(result)
+        }
+        return result
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        if (breaker.isFatalCircuitFailure((error as? AdapterException)?.httpCode, error.message)) {
+            fatalReason = error.message ?: "网络请求失败"
+        }
+        throw error
+    } finally {
+        breaker.finishRequest(permit, success, fatalReason)
+    }
+}
+
 enum class CircuitState(val label: String) {
     CLOSED("健康"),
     OPEN("冷却熔断"),
@@ -93,7 +122,6 @@ class ProviderCircuitBreaker(
         }
     }
 
-    // Live video jobs can poll for much longer than the legacy unowned probe timeout.
     // Keep the slot until the owning attempt finishes or expires, even across dispatcher changes.
     fun tryAcquireRequest(providerId: String): RequestPermit? {
         val key = providerId.trim()

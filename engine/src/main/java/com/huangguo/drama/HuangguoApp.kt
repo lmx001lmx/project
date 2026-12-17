@@ -38,6 +38,7 @@ import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.data.remote.ProviderCircuitBreaker
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.coroutines.CancellationException

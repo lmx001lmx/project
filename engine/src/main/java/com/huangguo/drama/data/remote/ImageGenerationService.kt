@@ -755,7 +755,9 @@ class ImageGenerationService(
                 .build()
             val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
             val resp = try {
-                postMultipartForResult(endpoint, headers, multipart)
+                circuitBreaker.withProviderRequest(config.providerType.id, support) {
+                    postMultipartForResult(endpoint, headers, multipart)
+                }
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容局部重绘接口地址或鉴权头无效")
             }
@@ -983,36 +985,8 @@ class ImageGenerationService(
         )
         val providerId = config.providerType.id
         suspend fun postDashSubmit(body: String): HttpCallResult {
-            val permit = circuitBreaker?.let { breaker ->
-                breaker.tryAcquireRequest(providerId)
-                    ?: throw AdapterException(503, "通义万相文生图服务熔断中，请稍后重试 ($providerId)")
-            }
-            return try {
-                val resp = support.postJson(submitEndpoint, body, submitHeaders)
-                if (permit != null) {
-                    val isFatal = !resp.isSuccessful && ProviderCircuitBreaker.isFatalCircuitFailure(resp.code, resp.body)
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = resp.isSuccessful,
-                        fatalReason = if (isFatal) support.extractErrorMessage(resp) else null
-                    )
-                }
-                resp
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                if (permit != null) {
-                    circuitBreaker?.finishRequest(permit, success = false, fatalReason = null)
-                }
-                throw e
-            } catch (e: Throwable) {
-                if (permit != null) {
-                    val isFatal = ProviderCircuitBreaker.isFatalCircuitFailure(0, e.message ?: "")
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = false,
-                        fatalReason = if (isFatal) (e.message ?: "network error") else null
-                    )
-                }
-                throw e
+            return circuitBreaker.withProviderRequest(providerId, support) {
+                support.postJson(submitEndpoint, body, submitHeaders)
             }
         }
         var submitResp = try {
@@ -1123,36 +1097,8 @@ class ImageGenerationService(
         var attempt = 0
         while (true) {
             coroutineContext.ensureActive()
-            val permit = circuitBreaker?.let { breaker ->
-                breaker.tryAcquireRequest(providerId)
-                    ?: throw AdapterException(503, "OpenAI 兼容文生图服务熔断中，请稍后重试 ($providerId)")
-            }
-            val resp = try {
-                val r = support.postJson(endpoint, bodyJson, headers)
-                if (permit != null) {
-                    val isFatal = !r.isSuccessful && ProviderCircuitBreaker.isFatalCircuitFailure(r.code, r.body)
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = r.isSuccessful,
-                        fatalReason = if (isFatal) support.extractErrorMessage(r) else null
-                    )
-                }
-                r
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                if (permit != null) {
-                    circuitBreaker?.finishRequest(permit, success = false, fatalReason = null)
-                }
-                throw e
-            } catch (e: Throwable) {
-                if (permit != null) {
-                    val isFatal = ProviderCircuitBreaker.isFatalCircuitFailure(0, e.message ?: "")
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = false,
-                        fatalReason = if (isFatal) (e.message ?: "network error") else null
-                    )
-                }
-                throw e
+            val resp = circuitBreaker.withProviderRequest(providerId, support) {
+                support.postJson(endpoint, bodyJson, headers)
             }
             if ((resp.code == 429 || resp.code == 503) && attempt < MAX_OPENAI_IMAGE_RETRIES && submission?.unresolved != true) {
                 submission?.prepareRetry()

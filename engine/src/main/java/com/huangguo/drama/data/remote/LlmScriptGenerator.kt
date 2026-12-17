@@ -235,36 +235,8 @@ class LlmScriptGenerator(
         val estimate = estimateModelRequestCny(body.length)
         val providerId = config.providerLabel.trim().ifEmpty { model }
         val send: suspend () -> HttpCallResult = {
-            val permit = circuitBreaker?.let { breaker ->
-                breaker.tryAcquireRequest(providerId)
-                    ?: throw AdapterException(503, "编剧模型服务熔断中，请稍后重试 ($providerId)")
-            }
-            try {
-                val resp = support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
-                if (permit != null) {
-                    val isFatal = !resp.isSuccessful && ProviderCircuitBreaker.isFatalCircuitFailure(resp.code, resp.body)
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = resp.isSuccessful,
-                        fatalReason = if (isFatal) support.extractErrorMessage(resp) else null
-                    )
-                }
-                resp
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                if (permit != null) {
-                    circuitBreaker?.finishRequest(permit, success = false, fatalReason = null)
-                }
-                throw e
-            } catch (e: Throwable) {
-                if (permit != null) {
-                    val isFatal = ProviderCircuitBreaker.isFatalCircuitFailure(0, e.message ?: "")
-                    circuitBreaker?.finishRequest(
-                        permit,
-                        success = false,
-                        fatalReason = if (isFatal) (e.message ?: "network error") else null
-                    )
-                }
-                throw e
+            circuitBreaker.withProviderRequest(providerId, support) {
+                support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
             }
         }
         (budgetGate ?: defaultBudgetGate)?.invoke(estimate, label)

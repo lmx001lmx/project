@@ -1155,10 +1155,7 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
 
-    // Source clips are production assets, not disposable render cache. Only remove
-    // temporary files below; current shots and Takes may still be used for editing,
-    // re-rendering, or restoring an older selection.
-
+    require(!projectId.startsWith('.') && '/' !in projectId && '\\' !in projectId) { "项目 ID 非法" }
     val deletedRawPaths = mutableSetOf<String>()
     val freedBytes = withContext(Dispatchers.IO) {
         val protectedCanonicalPaths = collectAllReferencedCanonicalPathsWave7()
@@ -1166,23 +1163,15 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
         val deletedCanonical = mutableSetOf<String>()
         val nowMs = System.currentTimeMillis()
 
-        val comicDirs = buildList {
-            val roots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
-                .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
-            roots.forEach { root ->
-                add(File(root, "agent_comics"))
-                add(File(root, "comic_batches"))
-            }
-        }
+        val comicDirs = comicStorageDirectories()
+            .filter { it.name == "agent_comics" && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+            .map { File(it, projectId) }
         (listOf(shotsDir, audioDir, keyframesDir) + comicDirs).forEach { dir ->
             if (!dir.exists() || !dir.isDirectory) return@forEach
-            dir.walkTopDown().forEach { file ->
+            dir.walkStorageFiles().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 if (!file.isFile) return@forEach
-                val isTempFile = file.name.endsWith(".tmp", ignoreCase = true) ||
-                    file.name.startsWith(".tmp_", ignoreCase = true)
-                if (!isTempFile) return@forEach
-                if (file.extension.equals("json", ignoreCase = true)) return@forEach
+                if (!isOrphanedTempFile(file) || isProtectedComicStorageFile(file)) return@forEach
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length()
@@ -1196,7 +1185,7 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
 
         val composerGapsDir = appContext?.cacheDir?.let { File(it, COMPOSER_GAPS_DIR_NAME) }
         if (composerGapsDir != null && composerGapsDir.exists() && composerGapsDir.isDirectory) {
-            composerGapsDir.walkTopDown().forEach { file ->
+            composerGapsDir.walkStorageFiles().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 if (!file.isFile) return@forEach
                 val isStaleGapFile = nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS
@@ -1230,9 +1219,9 @@ internal suspend fun DramaRepository.inspectStorageUsageImpl(): StorageUsageRepo
     var fileCount = 0
     val visitedCanonical = mutableSetOf<String>()
 
-    fun scanDir(dir: File, onRegularFile: (Long) -> Unit) {
+    fun scanDir(dir: File, onRegularFile: (File, Long) -> Unit) {
         if (!dir.exists() || !dir.isDirectory) return
-        dir.walkTopDown().forEach { file ->
+        dir.walkStorageFiles().forEach { file ->
             if (!file.isFile) return@forEach
             val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (!visitedCanonical.add(canonical)) return@forEach
@@ -1241,35 +1230,19 @@ internal suspend fun DramaRepository.inspectStorageUsageImpl(): StorageUsageRepo
             if (isOrphanedTempFile(file)) {
                 tempFilesBytes += size
             } else {
-                onRegularFile(size)
+                onRegularFile(file, size)
             }
         }
     }
 
-    scanDir(exportsDir) { exportedVideosBytes += it }
-    scanDir(shotsDir) { shotClipsBytes += it }
-    scanDir(keyframesDir) { visualAssetsBytes += it }
-    scanDir(audioDir) { audioBytes += it }
-
-    val comicRoots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
-        .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
-    comicRoots.forEach { root ->
-        val agentComicsDir = File(root, "agent_comics")
-        if (agentComicsDir.exists() && agentComicsDir.isDirectory) {
-            agentComicsDir.walkTopDown().forEach { file ->
-                if (!file.isFile) return@forEach
-                val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-                if (!visitedCanonical.add(canonical)) return@forEach
-                val size = file.length().coerceAtLeast(0L)
-                fileCount++
-                when {
-                    isOrphanedTempFile(file) -> tempFilesBytes += size
-                    isWithinComicDeliverableDir(file, agentComicsDir) -> exportedVideosBytes += size
-                    else -> visualAssetsBytes += size
-                }
-            }
+    scanDir(exportsDir) { _, size -> exportedVideosBytes += size }
+    scanDir(shotsDir) { _, size -> shotClipsBytes += size }
+    scanDir(keyframesDir) { _, size -> visualAssetsBytes += size }
+    scanDir(audioDir) { _, size -> audioBytes += size }
+    comicStorageDirectories().forEach { dir ->
+        scanDir(dir) { file, size ->
+            if (isWithinComicDeliverableDir(file, dir)) exportedVideosBytes += size else visualAssetsBytes += size
         }
-        scanDir(File(root, "comic_batches")) { visualAssetsBytes += it }
     }
 
     exportsDir.parentFile?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
@@ -1300,7 +1273,7 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
         val deletedCanonical = mutableSetOf<String>()
 
         fun sweepTempFile(file: File) {
-            if (!file.isFile || !isOrphanedTempFile(file)) return
+            if (!file.isFile || !isOrphanedTempFile(file) || isProtectedComicStorageFile(file)) return
             val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return
             val size = file.length().coerceAtLeast(0L)
@@ -1310,17 +1283,9 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
             }
         }
 
-        val comicDirs = buildList {
-            val roots = listOfNotNull(exportsDir.parentFile, primarySidecarStoreDir())
-                .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
-            roots.forEach { root ->
-                add(File(root, "agent_comics"))
-                add(File(root, "comic_batches"))
-            }
-        }
-        (listOf(exportsDir, shotsDir, keyframesDir, audioDir) + comicDirs).forEach { dir ->
+        (listOf(exportsDir, shotsDir, keyframesDir, audioDir) + comicStorageDirectories()).forEach { dir ->
             if (!dir.exists() || !dir.isDirectory) return@forEach
-            dir.walkTopDown().forEach { file ->
+            dir.walkStorageFiles().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 sweepTempFile(file)
             }
@@ -1334,7 +1299,7 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
         val nowMs = System.currentTimeMillis()
         val composerGapsDir = appContext?.cacheDir?.let { File(it, COMPOSER_GAPS_DIR_NAME) }
         if (composerGapsDir != null && composerGapsDir.exists() && composerGapsDir.isDirectory) {
-            composerGapsDir.walkTopDown().forEach { file ->
+            composerGapsDir.walkStorageFiles().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 if (!file.isFile) return@forEach
                 val isStaleGapFile = nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS
@@ -1355,7 +1320,7 @@ suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long> = runSu
 private fun isWithinComicDeliverableDir(file: File, agentComicsDir: File): Boolean {
     val rel = runCatching { file.relativeTo(agentComicsDir).path }.getOrNull() ?: return false
     val segments = rel.split(File.separatorChar, '/')
-    return segments.any { it == "omnibus" || it == "exports_center" }
+    return segments.any { it == "omnibus" || it == "exports_center" || it == "exports" }
 }
 
 suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<File> = runSuspendCatching {

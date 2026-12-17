@@ -428,6 +428,12 @@ class ComicBatchCoordinator(
 
         fun isRunning(file: File) = file.canonicalPath in runningPaths
 
+        fun hasRunningBatchIn(directory: File): Boolean {
+            if (runningPaths.isEmpty()) return false
+            val root = directory.canonicalFile
+            return runningPaths.any { File(it).parentFile == root }
+        }
+
         fun carriedCost(file: File, batchId: String): Double? = readCheckpoint(file)
             ?.takeIf { it.metadata?.batchId == batchId }?.carriedCostCny
 

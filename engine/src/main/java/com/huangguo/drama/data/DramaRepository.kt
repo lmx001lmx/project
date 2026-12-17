@@ -23,6 +23,9 @@ import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.data.remote.PreflightAgentSlots
+import com.huangguo.drama.data.remote.PreflightProfile
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
 import com.huangguo.drama.data.remote.PromptCompiler
@@ -2392,12 +2395,20 @@ class DramaRepository(
     ): ProjectStyleControls =
         updateProjectStyleControlsImpl(projectId, moodboardLocalPath, moodboardUrl, globalSeed)
 
-    // ==================== Wave-2 方案九：视频 API 熔断器与实时健康度路由 ====================
+    suspend fun preflightAgentSlots(): PreflightAgentSlots? = withContext(Dispatchers.IO) {
+        val store = (appContext?.applicationContext as? HuangguoApp)?.agentModelSlotStore
+            ?: return@withContext null
+        store.awaitBootstrap()
+        fun resolve(slot: AgentModelSlot) = store.resolveProfile(slot)?.let { profile ->
+            PreflightProfile(profile, store.hasApiKey(profile.apiKeyAlias))
+        }
+        PreflightAgentSlots(resolve(AgentModelSlot.DIRECTOR), resolve(AgentModelSlot.VISION))
+    }
 
-    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> =
+    fun getProviderHealthStatuses(): List<ProviderHealthStatus> =
         ProviderCircuitBreaker.shared.snapshotTrackedStatuses()
 
-    fun resetVideoProviderCircuit(providerId: String? = null) {
+    fun resetProviderCircuit(providerId: String? = null) {
         if (providerId.isNullOrBlank()) {
             ProviderCircuitBreaker.shared.resetAll()
         } else {

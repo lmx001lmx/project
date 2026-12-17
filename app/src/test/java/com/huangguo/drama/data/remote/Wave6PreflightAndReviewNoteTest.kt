@@ -1,5 +1,9 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNoteStore
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -55,6 +59,37 @@ class Wave6PreflightAndReviewNoteTest {
         visualPrompt = visualPrompt,
         dialogue = "测试台词"
     )
+
+    @Test
+    fun `missing director blocks cloud generation while vision remains optional`() = runTest {
+        val profile = AgentModelProfile("test", "主编", AgentProviderKind.GEMINI, "https://example.org", "model", "alias")
+        suspend fun report(director: PreflightProfile?) = checker.runPreflightCheck(
+            readyImageConfig(), readyImageHostConfig(), readyLlmConfig(), probeRemote = false,
+            agentSlots = PreflightAgentSlots(director = director)
+        )
+        assertFalse(report(null).readyForCloudProduction)
+        assertFalse(report(PreflightProfile(profile, false)).readyForCloudProduction)
+        val configured = report(PreflightProfile(profile, true))
+        assertTrue(configured.readyForCloudProduction)
+        assertEquals(PreflightStatus.WARN, configured.items.single { it.stage == AgentModelSlot.VISION.label }.status)
+    }
+
+    @Test
+    fun `Wanx preflight skips unsupported models endpoint`() = runTest {
+        val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("Unexpected request") }.build()
+        val report = ProductionPreflightChecker(client).runPreflightCheck(
+            readyImageConfig().copy(providerType = ImageProviderType.DASHSCOPE_WANX_IMG),
+            readyImageHostConfig(), readyLlmConfig().copy(apiKey = ""), probeRemote = true
+        )
+        assertEquals(PreflightStatus.READY, report.items.single { it.stage == ProductionPreflightChecker.STAGE_IMAGE }.status)
+    }
+
+    @Test
+    fun `comic ratios survive project normalization`() {
+        for (ratio in listOf("3:4", "4:3", "1:1", "9:16", "16:9", "21:9")) {
+            assertEquals(ratio, ComicAspectRatio.fromRatio(ratio).ratio)
+        }
+    }
 
     @Test
     fun `runPreflightCheck blocks cloud production and deducts score on high risk prompt safety error`() = runTest {
@@ -117,7 +152,7 @@ class Wave6PreflightAndReviewNoteTest {
     }
 
     @Test
-    fun `runPreflightCheck emits STAGE_VIDEO WARN when circuit breaker has OPEN providers`() = runTest {
+    fun `runPreflightCheck emits STAGE_CIRCUIT WARN when circuit breaker has OPEN providers`() = runTest {
         val healths = listOf(
             ProviderHealthStatus(
                 providerId = "seedance",
@@ -144,7 +179,7 @@ class Wave6PreflightAndReviewNoteTest {
         )
 
         val circuitWarnItem = report.items.firstOrNull {
-            it.stage == ProductionPreflightChecker.STAGE_VIDEO && it.status == PreflightStatus.WARN
+            it.stage == ProductionPreflightChecker.STAGE_CIRCUIT && it.status == PreflightStatus.WARN
         }
         assertTrue(circuitWarnItem != null)
         assertTrue(circuitWarnItem!!.providerName.contains("seedance"))
@@ -204,7 +239,7 @@ class Wave6PreflightAndReviewNoteTest {
         )
         assertTrue(
             combinedReport.items.any {
-                it.stage == ProductionPreflightChecker.STAGE_VIDEO &&
+                it.stage == ProductionPreflightChecker.STAGE_CIRCUIT &&
                     it.status == PreflightStatus.WARN &&
                     it.providerName.contains("hailuo")
             }

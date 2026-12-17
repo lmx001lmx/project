@@ -139,13 +139,13 @@ internal fun ModelHubRoute(
     }
     var providerHealthStatuses by remember {
         mutableStateOf<List<ProviderHealthStatus>>(
-            runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+            runCatchingCancellable { repository.getProviderHealthStatuses() }.getOrElse { emptyList() }
         )
     }
     LaunchedEffect(taskLogs.size) {
         modelCallStats = runCatchingCancellable { repository.summarizeModelCallLogs() }.getOrNull()
         ledgerSummary = runCatchingCancellable { repository.summarizeActualCostLedger() }.getOrNull()
-        providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+        providerHealthStatuses = runCatchingCancellable { repository.getProviderHealthStatuses() }.getOrElse { emptyList() }
     }
     var preflightEpisodes by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.Episode>>(emptyList()) }
     var preflightShots by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.StoryboardShot>>(emptyList()) }
@@ -223,8 +223,8 @@ internal fun ModelHubRoute(
         onClearLedger = { repository.clearActualCostLedger() },
         providerHealthStatuses = providerHealthStatuses,
         onResetProviderCircuit = { providerId ->
-            runCatchingCancellable { repository.resetVideoProviderCircuit(providerId) }
-            providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+            runCatchingCancellable { repository.resetProviderCircuit(providerId) }
+            providerHealthStatuses = runCatchingCancellable { repository.getProviderHealthStatuses() }.getOrElse { emptyList() }
         },
         activeProject = preflightProject,
         activeEpisodes = preflightEpisodes,
