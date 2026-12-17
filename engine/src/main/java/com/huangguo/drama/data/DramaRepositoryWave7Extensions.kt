@@ -21,6 +21,36 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 
+data class OrphanedStorageReport(
+    val orphanedFilePaths: List<String>,
+    val orphanedFileCount: Int,
+    val orphanedTotalBytes: Long,
+    val tempFileCount: Int,
+    val tempTotalBytes: Long,
+    val cacheFileCount: Int,
+    val cacheTotalBytes: Long,
+    val reclaimableBytes: Long
+) {
+    companion object {
+        val EMPTY = OrphanedStorageReport(
+            orphanedFilePaths = emptyList(),
+            orphanedFileCount = 0,
+            orphanedTotalBytes = 0L,
+            tempFileCount = 0,
+            tempTotalBytes = 0L,
+            cacheFileCount = 0,
+            cacheTotalBytes = 0L,
+            reclaimableBytes = 0L
+        )
+    }
+}
+
+data class OrphanedStorageCleanupResult(
+    val deletedFileCount: Int,
+    val freedBytes: Long,
+    val failedPaths: List<String> = emptyList()
+)
+
 /**
  * 按句末/句中标点或中点拆分单个未锁定分镜的台词和旁白，并在原位后插入新分镜后重排整章 `shotIndex`。
  */
