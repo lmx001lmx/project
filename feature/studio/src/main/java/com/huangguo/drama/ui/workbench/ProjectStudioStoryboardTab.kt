@@ -93,9 +93,9 @@ internal fun ProjectStudioStoryboardTabHost(
                 ?: checkNotNull(onEstimateEpisodeCost)(selectedEpisodeId)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             estimate = result
-            val costLabel = formatProductionCostCny(result.estimatedCostCny)
-            val durationLabel = formatEstimatedDuration(result.estimatedDurationSeconds)
-            session.statusBanner = "出片成本预估完成（${result.providerLabel}）：$costLabel · 预计 $durationLabel"
+            val costLabel = formatProductionCostCny(result.totalCostCny)
+            val durationLabel = formatEstimatedDuration(result.estimatedSeconds)
+            session.statusBanner = "漫画成本预估完成：$costLabel · 预计 $durationLabel"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

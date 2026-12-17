@@ -91,7 +91,8 @@ fun WorkbenchProjectsScreen(
     var draftGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var draftLogline by remember { mutableStateOf("") }
     var draftStyle by remember { mutableStateOf("电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图") }
-    var draftAspectRatio by remember { mutableStateOf(ComicAspectRatio.LANDSCAPE_16_9) }
+    var draftAspectRatio by remember { mutableStateOf(ComicAspectRatio.PORTRAIT_3_4) }
+    var draftProviderId by remember { mutableStateOf("local_keyframe") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isImportingBackup by remember { mutableStateOf(false) }
     var isImportingPortableZip by remember { mutableStateOf(false) }
@@ -247,7 +248,7 @@ fun WorkbenchProjectsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     WorkbenchProjectQuickAccessPanel(
-                        readyRemoteCount = readyRemoteCount,
+                        readyRemoteCount = 0,
                         onGoToModelHub = onGoToModelHub,
                         isImportingBackup = isImportingBackup,
                         onImportBackupClick = {

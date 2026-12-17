@@ -172,11 +172,6 @@ internal fun CharacterAssetCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (hasVoiceRef) "已绑定参考干声" else "未绑定参考干声",
-                    color = if (hasVoiceRef) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
-                    fontSize = 11.sp
-                )
-                Text(
                     text = if (hasTurnaround) "已生成三视图" else "未生成三视图",
                     color = if (hasTurnaround) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
                     fontSize = 10.sp,
@@ -218,7 +213,7 @@ internal fun CharacterAssetCard(
                 ).forEach { (speedVal, speedLabel) ->
                     ChipButton(
                         label = speedLabel,
-                        selected = abs(activeVoiceSpeed - speedVal) < 0.01f
+                        selected = false
                     ) {
                         onUpdateCharacterVoiceSpeed(char.id, speedVal)
                     }
@@ -259,8 +254,8 @@ internal fun CharacterAssetCard(
                 }
                 ChipButton(
                     label = if (voiceBusy) "绑定干声中..." else "绑定参考干声 (5-10s)",
-                    selected = hasVoiceRef,
-                    enabled = !voiceBusy && !isCopyingVoice
+                    selected = false,
+                    enabled = false
                 ) {
                     onPickVoice(char.id)
                 }

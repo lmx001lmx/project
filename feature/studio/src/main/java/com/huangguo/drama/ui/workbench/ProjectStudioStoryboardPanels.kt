@@ -25,8 +25,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.data.TakeCandidateInfo
-import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -187,7 +185,7 @@ internal fun EpisodeCostEstimateCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "预算预估：${shots.size}镜 / ${duration}s · ${if (enableAutoLipSync) "含对口型" else "不含对口型"}",
+                    text = "预算预估：${shots.size}格漫画分镜",
                     color = HuangguoColors.WarningInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -211,27 +209,22 @@ internal fun EpisodeCostEstimateCard(
             }
         }
         if (productionCostEstimate != null) {
-            val formattedCost = formatProductionCostCny(productionCostEstimate.estimatedCostCny)
-            val formattedDuration = formatEstimatedDuration(productionCostEstimate.estimatedDurationSeconds)
+            val formattedCost = formatProductionCostCny(productionCostEstimate.totalCostCny)
+            val formattedDuration = formatEstimatedDuration(productionCostEstimate.estimatedSeconds)
             Text(
-                text = "${productionCostEstimate.providerLabel} · 预估费用 $formattedCost · 预计耗时 $formattedDuration",
+                text = "AI 漫画绘制 · 预估费用 $formattedCost · 预计耗时 $formattedDuration",
                 color = HuangguoColors.MangoGold,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
-            val lipSyncSuffix = if (productionCostEstimate.estimatedLipSyncShots > 0) {
-                " · 对口型 ${productionCostEstimate.estimatedLipSyncShots} 镜"
-            } else {
-                ""
-            }
             Text(
-                text = "待生成 ${productionCostEstimate.pendingVideoShots}/${productionCostEstimate.shotCount} 镜 (${productionCostEstimate.totalVideoSeconds}s) · 生图 ${productionCostEstimate.estimatedImageCalls} 次 · 配音 ${productionCostEstimate.estimatedTtsChars} 字$lipSyncSuffix",
+                text = "待生成 ${productionCostEstimate.pendingPanelShots}/${productionCostEstimate.totalShots} 格 · 生图 ${productionCostEstimate.estimatedImageCalls} 次",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 10.sp
             )
-            productionCostEstimate.breakdown.forEach { detailLine ->
+            if (productionCostEstimate.summary.isNotBlank()) {
                 Text(
-                    text = "• $detailLine",
+                    text = "• ${productionCostEstimate.summary}",
                     color = HuangguoColors.TextMuted,
                     fontSize = 10.sp
                 )
@@ -244,12 +237,12 @@ internal fun EpisodeCostEstimateCard(
 @Composable
 internal fun StoryboardAbCompareDialogHost(
     targetShot: StoryboardShot,
-    candidates: List<TakeCandidateInfo>,
-    onCandidatesUpdated: (List<TakeCandidateInfo>) -> Unit,
+    candidates: List<Any>,
+    onCandidatesUpdated: (List<Any>) -> Unit,
     onDismiss: () -> Unit,
-    onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)?,
+    onLoadShotTakes: (suspend (shotId: String) -> List<Any>)?,
     onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)?,
-    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)?,
+    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<Any>)?,
     onStatusMessage: (String) -> Unit,
     scope: CoroutineScope
 ) {

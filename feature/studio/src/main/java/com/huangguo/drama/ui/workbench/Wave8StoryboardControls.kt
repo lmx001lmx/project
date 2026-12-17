@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.compose.foundation.layout.size
-import com.huangguo.drama.data.isOriginalFor
 import com.huangguo.drama.domain.model.StoryboardShot
 
 const val WAVE8_MIN_SHOT_DURATION_SECONDS = 1

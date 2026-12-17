@@ -83,19 +83,11 @@ fun buildStudioWave8Actions(
     onOpenGlobalSearch = onOpenGlobalSearch,
     onOpenSingleShotRewrite = onOpenSingleShotRewrite,
     onOpenProjectModelRouting = onOpenProjectModelRouting,
-    onReframeEpisodeVideo = { episodeId, targetWidth, targetHeight, mode, horizontalOffsetFraction ->
-        withContext(Dispatchers.IO) {
-            val aspect = if (targetHeight > targetWidth) "9:16" else "16:9"
-            repo.reframeEpisodeVideo(
-                episodeId = episodeId,
-                targetAspectRatio = aspect,
-                mode = mode,
-                horizontalOffsetFraction = horizontalOffsetFraction
-            )
-        }
+    onReframeEpisodeVideo = { _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，不支持视频画幅重裁"))
     },
-    onExportFcpXmlZip = { episodeId ->
-        withContext(Dispatchers.IO) { repo.exportEpisodeFcpXmlZip(episodeId) }
+    onExportFcpXmlZip = { _ ->
+        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画创作，请使用 PDF/CBZ 导出"))
     },
     onEnqueueBackgroundAssemble = { _, _ -> "" },
     onEnqueueBackgroundMergeLongFilm = { _, _ -> "" },
@@ -207,6 +199,7 @@ fun Wave8StudioModalHost(
                             repo.applySingleShotRewrite(
                                 shotId = targetShot.id,
                                 visualPrompt = proposal.visualPrompt,
+                                cameraMovement = targetShot.cameraMovement,
                                 dialogue = proposal.dialogue,
                                 expectedShot = targetShot
                             )

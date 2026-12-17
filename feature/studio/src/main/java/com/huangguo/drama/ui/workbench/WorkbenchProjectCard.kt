@@ -238,7 +238,7 @@ internal fun WorkbenchProjectCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "默认出片：$providerName · ${proj.aspectRatio}",
+                    text = "画幅：${proj.aspectRatio} · ${aspectRatioPreset.label}",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,

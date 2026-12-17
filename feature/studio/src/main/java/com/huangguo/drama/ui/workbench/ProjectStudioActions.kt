@@ -6,8 +6,6 @@ import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
-import com.huangguo.drama.data.TakeCandidateInfo
-import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.domain.model.StoryboardShot
 import java.io.File
 
@@ -30,8 +28,8 @@ data class ProjectStudioWave2Actions(
     val onLoadCharacterVoiceSpeeds: (suspend () -> Map<String, Float>)? = null,
     val onUpdateCharacterVoiceSpeed: (suspend (characterId: String, speed: Float) -> Float)? = null,
     val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null,
-    val loadFilmPlayback: (suspend (String, Long) -> FilmPlayback?)? = null,
-    val captureFilmFrame: (suspend (FilmPlayback, String, Long) -> Result<File>)? = null
+    val loadFilmPlayback: (suspend (String, Long) -> Any?)? = null,
+    val captureFilmFrame: (suspend (Any, String, Long) -> Result<File>)? = null
 )
 
 data class ProjectStudioWave3Actions(
@@ -45,9 +43,9 @@ data class ProjectStudioWave3Actions(
     val onApplyPresetToShot: (suspend (shotId: String, preset: PromptPresetUiItem) -> Result<StoryboardShot>)? = null,
     val onApplyPresetToEpisode: (suspend (episodeId: String, preset: PromptPresetUiItem) -> Result<Int>)? = null,
     val onSaveCustomPresetFromShot: (suspend (projectId: String, name: String, category: String, promptSnippet: String) -> Result<PromptPresetUiItem>)? = null,
-    val onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)? = null,
+    val onLoadShotTakes: (suspend (shotId: String) -> List<Any>)? = null,
     val onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
-    val onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
+    val onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<Any>)? = null,
     val onExportFcpXml: (suspend (episodeId: String) -> Result<File>)? = null,
     val onExportAssSubtitles: (suspend (episodeId: String) -> Result<File>)? = null,
     val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,

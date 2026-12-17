@@ -600,7 +600,7 @@ private fun ProjectStudioComicExportTab(
                                 exporter(project.id).fold(
                                     onSuccess = { summary ->
                                         lastBackupSummary = summary
-                                        onStatusMessage("项目备份已导出：${summary.backupFile.name}")
+                                        onStatusMessage("项目备份已导出：${File(summary.filePath).name}")
                                     },
                                     onFailure = { err ->
                                         onStatusMessage("项目备份导出失败：${err.message ?: "未知错误"}")
@@ -628,7 +628,7 @@ private fun ProjectStudioComicExportTab(
             }
             lastBackupSummary?.let { summary ->
                 Text(
-                    text = "最近备份：${summary.backupFile.absolutePath}",
+                    text = "最近备份：${summary.filePath}",
                     color = HuangguoColors.EmeraldDone,
                     fontSize = 11.sp
                 )

@@ -314,31 +314,21 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Narration & Dialogue
+        // Narration & Dialogue (comic text strips)
         if (shot.narration.isNotBlank()) {
-            ShotSpeechStrip(
-                badge = "旁白",
-                badgeColor = HuangguoColors.SkyProcessing,
-                badgeBg = HuangguoColors.InfoSoftBg,
-                containerBg = HuangguoColors.InsetSurface,
-                text = shot.narration,
-                textColor = HuangguoColors.TextSecondary,
-                contentDescription = "试听旁白",
-                iconTint = HuangguoColors.SkyProcessing,
-                onSpeak = { onSpeakDialogue(shot.narration) }
+            Text(
+                text = "旁白：${shot.narration}",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
         if (shot.dialogue.isNotBlank()) {
-            ShotSpeechStrip(
-                badge = "台词",
-                badgeColor = HuangguoColors.WarningInk,
-                badgeBg = HuangguoColors.WarningSoftBg,
-                containerBg = HuangguoColors.SurfaceDark,
-                text = shot.dialogue,
-                textColor = HuangguoColors.WarningInk,
-                contentDescription = "试听台词",
-                iconTint = HuangguoColors.MangoGold,
-                onSpeak = { onSpeakDialogue(shot.dialogue) }
+            Text(
+                text = "台词：${shot.dialogue}",
+                color = HuangguoColors.WarningInk,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
 

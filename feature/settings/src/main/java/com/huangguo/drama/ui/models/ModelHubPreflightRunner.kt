@@ -41,10 +41,7 @@ internal suspend fun runModelHubPreflight(
             hookEnding = ep.hookEnding,
             exportedComicPath = ep.exportedComicPath,
             exportedAt = ep.exportedAt,
-            bgmStyle = ep.bgmStyle,
-            burnSubtitles = ep.burnSubtitles,
             storyMemorySummary = ep.storyMemorySummary,
-            subtitleStyleId = ep.subtitleStyleId,
             sourceNovelText = ep.sourceNovelText
         )
     }
