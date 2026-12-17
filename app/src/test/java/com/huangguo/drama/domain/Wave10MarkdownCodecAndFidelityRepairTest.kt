@@ -100,6 +100,74 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
 
 
     @Test
+    fun truncatedRowsCannotReplaceAnEntireChapterWithPartialData() {
+        val markdown = """
+            | 镜号 | 景别 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |
+            | --- | --- | --- | --- | --- | --- | --- | --- |
+            | #1 | MS | 林深 | 暴雨天台 | 紧张 | 缺两列 |
+            | #2 | MS | 苏晚 | 暴雨天台 | 紧张 | 缺一列 | 旁白 |
+            | #3 | MS | 顾沉 | 暴雨天台 | 紧张 | 回头 | - | 谁？ |
+        """.trimIndent()
+        val block = StoryboardMarkdownCodec.decode(markdown).single()
+        assertEquals(3, block.malformedLine)
+        assertEquals("谁？", block.rows.single().dialogue)
+        val error = runCatching {
+            StoryboardMarkdownCodec.mergeIntoExistingShots(
+                sampleProject().id, sampleEpisode().id, emptyList(), markdown
+            )
+        }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("第3行"))
+    }
+
+    @Test
+    fun malformedRowsAreReportedOnlyForTheirOwnChapter() {
+        val markdown = """
+            <!-- ep:broken -->
+            ## 第1章：残缺
+            | 镜号 | 景别 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |
+            | #1 | MS | 林深 |
+            <!-- ep:complete -->
+            ## 第2章：完整
+            | #1 | MS | 林深 | 暴雨天台 | 紧张 | 转身 | - | 走吧 |
+        """.trimIndent()
+        val blocks = StoryboardMarkdownCodec.decode(markdown)
+        val broken = StoryboardMarkdownCodec.resolveTargetEpisodeBlock(blocks, "broken")
+        assertEquals(4, broken?.malformedLine)
+        val complete = StoryboardMarkdownCodec.resolveTargetEpisodeBlock(blocks, "complete")
+        assertEquals("走吧", complete?.requireCompleteRows()?.single()?.dialogue)
+        assertTrue(StoryboardMarkdownCodec.resolveTargetEpisodeBlock(blocks, "other", 2) == null)
+    }
+
+    @Test
+    fun oldStoryboardTablesRetainBindingsAndExportEightComicColumns() {
+        val project = sampleProject()
+        val ep = sampleEpisode()
+        val nine = """
+            | 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |
+            | #1 | MS／推近 | 林深 | 暴雨天台 | 紧张 | 回头 | 雨停了 | 谁？ | 3秒 |
+        """.trimIndent()
+        val original = StoryboardMarkdownCodec.mergeIntoExistingShots(
+            project.id, ep.id, emptyList(), nine, sampleCharacters(), sampleScenes()
+        ).updatedShots.single()
+        assertEquals(listOf("char_linshen"), original.characterIds)
+        assertEquals("scene_rooftop", original.sceneId)
+        assertEquals("谁？", original.dialogue)
+        val six = "| #1 | MS/固定 | 躲藏 | 一片寂静 | 嘘 | 4秒 |"
+        val updated = StoryboardMarkdownCodec.mergeIntoExistingShots(
+            project.id, ep.id, listOf(original), six
+        ).updatedShots.single()
+        assertEquals(original.characterIds, updated.characterIds)
+        assertEquals(original.sceneId, updated.sceneId)
+        val markdown = StoryboardMarkdownCodec.encodeEpisode(project, ep, listOf(updated), sampleCharacters(), sampleScenes())
+        assertTrue(markdown.contains("| 镜号 | 景别 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |"))
+        val row = StoryboardMarkdownCodec.decode(markdown).single().requireCompleteRows().single()
+        assertEquals(ShotScale.MS.label, row.scaleRaw)
+        assertEquals("躲藏", row.visualPrompt)
+        assertEquals("一片寂静", row.narration)
+        assertEquals("嘘", row.dialogue)
+    }
+
+    @Test
     fun specialCharactersAndOmittedLocksSurviveMarkdownImport() {
         val project = sampleProject()
         val ep = sampleEpisode()

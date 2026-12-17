@@ -1140,7 +1140,7 @@ class BatchGenerationWorker(
         internal fun defaultNotificationTitleForMode(mode: String?): String = when (resolveWorkMode(mode)) {
             MODE_BATCH_ADAPT_CHAPTERS -> "后台批量拆解章节中"
             MODE_BATCH_COMIC -> "后台批量生成漫画中"
-            else -> "AI短剧后台制片中"
+            else -> "正在后台处理漫画任务"
         }
 
         /** Legacy battery helpers remain callable but never delay or retry production work. */

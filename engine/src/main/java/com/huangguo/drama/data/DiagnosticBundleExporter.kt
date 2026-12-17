@@ -61,7 +61,7 @@ private data class SanitizedFailedTaskLog(
 
 /**
  * 一键故障诊断包导出器（P0-F2）：
- * 收集设备编解码体检、脱敏配置摘要、滚动崩溃日志与失败任务日志，
+ * 收集脱敏配置摘要、滚动崩溃日志与失败任务日志，
  * 经统一正则脱敏后打包为 `huangguo_diag_*.zip`。
  */
 object DiagnosticBundleExporter {

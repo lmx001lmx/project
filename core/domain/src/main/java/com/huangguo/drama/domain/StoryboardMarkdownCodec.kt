@@ -27,8 +27,14 @@ data class ParsedMarkdownEpisodeBlock(
     val episodeId: String? = null,
     val episodeNumber: Int? = null,
     val title: String = "",
-    val rows: List<ParsedMarkdownShotRow> = emptyList()
-)
+    val rows: List<ParsedMarkdownShotRow> = emptyList(),
+    val malformedLine: Int? = null
+) {
+    fun requireCompleteRows(): List<ParsedMarkdownShotRow> {
+        require(malformedLine == null) { "Markdown 第${malformedLine}行分镜列数不正确，请修正后再导入" }
+        return rows
+    }
+}
 
 data class MarkdownImportPreview(
     val updatedShots: List<StoryboardShot>,
@@ -41,11 +47,9 @@ data class MarkdownImportPreview(
 /**
  * 双向分镜脚本 Markdown 编解码器（纯 Kotlin，无 Android 依赖）。
  *
- * - [encode]：将项目/章节分镜导出为 9 列 Markdown 表格，并在章节标题与镜号列嵌入轻量 HTML 注释锚点
- *   （`<!-- ep:epId -->`、`<!-- shot:shotId -->`），保证渲染无干扰且回导精准对齐。
- * - [decode]：同时兼容新版 9 列与旧版 6 列分镜 Markdown 表格。
- * - [mergeIntoExistingShots]：优先按 `shotId` 锚点对齐，回退按 `shotIndex` 对齐；仅更新编辑类字段，
- *   严格保留视频、配音、口型、裁剪、状态等媒体资产字段，并自动跳过已锁定分镜。
+ * [encode] 导出 8 列分镜表，并在章节标题和镜号列嵌入 HTML 注释锚点。
+ * [decode] 兼容旧版 9 列和 6 列表格，忽略漫画分镜不使用的运镜和时长。
+ * [mergeIntoExistingShots] 优先按 `shotId` 锚点对齐，回退按 `shotIndex` 对齐，保留状态并跳过锁定分镜。
  */
 object StoryboardMarkdownCodec {
 
@@ -54,7 +58,6 @@ object StoryboardMarkdownCodec {
     private val ANY_HTML_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
     private val EPISODE_HEADING_REGEX = Regex("""^##\s+第\s*(\d+)\s*[章集][：:\s]*(.*)$""")
     private val SHOT_INDEX_REGEX = Regex("""#?\s*(\d+)""")
-    private val DURATION_REGEX = Regex("""(\d+)""")
     private val SEPARATOR_CELL_REGEX = Regex("""^:?-{2,}:?$""")
     private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val ASSET_SPLIT_REGEX = Regex("""[、,，/；;]+""")
@@ -111,7 +114,7 @@ object StoryboardMarkdownCodec {
                     appendLine("> 尾钩悬念：${ep.hookEnding.trim()}")
                     appendLine()
                 }
-                appendLine("| 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |")
+                appendLine("| 镜号 | 景别 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 |")
                 appendLine("| --- | --- | --- | --- | --- | --- | --- | --- |")
 
                 val shots = shotsByEpisodeId[ep.id].orEmpty().sortedBy { it.shotIndex }
@@ -120,7 +123,7 @@ object StoryboardMarkdownCodec {
                 } else {
                     shots.forEach { shot ->
                         val shotNumCell = "#${shot.shotIndex} <!-- shot:${shot.id} -->"
-                        val scaleCamCell = shot.scale.label
+                        val scaleCell = shot.scale.label
                         val charCell = shot.characterIds
                             .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
                             .distinct()
@@ -138,7 +141,7 @@ object StoryboardMarkdownCodec {
                             if (it == "-") "-" else escapeCell(it)
                         }
                         appendLine(
-                            "| $shotNumCell | ${escapeCell(scaleCamCell)} | ${escapeCell(charCell)} | " +
+                            "| $shotNumCell | ${escapeCell(scaleCell)} | ${escapeCell(charCell)} | " +
                                 "${escapeCell(sceneCell)} | ${escapeCell(moodCell)} | $visualCell | " +
                                 "$narrationCell | $dialogueCell |"
                         )
@@ -172,17 +175,20 @@ object StoryboardMarkdownCodec {
         var currentEpisodeTitle = ""
         var currentRows = mutableListOf<ParsedMarkdownShotRow>()
         var pendingEpisodeId: String? = null
-        var tableColumnMode: Int = 0 // 0 = outside table, 9 = 9-col, 6 = legacy 6-col
+        var tableColumnMode = 0
+        var malformedLine: Int? = null
         var hasStartedBlock = false
 
         fun flushCurrentBlock() {
-            if (hasStartedBlock && (currentRows.isNotEmpty() || currentEpisodeId != null || currentEpisodeNumber != null)) {
+            if (hasStartedBlock && (currentRows.isNotEmpty() || malformedLine != null ||
+                    currentEpisodeId != null || currentEpisodeNumber != null)) {
                 blocks.add(
                     ParsedMarkdownEpisodeBlock(
                         episodeId = currentEpisodeId,
                         episodeNumber = currentEpisodeNumber,
                         title = currentEpisodeTitle,
-                        rows = currentRows.toList()
+                        rows = currentRows.toList(),
+                        malformedLine = malformedLine
                     )
                 )
             }
@@ -190,12 +196,13 @@ object StoryboardMarkdownCodec {
             currentEpisodeNumber = null
             currentEpisodeTitle = ""
             currentRows = mutableListOf()
+            malformedLine = null
             hasStartedBlock = false
             tableColumnMode = 0
         }
 
         val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        for (rawLine in lines) {
+        for ((index, rawLine) in lines.withIndex()) {
             val line = rawLine.trim()
             if (line.isEmpty()) {
                 tableColumnMode = 0
@@ -219,9 +226,7 @@ object StoryboardMarkdownCodec {
             }
 
             if (epAnchorMatch != null && !line.startsWith("|")) {
-                if (hasStartedBlock && currentRows.isNotEmpty()) {
-                    flushCurrentBlock()
-                }
+                if (hasStartedBlock) flushCurrentBlock()
                 pendingEpisodeId = epAnchorMatch.groupValues[1].trim()
                 continue
             }
@@ -234,45 +239,31 @@ object StoryboardMarkdownCodec {
             }
 
             val rawCells = splitMarkdownRow(line)
-            if (rawCells.size < 6) continue
-
-            // Skip separator row (| --- | --- | ...)
-            if (rawCells.all { SEPARATOR_CELL_REGEX.matches(it.trim()) }) {
+            if (rawCells.isNotEmpty() && rawCells.all { SEPARATOR_CELL_REGEX.matches(it) }) continue
+            val firstCellPlain = ANY_HTML_COMMENT_REGEX.replace(rawCells.firstOrNull().orEmpty(), "").trim()
+            val header = isHeaderRow(firstCellPlain, rawCells)
+            if (tableColumnMode == 0 && !header && rawCells.size < 6 &&
+                !SHOT_INDEX_REGEX.matches(firstCellPlain) && !SHOT_ANCHOR_REGEX.containsMatchIn(line)) {
                 continue
             }
 
-            // Detect header row
-            val firstCellPlain = ANY_HTML_COMMENT_REGEX.replace(rawCells[0], "").trim()
-            if (isHeaderRow(firstCellPlain, rawCells)) {
-                tableColumnMode = if (rawCells.size >= 8) 8 else 6
-                if (!hasStartedBlock) {
-                    hasStartedBlock = true
-                    currentEpisodeId = pendingEpisodeId
-                    pendingEpisodeId = null
-                }
-                continue
-            }
-
-            // Data row
             if (!hasStartedBlock) {
                 hasStartedBlock = true
                 currentEpisodeId = pendingEpisodeId
                 pendingEpisodeId = null
             }
-
-            val effectiveMode = when {
-                tableColumnMode == 8 || rawCells.size >= 8 -> 8
-                else -> 6
+            val width = rawCells.size
+            if (header) tableColumnMode = width
+            val truncatedHeader = header && width == 6 && rawCells[2] == "角色"
+            if (truncatedHeader || (width != 6 && width != 8 && width != 9) ||
+                (tableColumnMode != 0 && width != tableColumnMode)) {
+                malformedLine = malformedLine ?: (index + 1)
+                continue
             }
-
-            val parsedRow = if (effectiveMode == 8) {
-                parseNineColumnRow(rawCells)
-            } else {
-                parseLegacySixColumnRow(rawCells)
-            }
-            if (parsedRow != null) {
-                currentRows.add(parsedRow)
-            }
+            if (header) continue
+            tableColumnMode = width
+            val parsedRow = if (width == 6) parseLegacySixColumnRow(rawCells) else parseEightColumnRow(rawCells)
+            if (parsedRow != null) currentRows.add(parsedRow)
         }
 
         flushCurrentBlock()
@@ -284,10 +275,10 @@ object StoryboardMarkdownCodec {
         episodeId: String,
         episodeNumber: Int? = null
     ): ParsedMarkdownEpisodeBlock? {
-        blocks.firstOrNull { it.episodeId == episodeId && it.rows.isNotEmpty() }?.let { return it }
+        val nonEmptyBlocks = blocks.filter { it.rows.isNotEmpty() || it.malformedLine != null }
+        nonEmptyBlocks.firstOrNull { it.episodeId == episodeId }?.let { return it }
         // If the Markdown explicitly declares episode IDs, never silently fall back to another episode (e.g. Episode 1).
         if (blocks.any { !it.episodeId.isNullOrBlank() }) return null
-        val nonEmptyBlocks = blocks.filter { it.rows.isNotEmpty() }
         if (episodeNumber != null) {
             nonEmptyBlocks.firstOrNull { it.episodeNumber == episodeNumber }?.let { return it }
             if (nonEmptyBlocks.any { it.episodeNumber != null }) return null
@@ -309,7 +300,7 @@ object StoryboardMarkdownCodec {
     ): MarkdownImportPreview {
         val blocks = decode(markdown)
         val targetBlock = resolveTargetEpisodeBlock(blocks, episodeId)
-        val rows = targetBlock?.rows.orEmpty()
+        val rows = targetBlock?.requireCompleteRows().orEmpty()
         return mergeIntoExistingShots(
             projectId = projectId,
             episodeId = episodeId,
@@ -560,7 +551,7 @@ object StoryboardMarkdownCodec {
             (normalizedCells.any { it == "画面描述" } && normalizedCells.any { it == "时长" || it == "对白" })
     }
 
-    private fun parseNineColumnRow(cells: List<String>): ParsedMarkdownShotRow? {
+    private fun parseEightColumnRow(cells: List<String>): ParsedMarkdownShotRow? {
         val shotCellRaw = cells[0]
         val shotId = SHOT_ANCHOR_REGEX.find(shotCellRaw)?.groupValues?.getOrNull(1)?.trim()
         val shotCellPlain = ANY_HTML_COMMENT_REGEX.replace(shotCellRaw, "").trim()
@@ -571,7 +562,7 @@ object StoryboardMarkdownCodec {
             return null
         }
 
-        val (scaleRaw, cameraRaw) = splitScaleAndCamera(unescapeCell(cells[1]))
+        val scaleRaw = parseScaleCell(unescapeCell(cells[1]))
         val charCell = normalizeOptionalCell(unescapeCell(cells[2]))
         val characterNames = if (charCell.isEmpty()) {
             emptyList()
@@ -601,7 +592,6 @@ object StoryboardMarkdownCodec {
         val emotionMood = normalizeOptionalCell(unescapeCell(cells[4]))
         val narration = normalizeOptionalCell(unescapeCell(cells[6]))
         val dialogue = normalizeOptionalCell(unescapeCell(cells[7]))
-        val durationSec = DURATION_REGEX.find(unescapeCell(cells.getOrNull(8).orEmpty()))?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         return ParsedMarkdownShotRow(
             shotId = shotId,
@@ -628,10 +618,9 @@ object StoryboardMarkdownCodec {
             return null
         }
 
-        val (scaleRaw, cameraRaw) = splitScaleAndCamera(unescapeCell(cells[1]))
+        val scaleRaw = parseScaleCell(unescapeCell(cells[1]))
         val narration = normalizeOptionalCell(unescapeCell(cells[3]))
         val dialogue = normalizeOptionalCell(unescapeCell(cells[4]))
-        val durationSec = DURATION_REGEX.find(unescapeCell(cells[5]))?.groupValues?.getOrNull(1)?.toIntOrNull()
 
         return ParsedMarkdownShotRow(
             shotId = shotId,
@@ -644,16 +633,8 @@ object StoryboardMarkdownCodec {
         )
     }
 
-    private fun splitScaleAndCamera(raw: String): Pair<String, String> {
-        val clean = raw.trim()
-        if (clean.isEmpty() || clean in EMPTY_PLACEHOLDERS) return "" to ""
-        val parts = clean.split("/", "／", "|", "｜").map { it.trim() }.filter { it.isNotEmpty() }
-        return when (parts.size) {
-            0 -> "" to ""
-            1 -> parts[0] to ""
-            else -> parts[0] to parts[1]
-        }
-    }
+    private fun parseScaleCell(raw: String): String = normalizeOptionalCell(raw)
+        .split('/', '／', '|', '｜').firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
     private fun parseShotScale(raw: String): ShotScale? {
         val clean = raw.trim()

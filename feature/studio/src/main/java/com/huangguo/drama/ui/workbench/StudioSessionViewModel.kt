@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Wave-10 Studio session ViewModel backed by [SavedStateHandle] so core workbench navigation,
- * episode selection, shot filter, multi-select state, highlight target, and publish platform
+ * episode selection, shot filter, multi-select state, and highlight target
  * survive configuration changes and process death.
  */
 class StudioSessionViewModel(
@@ -32,9 +32,6 @@ class StudioSessionViewModel(
 
     val pendingHighlightShotId: StateFlow<String?> =
         savedStateHandle.getStateFlow(KEY_PENDING_HIGHLIGHT_SHOT_ID, null)
-
-    val selectedPublishPlatform: StateFlow<String> =
-        savedStateHandle.getStateFlow(KEY_SELECTED_PUBLISH_PLATFORM, DEFAULT_PUBLISH_PLATFORM)
 
     fun selectTab(tabIndex: Int) {
         savedStateHandle[KEY_SELECTED_TAB] = tabIndex.coerceAtLeast(0)
@@ -99,10 +96,6 @@ class StudioSessionViewModel(
         return current
     }
 
-    fun setPublishPlatform(platform: String) {
-        savedStateHandle[KEY_SELECTED_PUBLISH_PLATFORM] = platform.trim().ifEmpty { DEFAULT_PUBLISH_PLATFORM }
-    }
-
     private fun readPersistedShotIds(): Set<String> {
         val stored = savedStateHandle.get<ArrayList<String>>(KEY_SELECTED_SHOT_IDS).orEmpty()
         return stored.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toCollection(LinkedHashSet())
@@ -121,10 +114,8 @@ class StudioSessionViewModel(
         const val KEY_WAVE8_MULTI_SELECT_MODE = "studio_wave8_multi_select_mode"
         const val KEY_SELECTED_SHOT_IDS = "studio_selected_shot_ids"
         const val KEY_PENDING_HIGHLIGHT_SHOT_ID = "studio_pending_highlight_shot_id"
-        const val KEY_SELECTED_PUBLISH_PLATFORM = "studio_selected_publish_platform"
 
         const val DEFAULT_TAB = 0
         const val DEFAULT_SHOT_STATUS_FILTER = "ALL"
-        const val DEFAULT_PUBLISH_PLATFORM = "BILIBILI_1080P"
     }
 }

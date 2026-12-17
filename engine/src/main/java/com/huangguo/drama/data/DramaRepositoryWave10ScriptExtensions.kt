@@ -251,7 +251,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
 }
 
 /**
- * 双向导入分镜脚本 Markdown（兼容新版 9 列与旧版 6 列）：
+ * 导入 8 列分镜脚本 Markdown，兼容旧版 9 列和 6 列。
  * 导入前自动创建章节快照，按 `shotId` 锚点优先、`shotIndex` 回退对齐，按创作字段变化使媒体失效并跳过已锁定分镜，
  * 随后原子持久化。
  */
@@ -281,7 +281,7 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
         episodeId = cleanEpisodeId,
         episodeNumber = episode.episodeNumber
     )
-    val parsedRows = targetBlock?.rows.orEmpty()
+    val parsedRows = targetBlock?.requireCompleteRows().orEmpty()
     require(parsedRows.isNotEmpty()) {
         "未能从 Markdown 中解析出与第${episode.episodeNumber}章匹配的有效分镜行，已中止导入以保护现有分镜"
     }

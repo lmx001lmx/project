@@ -159,7 +159,7 @@ fun Wave8StorageAndDiagnosticsCard(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "包含编解码体检、脱敏配置摘要、滚动崩溃日志与失败任务日志（自动剔除 API Key/Token）",
+                text = "包含脱敏配置摘要、滚动崩溃日志与失败任务日志（自动剔除 API Key/Token）",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )

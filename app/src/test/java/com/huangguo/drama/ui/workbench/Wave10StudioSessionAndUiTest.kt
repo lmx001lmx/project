@@ -19,7 +19,6 @@ class Wave10StudioSessionAndUiTest {
         assertFalse(vm.wave8MultiSelectMode.value)
         assertTrue(vm.selectedShotIds.value.isEmpty())
         assertNull(vm.pendingHighlightShotId.value)
-        assertEquals(StudioSessionViewModel.DEFAULT_PUBLISH_PLATFORM, vm.selectedPublishPlatform.value)
     }
 
     @Test
@@ -33,7 +32,6 @@ class Wave10StudioSessionAndUiTest {
         first.enterMultiSelect("shot_1")
         first.toggleShotSelection("shot_2")
         first.setPendingHighlightShot("shot_9")
-        first.setPublishPlatform("DOUYIN_1080P")
 
         // Verify SavedStateHandle stores selectedShotIds as ArrayList<String>
         val persistedList = handle.get<ArrayList<String>>(StudioSessionViewModel.KEY_SELECTED_SHOT_IDS)
@@ -48,7 +46,6 @@ class Wave10StudioSessionAndUiTest {
         assertTrue(restored.wave8MultiSelectMode.value)
         assertEquals(setOf("shot_1", "shot_2"), restored.selectedShotIds.value)
         assertEquals("shot_9", restored.pendingHighlightShotId.value)
-        assertEquals("DOUYIN_1080P", restored.selectedPublishPlatform.value)
     }
 
     @Test
@@ -149,7 +146,7 @@ class Wave10StudioSessionAndUiTest {
     }
 
     @Test
-    fun normalizationGuardsNegativeTabAndBlankFilterOrPlatform() {
+    fun normalizationGuardsNegativeTabAndBlankFilter() {
         val vm = StudioSessionViewModel(SavedStateHandle())
 
         vm.selectTab(-3)
@@ -157,8 +154,5 @@ class Wave10StudioSessionAndUiTest {
 
         vm.setShotStatusFilter("   ")
         assertEquals(StudioSessionViewModel.DEFAULT_SHOT_STATUS_FILTER, vm.shotStatusFilter.value)
-
-        vm.setPublishPlatform("   ")
-        assertEquals(StudioSessionViewModel.DEFAULT_PUBLISH_PLATFORM, vm.selectedPublishPlatform.value)
     }
 }
