@@ -2,7 +2,7 @@
 
 # 小说 AI 漫画工作台 (Android)
 
-[![Android CI & APK Build](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml/badge.svg?branch=feat/comic-studio-only)](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml)
+[![Android CI & APK Build](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml/badge.svg?branch=main)](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml)
 
 面向**长篇小说 → 忠实原著 AI 漫画创作与多格式发行**全生命周期的原生 Android 对话式 AI 漫画工作台（Kotlin + Jetpack Compose + Material 3 + Room v6 + WorkManager + DataStore + OkHttp + Coil）。
 
@@ -46,7 +46,7 @@
   ./gradlew lintDebug assembleRelease  # 运行 Lint 与未混淆 Release 构建
   ```
 - **GitHub Actions CI**：推送至 `main`、`master` 或 `feat/comic-studio-only` 分支（或手动触发 `workflow_dispatch`）将自动执行单元测试、Debug/Release 构建与 Lint 检查，并产出 `huangguo-comic-debug-apk` 构建产物。
-- **最新构建验证（`feat/comic-studio-only`）**：
+- **最新构建验证（`main`）**：
   - 状态：**通过**（[Run #50026391285](https://github.com/lmx001lmx/project/actions/runs/50026391285)，基于 `b0301b8`）
   - 单元测试：`710 / 710` 全部通过（`testDebugUnitTest`）
   - 构建与 Lint：`assembleDebug`、`lintDebug`、`assembleRelease` 均通过（0 错误）
