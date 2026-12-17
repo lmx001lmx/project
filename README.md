@@ -46,6 +46,11 @@
   ./gradlew lintDebug assembleRelease  # 运行 Lint 与未混淆 Release 构建
   ```
 - **GitHub Actions CI**：推送至 `main`、`master` 或 `feat/comic-studio-only` 分支（或手动触发 `workflow_dispatch`）将自动执行单元测试、Debug/Release 构建与 Lint 检查，并产出 `huangguo-comic-debug-apk` 构建产物。
+- **最新构建验证（`feat/comic-studio-only`）**：
+  - 状态：**通过**（[Run #50026391285](https://github.com/lmx001lmx/project/actions/runs/50026391285)，基于 `b0301b8`）
+  - 单元测试：`710 / 710` 全部通过（`testDebugUnitTest`）
+  - 构建与 Lint：`assembleDebug`、`lintDebug`、`assembleRelease` 均通过（0 错误）
+  - 可下载产物：`huangguo-comic-debug-apk`（约 17.6 MB）、`unit-test-reports`、`android-lint-reports`
 
 ## 模块结构（13 个 Gradle 模块）
 
