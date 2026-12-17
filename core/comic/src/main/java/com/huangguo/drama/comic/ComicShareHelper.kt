@@ -399,6 +399,17 @@ object ComicShareHelper {
         require(files.distinctBy { it.name }.size == files.size) { "分享文件名重复" }
 
         val shareRoot = File(context.cacheDir, "comic_share")
+        val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        val root = shareRoot.canonicalFile
+        check(root.parentFile == context.cacheDir.canonicalFile && root.name == "comic_share") { "漫画分享目录无效" }
+        root.listFiles()?.forEach { dir ->
+            if (dir.lastModified() !in 1L until cutoff || runCatching { UUID.fromString(dir.name).toString() }.getOrNull() != dir.name) return@forEach
+            runCatching {
+                if (dir.canonicalFile != dir || !dir.isDirectory) return@runCatching
+                dir.listFiles()?.filter { it.canonicalFile == it && it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+                dir.delete()
+            }
+        }
         val shareDir = File(shareRoot, UUID.randomUUID().toString())
         check(shareDir.mkdirs()) { "无法创建漫画分享目录" }
 

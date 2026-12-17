@@ -350,8 +350,7 @@ fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double {
 /**
  * 为一次可能产生费用的远端调用做原子“校验 + 在途预留”。
  *
- * 仅做预算校验存在 TOCTOU 竞态：并发调用会同时通过校验，随后一起超额消费。
- * 这里在账本锁内完成校验并登记预留，预留期间并发调用会把这笔金额计入硬预算。
+ * 在账本锁内登记请求，避免并发操作重复记账。
  *
  * 结束时：
  * - 本地合成、缓存命中或明确拒单：释放预留；传输中断时保留待核对金额；
@@ -426,7 +425,7 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
                 // Only the submission response can release a rejected charge. A later GET cannot.
                 if (appendFailed || (submission.unresolved && !chargeAttempted)) {
                     BudgetLedgerCoordinator.markAwaitingReconciliation(toRelease)
-                    // 费用已发生但账本没写进去：保留预留，避免硬预算把这笔消费当作零。
+                    // 写入失败时保留预留以便对账。
                     runCatching {
                         dao.insertTaskLog(
                             TaskLogEntry(
@@ -465,82 +464,6 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
             throw e
         } catch (_: Exception) {
             throw BudgetExceededException("导入费用账本尚未恢复，已暂停远端调用（$stageLabel）")
-        }
-        currentCoroutineContext()[BatchCostLimit]?.checkNext(this, estimatedNextCostCny, stageLabel)
-        val operation = currentCoroutineContext()[OperationCosts]
-        if (operation != null && operation.maxCostCny != null &&
-            batchCostCny(operation.id) + estimatedNextCostCny > operation.maxCostCny + 1e-9) {
-            throw BudgetExceededException("已超出本次智能体操作的费用上限，请重新核价（$stageLabel）")
-        }
-        // Another entry point may have used project funds since the tool was priced.
-        if (operation?.projectCapCny != null &&
-            projectBudgetUsageCny(projectId) + estimatedNextCostCny > operation.projectCapCny + 1e-9) {
-            throw BudgetExceededException("项目可用预算已变化，请重新核价（$stageLabel）")
-        }
-    }
-    val governance = if (estimatedNextCostCny > 0.0) configStore.requireCostGovernanceConfig().sanitized()
-        else configStore.getCostGovernanceConfig().sanitized()
-    // Agent 审批只影响会话策略，不能豁免用户单独配置的任一硬限额。
-    if (!governance.hardStopEnabled) return
-    val hasMonthlyCap = governance.monthlyBudgetCapCny > 0.0
-    val hasProjectCap = governance.projectBudgetCapCny > 0.0
-    if (!hasMonthlyCap && !hasProjectCap) return
-
-    val nextCost = estimatedNextCostCny
-    BudgetLedgerCoordinator.withLedgerLock {
-        val (entries, reservations) = try {
-            readBudgetEntries() to BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            throw BudgetExceededException("无法核实费用账本或预算预留，已暂停远端调用（$stageLabel）")
-        }
-        val pending = reservations.outstandingAfter(entries)
-        val nowMs = System.currentTimeMillis()
-        val monthStartMs = Calendar.getInstance().apply {
-            timeInMillis = nowMs
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
-        if (hasMonthlyCap) {
-            val monthlySpent = entries.sumOf { entry ->
-                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
-                if (!entry.historicalCopy && entry.timestamp >= monthStartMs) amount else 0.0
-            }
-            val inFlightMonthly = pending.filter { it.createdAtMs >= monthStartMs }.sumOf { it.amountCny }
-            val effectiveMonthlySpent = monthlySpent + inFlightMonthly
-            if (effectiveMonthlySpent + nextCost > governance.monthlyBudgetCapCny + 1e-9) {
-                throw BudgetExceededException(
-                    "已触发月度预算硬熔断（$stageLabel）：本月累计 ¥${String.format(Locale.US, "%.2f", effectiveMonthlySpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过月度上限 ¥${String.format(Locale.US, "%.2f", governance.monthlyBudgetCapCny)}"
-                )
-            }
-        }
-
-        val cleanProjectId = projectId.trim()
-        if (hasProjectCap && cleanProjectId.isNotEmpty()) {
-            val needsShotContext = entries.any { entry ->
-                entry.projectId.isBlank() &&
-                    entry.shotId.isNotBlank() &&
-                    entry.amountCny.isFinite() &&
-                    entry.amountCny > 0.0
-            }
-            val context = if (needsShotContext) buildLedgerShotContext(strict = true) else emptyMap()
-            val projectSpent = entries.sumOf { entry ->
-                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
-                val belongs = entry.projectId.trim().ifBlank { context[entry.shotId]?.projectId.orEmpty() } == cleanProjectId
-                if (belongs) amount else 0.0
-            }
-            val inFlightProject = pending.filter { it.projectId == cleanProjectId }.sumOf { it.amountCny }
-            val effectiveProjectSpent = projectSpent + inFlightProject
-            if (effectiveProjectSpent + nextCost > governance.projectBudgetCapCny + 1e-9) {
-                throw BudgetExceededException(
-                    "已触发项目预算硬熔断（$stageLabel）：该项目累计 ¥${String.format(Locale.US, "%.2f", effectiveProjectSpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过项目上限 ¥${String.format(Locale.US, "%.2f", governance.projectBudgetCapCny)}"
-                )
-            }
         }
     }
 }

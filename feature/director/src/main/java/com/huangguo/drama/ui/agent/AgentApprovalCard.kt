@@ -65,15 +65,8 @@ import java.util.Locale
 @Composable
 internal fun AgentApprovalCard(
     approval: AgentApprovalRequest,
-    sessionState: AgentSessionState,
     isSubmittingApproval: Boolean,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
-    onUpdatePolicyAndRespondApproval: (
-        newPolicy: AgentApprovalPolicy,
-        approvalId: String,
-        approved: Boolean,
-        feedback: String
-    ) -> Unit
 ) {
     var feedbackText by rememberSaveable(approval.id) { mutableStateOf("") }
 
@@ -200,59 +193,6 @@ internal fun AgentApprovalCard(
                 }
             }
 
-            // Budget bar for BUDGET_LIMIT
-            if (approval.kind == ApprovalKind.BUDGET_LIMIT) {
-                // Show the trigger snapshot rather than substituting a later policy or session total.
-                val request = approval.sanitized()
-                val cap = request.budgetCapCny
-                val spent = request.currentSpentCny
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(HuangguoColors.InsetSurface)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "审批计入 ¥${String.format(Locale.US, "%.2f", spent)}",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (cap > 0.0) String.format(Locale.US, "项目审批阈值 ¥%.2f", cap) else "每次付费前审批",
-                            color = HuangguoColors.WarningInk,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    if (cap > 0.0) {
-                        LinearProgressIndicator(
-                            progress = { (spent / cap).toFloat().coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(7.dp)
-                                .clip(RoundedCornerShape(999.dp)),
-                            color = HuangguoColors.FlameOrange,
-                            trackColor = HuangguoColors.BorderSubtle
-                        )
-                    }
-                    if (approval.estimatedCostCny > 0.0) {
-                        Text(
-                            text = "本步预计新增费用：¥${String.format(Locale.US, "%.2f", approval.estimatedCostCny)}",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                }
-            }
-
             when (approval.kind) {
                 ApprovalKind.CHARACTER_PORTRAITS -> {
                     Button(
@@ -321,74 +261,7 @@ internal fun AgentApprovalCard(
                     }
                 }
 
-                ApprovalKind.BUDGET_LIMIT -> {
-                    val meta = remember(approval.metadataJson) {
-                        runCatching { Json.parseToJsonElement(approval.metadataJson).jsonObject }.getOrNull()
-                    }
-                    val metaSpent = (meta?.get("current_spent_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.currentSpentCny
-                    val metaCap = (meta?.get("budget_cap_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.budgetCapCny
-                    val metaEstimated = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it >= 0.0 } ?: approval.estimatedCostCny
-                    val metaAllowance = (meta?.get("requested_allowance_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it > 0.0 }
-                    val baseCap = maxOf(
-                        metaCap,
-                        sessionState.approvalPolicy.budgetCapCny,
-                        sessionState.spentCny,
-                        metaSpent
-                    )
-                    val nextCap = if (metaAllowance != null) {
-                        maxOf(baseCap, metaSpent + metaEstimated, metaSpent + metaAllowance)
-                    } else {
-                        maxOf(baseCap, metaSpent + metaEstimated) + 200.0
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                if (!isSubmittingApproval) {
-                                    onRespondApproval(approval.id, false, "用户选择暂停任务")
-                                }
-                            },
-                            enabled = !isSubmittingApproval,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("暂停", color = HuangguoColors.TextSecondary)
-                        }
-                        Button(
-                            onClick = {
-                                if (!isSubmittingApproval) {
-                                    onRespondApproval(approval.id, true, "")
-                                }
-                            },
-                            enabled = !isSubmittingApproval,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = HuangguoColors.MangoGold,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1.5f)
-                        ) {
-                            Text(
-                                text = if (isSubmittingApproval) {
-                                    "正在提交…"
-                                } else if (sessionState.approvalPolicy.budgetCapCny <= 0.0) {
-                                    "本次放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
-                                } else {
-                                    "本会话放行至 ¥${String.format(Locale.ROOT, "%.2f", nextCap)} 并继续"
-                                },
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-
+                ApprovalKind.BUDGET_LIMIT -> Unit
                 ApprovalKind.COMIC_MUTATION -> {
                     Button(onClick = { onRespondApproval(approval.id, true, "") }, enabled = !isSubmittingApproval) {
                         Text("确认${approval.title}")

@@ -96,9 +96,13 @@ internal fun ProjectLibraryRoute(
                     repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
                 }.onFailure { backgroundNotice = "《${created.title}》已创建，${stage}失败：${it.message ?: "请在本项目重试"}" }
                 onOpenProject(created.id)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { backgroundNotice = "创建未完成：${e.message ?: "请检查项目列表"}" }
-            finally { isCreatingProject = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                backgroundNotice = "创建未完成：${e.message ?: "请检查项目列表"}"
+            } finally {
+                isCreatingProject = false
+            }
         }
     }
 
@@ -157,7 +161,8 @@ internal fun ProjectLibraryRoute(
                         onOpenProject(created.id)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        backgroundNotice = "模板建项失败：${error.message ?: "请检查模板"}"
                     } finally {
                         isCreatingProject = false
                     }

@@ -80,14 +80,7 @@ fun AgentSettingsHubScreen(
     }
 
     val approvalSummary = remember(approvalPolicy, spentCny) {
-        val modeLabel = when {
-            !approvalPolicy.pauseAfterCharacterPortraits &&
-                !approvalPolicy.pauseOnBudgetLimit &&
-                !approvalPolicy.pauseAfterChapterStoryboard -> "自动执行（硬限额仍生效）"
-            !approvalPolicy.pauseAfterCharacterPortraits &&
-                !approvalPolicy.pauseAfterChapterStoryboard -> "仅预算审批"
-            else -> "关键节点手动审批"
-        }
+        val modeLabel = if (approvalPolicy.pauseAfterCharacterPortraits) "手动确认" else "自动通过"
         val capLabel = approvalPolicy.budgetApprovalLabel()
         val spentLabel = if (spentCny.isFinite() && spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.2f", spentCny)}" else ""
         "$modeLabel · $capLabel$spentLabel"
@@ -161,8 +154,8 @@ fun AgentSettingsHubScreen(
             }
 
             WarmPaperSettingRow(
-                title = "审批与预算策略",
-                subtitle = "控制定妆照、分集开拍与项目累计预算阈值（注：「费用管控」中的项目/月度硬熔断始终独立生效）。",
+                title = "定妆照确认",
+                subtitle = "选择角色定妆后是否暂停。费用自动统计。",
                 value = approvalSummary,
                 onClick = { showApprovalDialog = true }
             )

@@ -59,7 +59,7 @@ private val StudioPrimaryBlue = Color(0xFF2563EB)
 /**
  * 制片人项目总览仪表盘弹窗（Clean Light Studio 风格）。
  *
- * 展示 6 阶段生产漏斗、预算燃尽与完工估算（EAC）、质量风控摘要以及可点击直达对应 Tab/章节/分镜的阻断清单。
+ * 展示 生产进度、费用统计与完工估算（EAC）、质量风控摘要以及可点击直达对应 Tab/章节/分镜的阻断清单。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -104,7 +104,7 @@ fun ProjectProducerDashboardSheet(
                             fontWeight = FontWeight.Bold
                         )
                         val subtitle = report?.projectTitle?.takeIf { it.isNotBlank() }
-                            ?: "生产进度 · 预算燃尽 · 质量风控"
+                            ?: "生产进度 · 费用统计 · 质量风控"
                         Text(
                             text = subtitle,
                             color = HuangguoColors.TextSecondary,
@@ -291,11 +291,7 @@ private fun ProducerOverviewKpiRow(report: ProjectProducerDashboardReport) {
         DashboardKpiTile(
             label = "预计总计",
             value = "¥${formatDashboardCny(report.budget.projectedTotalCny)}",
-            accentColor = if (report.budget.isOverBudgetProjected || report.budget.isCapExceeded) {
-                HuangguoColors.CrimsonHot
-            } else {
-                HuangguoColors.TextPrimary
-            },
+            accentColor = HuangguoColors.TextPrimary,
             modifier = Modifier.weight(1f)
         )
         DashboardKpiTile(
@@ -359,7 +355,7 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "6 阶段生产漏斗",
+                text = "生产进度",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
@@ -372,7 +368,7 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "失败镜头 ${funnel.failedVideoShots}",
+                        text = "失败分格 ${funnel.failedVideoShots}",
                         color = HuangguoColors.ErrorInk,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -394,25 +390,13 @@ private fun ProductionFunnelCard(funnel: ProductionFunnelMetrics) {
             ratio = funnel.characterReadyRatio
         )
         FunnelStageProgressRow(
-            label = "3. 视频成片",
+            label = "3. 分格绘制",
             done = funnel.completedVideoShots,
             total = funnel.totalShots,
             ratio = funnel.videoCompletionRatio
         )
         FunnelStageProgressRow(
-            label = "4. 语音配音",
-            done = funnel.voicedShots,
-            total = funnel.speechShots,
-            ratio = funnel.voiceCompletionRatio
-        )
-        FunnelStageProgressRow(
-            label = "5. 口型同步",
-            done = funnel.lipSyncedShots,
-            total = funnel.eligibleLipSyncShots,
-            ratio = funnel.lipSyncCompletionRatio
-        )
-        FunnelStageProgressRow(
-            label = "6. 成片交付",
+            label = "4. 漫画交付",
             done = funnel.exportedEpisodes,
             total = funnel.totalEpisodes,
             ratio = funnel.exportCompletionRatio
@@ -460,11 +444,6 @@ private fun FunnelStageProgressRow(
 
 @Composable
 private fun BudgetBurndownCard(budget: ProjectBudgetBurndown) {
-    val barColor = when {
-        budget.isCapExceeded || budget.isOverBudgetProjected -> HuangguoColors.CrimsonHot
-        budget.hasBudgetCap && budget.burnRatio * 100f >= budget.warningThresholdPercent -> HuangguoColors.FlameOrange
-        else -> StudioPrimaryBlue
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -480,20 +459,10 @@ private fun BudgetBurndownCard(budget: ProjectBudgetBurndown) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "预算燃尽与完工估算 (EAC)",
+                text = "费用统计与完工估算 (EAC)",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = if (budget.hasBudgetCap) {
-                    "上限 ¥${formatDashboardCny(budget.projectBudgetCapCny)}"
-                } else {
-                    "未设置项目上限"
-                },
-                color = HuangguoColors.TextSecondary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
             )
         }
 
@@ -504,37 +473,6 @@ private fun BudgetBurndownCard(budget: ProjectBudgetBurndown) {
             BudgetMetricColumn(label = "实际已花", value = "¥${formatDashboardCny(budget.actualSpentCny)}")
             BudgetMetricColumn(label = "剩余预估", value = "¥${formatDashboardCny(budget.remainingEstimatedCny)}")
             BudgetMetricColumn(label = "预计总计", value = "¥${formatDashboardCny(budget.projectedTotalCny)}")
-        }
-
-        if (budget.hasBudgetCap) {
-            LinearProgressIndicator(
-                progress = { budget.burnRatio.coerceIn(0f, 1f) },
-                color = barColor,
-                trackColor = StudioCanvasBg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp)
-                    .clip(RoundedCornerShape(4.dp))
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "当前消耗 ${(budget.burnRatio * 100f).roundToInt()}% · 预警线 ${budget.warningThresholdPercent}%",
-                    color = HuangguoColors.TextSecondary,
-                    fontSize = 11.sp
-                )
-                if (budget.projectedOverrunCny > 0.0) {
-                    Text(
-                        text = "预计超支 ¥${formatDashboardCny(budget.projectedOverrunCny)}",
-                        color = HuangguoColors.ErrorInk,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
         }
 
         if (budget.rejectedCount > 0) {
@@ -736,7 +674,7 @@ private fun producerTargetTabLabel(targetTab: Int): String = when (targetTab) {
     0 -> "剧本"
     1 -> "资产"
     2 -> "分镜"
-    3 -> "合成"
+    3 -> "漫画导出"
     else -> "工作台"
 }
 

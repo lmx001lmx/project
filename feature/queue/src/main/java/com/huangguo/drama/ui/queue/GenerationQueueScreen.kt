@@ -54,7 +54,8 @@ private enum class QueueTaskFilter(
 ) {
     ALL("全部", "queue_filter_all"),
     RUNNING("进行中", "queue_filter_running"),
-    FAILED("失败", "queue_filter_failed")
+    FAILED("失败", "queue_filter_failed"),
+    CANCELLED("已取消", "queue_filter_cancelled")
 }
 
 private enum class QueueLogFilter(val label: String) {
@@ -87,8 +88,6 @@ fun GenerationQueueScreen(
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
-    var budgetCheckpoint by remember { mutableStateOf<BatchCheckpointUiItem?>(null) }
-    var budgetInput by remember { mutableStateOf("") }
     var confirmCancelAll by remember(onCancelAllWork != null) { mutableStateOf(false) }
     if (confirmCancelAll && onCancelAllWork != null) {
         DestructiveActionDialog(
@@ -124,6 +123,7 @@ fun GenerationQueueScreen(
             QueueTaskFilter.ALL -> activeTasks
             QueueTaskFilter.RUNNING -> activeTasks.filter { it.isRunning }
             QueueTaskFilter.FAILED -> activeTasks.filter { isQueueTaskFailed(it) }
+            QueueTaskFilter.CANCELLED -> activeTasks.filter { it.isCancelled }
         }
     }
 
@@ -493,6 +493,7 @@ fun GenerationQueueScreen(
                             QueueTaskFilter.ALL -> activeTasks.size
                             QueueTaskFilter.RUNNING -> runningCount
                             QueueTaskFilter.FAILED -> failedTaskCount
+                            QueueTaskFilter.CANCELLED -> activeTasks.count { it.isCancelled }
                         }
                         Text(
                             text = "${filter.label} ($count)",
@@ -547,7 +548,8 @@ fun GenerationQueueScreen(
                     task = task,
                     onPauseActiveBatch = onPauseActiveBatch,
                     onCancelTask = onCancelTask,
-                    onRetryTask = onRetryTask
+                    onRetryTask = onRetryTask,
+                    onOpenProject = onOpenProject
                 )
             }
         }
@@ -591,10 +593,6 @@ fun GenerationQueueScreen(
                     checkpoint = checkpoint,
                     onResumeCheckpoint = onResumeCheckpoint,
                     onDiscardCheckpoint = onDiscardCheckpoint,
-                    onRequestBudgetTopUp = { selected ->
-                        budgetCheckpoint = selected
-                        budgetInput = ""
-                    }
                 )
             }
         }
@@ -732,35 +730,6 @@ fun GenerationQueueScreen(
         }
     }
 
-    budgetCheckpoint?.let { checkpoint ->
-        val resumeItem = checkpoint.withResumeBudget(budgetInput)
-        AlertDialog(
-            onDismissRequest = { budgetCheckpoint = null },
-            title = { Text("提高任务预算") },
-            text = {
-                Column {
-                    val minimum = maxOf(checkpoint.accumulatedCostCny, checkpoint.previousComicCapCny)
-                    Text("已累计支出 ¥${String.format(Locale.US, "%.2f", checkpoint.accumulatedCostCny)}，请输入高于 ¥${String.format(Locale.US, "%.2f", minimum)} 的累计预算上限。")
-                    OutlinedTextField(
-                        value = budgetInput,
-                        onValueChange = { budgetInput = it },
-                        isError = budgetInput.isNotBlank() && resumeItem == null,
-                        label = { Text("新预算（元）") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = resumeItem != null, onClick = {
-                    if (resumeItem != null) {
-                        onResumeCheckpoint(resumeItem)
-                        budgetCheckpoint = null
-                    }
-                }) { Text("恢复任务") }
-            },
-            dismissButton = { TextButton(onClick = { budgetCheckpoint = null }) { Text("取消") } }
-        )
-    }
 }
 
 @Composable

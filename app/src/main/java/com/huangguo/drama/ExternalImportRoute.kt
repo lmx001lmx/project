@@ -38,7 +38,9 @@ internal fun rememberNovelImporter(
     var externalImportBanner by banner
     var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
-    fun directorTarget() = agentCore?.captureMessageTarget()
+    fun directorTarget() = agentCore?.let { core ->
+        core.captureMessageTarget().takeIf { core.isSessionReady(it.third) }
+    }
     val novelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) {
             pickerOriginDirectorTarget = null
@@ -54,7 +56,7 @@ internal fun rememberNovelImporter(
     }
     val reviewUri = pendingExternalUri ?: pickedUri
     if (reviewUri != null) key(reviewUri, pendingExternalUri != null) {
-        val reviewTarget = remember {
+        val originalTarget = remember {
             if (pendingExternalUri != null) directorTarget() else pickerOriginDirectorTarget
         }
         fun consume() {
@@ -90,11 +92,14 @@ internal fun rememberNovelImporter(
             },
             onSend = { novel ->
                 consume()
+                val reviewTarget = originalTarget ?: directorTarget()
                 if (reviewTarget == null) {
                     externalImportBanner = "原会话已失效，请重新选择小说文件"
                 } else if (agentCore != null) {
                     if (currentRoute != TopTab.DIRECTOR.route) {
-                        navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)
+                        if (!navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)) {
+                            navController.navigate(TopTab.DIRECTOR.route) { launchSingleTop = true }
+                        }
                     }
                     scope.launch {
                         runCatchingCancellable {

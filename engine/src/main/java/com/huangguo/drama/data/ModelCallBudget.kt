@@ -80,16 +80,6 @@ class BatchCostLimit(val operationId: String, val cap: Double, val carriedCost: 
         }
     }
     companion object Key : CoroutineContext.Key<BatchCostLimit>
-    @Volatile var paused = false
-
-    suspend fun checkNext(repository: DramaRepository, estimate: Double, label: String) {
-        if (cap == 0.0) return
-        if (paused || !estimate.isFinite() || estimate < 0.0 ||
-            carriedCost + repository.batchCostCny(operationId) + estimate > cap + 1e-9) {
-            paused = true
-            throw BudgetExceededException("已触达批次预算熔断上限（$label）")
-        }
-    }
 }
 
 internal fun List<BudgetReservation>.outstandingAfter(entries: List<ActualCostLedgerEntry>): List<BudgetReservation> {

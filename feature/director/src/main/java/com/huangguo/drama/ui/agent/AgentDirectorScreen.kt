@@ -143,6 +143,8 @@ fun AgentDirectorScreen(
     comicChapters: List<ComicChapterSummary> = emptyList(),
     activeComicChapter: ComicChapter? = null,
     isComicBusy: Boolean = false,
+    openComicExport: Boolean = false,
+    onComicProjectOpened: () -> Unit = {},
     comicStatusMessage: String = "",
     onCreateComicChapter: ((chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit)? = null,
     onCreateComicRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
@@ -175,12 +177,6 @@ fun AgentDirectorScreen(
     onResumeIncompleteComicBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
     onDiscardIncompleteComicBatch: ((ComicIncompleteBatch) -> Unit)? = null,
     comicStudioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
-    onUpdatePolicyAndRespondApproval: (
-        newPolicy: AgentApprovalPolicy,
-        approvalId: String,
-        approved: Boolean,
-        feedback: String
-    ) -> Unit
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -271,11 +267,7 @@ fun AgentDirectorScreen(
 
     val approvalShortLabel = remember(sessionState.approvalPolicy) {
         val p = sessionState.approvalPolicy
-        when {
-            !p.pauseAfterCharacterPortraits && !p.pauseOnBudgetLimit && !p.pauseAfterChapterStoryboard -> "审批:关"
-            !p.pauseAfterCharacterPortraits && !p.pauseAfterChapterStoryboard -> "审批:仅预算"
-            else -> "审批:开"
-        }
+        if (p.pauseAfterCharacterPortraits) "定妆确认开" else "定妆确认关"
     }
 
     val closeSubPage: () -> Unit = {
@@ -304,6 +296,17 @@ fun AgentDirectorScreen(
                     onSelectComicChapter(targetId)
                 }
                 activeSubPage = AgentSubPage.COMIC_READER
+            }
+        }
+    }
+    LaunchedEffect(openComicExport, isComicBusy) {
+        if (openComicExport && !isComicBusy) {
+            if (activeComicChapter == null && comicStatusMessage.isNotBlank()) {
+                Toast.makeText(context, comicStatusMessage, Toast.LENGTH_LONG).show()
+                onComicProjectOpened()
+            } else {
+                openComicEntry()
+                if (comicChapters.isEmpty() && activeComicChapter == null) onComicProjectOpened()
             }
         }
     }
@@ -399,31 +402,13 @@ fun AgentDirectorScreen(
                                 onCreateNewNovelChat()
                                 Toast.makeText(context, "已新建对话", Toast.LENGTH_SHORT).show()
                             }
-                            val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits ||
-                                sessionState.approvalPolicy.pauseOnBudgetLimit ||
-                                sessionState.approvalPolicy.pauseAfterChapterStoryboard
+                            val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits
                             WarmPaperSandChip(
                                 label = approvalShortLabel,
                                 accentText = anyApprovalGate
                             ) {
                                 val cur = sessionState.approvalPolicy
-                                val next = when {
-                                    !cur.pauseAfterCharacterPortraits && !cur.pauseOnBudgetLimit && !cur.pauseAfterChapterStoryboard -> cur.copy(
-                                        pauseAfterCharacterPortraits = true,
-                                        pauseOnBudgetLimit = true,
-                                        pauseAfterChapterStoryboard = false
-                                    )
-                                    cur.pauseAfterCharacterPortraits || cur.pauseAfterChapterStoryboard -> cur.copy(
-                                        pauseAfterCharacterPortraits = false,
-                                        pauseOnBudgetLimit = true,
-                                        pauseAfterChapterStoryboard = false
-                                    )
-                                    else -> cur.copy(
-                                        pauseAfterCharacterPortraits = false,
-                                        pauseOnBudgetLimit = false,
-                                        pauseAfterChapterStoryboard = false
-                                    )
-                                }
+                                val next = cur.copy(pauseAfterCharacterPortraits = !cur.pauseAfterCharacterPortraits)
                                 onUpdateApprovalPolicy(next)
                             }
                             WarmPaperSandChip(label = "技能") {
@@ -455,17 +440,18 @@ fun AgentDirectorScreen(
                             }
                         }
 
-                        // 5. 暖纸实时任务进度卡（仅在运行或导入时展示）
-                        if (sessionState.isRunning || isImportingNovel) {
+                        if (sessionState.isRunning || isImportingNovel || isComicBusy) {
                             WarmPaperLiveRunCard(
                                 title = if (isImportingNovel) {
                                     "正在解析并导入小说文件…"
+                                } else if (isComicBusy) {
+                                    comicStatusMessage.ifBlank { "正在处理漫画…" }
                                 } else {
                                     sessionState.activeStatusText.ifBlank { "总导演正在调度执行…" }
                                 },
                                 badge = if (isImportingNovel) "导入中" else "执行中",
-                                canStop = sessionState.isRunning && !isImportingNovel,
-                                onStop = onPauseRun,
+                                canStop = (sessionState.isRunning || isComicBusy) && !isImportingNovel,
+                                onStop = if (isComicBusy) onCancelComicBusy else onPauseRun,
                                 onClick = { showPipelineSheet = true }
                             )
                         }
@@ -538,7 +524,9 @@ fun AgentDirectorScreen(
                             },
                             onSend = {
                                 val trimmed = drafts[draftKey].trim()
-                                if (trimmed.isNotEmpty()) {
+                                if (!isDirectorReady) {
+                                    openModelSettings()
+                                } else if (trimmed.isNotEmpty()) {
                                     onSendMessage(trimmed) {
                                         if (drafts[draftKey].trim() == trimmed) drafts[draftKey] = ""
                                     }
@@ -575,7 +563,13 @@ fun AgentDirectorScreen(
                                 readySlotCount = readySlotCount,
                                 isDirectorReady = isDirectorReady,
                                 onImportNovelFile = onImportNovelFile,
-                                onQuickPrompt = { text -> onSendMessage(text) {} },
+                                onQuickPrompt = { text ->
+                                    when {
+                                        !isDirectorReady -> openModelSettings()
+                                        sessionState.isRunning -> Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
+                                        else -> onSendMessage(text) {}
+                                    }
+                                },
                                 onOpenModelSettings = openModelSettings,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -659,10 +653,8 @@ fun AgentDirectorScreen(
                                 item(key = "pending_approval_${pendingApproval.id}") {
                                     AgentApprovalCard(
                                         approval = pendingApproval,
-                                        sessionState = sessionState,
                                         isSubmittingApproval = submittingApproval,
                                         onRespondApproval = onRespondApproval,
-                                        onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
                                     )
                                 }
                             }
@@ -746,6 +738,9 @@ fun AgentDirectorScreen(
             if (activeComicChapter != null) {
                 ComicReaderScreen(
                     chapter = activeComicChapter,
+                    projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle } ?: sessionState.projectTitle,
+                    openPublication = openComicExport && !isComicBusy,
+                    onPublicationOpened = onComicProjectOpened,
                     chapters = comicChapters,
                     isBusy = isComicBusy,
                     statusMessage = comicStatusMessage,
@@ -926,6 +921,10 @@ fun AgentDirectorScreen(
                     showPipelineSheet = false
                     openS()
                 }
+            },
+            onInspectTool = {
+                showPipelineSheet = false
+                inspectedToolInvocation = it
             },
             onTriggerQualityCheck = {
                 showPipelineSheet = false

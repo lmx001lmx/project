@@ -235,9 +235,7 @@ class LlmScriptGenerator(
         val send: suspend () -> HttpCallResult = {
             support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
         }
-        val gate = budgetGate ?: defaultBudgetGate
-            ?: throw BudgetExceededException("$label 缺少预算门禁，已阻止远程调用")
-        gate(estimate, label)
+        (budgetGate ?: defaultBudgetGate)?.invoke(estimate, label)
         val budget = currentCoroutineContext()[ScriptRequestBudget] ?: return send()
         return budget.post(estimate, model, body, send)
     }

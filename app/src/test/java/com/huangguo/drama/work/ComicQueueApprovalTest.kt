@@ -50,7 +50,7 @@ import org.robolectric.annotation.Config
 @Config(application = HuangguoApp::class, sdk = [34])
 class ComicQueueApprovalTest {
     @Test(timeout = 90_000L)
-    fun queuedComicRechecksAgentFundsAfterManualPauseAndRequiresNewApproval() {
+    fun queuedComicKeepsAccountingAcrossManualPauseAndLegacyHardLimits() {
         val app = ApplicationProvider.getApplicationContext<HuangguoApp>()
         // Keep the test driver's synthetic main executor, but let Room and the worker make
         // progress independently of the thread waiting for WorkManager's operation results.
@@ -93,20 +93,10 @@ class ComicQueueApprovalTest {
                 val batch = payload.batchId
                 val chapterId = ComicBatchCoordinator.inputsForResumeQuote(file, payload).single().chapterId
                 assertTrue(chapterId.isNotBlank())
-                suspend fun enqueue(shouldConfirm: Boolean): String {
-                    var confirmations = 0
-                    val auth = withContext(ComicCallBudget(repo, projectId, { true })) {
-                        app.novelAgentCore.requestComicBatchApproval(projectId, "编排漫画", 1.0) {
-                            confirmations++
-                            shouldConfirm
-                        }
-                    }
-                    assertEquals(if (shouldConfirm) 1 else 0, confirmations)
-                    assertEquals(shouldConfirm, auth.approvedByUser)
+                suspend fun enqueue(): String {
                     return BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId, file,
                         ignorePowerLimits = true, expectedBatchId = batch, routeDigest = routes,
-                        authorizedOperationCapCny = auth.operationCapCny, authorizedProjectCapCny = auth.projectCapCny,
-                        approvedByUser = auth.approvedByUser)
+                        )
                 }
                 fun queued(name: String) = manager.getWorkInfosByTag(name).get().single { !it.state.isFinished }
                 suspend fun execute(request: WorkInfo): WorkInfo {
@@ -128,11 +118,9 @@ class ComicQueueApprovalTest {
                 assertTrue(expired is kotlinx.coroutines.CancellationException)
                 assertTrue(manager.getWorkInfosForUniqueWork("batch_comic_$projectId").get().isEmpty())
                 repo.withModelCallBudget(projectId, 8.0, "SCRIPT", "other") { Unit }
-                val name = enqueue(false)
+                val name = enqueue()
                 val original = queued(name)
                 val spec = checkNotNull(BackgroundJobSpec.fromTags(original.tags))
-                assertEquals(2.0, checkNotNull(spec.comicAuthOpCapCny), 0.0)
-                assertEquals(10.0, checkNotNull(spec.comicAuthProjectCapCny), 0.0)
                 val manual = checkNotNull(BatchGenerationScheduler.pauseWork(app, name, spec))
                 assertTrue(manual.paused)
                 assertEquals(spec.comicAuthProjectCapCny, manual.comicAuthProjectCapCny)
@@ -140,51 +128,16 @@ class ComicQueueApprovalTest {
                 assertEquals(name, BatchGenerationScheduler.resumeWork(app, name, ignorePowerLimits = true))
                 val resumed = queued(name)
                 assertNotEquals(original.id, resumed.id)
-                val blocked = execute(resumed)
-                assertEquals(blocked.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
-                    blocked.outputData.getString(BatchGenerationWorker.KEY_STAGE))
-                val paused = checkNotNull(store.load(name))
-                assertEquals(resumed.id.toString(), paused.requestId)
-                assertEquals(WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET, paused.pauseReason)
-                assertTrue(paused.lastStage, paused.lastStage.contains("项目可用预算已变化"))
-                assertFalse(paused.requiresBudgetRefill())
-                assertEquals(0, server.requestCount)
-                assertEquals(0.0, repo.batchCostCny(batch), 0.0)
-                assertEquals(10.0, repo.projectBudgetUsageCny(projectId), 0.0)
-                assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
-                assertNull(app.comicBookStore.loadChapter(projectId, chapterId))
-
-                // A new user approval is scoped to this batch. The old automated threshold must
-                // not block it again, and the request must still be charged to the same ledger.
-                // Unrestricted work can start as soon as it is enqueued by the test scheduler.
-                // Persist the independent hard stop before starting the newly approved request.
                 repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(
                     hardStopEnabled = true, projectBudgetCapCny = 10.0))
-                assertEquals(name, enqueue(true))
-                val approved = queued(name)
-                val newSpec = checkNotNull(BackgroundJobSpec.fromTags(approved.tags))
-                assertTrue(newSpec.comicUserApproved)
-                assertEquals(1.0, checkNotNull(newSpec.comicAuthOpCapCny), 0.0)
-                assertNull(newSpec.comicAuthProjectCapCny)
-                val hardStop = execute(approved)
-                assertEquals(hardStop.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
-                    hardStop.outputData.getString(BatchGenerationWorker.KEY_STAGE))
-                val limited = checkNotNull(store.load(name))
-                assertTrue(limited.lastStage, limited.lastStage.contains("项目预算硬熔断"))
-                assertEquals(1.0, checkNotNull(limited.comicAuthOpCapCny), 0.0)
-                assertNull(limited.comicAuthProjectCapCny)
-                assertEquals(0, server.requestCount)
-                repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig())
                 val damaged = app.comicBookStore.adaptationResumeFile(projectId, chapterId)
                 damaged.parentFile!!.mkdirs()
                 damaged.writeText("{")
-                assertEquals(name, BatchGenerationScheduler.resumeWork(app, name, ignorePowerLimits = true))
-                val interrupted = execute(queued(name))
+                val interrupted = execute(resumed)
                 assertEquals(BatchGenerationWorker.STAGE_PAUSED, interrupted.outputData.getString(BatchGenerationWorker.KEY_STAGE))
                 val recovery = checkNotNull(store.load(name))
                 assertEquals(WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT, recovery.pauseReason)
                 assertFalse(recovery.requiresBudgetRefill())
-                assertEquals(limited.comicAuthOpCapCny, recovery.comicAuthOpCapCny)
                 assertEquals("{", damaged.readText())
                 assertEquals(0, server.requestCount)
                 assertTrue(damaged.delete()) // Remove the injected fault; this job had no paid result.
@@ -201,21 +154,6 @@ class ComicQueueApprovalTest {
                 assertEquals(10.0 + repo.batchCostCny(batch), repo.projectBudgetUsageCny(projectId), 1e-8)
                 assertNull(store.load(name))
 
-                // Jobs from before the authorization fields were added have neither cap.
-                // An active Agent approval policy must not turn that into unlimited authority.
-                server.enqueue(MockResponse().setResponseCode(400))
-                val legacyFile = ComicBatchCoordinator.prepareManifestAt(File(app.filesDir, "comic_batches/legacy.json"),
-                    ComicBatchJobMetadata(projectId = projectId, draftOnly = true, targetPanelCount = 4,
-                        chapters = listOf(ComicBatchChapterInput(2, "天明", "天亮了。"))))
-                val legacyName = BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId,
-                    legacyFile, ignorePowerLimits = true, routeDigest = routes)
-                val legacyResult = execute(queued(legacyName))
-                assertEquals(legacyResult.outputData.toString(), BatchGenerationWorker.STAGE_PAUSED,
-                    legacyResult.outputData.getString(BatchGenerationWorker.KEY_STAGE))
-                val legacy = checkNotNull(store.load(legacyName))
-                assertTrue(legacy.lastStage, legacy.lastStage.contains("重新核价"))
-                assertEquals(1, server.requestCount)
-                assertEquals(0.0, repo.batchCostCny(legacy.batchId), 0.0)
                 assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
             }
         }

@@ -1,5 +1,7 @@
 package com.huangguo.drama
 
+import com.huangguo.drama.data.estimateRemainingProduction
+
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -65,6 +67,7 @@ internal fun StudioRouteContent(
     onTemplateRefresh: () -> Unit,
     onBack: () -> Unit,
         onGoToModelHub: () -> Unit,
+        onOpenComicStudio: () -> Unit,
     onRenderingActiveChanged: (Boolean) -> Unit,
 ) {
     fun launchEdit(action: suspend () -> Unit) {
@@ -181,6 +184,8 @@ internal fun StudioRouteContent(
             episodes = eps,
             allShots = shots,
             onBack = onBack,
+            onUpdateProjectSettings = { id, ratio, notes -> repository.updateProjectProductionSettings(id, ratio, notes) },
+            onOpenComicStudio = onOpenComicStudio,
             onGenerateScript = { premise, epCount, shotsPerEp ->
                 repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
             },
@@ -286,7 +291,7 @@ internal fun StudioRouteContent(
                 repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
             },
             onEnqueueProductionWithOptions = { _, _ -> "" },
-            onEstimateEpisodeWithOptions = null,
+            onEstimateEpisodeWithOptions = { episodeId, _ -> repository.estimateRemainingProduction(projectId, episodeId) },
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
             },

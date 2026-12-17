@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +43,8 @@ import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.domain.model.ComicAspectRatio
+import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.ui.agent.AgentModelRoutingRoute
@@ -52,13 +57,14 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 @Composable
 fun HuangguoRootApp(
     repository: DramaRepository,
-        pendingExternalUri: Uri? = null,
+    pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
@@ -67,6 +73,8 @@ fun HuangguoRootApp(
     comicGenerationPipeline: ComicGenerationPipeline? = null,
     agentModelSlotStore: AgentModelSlotStore? = null,
     agentSkillStore: AgentSkillStore? = null,
+    pendingSharedText: String? = null,
+    onSharedTextConsumed: (String) -> Unit = {},
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -102,6 +110,46 @@ fun HuangguoRootApp(
     val showBottomBar = !keyboardOpen && currentRoute != TopTab.DIRECTOR.route && tabs.any { it.route == currentRoute }
     val showStudioProgress = !keyboardOpen && currentRoute == "studio/{projectId}" && activeTasks.isNotEmpty()
     val externalImportBanner = remember { mutableStateOf<String?>(null) }
+    pendingSharedText?.let { text ->
+        var importing by remember(text) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!importing) onSharedTextConsumed(text) },
+            title = { Text("导入分享的文本（${text.length} 字）") },
+            text = { Text(text.take(320), maxLines = 10) },
+            dismissButton = {
+                TextButton(enabled = !importing, onClick = { onSharedTextConsumed(text) }) { Text("取消") }
+            },
+            confirmButton = {
+                TextButton(enabled = !importing, onClick = {
+                    if (importing) return@TextButton
+                    importing = true
+                    scope.launch {
+                        runCatchingCancellable {
+                            withContext(Dispatchers.IO) {
+                                val file = File.createTempFile("shared_", ".txt", context.cacheDir)
+                                try {
+                                    file.writeText(text)
+                                    importNovelFileCreatingProject(
+                                        repository, file, text.trimStart().lineSequence().first().take(40),
+                                        DramaGenre.NOVEL_GENERAL, ComicAspectRatio.PORTRAIT_3_4.ratio, ""
+                                    ).getOrThrow()
+                                } finally {
+                                    file.delete()
+                                }
+                            }
+                        }.onSuccess {
+                            onSharedTextConsumed(text)
+                            navController.navigate(buildStudioRoute(it.id))
+                        }.onFailure {
+                            importing = false
+                            externalImportBanner.value = "文本导入失败：${it.message ?: "请检查文本格式"}"
+                        }
+                    }
+                }) { Text(if (importing) "正在导入…" else "导入本地项目") }
+            }
+        )
+    }
+    var pendingComicProject by rememberSaveable { mutableStateOf<String?>(null) }
     var modelProjectId by rememberSaveable { mutableStateOf("") }
     val cleanupPending by repository.pendingDeletionCleanup.collectAsState()
     LaunchedEffect(cleanupPending) {
@@ -184,6 +232,8 @@ fun HuangguoRootApp(
             },
             onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
             onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
+            pendingComicProject = pendingComicProject,
+            onComicProjectOpened = { pendingComicProject = null },
             bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
         )
     } else null
@@ -223,7 +273,7 @@ fun HuangguoRootApp(
                         library = library,
                         notices = notices,
                         onOpenProject = { navController.navigate(buildStudioRoute(it)) },
-                        onGoToModelHub = { navController.navigate(enginesRoute) }
+                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) }
                     )
                 }
                 composable(TopTab.QUEUE.route) {
@@ -239,7 +289,7 @@ fun HuangguoRootApp(
                                 }
                             }
                         },
-                        onGoToModelHub = { navController.navigate(enginesRoute) },
+                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                         onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     )
                 }
@@ -276,7 +326,25 @@ fun HuangguoRootApp(
                         availableStyleTemplates = availableStyleTemplates,
                         onTemplateRefresh = { templateRefreshTick++ },
                         onBack = { navController.popBackStack() },
-                        onGoToModelHub = { modelProjectId = studioId; navController.navigate(enginesRoute) },
+                        onGoToModelHub = { modelProjectId = studioId; navigateTopTab(TopTab.MODELS.route) },
+                        onOpenComicStudio = {
+                            scope.launch {
+                                runCatchingCancellable {
+                                    val core = checkNotNull(agentCore) { "漫画工坊未初始化" }
+                                    check(directorRoute != null && comicBookStore != null && comicGenerationPipeline != null) {
+                                        "漫画工坊未初始化"
+                                    }
+                                    val target = checkNotNull(projects.firstOrNull { it.id == studioId }) { "找不到当前作品" }
+                                    if (core.sessionState.value.projectId != studioId) {
+                                        check(!core.sessionState.value.isRunning) { "请先暂停导演任务再切换作品" }
+                                        core.switchProjectSession(studioId, target.title)
+                                    }
+                                    check(core.sessionState.value.projectId == studioId) { "无法打开当前作品" }
+                                    pendingComicProject = studioId
+                                    navigateTopTab(TopTab.DIRECTOR.route)
+                                }.onFailure { backgroundNotice = it.message ?: "无法打开漫画工坊" }
+                            }
+                        },
                         onRenderingActiveChanged = onRenderingActiveChanged
                     )
                 }

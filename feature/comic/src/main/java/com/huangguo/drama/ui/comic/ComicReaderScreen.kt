@@ -107,6 +107,9 @@ fun ComicReaderScreen(
     onToggleReadingDirection: (ComicReadingDirection) -> Unit = {},
     onInspectChapterQuality: (autoHeal: Boolean, panelId: String?) -> Unit = { _, _ -> },
     studioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
+    projectTitle: String = "",
+    openPublication: Boolean = false,
+    onPublicationOpened: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var editingPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) { mutableStateOf<String?>(null) }
@@ -140,6 +143,12 @@ fun ComicReaderScreen(
     var showBibleSheet by remember(chapter.projectId) { mutableStateOf(false) }
     var showWorksHub by remember(chapter.projectId) { mutableStateOf(false) }
     var publicationSelection by remember(chapter.projectId) { mutableStateOf<ComicPublicationSelection?>(null) }
+    LaunchedEffect(openPublication, chapter.projectId) {
+        if (openPublication) {
+            publicationSelection = ComicPublicationSelection(listOf(chapter))
+            onPublicationOpened()
+        }
+    }
     var inpaintTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<Pair<String, Int>?>(null) }
     var showSnapshotsDialog by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var historyAttempt by remember(chapter.projectId, chapter.id) { mutableIntStateOf(0) }
@@ -196,7 +205,7 @@ fun ComicReaderScreen(
                 activePageIndex = activePageIndex,
                 onOpenStoryboard = { showDraftWorkbench = true },
                 onOpenWorks = { showWorksHub = true },
-                onOpenExport = { showReaderMenu = true },
+                onOpenExport = { publicationSelection = ComicPublicationSelection(listOf(chapter)) },
                 onOpenMore = { showReaderMenu = true },
                 onRenderMissingPanels = onRenderMissingPanels
             )
@@ -535,7 +544,7 @@ fun ComicReaderScreen(
                 selection.resolve(studioCallbacks.loadAllProjectChapters())
             }) { allChapters ->
         ComicPublishCenterDialog(
-            projectTitle = chapter.title.ifBlank { "漫画发行包" },
+            projectTitle = projectTitle.ifBlank { chapter.title.ifBlank { "漫画发行包" } },
             chapters = allChapters,
             requireVision = studioCallbacks.requireVisionForPublication,
             isBusy = isBusy,

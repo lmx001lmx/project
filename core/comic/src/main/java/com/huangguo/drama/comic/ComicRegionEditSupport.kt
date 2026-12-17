@@ -2,6 +2,8 @@ package com.huangguo.drama.comic
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -43,11 +45,39 @@ data class ComicRegionCompositeResult(
 object ComicRegionMaskCompositor {
     private const val MAX_SIDE = 8192
     private const val MAX_PIXELS = 12_000_000L
+    private const val FULL_BITMAP_PIXELS = 2_000_000L
 
     private interface PixelSource : AutoCloseable {
         val width: Int
         val height: Int
         fun readRow(y: Int, dst: IntArray)
+    }
+
+    private class RegionSource(
+        private val decoder: BitmapRegionDecoder,
+        override val width: Int,
+        override val height: Int
+    ) : PixelSource {
+        private var stripe: Bitmap? = null
+        private var top = -1
+        private val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+
+        override fun readRow(y: Int, dst: IntArray) {
+            val start = y / 128 * 128
+            if (start != top) {
+                stripe?.recycle()
+                stripe = checkNotNull(decoder.decodeRegion(Rect(0, start, width, minOf(start + 128, height)), options)) {
+                    "无法读取局部重绘图像"
+                }
+                top = start
+            }
+            checkNotNull(stripe).getPixels(dst, 0, width, 0, y - top, width, 1)
+        }
+
+        override fun close() {
+            stripe?.recycle()
+            decoder.recycle()
+        }
     }
 
     private class AndroidBitmapSource(
@@ -260,7 +290,8 @@ object ComicRegionMaskCompositor {
         return mask.use { msk ->
             val maskRow = IntArray(msk.width)
             var lastMaskY = -1
-            if (tryWriteAndroidOpenAiMask(dstWidth, dstHeight, msk, maskRow, outputFile)) {
+            if (dstWidth.toLong() * dstHeight <= FULL_BITMAP_PIXELS &&
+                tryWriteAndroidOpenAiMask(dstWidth, dstHeight, msk, maskRow, outputFile)) {
                 return@use outputFile
             }
             try {
@@ -370,11 +401,16 @@ object ComicRegionMaskCompositor {
         return openImageIoSource(file)
     }
 
-    private fun openAndroidBitmapSource(file: File, mutable: Boolean): AndroidBitmapSource? {
+    private fun openAndroidBitmapSource(file: File, mutable: Boolean): PixelSource? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             file.inputStream().use { input -> BitmapFactory.decodeStream(input, null, bounds) }
             if (!isValidDimensions(bounds.outWidth, bounds.outHeight)) return null
+            if (bounds.outWidth.toLong() * bounds.outHeight > FULL_BITMAP_PIXELS) {
+                @Suppress("DEPRECATION")
+                val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false) ?: return null
+                return RegionSource(decoder, bounds.outWidth, bounds.outHeight)
+            }
 
             val opts = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.ARGB_8888

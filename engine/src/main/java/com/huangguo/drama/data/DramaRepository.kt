@@ -245,7 +245,9 @@ class DramaRepository(
             .build()
     ),
     val appContext: Context? = null,
-    private val roomDatabase: RoomDatabase? = null
+    private val roomDatabase: RoomDatabase? = null,
+    val comicBookStore: com.huangguo.drama.comic.ComicBookStore =
+        com.huangguo.drama.comic.ComicBookStore(appContext?.filesDir ?: exportsDir.parentFile ?: exportsDir)
 ) {
     val shotsDir: File = File(exportsDir.parentFile ?: exportsDir, "shots")
     internal val _readyVideoUris = MutableStateFlow<Set<String>>(emptySet())
@@ -486,9 +488,6 @@ class DramaRepository(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("BudgetLedger", "费用对账未完成，保留预算预留", e)
-            }
-            withContext(Dispatchers.IO) {
-                if (!theaterCacheDir.exists()) theaterCacheDir.mkdirs()
             }
             SeedDataFactory.seedIfEmpty(dao)
             recoverOrphanedInFlightShots()
@@ -1983,11 +1982,7 @@ class DramaRepository(
     suspend fun getProjectActualCostCny(projectId: String, strict: Boolean = false): Double =
         getProjectActualCostCnyImpl(projectId, strict)
 
-    /**
-     * 成本治理硬熔断检查：当 [CostGovernanceConfig.hardStopEnabled] 开启时，
-     * 实时核对 `actual_cost_ledger.jsonl` 中的本月累计花费与该项目累计花费，
-     * 加上本次预计花费若超过预算上限则抛出 [BudgetExceededException]。
-     */
+    /** 核实项目状态和记账参数，不按累计费用中断生产。 */
     suspend fun assertWithinBudget(
         projectId: String,
         estimatedNextCostCny: Double,

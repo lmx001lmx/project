@@ -256,14 +256,14 @@ internal fun ModelHubRoute(
                 }
                 encryptedBackupState = result.fold(
                     onSuccess = { f ->
-                        withContext(Dispatchers.IO) {
+                        val shareError = withContext(Dispatchers.IO) {
                             ComicShareHelper.buildShareIntent(context = context, files = listOf(f), chooserTitle = "分享加密配置备份")
-                        }.onSuccess { context.startActivity(it) }
+                        }.mapCatching { context.startActivity(it) }.exceptionOrNull()
                         encryptedBackupState.copy(
                             isExporting = false,
-                            isError = false,
+                            isError = shareError != null,
                             lastExportFileName = f.name,
-                            statusMessage = "已导出加密配置：${f.name}"
+                            statusMessage = if (shareError == null) "已导出加密配置：${f.name}" else "已导出，分享失败：${shareError.message}"
                         )
                     },
                     onFailure = { err ->
@@ -349,13 +349,14 @@ internal fun ModelHubRoute(
                 }
                 storageDiagnosticsState = res.fold(
                     onSuccess = { bundle ->
-                        withContext(Dispatchers.IO) {
+                        val shareError = withContext(Dispatchers.IO) {
                             ComicShareHelper.buildShareIntent(context = context, files = listOf(bundle.zipFile), chooserTitle = "分享脱敏诊断包")
-                        }.onSuccess { context.startActivity(it) }
+                        }.mapCatching { context.startActivity(it) }.exceptionOrNull()
                         storageDiagnosticsState.copy(
                             isExportingDiagnostics = false,
                             lastDiagnosticResult = bundle,
-                            statusMessage = "已导出脱敏诊断包：${bundle.zipFile.name}"
+                            isError = shareError != null,
+                            statusMessage = if (shareError == null) "已导出脱敏诊断包：${bundle.zipFile.name}" else "已导出，分享失败：${shareError.message}"
                         )
                     },
                     onFailure = { err ->

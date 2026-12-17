@@ -19,7 +19,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun AgentComicRuntime.AgentComicRouteDialogs(payment: ComicPaymentGate.Prompt?) {
+internal fun AgentComicRuntime.AgentComicRouteDialogs() {
     if (omnibusFiles.isNotEmpty()) {
         val files = omnibusFiles
         AlertDialog(onDismissRequest = { omnibusFiles = emptyList() }, title = { Text("漫画合集已导出") },
@@ -52,14 +52,6 @@ internal fun AgentComicRuntime.AgentComicRouteDialogs(payment: ComicPaymentGate.
                     }) { Text("分享 ${file.extension.uppercase(java.util.Locale.ROOT)} 合集") }
                 }
             } }, confirmButton = { TextButton(onClick = { omnibusFiles = emptyList() }) { Text("完成") } })
-    }
-    payment?.let { prompt ->
-        key(prompt) {
-            AlertDialog(onDismissRequest = { prompt.respond(false) }, title = { Text(prompt.request.title) },
-                text = { Text(prompt.request.description) },
-                confirmButton = { TextButton(onClick = { prompt.respond(true) }) { Text("仅批准本次操作") } },
-                dismissButton = { TextButton(onClick = { prompt.respond(false) }) { Text("取消") } })
-        }
     }
     shareChapter?.let { chapter ->
         AlertDialog(onDismissRequest = { shareChapter = null }, title = { Text("选择分享格式") },

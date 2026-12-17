@@ -73,7 +73,7 @@ fun comicBundleImportMessage(count: Int): String = if (count == 0) {
 private class ComicPublicationFormState(projectTitle: String, chapters: List<ComicChapter>) {
     var seriesTitle by mutableStateOf(projectTitle)
     var authorName by mutableStateOf(chapters.firstOrNull { it.authorName.isNotBlank() }?.authorName.orEmpty())
-    var publisher by mutableStateOf("黄果短剧漫画工作室")
+    var publisher by mutableStateOf("黄果漫画工作室")
     var volumeText by mutableStateOf("1")
     var synopsis by mutableStateOf("")
     var copyrightNotice by mutableStateOf("")
@@ -112,11 +112,12 @@ fun ComicPublishCenterDialog(
     onImportEditableBundle: ((ComicImportConflictPolicy, (Result<Int>) -> Unit) -> Unit)? = null,
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
-    val formState = remember(projectTitle) { ComicPublicationFormState(projectTitle, chapters) }
-    var importPolicy by remember(projectTitle) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }
-    var importInProgress by remember(projectTitle) { mutableStateOf(false) }
-    var importMessage by remember(projectTitle) { mutableStateOf<String?>(null) }
-    var importError by remember(projectTitle) { mutableStateOf<String?>(null) }
+    val selectionKey = chapters.map { Triple(it.projectId, it.id, it.contentVersion) }
+    val formState = remember(projectTitle, selectionKey) { ComicPublicationFormState(projectTitle, chapters) }
+    var importPolicy by remember(projectTitle, selectionKey) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }
+    var importInProgress by remember(projectTitle, selectionKey) { mutableStateOf(false) }
+    var importMessage by remember(projectTitle, selectionKey) { mutableStateOf<String?>(null) }
+    var importError by remember(projectTitle, selectionKey) { mutableStateOf<String?>(null) }
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
@@ -436,7 +437,7 @@ private fun ComicPublicationOptions(
                             ) {
                                 Text("导入可迁移工程包 (.hgcomic.zip)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
                                 Text(
-                                    "导入到当前项目，保留已有角色、场景和制作偏好。预算只作为偏好，不迁移付费授权或启动任务。",
+                                    "导入到当前项目，保留已有角色、场景和制作偏好。导入不会启动生成任务。",
                                     fontSize = 11.sp,
                                     color = HuangguoColors.TextMuted
                                 )

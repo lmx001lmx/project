@@ -57,6 +57,7 @@ fun AgentPipelineStatusSheet(
     onOpenBible: () -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenLegacyStudio: (() -> Unit)? = null,
+    onInspectTool: (com.huangguo.drama.agent.AgentToolInvocation) -> Unit,
     onTriggerQualityCheck: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -133,7 +134,8 @@ fun AgentPipelineStatusSheet(
 
             ToolConcurrencyMonitorSection(
                 summary = toolSummary,
-                recentInvocations = recentInvocations
+                recentInvocations = recentInvocations,
+                onInspectTool = onInspectTool
             )
 
             BudgetCostCard(

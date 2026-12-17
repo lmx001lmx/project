@@ -62,7 +62,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * 漫画创建完整请求参数（支持批量章节、自定义剧情、分格数、阅读方向、角色锁脸、先审分镜再出图与预算上限）。
+ * 漫画创建完整请求参数（支持批量章节、自定义剧情、分格数、阅读方向、角色锁脸、先审分镜再出图）。
  */
 data class ComicCreationRequest(
     val chapterNumbers: List<Int>,
@@ -134,7 +134,7 @@ private const val CREATION_STEP_CONFIRM = 3
  * 三步分步创建：1 选择剧情 → 2 漫画样式 → 3 生成方式/确认。
  * - 顶部固定显示步骤进度与当前选择摘要（成本/格数同屏），底部固定提供上一步/下一步。
  * - 默认先审分镜（draftOnly = true，0 生图费）；第三步明确区分先生成分镜与直接生图。
- * - 画质门禁、画幅、Seed、预算熔断与后台队列等高级项默认收起。
+ * - 画质门禁、画幅、Seed 与后台队列等高级项默认收起。
  * - 恢复旧任务、回收站与工程包备份独立收纳在顶栏「恢复/备份」面板，不打断新任务流程。
  */
 @Composable
@@ -191,7 +191,6 @@ fun ComicCreationDialog(
     var runInBackground by remember { mutableStateOf(false) }
     // 默认优先先审分镜：只出文字分镜草稿，不生图、0 生图费。
     var draftOnly by remember { mutableStateOf(true) }
-    var maxBudgetCny by remember { mutableDoubleStateOf(0.0) }
     var seedInput by remember { mutableStateOf("") }
     var aspectOverride by remember { mutableStateOf<ComicPanelAspect?>(ComicPanelAspect.WIDE_16_9) }
     var splitUltraLongChapters by remember { mutableStateOf(true) }
@@ -294,7 +293,7 @@ fun ComicCreationDialog(
     val costDetail = when {
         missingText -> "正文不全，暂不估价"
         effectiveDraftOnly -> "¥0 生图费（仅生成文字分镜，不调用绘图模型；AI 改编费用另计）"
-        !imageCostConfigured -> "暂未取得绘图单价，提交时将核价并请求预算确认"
+        !imageCostConfigured -> "暂未取得绘图单价，费用统计可能不完整"
         else -> "预计生图约 ¥$formattedCost（AI 改编/编剧模型费用另计）"
     }
     val panelSummary = if (estimatedCreationPanels <= 0) "格数待定" else "约 $estimatedCreationPanels 格"
@@ -357,7 +356,6 @@ fun ComicCreationDialog(
             selectedCharacterNames = characterOptions.filter { it in selectedCharacterSet },
             runInBackground = runInBackground,
             draftOnly = effectiveDraftOnly,
-            maxBudgetCny = maxBudgetCny,
             seed = seedInput.toLongOrNull(),
             aspectOverride = aspectOverride,
             splitUltraLongChapters = splitUltraLongChapters
@@ -658,12 +656,6 @@ fun ComicCreationDialog(
                                         value = costDetail,
                                         highlight = true
                                     )
-                                    if (maxBudgetCny > 0.0) {
-                                        ComicCreationSummaryRow(
-                                            label = "预算熔断",
-                                            value = "达到 ¥${maxBudgetCny.toString().removeSuffix(".0")} 时暂停并等待确认"
-                                        )
-                                    }
                                     if (runInBackground) {
                                         ComicCreationSummaryRow(
                                             label = "执行方式",
@@ -683,8 +675,6 @@ fun ComicCreationDialog(
                                     seedInput = seedInput,
                                     onSeedInputChange = { seedInput = it },
                                     onOpenComicBible = onOpenComicBible,
-                                    maxBudgetCny = maxBudgetCny,
-                                    onMaxBudgetCnyChange = { maxBudgetCny = it },
                                     missingText = missingText,
                                     draftOnly = effectiveDraftOnly,
                                     onDraftOnlyChange = { draftOnly = it },

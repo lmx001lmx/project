@@ -18,6 +18,9 @@ data class QueueTaskItem(
     val workName: String = "",
     val errorMessage: String = "",
     val errorCategory: String = "",
+    val projectId: String = "",
+    val episodeId: String = "",
+    val isCancelled: Boolean = false,
 )
 
 data class BatchCheckpointUiItem(
@@ -33,19 +36,12 @@ data class BatchCheckpointUiItem(
     val paused: Boolean = true,
     val updatedAtMs: Long = 0L,
     val accumulatedCostCny: Double = 0.0,
-    val budgetOverride: Double? = null,
     val failedEpisodeMessages: Map<String, String> = emptyMap(),
     val pauseReason: String = "",
     val canTopUpBudget: Boolean = false,
-    val previousComicCapCny: Double = 0.0
 )
 
 typealias BatchCheckpointSummary = BatchCheckpointUiItem
-
-fun BatchCheckpointUiItem.withResumeBudget(input: String): BatchCheckpointUiItem? {
-    val amount = input.toDoubleOrNull()?.takeIf { it.isFinite() && it > maxOf(accumulatedCostCny, previousComicCapCny) } ?: return null
-    return copy(budgetOverride = amount)
-}
 
 fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpointUiItem {
     val comic = mode == BatchGenerationWorker.MODE_BATCH_COMIC
@@ -71,7 +67,6 @@ fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpoin
         failedEpisodeMessages = failedEpisodeMessages,
         pauseReason = pauseReason,
         canTopUpBudget = requiresBudgetRefill(),
-        previousComicCapCny = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC) maxBudgetCny else 0.0
     )
 }
 

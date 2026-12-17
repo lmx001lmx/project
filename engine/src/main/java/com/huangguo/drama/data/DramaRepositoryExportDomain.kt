@@ -1,7 +1,6 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.comic.ComicBibleStore
-import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.CharacterVisualVariant
 import com.huangguo.drama.data.local.ProjectArcConfig
@@ -294,18 +293,22 @@ private suspend fun DramaRepository.insertIndependentProject(remapped: RemappedP
 
 internal suspend fun DramaRepository.duplicateProjectImpl(projectId: String): Result<DramaProject> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    val source = backupSnapshot(projectId)
-    val remapped = ProjectBackupManager.remapIdentifiers(source)
-    val clonedProject = remapped.project.copy(
-        title = "${remapped.project.title} (副本)",
-        updatedAt = System.currentTimeMillis()
-    )
-    insertIndependentProject(remapped.copy(project = clonedProject))
+    withContext(Dispatchers.IO) {
+        val archive = File(appContext?.cacheDir ?: sidecarRootDir, "duplicate_${UUID.randomUUID()}.zip")
+        try {
+            exportPortableProjectArchiveImpl(projectId, archive, forDuplicate = true).getOrThrow()
+            currentCoroutineContext().ensureActive()
+            importPortableProjectArchiveImpl(archive).getOrThrow()
+        } finally {
+            archive.delete()
+        }
+    }
 }
 
 internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
     projectId: String,
-    outputZipFile: File
+    outputZipFile: File,
+    forDuplicate: Boolean = false
 ): Result<File> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     val snapshot = backupSnapshot(projectId)
@@ -332,14 +335,14 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
                 val path = pointer.readText().trim()
                 if (path.isEmpty()) continue // an explicit removal of a previous binding
                 val file = File(path)
-                require(file.isFile && file.canRead() && file.length() > 0L) { "第${episode.episodeNumber}章配乐缺失：${file.name}" }
+                if (!file.isFile || !file.canRead() || file.length() == 0L) continue
                 episodeBgmFiles[episode.id] = file
             }
         }
 
         val shotTakeFiles = emptyMap<String, List<File>>()
 
-        val costLedgerLines = collectProjectCostLedgerLines(
+        val costLedgerLines = if (forDuplicate) emptyList() else collectProjectCostLedgerLines(
             projectId = projectId,
             projectEpisodeIds = projectEpisodeIds,
             projectShotIds = projectShotIds
@@ -437,7 +440,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
                 ?.let { repoJson.encodeToString(it) }
         }.getOrNull()
 
-        val comics = ComicBookStore(primarySidecarStoreDir())
+        val comics = comicBookStore
         SidecarExportBundle(
             comicChapters = comics.archiveChapters(projectId),
             comicProductionSettings = comics.loadProductionSettings(projectId),
@@ -450,7 +453,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             lastActiveEpisodeId = lastActiveEpisodeId,
             reviewNotesJson = reviewNotesJson,
             characterTurnaroundFiles = characterTurnaroundFiles,
-            promptPresetsJson = promptPresetsJson,
+            promptPresetsJson = if (forDuplicate) null else promptPresetsJson,
             continuityLedgerJson = continuityLedgerJson,
             styleControlsJson = styleControlsJson,
             characterVoiceSpeedsJson = characterVoiceSpeedsJson,
@@ -464,7 +467,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
 
     withContext(Dispatchers.IO) {
         ProjectBackupManager.exportPortableProjectArchive(
-            project = project,
+            project = if (forDuplicate) project.copy(title = "${project.title} (副本)") else project,
             characters = characters,
             scenes = scenes,
             episodes = episodes,
@@ -506,7 +509,7 @@ private suspend fun DramaRepository.finishPortableImport(journal: File) {
             require(record.shotIds.all { it.matches(Regex("shot_[a-f0-9]{12}")) })
             require(record.episodeIds.all { it.matches(Regex("ep_[a-f0-9]{12}")) })
             require(record.characterIds.all { it.matches(Regex("char_[a-f0-9]{12}")) })
-            if (record.hasComics) ComicBookStore(primarySidecarStoreDir()).rollbackArchive(projectId)
+            if (record.hasComics) comicBookStore.rollbackArchive(projectId)
             removeLockedShotIds(record.shotIds.toSet())
             removeLastActiveEpisodeForProject(projectId)
             cleanupEpisodeBgmAssets(record.episodeIds)
@@ -641,7 +644,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 val source = resolveExistingLocalFile(ep.exportedComicPath)
                 val copy = source?.takeIf { it.isFile && it.length() > 0L }?.let { original ->
                     if (original.canonicalPath.startsWith(assetsTargetDir.canonicalPath + File.separator)) return@let original
-                    val ext = original.extension.ifBlank { "mp4" }
+                    val ext = original.extension.ifBlank { "pdf" }
                     File(assetsTargetDir, "restored_${ep.id}.$ext").also { atomicCopyFile(original, it) }
                 }
                 ep.copy(
@@ -657,7 +660,7 @@ private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): 
                 dao.importPortableRows(imported.project.toEntity(), imported.characters.map { it.toEntity() },
                     imported.scenes.map { it.toEntity() }, importedEpisodes.map { it.toEntity() },
                     imported.shots.map { it.toEntity() })
-                val comicStore = if (journalState.hasComics) ComicBookStore(primarySidecarStoreDir()) else null
+                val comicStore = if (journalState.hasComics) comicBookStore else null
                 comicStore?.requireImportDestination(imported.project.id)
                 atomicWriteText(journal, repoJson.encodeToString(journalState))
                 comicStore?.installArchive(

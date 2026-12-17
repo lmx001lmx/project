@@ -2802,7 +2802,7 @@ object ComicExporter {
         obj("<< /Type /Pages /Kids [ $kids ] /Count ${images.size} >>")
         images.forEachIndexed { index, image ->
             checkRenderActive()
-            withPixels(image, 2048) { w, h, row ->
+            withPixels(image, MAX_BITMAP_SIDE) { w, h, row ->
                 val id = 3 + index * 4
                 obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
                     "/Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>")

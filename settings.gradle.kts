@@ -19,7 +19,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HuangguoDramaStudio"
+rootProject.name = "HuangguoComicStudio"
 include(
     ":app",
     ":core:model",

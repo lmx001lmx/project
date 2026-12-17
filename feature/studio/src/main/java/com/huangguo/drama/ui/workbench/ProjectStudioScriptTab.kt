@@ -392,12 +392,7 @@ internal fun ProjectStudioScriptTabHost(
                     if (workId.isBlank()) {
                         "当前环境不支持此后台多章连制任务"
                     } else {
-                        val budgetHint = if (maxBudgetCny > 0.0) {
-                            "（预算熔断上限 ¥${String.format(Locale.US, "%.2f", maxBudgetCny)}）"
-                        } else {
-                            "（预算不限）"
-                        }
-                        "已加入后台多章连制队列$budgetHint"
+                        "已加入后台多章连制队列"
                     }
                 } else if (legacyEnqueuer != null && maxBudgetCny == 0.0) {
                     val workId = legacyEnqueuer(project.id, targetEpisodeIds)

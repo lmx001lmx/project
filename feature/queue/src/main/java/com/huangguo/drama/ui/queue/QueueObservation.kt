@@ -56,7 +56,7 @@ private fun WorkInfo.toQueueTaskItem(
             tags.any { it.startsWith("batch_adapt_") } -> BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
         rawMode == BatchGenerationWorker.MODE_BATCH_COMIC ||
             tags.any { it.startsWith("batch_comic_") } -> BatchGenerationWorker.MODE_BATCH_COMIC
-        else -> BatchGenerationWorker.MODE_BATCH_COMIC
+        else -> rawMode
     }
     val isProjectScoped = resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
         resolvedMode == BatchGenerationWorker.MODE_BATCH_COMIC
@@ -116,7 +116,7 @@ private fun WorkInfo.toQueueTaskItem(
     val title = when (resolvedMode) {
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编 · $projLabel"
         BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画 · $projLabel"
-        else -> "批量分镜生成 · $epLabel"
+        else -> "后台任务 · $epLabel"
     }
     val errorMessage = outputData.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
         ?: progress.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
@@ -134,7 +134,16 @@ private fun WorkInfo.toQueueTaskItem(
         waitingReason = waitingReason,
         workName = workName,
         errorMessage = errorMessage,
-        errorCategory = errorCategory
+        errorCategory = errorCategory,
+        projectId = jobSpec?.projectId?.takeIf { it.isNotBlank() }
+            ?: progress.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+            ?: outputData.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+            ?: targetId.takeIf { it in projectTitleById }.orEmpty(),
+        episodeId = jobSpec?.episodeId?.takeIf { it.isNotBlank() }
+            ?: progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
+            ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
+            ?: targetId.takeIf { it in episodeTitleById }.orEmpty(),
+        isCancelled = state == WorkInfo.State.CANCELLED
     )
 }
 

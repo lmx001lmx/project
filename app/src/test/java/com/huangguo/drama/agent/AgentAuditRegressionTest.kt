@@ -55,7 +55,7 @@ class AgentAuditRegressionTest {
 
     @Test fun policyRefreshPreservesPendingRequestAndNeverRestoresAnOlderChat() = runTest {
         val slots = AgentModelSlotStore(files.root)
-        val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认")
+        val request = AgentApprovalRequest("pending", ApprovalKind.CHARACTER_PORTRAITS, "定妆", "待确认")
         val core = offlineCore(slots, AgentSessionState("old", pendingApproval = request))
         backgroundScope.launch { core.observeApprovalPolicy() }
         val restored = AgentApprovalPolicy(budgetCapCny = 31.0)
@@ -113,7 +113,7 @@ class AgentAuditRegressionTest {
         val store = AgentSessionStore(files.root)
         val args = """{"custom_text":"${"原文".repeat(26_000)}"}"""
         val call = AgentToolInvocation("call", NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER, "改编", args, ToolCallStatus.WAITING_APPROVAL)
-        val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认", toolInvocationId = call.id)
+        val request = AgentApprovalRequest("pending", ApprovalKind.CHARACTER_PORTRAITS, "定妆", "待确认", toolInvocationId = call.id)
         store.saveSession(AgentSessionState("paused", pendingApproval = request, messages = listOf(
             AgentChatMessage("msg", AgentMessageRole.ASSISTANT, "", toolInvocations = listOf(call)))))
         val slots = AgentModelSlotStore(files.root)

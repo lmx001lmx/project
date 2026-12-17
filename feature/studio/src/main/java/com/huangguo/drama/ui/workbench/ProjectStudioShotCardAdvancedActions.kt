@@ -75,7 +75,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     compiledPromptsByShot: Map<String, CompiledPromptPreview>,
     providerBadge: String,
     isBusy: Boolean,
-    hasVideo: Boolean = false,
+    hasKeyframe: Boolean = false,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     playingAudioShotId: String?,
@@ -491,7 +491,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (hasVideo) {
+        if (hasKeyframe) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -528,7 +528,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                     text = when {
                         shot.id in lockedShotIds -> "解锁后生成"
                         shot.hasPendingRemoteTask() -> "续接 $providerBadge 任务"
-                        hasVideo -> "用 $providerBadge 重绘"
+                        hasKeyframe -> "用 $providerBadge 重绘"
                         else -> "用 $providerBadge 生成"
                     },
                     color = HuangguoColors.MangoGold,

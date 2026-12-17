@@ -68,6 +68,8 @@ fun rememberAgentDirectorRoute(
     onOpenLegacyStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
+    pendingComicProject: String? = null,
+    onComicProjectOpened: () -> Unit = {},
     bottomNavigation: @Composable () -> Unit
 ): @Composable () -> Unit {
     val context = LocalContext.current
@@ -127,8 +129,6 @@ fun rememberAgentDirectorRoute(
     val batchCoordinators = remember { mutableStateMapOf<String, ComicBatchCoordinator>() }
     val comicState = remember(pid, sessionId) { AgentComicRouteState() }
     val legacyStorageState = remember(pid, sessionId, sessionEpoch) { AgentLegacyStorageState() }
-    val payments = remember(pid, sessionId, sessionEpoch) { ComicPaymentGate() }
-    val payment by key(payments) { payments.pending.collectAsState() }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -168,7 +168,6 @@ fun rememberAgentDirectorRoute(
         legacyStorageState = legacyStorageState,
         tasks = tasks,
         batchCoordinators = batchCoordinators,
-        payments = payments,
         latestProjectProvider = { latestProjectState.value }
     )
     runtime.launchLegacyStoragePermission = { permission ->
@@ -206,12 +205,17 @@ fun rememberAgentDirectorRoute(
                 .map { jobs -> finishedComicBatchIds(pid, jobs) }
         }.getOrElse { flowOf(emptySet()) }
     }.collectAsState(initial = emptySet())
+    var openComicExport by remember(pendingComicProject, pid, sessionId) { mutableStateOf(false) }
     LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision,
-        latestComicResult, finishedComicBatches) {
+        latestComicResult, finishedComicBatches, pendingComicProject) {
         val pendingReload = runtime.comicReloadJob
         pendingReload?.join()
         if (runtime.comicReloadJob === pendingReload && !runtime.isComicBusy) {
             runtime.reloadComicChapters()
+        }
+        if (pendingComicProject == resolvedProjectId) {
+            runtime.comicReloadJob?.join()
+            openComicExport = true
         }
     }
 
@@ -267,10 +271,12 @@ fun rememberAgentDirectorRoute(
     }
 
     return {
-        runtime.AgentComicRouteDialogs(payment)
+        runtime.AgentComicRouteDialogs()
 
         AgentDirectorScreen(
             sessionState = sessionState,
+            openComicExport = openComicExport,
+            onComicProjectOpened = onComicProjectOpened,
             projects = projects,
             activeProject = activeProject,
             episodes = episodes.filter { it.projectId == resolvedProjectId },
@@ -303,9 +309,6 @@ fun rememberAgentDirectorRoute(
             submittingApproval = submittingApproval,
             onRespondApproval = { requestId, approved, feedback ->
                 submitApproval { agentCore.respondToApproval(requestId, approved, feedback) }
-            },
-            onUpdatePolicyAndRespondApproval = { newPolicy, approvalId, approved, feedback ->
-                submitApproval { agentCore.updatePolicyAndRespondApproval(newPolicy, approvalId, approved, feedback) }
             },
             onPauseRun = {
                 agentCore.pauseRun()

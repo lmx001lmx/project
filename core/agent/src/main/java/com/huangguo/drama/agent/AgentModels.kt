@@ -142,7 +142,7 @@ data class AgentModelRegistryState(
 @Serializable
 data class AgentApprovalPolicy(
     val pauseAfterCharacterPortraits: Boolean = true,
-    val pauseOnBudgetLimit: Boolean = true,
+    val pauseOnBudgetLimit: Boolean = false,
     val pauseAfterChapterStoryboard: Boolean = false,
     val budgetCapCny: Double = 200.0
 ) {
@@ -150,11 +150,7 @@ data class AgentApprovalPolicy(
         budgetCapCny = budgetCapCny.safeCny()
     )
 
-    fun budgetApprovalLabel(): String = when {
-        !pauseOnBudgetLimit -> "预算审批已关闭"
-        budgetCapCny.safeCny() == 0.0 -> "每次付费前审批"
-        else -> String.format(java.util.Locale.ROOT, "项目累计审批阈值 ¥%.2f", budgetCapCny)
-    }
+    fun budgetApprovalLabel(): String = "费用仅统计"
 }
 
 @Serializable
@@ -255,12 +251,18 @@ data class AgentSessionState(
 ) {
     fun sanitizedCosts() = copy(
         approvalPolicy = approvalPolicy.sanitized(),
-        pendingApproval = pendingApproval?.sanitized(),
+        pendingApproval = pendingApproval?.takeUnless { it.kind == ApprovalKind.BUDGET_LIMIT }?.sanitized(),
+        isRunning = isRunning && pendingApproval?.kind != ApprovalKind.BUDGET_LIMIT,
+        activeStatusText = if (pendingApproval?.kind == ApprovalKind.BUDGET_LIMIT) "旧费用确认已取消，可重新发起任务" else activeStatusText,
         spentCny = spentCny.safeCny(),
         messages = messages.map { message ->
-            if (message.toolInvocations.all { it.costDeltaCny.isFinite() && it.costDeltaCny >= 0.0 }) message
-            else message.copy(toolInvocations = message.toolInvocations.map {
-                it.copy(costDeltaCny = it.costDeltaCny.safeCny())
+            val retired = pendingApproval?.takeIf { it.kind == ApprovalKind.BUDGET_LIMIT }
+            message.copy(toolInvocations = message.toolInvocations.map { invocation ->
+                val safe = invocation.copy(costDeltaCny = invocation.costDeltaCny.safeCny())
+                if (retired != null && invocation.status == ToolCallStatus.WAITING_APPROVAL &&
+                    (retired.toolInvocationId.isNullOrBlank() || invocation.id == retired.toolInvocationId)) {
+                    safe.copy(status = ToolCallStatus.FAILED, summary = "旧费用确认已取消，未自动重试", payloadJson = "{}")
+                } else safe
             })
         }
     )

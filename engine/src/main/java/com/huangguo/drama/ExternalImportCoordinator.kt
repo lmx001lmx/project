@@ -141,7 +141,7 @@ suspend fun importNovelFileCreatingProject(
         val created = repository.createProject(
             title = safeTitle,
             genre = genre,
-            logline = "从本地小说文件《$safeTitle》导入的长篇影视项目",
+            logline = "从本地小说文件《$safeTitle》导入的漫画项目",
             visualStyle = "精致国漫厚涂质感，35mm自然光影，漫画分镜叙事构图",
             providerId = providerId
         )

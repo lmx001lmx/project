@@ -474,13 +474,11 @@ class ComicBatchCoordinator(
             if (old != null) {
                 check(old.copy(updatedAtMs = metadata.updatedAtMs, batchId = metadata.batchId,
                     maxBudgetCny = metadata.maxBudgetCny, projectTitle = metadata.projectTitle) == metadata &&
-                    old.maxBudgetCny <= metadata.maxBudgetCny &&
                     (metadata.batchId.isBlank() || old.batchId == metadata.batchId) &&
-                    (old.batchId.isBlank() || normalizeComicBatchId(old.batchId) != null)) { "漫画断点归属或预算已变化" }
+                    (old.batchId.isBlank() || normalizeComicBatchId(old.batchId) != null)) { "漫画断点归属已变化" }
             }
             val batchId = resolveComicBatchId(previous?.metadata?.batchId, metadata.batchId)
             val manifest = if (previous != null) {
-                // Preparation is not approval of a refill. Keep the old cap until admission succeeds.
                 previous.copy(fingerprint = fingerprint, legacyUnversioned = previous.legacyUnversioned || old?.batchId.isNullOrBlank(),
                     metadata = metadata.copy(batchId = batchId, maxBudgetCny = old?.maxBudgetCny ?: metadata.maxBudgetCny,
                         updatedAtMs = System.currentTimeMillis()))
@@ -507,7 +505,6 @@ class ComicBatchCoordinator(
             val existing = readCheckpoint(manifestFile) ?: return null
             val existingMeta = existing.metadata
             val base = metadata ?: existingMeta ?: return null
-            // Only admitBudget may alter the approved cap, after checking the live ledger.
             if (existingMeta != null && base.maxBudgetCny != existingMeta.maxBudgetCny) return null
             if (base.chapters.isEmpty() || !existing.matches(base.chapters, batchFingerprint(base.chapters)) ||
                 !base.maxBudgetCny.isFinite() || base.maxBudgetCny < 0.0) return null
@@ -525,7 +522,7 @@ class ComicBatchCoordinator(
             return storedMeta
         }
 
-        /** Freeze the balance and cap in one write, only after validating the live ledger and pause reason. */
+        /** Persist the carried balance together with the validated chapter revisions. */
         @Synchronized
         fun admitBudget(
             file: File, expected: ComicBatchJobMetadata, cap: Double, recorded: Double, legacyBalance: Double,
@@ -537,10 +534,9 @@ class ComicBatchCoordinator(
                 !saved.matches(expected.chapters, batchFingerprint(expected.chapters))) throw ComicResumeConflict()
             val carry = saved.carriedCostCny ?: legacyBalance
             val spent = carry + recorded
-            require(cap.isFinite() && cap >= expected.maxBudgetCny && recorded >= 0.0 && carry >= 0.0 && spent.isFinite()) {
+            require(cap.isFinite() && cap >= 0.0 && recorded >= 0.0 && carry >= 0.0 && spent.isFinite()) {
                 "漫画批次预算或账本无效"
             }
-            require(cap == expected.maxBudgetCny || cap > spent) { "新的漫画批次预算必须高于累计费用" }
             val guards = loadChapter?.let { saved.chapterGuards(expected.chapters, expected.batchId, false, it) }
             val revisions = guards?.savedRevisions() ?: saved.revisions
             val legacy = saved.legacyUnversioned && guards == null
@@ -562,7 +558,7 @@ class ComicBatchCoordinator(
             val manifest = readCheckpoint(file) ?: throw ComicResumeConflict()
             val saved = manifest.metadata ?: throw ComicResumeConflict()
             if (saved.copy(maxBudgetCny = requested.maxBudgetCny) != requested ||
-                requested.maxBudgetCny < saved.maxBudgetCny || !manifest.matches(saved.chapters, batchFingerprint(saved.chapters))) {
+                !manifest.matches(saved.chapters, batchFingerprint(saved.chapters))) {
                 throw ComicResumeConflict()
             }
             return saved.chapters.mapIndexed { index, input -> input.copy(chapterId = manifest.chapterIds[index]) }

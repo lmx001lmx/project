@@ -177,7 +177,7 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
         val live = checkNotNull(currentCoroutineContext()[ComicCallBudget])
         val targetFile = withContext(Dispatchers.IO) {
             repository.requireProductionAllowed(pid)
-            val store = checkNotNull(comicBookStore) { "漫画存储暂不可用" }
+            checkNotNull(comicBookStore) { "漫画存储暂不可用" }
             fun configured(slot: AgentModelSlot) = modelSlotStore.resolveProfileWithApiKey(slot)
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
             fun scriptRoute() = configured(AgentModelSlot.SCRIPT) ?: configured(AgentModelSlot.DIRECTOR)
@@ -186,31 +186,7 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
             val scriptSlot = scriptRoute()
             val visionSlot = visionRoute()
             val imageCost = repository.estimateImageCallCostCny(imageConfig)
-            val quoteInputs = overrideManifestFile?.let { ComicBatchCoordinator.inputsForResumeQuote(it, meta) } ?: meta.chapters
-            val existingById = quoteInputs.mapNotNull { input ->
-                val id = input.chapterId.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                store.loadChapter(pid, id)?.let { id to it }
-            }.toMap()
-            val estimate = ComicGenerationPipeline.estimateBatchComicCostCny(
-                chapters = quoteInputs,
-                meta = meta,
-                characters = characters.filter { it.projectId == pid },
-                scenes = scenes.filter { it.projectId == pid },
-                scriptProfile = scriptSlot?.first,
-                scriptApiKey = scriptSlot?.second.orEmpty(),
-                imageCostCny = imageCost,
-                visionProfile = visionSlot?.first,
-                visionApiKey = visionSlot?.second.orEmpty(),
-                existingChapters = existingById
-            )
             val priorId = overrideManifestFile?.let { ComicBatchCoordinator.readJobPayload(it)?.batchId }?.trim().orEmpty()
-            val priorBatchCost = if (priorId.isEmpty()) 0.0 else repository.batchCostCny(priorId)
-            val budgetAuth = agentCore.requestComicBatchApproval(
-                projectId = pid,
-                label = "后台批量漫画 ${meta.chapters.size} 话（预计上限）",
-                estimate = estimate,
-                confirm = payments::confirm
-            )
             live.verify()
             check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核价" }
             check(scriptSlot == scriptRoute() && visionSlot == visionRoute()) { "编剧或视觉模型已变化，请重新核价" }
@@ -226,9 +202,6 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
                 maxBudgetCny = meta.maxBudgetCny,
                 expectedBatchId = saved.batchId,
                 routeDigest = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot),
-                authorizedOperationCapCny = budgetAuth.operationCapCny?.let { priorBatchCost + it },
-                authorizedProjectCapCny = budgetAuth.projectCapCny,
-                approvedByUser = budgetAuth.approvedByUser
             )
             file
         }

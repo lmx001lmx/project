@@ -160,7 +160,7 @@ class Wave8ModelHubPanelsTest {
 
 
     @Test
-    fun costGovernanceAndBreakerCard_savesBudgetAndResetsCircuitBreaker() {
+    fun breakerCardOnlyShowsServiceHealthAndResetsCircuitBreaker() {
         var savedCost: CostGovernanceConfig? = null
         var resetProviderId: String? = null
 
@@ -204,20 +204,14 @@ class Wave8ModelHubPanelsTest {
             }
         }
 
-        composeRule.onNodeWithText("成本治理与熔断保护").assertIsDisplayed()
+        composeRule.onNodeWithText("供应商熔断器状态").assertIsDisplayed()
         composeRule.onNodeWithText("健康 1 · 半开 1 · 熔断 1").assertIsDisplayed()
         composeRule.onNodeWithText("seedance").assertIsDisplayed()
         composeRule.onNodeWithText("冷却熔断").assertIsDisplayed()
         composeRule.onNodeWithText("半开试探").assertIsDisplayed()
         composeRule.onNodeWithText("HTTP 429", substring = true).assertIsDisplayed()
 
-        composeRule.onNodeWithText("保存成本治理配置").performClick()
-        composeRule.waitForIdle()
-        assertNotNull(savedCost)
-        assertEquals(300.0, savedCost!!.monthlyBudgetCapCny, 0.0001)
-        assertEquals(50.0, savedCost!!.projectBudgetCapCny, 0.0001)
-        assertEquals(80, savedCost!!.warningThresholdPercent)
-        assertTrue(savedCost!!.hardStopEnabled)
+        assertTrue(savedCost == null)
 
         composeRule.onAllNodesWithText("重置熔断")[0].performClick()
         composeRule.waitForIdle()

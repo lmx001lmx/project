@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -28,7 +27,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
@@ -53,7 +56,15 @@ internal fun BubblePreviewOverlay(
         ComicBubbleAnchor.BOTTOM_LEFT -> Alignment.BottomStart
         ComicBubbleAnchor.BOTTOM_CENTER -> Alignment.BottomCenter
         ComicBubbleAnchor.BOTTOM_RIGHT -> Alignment.BottomEnd
-        ComicBubbleAnchor.CUSTOM -> Alignment.TopStart
+        ComicBubbleAnchor.CUSTOM -> object : Alignment {
+            override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection): IntOffset {
+                fun center(fraction: Float, extent: Int, length: Int) =
+                    (fraction.coerceIn(0.05f, 0.95f) * extent - length / 2f).roundToInt()
+                        .coerceIn(0, (extent - length).coerceAtLeast(0))
+                return IntOffset(center(bubble.normalizedX, space.width, size.width),
+                    center(bubble.normalizedY, space.height, size.height))
+            }
+        }
     }
 
     val shape = when (bubble.type) {
@@ -74,16 +85,7 @@ internal fun BubblePreviewOverlay(
         ComicBubbleType.SFX -> Triple(HuangguoColors.MangoGold.copy(alpha = 0.92f), Color.White, Color.White)
     }
 
-    val customModifier = if (bubble.anchor == ComicBubbleAnchor.CUSTOM) {
-        val xFrac = bubble.normalizedX.coerceIn(0.05f, 0.72f)
-        val yFrac = bubble.normalizedY.coerceIn(0.05f, 0.78f)
-        Modifier.offset(
-            x = containerWidth * xFrac,
-            y = containerHeight * yFrac
-        )
-    } else {
-        Modifier.padding(10.dp)
-    }
+    val customModifier = if (bubble.anchor == ComicBubbleAnchor.CUSTOM) Modifier else Modifier.padding(10.dp)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Box(

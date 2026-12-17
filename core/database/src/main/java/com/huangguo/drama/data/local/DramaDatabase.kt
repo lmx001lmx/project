@@ -592,7 +592,7 @@ interface DramaDao {
         StoryboardShotEntity::class,
         TaskLogEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -783,7 +783,6 @@ abstract class DramaDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
 
-                // Rebuild episodes, migrating exportedVideoPath -> exportedComicPath when present
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `episodes_new` (
@@ -803,7 +802,6 @@ abstract class DramaDatabase : RoomDatabase() {
                 )
                 val exportedPathExpr = when {
                     hasColumn(db, "episodes", "exportedComicPath") -> "`exportedComicPath`"
-                    hasColumn(db, "episodes", "exportedVideoPath") -> "`exportedVideoPath`"
                     else -> "''"
                 }
                 val memoryExpr = if (hasColumn(db, "episodes", "storyMemorySummary")) "`storyMemorySummary`" else "''"
@@ -815,7 +813,7 @@ abstract class DramaDatabase : RoomDatabase() {
                         `exportedComicPath`, `exportedAt`, `storyMemorySummary`, `sourceNovelText`
                     )
                     SELECT `id`, `projectId`, `episodeNumber`, `title`, `synopsis`, `hookEnding`,
-                        $exportedPathExpr, `exportedAt`, $memoryExpr, $novelExpr
+                        $exportedPathExpr, CASE WHEN $exportedPathExpr = '' THEN 0 ELSE `exportedAt` END, $memoryExpr, $novelExpr
                     FROM `episodes`
                     """.trimIndent()
                 )
@@ -892,6 +890,18 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """UPDATE `episodes` SET `exportedComicPath` = '', `exportedAt` = 0
+                       WHERE lower(trim(`exportedComicPath`)) LIKE '%.mp4'
+                          OR lower(trim(`exportedComicPath`)) LIKE '%.mov'
+                          OR lower(trim(`exportedComicPath`)) LIKE '%.webm'
+                          OR lower(trim(`exportedComicPath`)) LIKE '%.mkv'"""
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -903,7 +913,8 @@ abstract class DramaDatabase : RoomDatabase() {
                     MIGRATION_2_3,
                     MIGRATION_3_4,
                     MIGRATION_4_5,
-                    MIGRATION_5_6
+                    MIGRATION_5_6,
+                    MIGRATION_6_7
                 )
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()

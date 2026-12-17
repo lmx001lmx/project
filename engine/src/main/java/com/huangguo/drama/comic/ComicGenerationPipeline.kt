@@ -229,15 +229,11 @@ class ComicGenerationPipeline(
                 beforeReserve = {
                     try { budgetCheck?.invoke(projectId, amount, stage) } catch (error: Exception) {
                         error.rethrowComicStop()
-                        throw BudgetExceededException(error.message ?: "漫画预算检查失败")
+                        throw BudgetExceededException(error.message ?: "漫画请求校验失败")
                     }
                 }, beforeDispatch = { verify() }, reserveOnFirstPost = true
             ) { charge -> dispatch(charge) }
             suspend fun checkedDispatch(): T {
-                val limit = listOfNotNull(operation?.maxCostCny, operation?.projectCapCny).minOrNull()
-                if (limit != null && (operation?.amountCny() ?: 0.0) + amount > limit + 1e-9) {
-                    throw BudgetExceededException("漫画生产超出可用预算")
-                }
                 budgetCheck?.invoke(projectId, amount, stage)
                 verify()
                 return dispatch(null)
@@ -247,7 +243,7 @@ class ComicGenerationPipeline(
         } catch (error: Exception) {
             error.rethrowComicStop()
             if (requestError === error) throw error
-            throw BudgetExceededException(error.message ?: "漫画预算或费用账本核验失败")
+            throw BudgetExceededException(error.message ?: "漫画费用账本核验失败")
         }
     }
 
@@ -1866,21 +1862,39 @@ class ComicGenerationPipeline(
             enableQualityGate: Boolean,
             visionProfile: AgentModelProfile?,
             visionApiKey: String
-        ): Double {
+        ): Double = estimateChapterRenderAndRepair(
+            panels, imageCostCny, enableQualityGate, visionProfile, visionApiKey
+        ).costCny
+
+        internal data class RenderEstimate(val imageCalls: Int, val costCny: Double)
+
+        internal fun estimateChapterRenderAndRepair(
+            panels: List<ComicPanel>,
+            imageCostCny: Double,
+            enableQualityGate: Boolean,
+            visionProfile: AgentModelProfile?,
+            visionApiKey: String
+        ): RenderEstimate {
             val vision = if (enableQualityGate && visionProfile != null) visionProfile to visionApiKey else null
-            fun visionCost(panel: ComicPanel): Double = estimateVisionCheckCny(panel, vision)
-            return panels.sumOf { panel ->
-                val inspection = visionCost(panel)
-                val draw = imageCostCny * 2 + inspection
-                when {
-                    panel.needsRedraw || !panel.hasReadableImage() -> if (vision == null) draw else 2 * draw
-                    panel.needsVisionReview() && vision == null -> 0.0
-                    !enableQualityGate -> if (panel.isUsable()) 0.0 else draw
-                    panel.qualityStatus == ComicQualityStatus.VISION_FAILED -> draw
-                    vision == null || panel.hasPassingScore(requireVision = true) -> 0.0
-                    else -> inspection + draw
+            var calls = 0
+            var inspectionCost = 0.0
+            for (panel in panels) {
+                val inspection = estimateVisionCheckCny(panel, vision)
+                val draws = when {
+                    panel.needsRedraw || !panel.hasReadableImage() -> if (vision == null) 1 else 2
+                    panel.needsVisionReview() && vision == null -> 0
+                    !enableQualityGate -> if (panel.isUsable()) 0 else 1
+                    panel.qualityStatus == ComicQualityStatus.VISION_FAILED -> 1
+                    vision == null || panel.hasPassingScore(requireVision = true) -> 0
+                    else -> {
+                        inspectionCost += inspection
+                        1
+                    }
                 }
-            }.coerceAtLeast(0.0)
+                calls += draws * 2
+                inspectionCost += draws * inspection
+            }
+            return RenderEstimate(calls, (calls * imageCostCny + inspectionCost).coerceAtLeast(0.0))
         }
 
         internal fun billableScript(profile: AgentModelProfile?, key: String): Boolean =

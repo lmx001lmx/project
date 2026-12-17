@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.agent
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,7 +41,8 @@ import java.util.Locale
 @Composable
 internal fun ToolConcurrencyMonitorSection(
     summary: ToolStatusSummary,
-    recentInvocations: List<AgentToolInvocation>
+    recentInvocations: List<AgentToolInvocation>,
+    onInspectTool: (AgentToolInvocation) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -133,7 +135,7 @@ internal fun ToolConcurrencyMonitorSection(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         recentInvocations.forEach { invocation ->
-                            ToolInvocationRow(invocation = invocation)
+                            ToolInvocationRow(invocation) { onInspectTool(invocation) }
                         }
                     }
                 }
@@ -299,7 +301,7 @@ private fun ConcurrencyLegendRow() {
 }
 
 @Composable
-private fun ToolInvocationRow(invocation: AgentToolInvocation) {
+private fun ToolInvocationRow(invocation: AgentToolInvocation, onClick: () -> Unit) {
     val (pillText, pillBg, pillFg) = when (invocation.status) {
         ToolCallStatus.SUCCEEDED -> Triple("成功", HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone)
         ToolCallStatus.RUNNING -> Triple("运行中", HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold)
@@ -319,7 +321,7 @@ private fun ToolInvocationRow(invocation: AgentToolInvocation) {
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {

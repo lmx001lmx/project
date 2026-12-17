@@ -97,7 +97,8 @@ fun ProjectStudioScreen(
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
-    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit,
+    onOpenComicStudio: () -> Unit,
     onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
@@ -388,22 +389,13 @@ fun ProjectStudioScreen(
                 episodes = episodes,
                 onExportStoryboardMarkdown = onExportStoryboardMarkdown,
                 onExportProjectBackup = onExportProjectBackup,
-                onOpenComicStudio = onBack,
+                onOpenComicStudio = onOpenComicStudio,
                 onStatusMessage = { session.statusBanner = it }
             )
         }
     }
 
-    ProjectStudioPreviewOverlay(
-        project = project,
-        selectedEpisodeId = selectedEpisodeId,
-        scope = scope,
-        session = session,
-        episodeState = episodeState,
-        onAddShotReviewNote = wave2Actions.onAddShotReviewNote,
-        onAddShotReviewNoteWithTimestamp = wave2Actions.onAddShotReviewNoteWithTimestamp,
-        onExtractShotFrameAtMs = wave2Actions.onExtractShotFrameAtMs
-    )
+    ProjectStudioPreviewOverlay(episodeState)
 }
 
 @Composable

@@ -105,7 +105,7 @@ private fun storyboardPanelStatus(panel: ComicPanel): StoryboardPanelStatus = wh
  * 出图前分镜预审工作台（Stage 1 Feature 01）：
  * 先逐格核对画面描述与对白，默认勾选待画与已改分格；常用动作（改写、单格试画）直接可达，
  * 拆分/合并/移动/原文对照等高级操作收进每格“更多”，底部固定显示已选数量、预估成本与出图主按钮。
- * 支持按勾选分格精准局部渲染或先单格试画，保持预算审批与断点恢复由宿主路由继续处理。
+ * 支持按勾选分格精准局部渲染或先单格试画，保持费用统计与断点恢复由宿主路由继续处理。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

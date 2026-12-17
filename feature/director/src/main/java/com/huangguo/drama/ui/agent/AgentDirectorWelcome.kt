@@ -98,7 +98,7 @@ internal fun AgentEmptyWelcomeHero(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "严格忠实原著情节与对白 · 4 槽位漫画模型协同编排 · 定妆照与预算上限双闸门审批，其余工序全自动连续出片",
+                text = "严格忠实原著情节与对白 · 4 槽位漫画模型协同编排 · 支持定妆照确认与费用统计",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -113,7 +113,7 @@ internal fun AgentEmptyWelcomeHero(
         ) {
             WelcomeBadge("原著忠实校验")
             WelcomeBadge("4 槽位漫画协同")
-            WelcomeBadge("定妆 & 预算双闸门")
+            WelcomeBadge("漫画分格与排版")
         }
 
         if (!isDirectorReady) {

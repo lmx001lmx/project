@@ -149,9 +149,9 @@ class Wave10ProducerDashboardTest {
         assertEquals(4, f.totalShots)
         assertEquals(1, f.failedVideoShots)
         assertEquals(0, f.voicedShots)
-        assertEquals(3, f.speechShots)
+        assertEquals(0, f.speechShots)
         assertEquals(0, f.lipSyncedShots)
-        assertEquals(2, f.eligibleLipSyncShots)
+        assertEquals(0, f.eligibleLipSyncShots)
         assertEquals(1, f.exportedEpisodes)
 
         assertEquals(2f / 3f, f.scriptAdaptationRatio, 0.001f)
@@ -233,9 +233,7 @@ class Wave10ProducerDashboardTest {
         assertFalse(hardStopReport.budget.isCapExceeded)
 
         val budgetBlocker = hardStopReport.blockers.firstOrNull { it.id == "budget_projected_overrun" }
-        assertNotNull(budgetBlocker)
-        assertEquals(ProducerBlockerSeverity.BLOCKER, budgetBlocker?.severity)
-        assertEquals(ProjectProducerDashboardAnalyzer.TAB_ASSEMBLE, budgetBlocker?.targetTab)
+        assertTrue(budgetBlocker == null)
 
         val softWarnReport = ProjectProducerDashboardAnalyzer.analyze(
             project = project,
@@ -252,7 +250,7 @@ class Wave10ProducerDashboardTest {
             )
         )
         val softBlocker = softWarnReport.blockers.firstOrNull { it.id == "budget_projected_overrun" }
-        assertEquals(ProducerBlockerSeverity.WARNING, softBlocker?.severity)
+        assertTrue(softBlocker == null)
     }
 
     @Test

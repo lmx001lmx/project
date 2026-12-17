@@ -111,7 +111,7 @@ class AgentProductionGuardTest {
         assertEquals(listOf(operation to 1.25), paid)
     }
 
-    @Test fun pendingReservationCountsTowardsBothHardCapsAndSessionApprovalWithoutBeingConsumed() = runTest {
+    @Test fun pendingReservationsAreReportedWithoutBlockingProduction() = runTest {
         val config = repo.configStore
         val original = config.getCostGovernanceConfig()
         val session = AgentSessionState("s", projectId = "book", approvalPolicy = AgentApprovalPolicy(budgetCapCny = 1.0))
@@ -122,8 +122,8 @@ class AgentProductionGuardTest {
                 config.saveCostGovernanceConfig(cap)
                 val issues = repo.inspectAgentBudget("book", session)
                 assertTrue(issues.any { it.code == "PENDING_CHARGES" })
-                assertTrue(issues.any { it.code == "SESSION_CAP" })
-                assertTrue(issues.any { it.code == "BUDGET_BLOCKED" && it.message.contains("本地") })
+                assertTrue(issues.none { it.code == "SESSION_CAP" || it.code == "BUDGET_BLOCKED" })
+                repo.assertWithinBudget("book", 5.0, "test")
             }
             assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).any { it.id == reservation.id })
         } finally {

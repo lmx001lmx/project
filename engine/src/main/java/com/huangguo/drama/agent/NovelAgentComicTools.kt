@@ -184,7 +184,7 @@ object NovelAgentComicTools {
                     },
                     "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 36 },
                     "selected_character_names": { "type": "array", "items": { "type": "string" }, "description": "省略使用项目角色，空数组禁用角色参考" },
-                    "aspect": { "type": "string", "enum": ["16:9", "21:9", "9:16"], "description": "统一画幅" },
+                    "aspect": { "type": "string", "enum": ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], "description": "统一画幅" },
                     "seed": { "type": "integer", "description": "后续绘图使用的固定种子" },
                     "custom_text": {
                       "type": "string",
@@ -396,7 +396,7 @@ object NovelAgentComicTools {
                     "visual_prompt": { "type": "string", "description": "insert_panel 必填，纯视觉描述，不能包含对白文字" },
                     "character_names": { "type": "array", "items": { "type": "string" } },
                     "scene_name": { "type": "string" },
-                    "aspect": { "type": "string", "enum": ["WIDE_16_9", "ULTRAWIDE_21_9", "STANDARD_4_3", "SQUARE_1_1", "PORTRAIT_3_4", "TALL_9_16"] },
+                    "aspect": { "type": "string", "enum": ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"] },
                     "issue_id": { "type": "string", "description": "repair_fidelity 必填，取自 fidelity_issues" },
                     "continuity_notes": { "type": "string", "maxLength": 200, "description": "update_continuity 使用，记录章末服装、伤势、道具和场景变化，供下一话承接" },
                     "source_text": { "type": "string", "description": "revise_panel_source 使用用户提供的原文片段，只重写指定格提示词和对白。已有图保留待重绘。" },
@@ -1149,7 +1149,11 @@ class NovelAgentComicToolExecutor(
         } else replaced?.selectedCharacterNames
         val seed = if ("seed" in args) requireNotNull((args["seed"] as? JsonPrimitive)?.longOrNull) { "seed 必须是整数" } else replaced?.seed
         val aspect = when (val raw = args.optionalStr("aspect").trim()) {
-            "" -> replaced?.defaultAspect ?: ComicPanelAspect.WIDE_16_9
+            "" -> replaced?.defaultAspect ?: run {
+                val ratio = repository?.observeProject(projectId)?.first()?.aspectRatio
+                ComicPanelAspect.entries.firstOrNull { it.ratioLabel == ratio || it.name == ratio }
+                    ?: ComicPanelAspect.PORTRAIT_3_4
+            }
             else -> ComicPanelAspect.entries.singleOrNull { it.ratioLabel == raw || it.name == raw }
                 ?: return errorResult("不支持的画幅 $raw")
         }
@@ -1874,7 +1878,9 @@ class NovelAgentComicToolExecutor(
                 require((args["content_version"] as? JsonPrimitive)?.longOrNull == chapter.contentVersion) {
                     "请先核对当前话次版本与原文范围"
                 }
-                val updated = comicBookStore.revisePanelSource(chapter, panel.id, args.optionalStr("source_text"))
+                val source = args.optionalStr("source_text").trim()
+                require(source.isNotEmpty()) { "请提供修订原文" }
+                val updated = comicBookStore.revisePanelSource(chapter, panel.id, source)
                 structureResult(updated, action, "已按修订原文重新改编本格分镜和对白，尚未生图", panel.id)
             }
             "undo", "redo" -> {
@@ -1897,6 +1903,7 @@ class NovelAgentComicToolExecutor(
             "select_candidate" -> {
                 val panel = resolvePanel(chapter, args).getOrThrow()
                 val candidate = args.optionalStr("candidate_id").trim()
+                require(candidate.isNotEmpty()) { "请提供候选图 ID" }
                 val updated = comicBookStore.selectPanelCandidate(projectId, chapter.id, panel.id, candidate, chapter)
                     ?: return errorResult("未找到目标候选，请重新读取分格")
                 structureResult(updated, action, "已选定第 ${panel.panelIndex + 1} 格候选图", panel.id)
@@ -1926,8 +1933,8 @@ class NovelAgentComicToolExecutor(
                 val index = (args.int("insert_at") ?: (chapter.panels.size + 1)) - 1
                 require(index in 0..chapter.panels.size) { "insert_at 越界" }
                 val rawAspect = args.optionalStr("aspect").trim()
-                val aspect = if (rawAspect.isEmpty()) ComicPanelAspect.WIDE_16_9 else
-                    ComicPanelAspect.entries.singleOrNull { it.name.equals(rawAspect, ignoreCase = true) }
+                val aspect = if (rawAspect.isEmpty()) chapter.defaultAspect else
+                    ComicPanelAspect.entries.singleOrNull { it.ratioLabel == rawAspect || it.name.equals(rawAspect, ignoreCase = true) }
                         ?: throw IllegalArgumentException("不支持的 aspect")
                 val names = args.strList("character_names").distinct()
                 val panel = ComicPanel(id = "panel_${UUID.randomUUID()}", panelIndex = index,

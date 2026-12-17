@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
 
     private val notificationPermissionLauncher =
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
         if (restoredPendingUri != null) {
             pendingExternalUri = restoredPendingUri
         }
+        if (savedInstanceState?.getBoolean("pending_shared_text") == true) pendingSharedText = sharedText(intent)
         receiveExternalImport(intent, savedInstanceState != null)
         val app = application as HuangguoApp
         setContent {
@@ -68,6 +70,8 @@ class MainActivity : ComponentActivity() {
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
                     pendingExternalUri = pendingExternalUri,
+                    pendingSharedText = pendingSharedText,
+                    onSharedTextConsumed = { if (pendingSharedText == it) pendingSharedText = null },
                     onExternalUriConsumed = { consumedUri ->
                         pendingExternalUri = resolvePendingExternalUriAfterConsumed(
                             currentPendingUri = pendingExternalUri,
@@ -88,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("pending_shared_text", pendingSharedText != null)
         pendingExternalUri?.let { uri ->
             outState.putString(STATE_PENDING_EXTERNAL_URI, uri.toString())
         }
@@ -99,10 +104,21 @@ class MainActivity : ComponentActivity() {
         receiveExternalImport(intent, false)
     }
 
+    private fun sharedText(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) return null
+        return runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }
+            .getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
     private fun receiveExternalImport(intent: Intent?, restored: Boolean) {
         if (intent == null || !shouldProcessExternalImportIntent(intent, restored)) return
         val uri = extractExternalImportUri(intent)
-        if (uri != null) {
+        val text = if (uri == null) sharedText(intent) else null
+        if (text != null) {
+            pendingExternalUri = null
+            pendingSharedText = text
+        } else if (uri != null) {
+            pendingSharedText = null
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

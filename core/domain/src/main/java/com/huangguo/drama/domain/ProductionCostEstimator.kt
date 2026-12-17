@@ -24,7 +24,31 @@ data class ProductionCostEstimate(
     val estimatedCostCny: Double get() = totalCostCny
 }
 
+data class ComicProductionStats(
+    val chapters: Int,
+    val storyboarded: Int,
+    val panels: Int,
+    val ready: Int,
+    val failed: Int,
+    val candidates: Int,
+    val exported: Int,
+    val remaining: Int,
+    val imageCalls: Int,
+    val costCny: Double
+)
+
 object ProductionCostEstimator {
+    fun estimateComic(stats: ComicProductionStats, config: ImageModelConfig) = ProductionCostEstimate(
+        totalShots = stats.panels,
+        pendingPanelShots = stats.panels - stats.ready,
+        estimatedImageCalls = stats.imageCalls,
+        imageCostCny = stats.imageCalls * imagePricePerCallCny(config),
+        totalCostCny = stats.costCny,
+        estimatedSeconds = stats.imageCalls * imageEtaSecondsPerCall(config),
+        remainingEpisodes = stats.remaining,
+        summary = "主版本 ${stats.chapters} 话 · 已完成 ${stats.ready}/${stats.panels} 格 · 候选图 ${stats.candidates} 张 · 预估含质检与重绘"
+    )
+
 
     fun estimateEpisode(
         shots: List<StoryboardShot>,

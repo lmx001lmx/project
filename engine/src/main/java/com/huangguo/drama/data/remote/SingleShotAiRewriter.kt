@@ -140,11 +140,9 @@ class SingleShotAiRewriter(
                 })
             }.toString()
 
-            val requiredBudgetGate = budgetGate ?: defaultBudgetGate
-                ?: throw IllegalStateException("单镜 AI 改写缺少预算门禁，已阻止远程调用")
             val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
             val estimate = estimateRewriteCostCny(body.length)
-            requiredBudgetGate(estimate, "单镜AI改写($model)")
+            (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单镜AI改写($model)")
             val send: suspend () -> HttpCallResult = {
                 support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
             }

@@ -56,7 +56,7 @@ internal fun BudgetCostCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "预算与成本监控",
+                    text = "费用统计",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = HuangguoColors.TextPrimary
@@ -124,7 +124,8 @@ internal fun QuickActionsSection(
         ) {
             if (onTriggerQualityCheck != null) {
                 WarmCapsuleActionButton(
-                    label = "一键质检当前进度",
+                    label = if (isRunning) "运行中，暂不可质检" else "一键质检当前进度",
+                    enabled = !isRunning,
                     containerColor = HuangguoColors.MangoGold,
                     contentColor = Color.White,
                     borderColor = HuangguoColors.MangoGold,
@@ -187,6 +188,7 @@ private fun WarmCapsuleActionButton(
     containerColor: Color,
     contentColor: Color,
     borderColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
@@ -194,7 +196,7 @@ private fun WarmCapsuleActionButton(
             .clip(RoundedCornerShape(999.dp))
             .background(containerColor)
             .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {

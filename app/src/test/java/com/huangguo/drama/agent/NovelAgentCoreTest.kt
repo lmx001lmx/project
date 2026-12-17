@@ -176,41 +176,6 @@ class NovelAgentCoreTest {
                     artifactPaths = listOf("/tmp/kf/shot_1.png")
                 )
                 "generate_chapter_videos" -> {
-                    val episodeId = "ep_1"
-                    val hasBudgetGrant = context.consumeBudgetApproval(episodeId, toolName, videoEstimatedCostCny)
-                    val cap = context.approvalPolicy.budgetCapCny
-                    val shouldBlock = !hasBudgetGrant &&
-                        RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
-                            policy = context.approvalPolicy,
-                            realSpentCny = context.spentCny,
-                            estimatedCostCny = videoEstimatedCostCny
-                        )
-                    if (shouldBlock) {
-                        val approval = AgentApprovalRequest(
-                            id = "appr_budget_${executedTools.size}",
-                            kind = ApprovalKind.BUDGET_LIMIT,
-                            title = "视频渲染预计超出预算上限",
-                            description = "预计花费 ¥$videoEstimatedCostCny，超过上限 ¥$cap",
-                            estimatedCostCny = videoEstimatedCostCny,
-                            currentSpentCny = context.spentCny,
-                            budgetCapCny = cap,
-                            metadataJson = buildJsonObject {
-                                put("project_id", context.projectId.ifBlank { "proj_snow_city" })
-                                put("episode_id", episodeId)
-                                put("tool_name", "generate_chapter_videos")
-                                put("estimated_cost_cny", videoEstimatedCostCny)
-                            }.toString()
-                        )
-                        AgentToolExecutionResult(
-                            ok = true,
-                            summary = "触发预算审批拦截",
-                            payloadJson = buildJsonObject {
-                                put("paused_for_budget", true)
-                                put("estimated_cost_cny", videoEstimatedCostCny)
-                            }.toString(),
-                            approvalRequest = approval
-                        )
-                    } else {
                         AgentToolExecutionResult(
                             ok = true,
                             summary = "第 1 章 8 个视频镜头渲染完成",
@@ -221,7 +186,6 @@ class NovelAgentCoreTest {
                             artifactPaths = listOf("/tmp/shots/shot_1.mp4"),
                             costDeltaCny = videoEstimatedCostCny
                         )
-                    }
                 }
                 "generate_chapter_voiceover" -> AgentToolExecutionResult(
                     ok = true,
@@ -407,7 +371,7 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun coreApprovalToken_unblocksBudgetWithoutBypassArg_andPreventsInfiniteLoop() = runTest {
+    fun oldBudgetThresholdDoesNotBlockOrReplayPaidTool() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("core_approval_token")
         val slotStore = setupSlotStoreWithDirectorKey(filesDir)
@@ -429,11 +393,6 @@ class NovelAgentCoreTest {
                         content = "开始渲染第 1 章视频。",
                         toolCalls = listOf(AgentLlmToolCall("b1", "generate_chapter_videos", """{"chapter_number":1}"""))
                     ),
-                    // LLM re-calls generate_chapter_videos WITHOUT any bypass_* parameter; core grant must allow it once!
-                    AgentLlmTurnResult(
-                        content = "用户已放行预算，重新调用视频渲染。",
-                        toolCalls = listOf(AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":1}"""))
-                    ),
                     AgentLlmTurnResult(
                         content = "第 1 章视频渲染完成！"
                     )
@@ -450,18 +409,11 @@ class NovelAgentCoreTest {
         )
 
         core.sendUserMessage("渲染第 1 章视频")
-        val paused = core.sessionState.value
-        assertNotNull(paused.pendingApproval)
-        assertEquals(ApprovalKind.BUDGET_LIMIT, paused.pendingApproval?.kind)
-
-        // Approve WITHOUT raising budget cap — one-time core token must unblock the next call cleanly
-        core.respondToApproval(requestId = paused.pendingApproval!!.id, approved = true)
-
         val resumed = core.sessionState.value
         assertNull(resumed.pendingApproval)
         assertFalse(resumed.isRunning)
         assertEquals(120.0, resumed.spentCny, 0.01)
-        assertEquals(2, executor.executedTools.count { it.first == "generate_chapter_videos" })
+        assertEquals(1, executor.executedTools.count { it.first == "generate_chapter_videos" })
     }
 
     @Test
@@ -584,54 +536,20 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun budgetLabelMatchesTheApprovalGateForDisabledPerCallAndCumulativePolicies() {
-        val policy = AgentApprovalPolicy(budgetCapCny = 0.50)
-        val perCall = policy.copy(budgetCapCny = 0.0)
-        val disabled = policy.copy(pauseOnBudgetLimit = false)
-        fun gated(p: AgentApprovalPolicy, cost: Double) = RepositoryNovelToolExecutor.shouldTriggerBudgetGate(p, 0.40, cost)
-        assertEquals("预算审批已关闭", disabled.budgetApprovalLabel())
-        assertFalse(gated(disabled, 1.0))
-        for (p in listOf(perCall, policy.copy(budgetCapCny = Double.NaN), policy.copy(budgetCapCny = -1.0))) {
-            assertEquals("每次付费前审批", p.budgetApprovalLabel())
-            assertFalse(gated(p, 0.0))
-            assertTrue(gated(p, 0.01))
+    fun legacyPoliciesOnlyShowCostStatistics() {
+        for (cap in listOf(0.0, 0.50, Double.NaN, -1.0)) {
+            assertEquals("费用仅统计", AgentApprovalPolicy(pauseOnBudgetLimit = true, budgetCapCny = cap).budgetApprovalLabel())
         }
-        assertEquals("项目累计审批阈值 ¥0.50", policy.budgetApprovalLabel())
-        assertFalse(gated(policy, 0.10))
-        assertTrue(gated(policy, 0.11))
     }
 
     @Test
-    fun zeroBudgetCap_interceptsPaidCallsWhenPauseOnBudgetLimitEnabled() = runTest {
+    fun zeroBudgetCapStillCountsPaidCalls() = runTest {
         val zeroCapEnabled = AgentApprovalPolicy(
             pauseAfterCharacterPortraits = false,
             pauseOnBudgetLimit = true,
             pauseAfterChapterStoryboard = false,
             budgetCapCny = 0.0
         )
-        assertTrue(
-            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
-                policy = zeroCapEnabled,
-                realSpentCny = 0.0,
-                estimatedCostCny = 0.15
-            )
-        )
-        assertFalse(
-            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
-                policy = zeroCapEnabled,
-                realSpentCny = 0.0,
-                estimatedCostCny = 0.0
-            )
-        )
-        assertFalse(
-            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
-                policy = zeroCapEnabled.copy(pauseOnBudgetLimit = false),
-                realSpentCny = 0.0,
-                estimatedCostCny = 50.0
-            )
-        )
-
-        // End-to-end check with NovelAgentCore
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("zero_cap_e2e")
         val slotStore = setupSlotStoreWithDirectorKey(filesDir)
@@ -644,7 +562,7 @@ class NovelAgentCoreTest {
                     AgentLlmTurnResult(
                         content = "开始渲染视频。",
                         toolCalls = listOf(AgentLlmToolCall("z1", "generate_chapter_videos", """{"chapter_number":1}"""))
-                    )
+                    ), AgentLlmTurnResult(content = "已完成")
                 )
             )
         )
@@ -656,8 +574,8 @@ class NovelAgentCoreTest {
             ioDispatcher = dispatcher
         )
         core.sendUserMessage("渲染第一章")
-        assertNotNull(core.sessionState.value.pendingApproval)
-        assertEquals(ApprovalKind.BUDGET_LIMIT, core.sessionState.value.pendingApproval?.kind)
+        assertNull(core.sessionState.value.pendingApproval)
+        assertEquals(15.0, core.sessionState.value.spentCny, 0.01)
     }
 
     @Test
@@ -769,7 +687,7 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun rejectingBudgetDoesNotCallDirectorOrRunToolsEvenWithoutFeedback() = runTest {
+    fun legacyBudgetRequestExpiresWithoutReplay() = runTest {
         val filesDir = tempFolder.newFolder("budget_reject")
         val slots = setupSlotStoreWithDirectorKey(filesDir)
         val llm = ScriptedLlmBackend(ArrayDeque())
@@ -781,7 +699,8 @@ class NovelAgentCoreTest {
                 pendingApproval = AgentApprovalRequest("budget", ApprovalKind.BUDGET_LIMIT, "预算不足", "预计超限")
             )
         )
-        core.respondToApproval("budget", approved = false)
+        assertNull(core.sessionState.value.pendingApproval)
+        core.respondToApproval("budget", approved = true)
         assertTrue(llm.recordedMessages.isEmpty())
         assertTrue(executor.executedTools.isEmpty())
         assertFalse(core.sessionState.value.isRunning)
@@ -789,7 +708,7 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun budgetCapPause_andResumeAfterUpdatePolicyAndRespondApproval() = runTest {
+    fun consecutiveCallsAccumulateWithoutChangingLegacyPolicy() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("budget_pause")
         val slotStore = setupSlotStoreWithDirectorKey(filesDir)
@@ -812,8 +731,8 @@ class NovelAgentCoreTest {
                         toolCalls = listOf(AgentLlmToolCall("b1", "generate_chapter_videos", """{"chapter_number":1}"""))
                     ),
                     AgentLlmTurnResult(
-                        content = "预算已提高并获批，继续渲染视频。",
-                        toolCalls = listOf(AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":1}"""))
+                        content = "继续下一章。",
+                        toolCalls = listOf(AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":2}"""))
                     ),
                     AgentLlmTurnResult(
                         content = "第 1 章视频已全部渲染完成！"
@@ -832,24 +751,11 @@ class NovelAgentCoreTest {
 
         core.sendUserMessage("开始渲染第 1 章视频")
 
-        val paused = core.sessionState.value
-        assertNotNull(paused.pendingApproval)
-        assertEquals(ApprovalKind.BUDGET_LIMIT, paused.pendingApproval?.kind)
-        assertEquals(120.0, paused.pendingApproval?.estimatedCostCny ?: 0.0, 0.01)
-        assertEquals(50.0, paused.pendingApproval?.budgetCapCny ?: 0.0, 0.01)
-
-        // Atomically raise budget cap and approve
-        core.updatePolicyAndRespondApproval(
-            newPolicy = paused.approvalPolicy.copy(budgetCapCny = 300.0),
-            approvalId = paused.pendingApproval?.id.orEmpty(),
-            approved = true
-        )
-
         val resumed = core.sessionState.value
         assertNull(resumed.pendingApproval)
         assertFalse(resumed.isRunning)
-        assertEquals(300.0, resumed.approvalPolicy.budgetCapCny, 0.01)
-        assertEquals(120.0, resumed.spentCny, 0.01)
+        assertEquals(50.0, resumed.approvalPolicy.budgetCapCny, 0.01)
+        assertEquals(240.0, resumed.spentCny, 0.01)
     }
 
     @Test

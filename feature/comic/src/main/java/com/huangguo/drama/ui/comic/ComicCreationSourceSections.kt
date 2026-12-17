@@ -148,22 +148,10 @@ internal fun ComicCreationRecoverySection(
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.5.sp
                     )
-                    val originalCap = batch.metadata.maxBudgetCny
-                    var capInput by remember(batch.manifestFile, originalCap) { mutableStateOf("") }
-                    val cap = if (capInput.isBlank()) originalCap else capInput.toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it > originalCap }
-                    if (originalCap > 0.0) {
-                        OutlinedTextField(
-                            value = capInput, onValueChange = { capInput = it.trim() },
-                            label = { Text("累计预算上限 ¥$originalCap，可填写更高总额") },
-                            isError = cap == null, singleLine = true, modifier = Modifier.fillMaxWidth()
-                        )
-                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (onResumeIncompleteBatch != null) {
                             TextButton(
-                                enabled = cap != null,
-                                onClick = { onResumeIncompleteBatch(batch.copy(metadata = batch.metadata.copy(maxBudgetCny = requireNotNull(cap))), false) },
+                                onClick = { onResumeIncompleteBatch(batch, false) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -174,8 +162,7 @@ internal fun ComicCreationRecoverySection(
                                 )
                             }
                             TextButton(
-                                enabled = cap != null,
-                                onClick = { onResumeIncompleteBatch(batch.copy(metadata = batch.metadata.copy(maxBudgetCny = requireNotNull(cap))), true) },
+                                onClick = { onResumeIncompleteBatch(batch, true) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(

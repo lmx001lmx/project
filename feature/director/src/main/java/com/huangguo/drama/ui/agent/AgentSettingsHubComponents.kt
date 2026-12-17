@@ -103,26 +103,17 @@ internal fun ApprovalQuickSelectDialog(
 ) {
     val options = listOf(
         Triple(
-            "关键节点手动审批（推荐）",
-            "定妆照确认，及项目累计已用+本次预估超出上限时弹窗审批；硬熔断上限仍在费用管控独立生效",
+            "定妆照手动确认",
+            "生成角色定妆照后暂停，确认形象再继续制作。",
             currentPolicy.copy(
                 pauseAfterCharacterPortraits = true,
-                pauseOnBudgetLimit = true,
+                pauseOnBudgetLimit = false,
                 pauseAfterChapterStoryboard = false
             )
         ),
         Triple(
-            "半自动（按项目累计预算拦截）",
-            "自动推进角色与分集，仅在项目累计已用+本次预估超上限时暂停确认；硬熔断仍在费用管控独立生效",
-            currentPolicy.copy(
-                pauseAfterCharacterPortraits = false,
-                pauseOnBudgetLimit = true,
-                pauseAfterChapterStoryboard = false
-            )
-        ),
-        Triple(
-            "全自动放行（跳过智能体确认）",
-            "跳过智能体弹窗确认直接推进（提示：费用管控中的项目与月度硬熔断仍会独立拦截）",
+            "定妆照自动通过",
+            "直接继续制作，覆盖或删除漫画仍需确认。",
             currentPolicy.copy(
                 pauseAfterCharacterPortraits = false,
                 pauseOnBudgetLimit = false,
@@ -139,7 +130,6 @@ internal fun ApprovalQuickSelectDialog(
             Text("审批模式", color = HuangguoColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             options.forEach { (label, desc, candidate) ->
                 val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits &&
-                    candidate.pauseOnBudgetLimit == currentPolicy.pauseOnBudgetLimit &&
                     candidate.pauseAfterChapterStoryboard == currentPolicy.pauseAfterChapterStoryboard
                 Column(
                     modifier = Modifier

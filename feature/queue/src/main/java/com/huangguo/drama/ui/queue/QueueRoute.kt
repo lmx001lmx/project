@@ -109,7 +109,7 @@ fun QueueRoute(
             }
         },
         onRetryTask = { taskId ->
-            requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.FAILED })
+            requeue(batchWorkInfos.filter { it.id.toString() == taskId && (it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED) })
         },
         pausedCheckpoints = checkpointItems,
         onPauseActiveBatch = { targetKey -> queue.pauseBatch(targetKey) { checkpointItems = it } },
@@ -120,8 +120,7 @@ fun QueueRoute(
                         BatchGenerationScheduler.resumeWork(
                             context = context,
                             workName = item.workName,
-                            policy = backgroundPolicy,
-                            maxBudgetCnyOverride = item.budgetOverride
+                            policy = backgroundPolicy
                         )
                     }
                     workName to runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrNull()
@@ -132,7 +131,7 @@ fun QueueRoute(
                         "恢复任务时出错：${resumeResult.first.exceptionOrNull()?.message ?: "未知错误"}"
                     }
                     resumeResult.first.getOrNull() == null -> {
-                        "任务未恢复：预算已用完或断点不存在，请提高该任务预算后再恢复"
+                        "任务未恢复，请检查断点是否存在或已被替换"
                     }
                     else -> {
                         "已从断点恢复后台任务：${resumeResult.first.getOrNull()}"

@@ -19,7 +19,6 @@ import com.huangguo.drama.data.getLastChapterAdaptationFallback
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.data.projectBudgetUsageCny
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.withModelCallBudget
@@ -78,14 +77,10 @@ data class ToolExecutionContext(
     val spentCny: Double,
     val approvedPortraitProjectId: String? = null,
     val approvedPortraitVersion: String? = null,
-    val approvedBudgetEpisodeId: String? = null,
-    val approvedBudgetToolName: String? = null,
-    val approvedBudgetEstimatedCostCny: Double? = null,
     val approvedStoryboards: Map<String, String> = emptyMap(),
     val attachedNovelFilePath: String? = null,
     val attachedNovelTitle: String? = null,
     val onConsumePortraitApproval: () -> Unit = {},
-    val onConsumeBudgetApproval: () -> Unit = {},
     val approvedComicScope: String? = null,
     val onConsumeComicApproval: () -> Unit = {},
     val onOperationSettled: suspend (String, Double) -> Unit = { _, _ -> },
@@ -95,23 +90,11 @@ data class ToolExecutionContext(
     val pageBudgetChars: Int = 32_000,
     val onStatusUpdate: (String) -> Unit = {}
 ) {
-    private val budgetConsumed = AtomicBoolean()
     private val comicConsumed = AtomicBoolean()
 
     fun consumeComicApproval(scope: String): Boolean {
         if (scope != approvedComicScope || !comicConsumed.compareAndSet(false, true)) return false
         onConsumeComicApproval()
-        return true
-    }
-
-    fun consumeBudgetApproval(scopeId: String, tool: String, estimatedCostCny: Double): Boolean {
-        val approvedAmount = approvedBudgetEstimatedCostCny ?: return false
-        if (scopeId.isBlank() || scopeId == "*" || approvedBudgetEpisodeId != scopeId ||
-            approvedBudgetToolName != tool || !approvedAmount.isFinite() ||
-            kotlin.math.abs(approvedAmount - estimatedCostCny) > 0.000001 ||
-            !budgetConsumed.compareAndSet(false, true)
-        ) return false
-        onConsumeBudgetApproval()
         return true
     }
 }
@@ -747,7 +730,7 @@ class RepositoryNovelToolExecutor(
             targetScopeId = callScope,
             toolName = TOOL_ADAPT_CHAPTER_STORYBOARD,
             scopeLabel = "第 ${episode.episodeNumber} 章编剧改编（目标 $targetShots 镜）",
-            estimatedCostCny = 0.0, // 按实际发出的各分块请求审批，离线改编不产生费用。
+            estimatedCostCny = 0.0, // 分块请求分别记账。
             context = context,
             chapterNumber = episode.episodeNumber
         ) {
@@ -878,7 +861,12 @@ class RepositoryNovelToolExecutor(
             val assets = repository.observeCharacters(projectId).first().map { it.referenceImageUrl } +
                 repository.observeScenes(projectId).first().flatMap { listOf(it.localImagePath, it.referenceImageUrl) } +
                 repository.observeProjectShots(projectId).first().map { it.keyframeLocalPath }
-            return withContext(Dispatchers.IO) { authorizedVisionPath(imagePath, assets) }
+            return withContext(Dispatchers.IO) {
+                val comics = repository.comicBookStore.listChapters(projectId).flatMap { chapter ->
+                    chapter.panels.flatMap { panel -> listOf(panel.imagePath) + panel.candidates.map { it.imagePath } }
+                }
+                authorizedVisionPath(imagePath, assets + comics)
+            }
         }
         val authorized = authorizedPath() ?: return errorResult("图片不属于当前项目或已失效")
         val profile = visionPair.first
@@ -1011,44 +999,14 @@ class RepositoryNovelToolExecutor(
         operation: suspend () -> AgentToolExecutionResult
     ): AgentToolExecutionResult = modelSlotStore.mediaOperationMutex.withLock {
         require(estimatedCostCny.isFinite() && estimatedCostCny >= 0) { "预计费用无效" }
-        val realSpent = maxOf(context.spentCny, repository.projectBudgetUsageCny(projectId))
-        require(realSpent.isFinite()) { "已用费用无效" }
-        val needsApproval = shouldTriggerBudgetGate(context.approvalPolicy, realSpent, estimatedCostCny)
-        val approved = needsApproval && context.consumeBudgetApproval(targetScopeId, toolName, estimatedCostCny)
-        if (needsApproval && !approved) return@withLock budgetPause(
-                projectId, targetScopeId, toolName, scopeLabel, estimatedCostCny, realSpent,
-                context.approvalPolicy.sanitized().budgetCapCny, chapterNumber
-            )
-        val perRequestApproval = toolName in setOf(TOOL_BUILD_STORY_BIBLE,
-            TOOL_ADAPT_CHAPTER_STORYBOARD)
-        val projectCap = context.approvalPolicy.sanitized().budgetCapCny.takeIf {
-            context.approvalPolicy.pauseOnBudgetLimit && !approved && !perRequestApproval
-        }
-        val operationCosts = OperationCosts(
-            maxCostCny = if (approved) estimatedCostCny else projectCap?.let { (it - realSpent).coerceAtLeast(0.0) },
-            projectCapCny = projectCap
-        )
-        var paused: AgentToolExecutionResult? = null
+        val operationCosts = OperationCosts()
         val requestBudget = ScriptRequestBudget(repository.appContext?.cacheDir) { amount, model, _, send ->
-            val scope = operationScope(targetScopeId, model)
             repository.withModelCallBudget(
                 projectId = projectId,
                 estimate = amount,
                 stage = "SCRIPT",
                 modelName = model,
                 accepted = { response -> response.isSuccessful },
-                // Run inside the ledger lock. Parallel chunks must see one another's reservations.
-                beforeReserve = {
-                    if (paused != null) throw BudgetExceededException("$scopeLabel 等待预算审批")
-                    val spent = maxOf(realSpent + repository.batchCostCny(operationCosts.id),
-                        repository.projectBudgetUsageCny(projectId))
-                    if (shouldTriggerBudgetGate(context.approvalPolicy, spent, amount) &&
-                        !context.consumeBudgetApproval(scope, toolName, amount)) {
-                        paused = budgetPause(projectId, scope, toolName, scopeLabel, amount, spent,
-                            context.approvalPolicy.sanitized().budgetCapCny, chapterNumber)
-                        throw BudgetExceededException("$scopeLabel 等待预算审批")
-                    }
-                },
                 request = send
             )
         }
@@ -1059,7 +1017,7 @@ class RepositoryNovelToolExecutor(
             interrupted = ce
             throw ce
         } catch (err: Exception) {
-            if (paused == null && (err is BudgetExceededException || operationCosts.amountCny() == 0.0)) {
+            if (err is BudgetExceededException || operationCosts.amountCny() == 0.0) {
                 interrupted = err
                 throw err
             }
@@ -1075,65 +1033,13 @@ class RepositoryNovelToolExecutor(
                 }
             }
         }
-        val result = paused ?: completed
+        val result = completed
         val delta = operationCosts.amountCny()
         val payload = json.parseToJsonElement(result.payloadJson).jsonObject
         result.copy(
             operationId = operationCosts.id,
             costDeltaCny = delta,
             payloadJson = JsonObject(payload + ("cost_delta_cny" to JsonPrimitive(delta))).toString()
-        )
-    }
-
-    private fun budgetPause(
-        projectId: String, targetScopeId: String, toolName: String, scopeLabel: String,
-        estimatedCostCny: Double, realSpent: Double, cap: Double, chapterNumber: Int?
-    ): AgentToolExecutionResult {
-        val requestedAllowance = maxOf(estimatedCostCny, 200.0)
-        val approval = AgentApprovalRequest(
-            id = "appr_budget_${UUID.randomUUID().toString().take(8)}",
-            kind = ApprovalKind.BUDGET_LIMIT,
-            title = if (cap > 0.0) "预计费用超过项目审批阈值" else "本次付费需要审批",
-            description = if (cap <= 0.0) {
-                String.format(Locale.ROOT, "%s预计费用 ¥%.2f。当前设置为每次付费前审批。", scopeLabel, estimatedCostCny)
-            } else String.format(
-                Locale.ROOT,
-                "%s预计费用 ¥%.2f，加上当前计入审批的 ¥%.2f 将超过项目累计审批阈值 ¥%.2f。",
-                scopeLabel,
-                estimatedCostCny,
-                realSpent,
-                cap
-            ),
-            estimatedCostCny = estimatedCostCny,
-            currentSpentCny = realSpent,
-            budgetCapCny = cap,
-            metadataJson = buildJsonObject {
-                put("project_id", projectId)
-                put("episode_id", targetScopeId)
-                put("tool_name", toolName)
-                if (chapterNumber != null) {
-                    put("chapter_number", chapterNumber)
-                }
-                put("current_spent_cny", realSpent)
-                put("budget_cap_cny", cap)
-                put("estimated_cost_cny", estimatedCostCny)
-                put("requested_allowance_cny", requestedAllowance)
-            }.toString()
-        )
-        val payload = buildJsonObject {
-            put("project_id", projectId)
-            put("episode_id", targetScopeId)
-            put("tool_name", toolName)
-            put("paused_for_budget", true)
-            put("estimated_cost_cny", estimatedCostCny)
-            put("spent_cny", realSpent)
-            put("budget_cap_cny", cap)
-        }
-        return AgentToolExecutionResult(
-            ok = true,
-            summary = String.format(Locale.ROOT, "%s预计耗费 ¥%.2f，已暂停等待预算审批", scopeLabel, estimatedCostCny),
-            payloadJson = payload.toString(),
-            approvalRequest = approval
         )
     }
 
@@ -1204,24 +1110,6 @@ class RepositoryNovelToolExecutor(
 
         internal const val DEFAULT_CINEMA_VISUAL_STYLE =
             "精致国漫厚涂质感，细腻光影与线条表现，3:4 竖版漫画分格忠实原著构图"
-
-        /**
-         * 预算门控判定：
-         * - 仅当 `pauseOnBudgetLimit == false` 时跳过；
-         * - 当 `pauseOnBudgetLimit == true` 且 `budgetCapCny <= 0.0` 时，任何 `estimatedCostCny > 0.0` 均触发预算审批；
-         * - 否则当 `realSpentCny + estimatedCostCny > budgetCapCny` 时触发预算审批。
-         */
-        fun shouldTriggerBudgetGate(
-            policy: AgentApprovalPolicy,
-            realSpentCny: Double,
-            estimatedCostCny: Double
-        ): Boolean {
-            if (!policy.pauseOnBudgetLimit) return false
-            if (estimatedCostCny <= 0.0) return false
-            val cap = policy.sanitized().budgetCapCny
-            if (cap <= 0.0) return true
-            return (realSpentCny.coerceAtLeast(0.0) + estimatedCostCny) > cap + 1e-9
-        }
 
         val DEFAULT_TOOL_SPECS: List<AgentToolSpec> = listOf(
             AgentToolSpec(

@@ -635,7 +635,7 @@ class NovelAgentCoreStateMachineTest {
     }
 
     @Test
-    fun oversizedNewTurnStopsBeforeDispatchButOldApprovalExecutesExactArgumentsOnce() = runTest {
+    fun oversizedNewTurnAndOldBudgetRequestNeverDispatch() = runTest {
         val dir = tempFolder.newFolder()
         val slots = setupSlotStore(dir)
         val store = AgentSessionStore(dir)
@@ -658,10 +658,9 @@ class NovelAgentCoreStateMachineTest {
         val resumed = LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("收到") }
         val restarted = NovelAgentCore(slots, store, resumed, executor, ioDispatcher = dispatcher, initialSession = session)
         restarted.respondToApproval(pending.id, true)
-        assertEquals(args, executor.executedTools.single().second)
-        val request = resumed.recordedMessages.single()
-        assertTrue(request.none { it.role == "tool" || it.toolCalls.isNotEmpty() })
-        assertTrue(request.any { it.content.orEmpty().contains("已改编第一话") })
+        assertTrue(executor.executedTools.isEmpty())
+        assertTrue(resumed.recordedMessages.isEmpty())
+        assertEquals(ToolCallStatus.FAILED, restarted.sessionState.value.messages.first().toolInvocations.single().status)
         assertEquals(args, restarted.sessionState.value.messages.first().toolInvocations.single().argumentsJson)
     }
 
@@ -727,7 +726,7 @@ class NovelAgentCoreStateMachineTest {
             val dir = tempFolder.newFolder()
             val storeIo = StandardTestDispatcher(testScheduler)
             val store = AgentSessionStore(dir, ioDispatcher = storeIo)
-            val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认")
+            val request = AgentApprovalRequest("pending", ApprovalKind.CHARACTER_PORTRAITS, "定妆", "待确认")
             val target = AgentSessionState("session_b", "book_b", "乙", pendingApproval = request)
             store.saveSession(target)
             val llm = LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("已收到") }

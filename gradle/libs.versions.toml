@@ -13,7 +13,6 @@ kotlinxSerialization = "1.7.3"
 coroutines = "1.9.0"
 coil = "2.7.0"
 okio = "3.6.0"
-exif = "1.4.1"
 datastore = "1.1.1"
 workRuntime = "2.10.0"
 junit = "4.13.2"
@@ -50,7 +49,6 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 okhttp-logging = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
-androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exif" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 coil-runtime = { group = "io.coil-kt", name = "coil", version.ref = "coil" }
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }

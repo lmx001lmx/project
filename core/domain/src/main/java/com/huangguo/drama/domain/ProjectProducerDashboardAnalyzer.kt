@@ -7,7 +7,6 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
-import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import java.util.Locale
@@ -111,7 +110,7 @@ data class ProjectProducerDashboardReport(
 
 /**
  * 制片人项目总览分析器（纯 Kotlin 无副作用）：
- * 聚合 6 阶段生产漏斗、预算燃尽与完工估算（EAC）、过审/节奏/批注质量风险以及可一键跳转的阻断清单。
+ * 聚合 漫画生产进度、费用统计与完工估算（EAC）、过审/节奏/批注质量风险以及可一键跳转的阻断清单。
  */
 object ProjectProducerDashboardAnalyzer {
 
@@ -121,12 +120,6 @@ object ProjectProducerDashboardAnalyzer {
     const val TAB_ASSEMBLE = 3
 
     const val LOW_PACING_SCORE_THRESHOLD = 65
-
-    private val LIP_SYNC_ELIGIBLE_SCALES = setOf(
-        ShotScale.ECU,
-        ShotScale.CU,
-        ShotScale.MS
-    )
 
     fun analyze(
         project: DramaProject,
@@ -138,7 +131,8 @@ object ProjectProducerDashboardAnalyzer {
         bookCostEstimate: ProductionCostEstimate? = null,
         governanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
         reviewNotesByEpisode: Map<String, List<ShotReviewNote>> = emptyMap(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        comics: ComicProductionStats? = null
     ): ProjectProducerDashboardReport {
         val projectEpisodes = episodes
             .filter { it.projectId == project.id || it.projectId.isBlank() }
@@ -155,7 +149,6 @@ object ProjectProducerDashboardAnalyzer {
 
         val shotsByEpisode = projectShots.groupBy { it.episodeId }
 
-        // 1. 6-stage production funnel
         val totalEpisodes = projectEpisodes.size
         val scriptAdaptedEpisodes = projectEpisodes.count { ep -> shotsByEpisode[ep.id].orEmpty().isNotEmpty() }
         val totalCharacters = projectCharacters.size
@@ -167,29 +160,22 @@ object ProjectProducerDashboardAnalyzer {
         }
         val failedVideoShots = projectShots.count { it.status == ShotStatus.FAILED }
 
-        val speechShotList = projectShots.filter { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
-        val speechShots = speechShotList.size
-        val voicedShots = 0
-
-        val eligibleLipSyncList = projectShots.filter {
-            it.dialogue.isNotBlank() && it.scale in LIP_SYNC_ELIGIBLE_SCALES
-        }
-        val eligibleLipSyncShots = eligibleLipSyncList.size
-        val lipSyncedShots = 0
-
         val exportedEpisodes = projectEpisodes.count { it.exportedComicPath.isNotBlank() }
 
-        val funnel = ProductionFunnelMetrics(
+        val funnel = if (comics != null) ProductionFunnelMetrics(
+            comics.storyboarded, comics.chapters, readyCharacters, totalCharacters,
+            comics.ready, comics.panels, 0, 0, 0, 0, comics.exported, comics.failed
+        ) else ProductionFunnelMetrics(
             scriptAdaptedEpisodes = scriptAdaptedEpisodes,
             totalEpisodes = totalEpisodes,
             readyCharacters = readyCharacters,
             totalCharacters = totalCharacters,
             completedVideoShots = completedVideoShots,
             totalShots = totalShots,
-            voicedShots = voicedShots,
-            speechShots = speechShots,
-            lipSyncedShots = lipSyncedShots,
-            eligibleLipSyncShots = eligibleLipSyncShots,
+            voicedShots = 0,
+            speechShots = 0,
+            lipSyncedShots = 0,
+            eligibleLipSyncShots = 0,
             exportedEpisodes = exportedEpisodes,
             failedVideoShots = failedVideoShots
         )
@@ -301,7 +287,14 @@ object ProjectProducerDashboardAnalyzer {
         )
 
         // 4. Prioritized blockers with targetTab (0..3) routing
-        val blockers = buildBlockers(
+        val blockers = if (comics != null) buildList {
+            if (comics.remaining > 0) add(ProducerBlockerItem(
+                id = "comic_production", severity = if (comics.failed > 0) ProducerBlockerSeverity.WARNING else ProducerBlockerSeverity.INFO,
+                targetTab = TAB_ASSEMBLE, title = "${comics.remaining} 话待处理",
+                detail = "待处理 ${comics.panels - comics.ready} 格 · 失败 ${comics.failed} 格 · 已导出 ${comics.exported} 话",
+                actionLabel = "打开漫画工坊"
+            ))
+        } else buildBlockers(
             episodes = projectEpisodes,
             shots = projectShots,
             shotsByEpisode = shotsByEpisode,
@@ -345,53 +338,6 @@ object ProjectProducerDashboardAnalyzer {
     ): List<ProducerBlockerItem> {
         val items = mutableListOf<ProducerBlockerItem>()
         val episodeById = episodes.associateBy { it.id }
-
-        // Budget overrun / warning -> Tab 3 (Assemble)
-        if (budget.hasBudgetCap) {
-            when {
-                budget.isCapExceeded -> {
-                    items += ProducerBlockerItem(
-                        id = "budget_cap_exceeded",
-                        severity = ProducerBlockerSeverity.BLOCKER,
-                        targetTab = TAB_ASSEMBLE,
-                        episodeId = episodes.firstOrNull()?.id,
-                        shotId = null,
-                        title = "项目花费已达预算上限",
-                        detail = "已花费 ¥${formatCny(budget.actualSpentCny)} / 上限 ¥${formatCny(budget.projectBudgetCapCny)}，预计总完工成本 ¥${formatCny(budget.projectedTotalCny)}",
-                        actionLabel = "查看预算"
-                    )
-                }
-                budget.projectedOverrunCny > 0.0 -> {
-                    val severity = if (budget.hardStopEnabled) {
-                        ProducerBlockerSeverity.BLOCKER
-                    } else {
-                        ProducerBlockerSeverity.WARNING
-                    }
-                    items += ProducerBlockerItem(
-                        id = "budget_projected_overrun",
-                        severity = severity,
-                        targetTab = TAB_ASSEMBLE,
-                        episodeId = episodes.firstOrNull()?.id,
-                        shotId = null,
-                        title = "预计完工成本超支 ¥${formatCny(budget.projectedOverrunCny)}",
-                        detail = "已花 ¥${formatCny(budget.actualSpentCny)} + 剩余预估 ¥${formatCny(budget.remainingEstimatedCny)} = ¥${formatCny(budget.projectedTotalCny)}（上限 ¥${formatCny(budget.projectBudgetCapCny)}）",
-                        actionLabel = "控制成本"
-                    )
-                }
-                budget.burnRatio * 100f >= budget.warningThresholdPercent -> {
-                    items += ProducerBlockerItem(
-                        id = "budget_warning_threshold",
-                        severity = ProducerBlockerSeverity.WARNING,
-                        targetTab = TAB_ASSEMBLE,
-                        episodeId = episodes.firstOrNull()?.id,
-                        shotId = null,
-                        title = "预算已消耗 ${(budget.burnRatio * 100f).roundToInt()}%",
-                        detail = "已超过 ${budget.warningThresholdPercent}% 预警线（¥${formatCny(budget.actualSpentCny)} / ¥${formatCny(budget.projectBudgetCapCny)}）",
-                        actionLabel = "复核预算"
-                    )
-                }
-            }
-        }
 
         // Failed video shots -> Tab 2 (Storyboard)
         val firstFailedShot = shots.firstOrNull { it.status == ShotStatus.FAILED }
@@ -545,9 +491,9 @@ object ProjectProducerDashboardAnalyzer {
                 targetTab = TAB_ASSEMBLE,
                 episodeId = firstReady.id,
                 shotId = null,
-                title = "${readyToExport.size} 个章节已就绪待合成成片",
-                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已成片，可直接导出漫画 PDF / CBZ",
-                actionLabel = "去合成"
+                title = "${readyToExport.size} 个章节已就绪待导出",
+                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已就绪，可直接导出漫画 PDF / CBZ",
+                actionLabel = "去导出"
             )
         }
 

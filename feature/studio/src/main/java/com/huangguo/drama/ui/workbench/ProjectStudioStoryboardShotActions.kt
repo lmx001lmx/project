@@ -492,4 +492,6 @@ internal fun storyboardWiringOnExtractShotFrameAtMs(
 
 internal fun storyboardWiringOnPreviewShot(
     episodeState: ProjectStudioEpisodeState,
-): (shotId: String, shotNumber: Int, videoPath: String) -> Unit = { _, _, _ -> }
+): (shotId: String, shotNumber: Int, imagePath: String) -> Unit = { _, number, path ->
+    episodeState.preview = ShotPreview(number, path.removePrefix("file://"))
+}

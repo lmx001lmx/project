@@ -430,8 +430,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
     seedInput: String,
     onSeedInputChange: (String) -> Unit,
     onOpenComicBible: (() -> Unit)?,
-    maxBudgetCny: Double,
-    onMaxBudgetCnyChange: (Double) -> Unit,
     missingText: Boolean,
     draftOnly: Boolean,
     onDraftOnlyChange: (Boolean) -> Unit,
@@ -457,7 +455,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
     val adjustedCount = listOf(
         enableQualityGate,
         runInBackground,
-        maxBudgetCny > 0.0,
         seedInput.isNotBlank(),
         aspectOverride != ComicPanelAspect.WIDE_16_9,
         !splitUltraLongChapters,
@@ -536,7 +533,7 @@ internal fun ComicCreationQualityAndAdvancedSection(
 
         DirectorDisclosureCard(
             title = "高级设置",
-            summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 预算 · 执行位置",
+            summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 执行位置",
             badgeText = if (adjustedCount > 0) "已调整 $adjustedCount 项" else null,
             initiallyExpanded = false
         ) {
@@ -659,26 +656,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
                                 fontSize = 12.sp
                             )
                         }
-                    }
-                }
-            }
-
-            AdvancedDivider()
-
-            AdvancedSubsection(
-                title = "预算熔断上限",
-                helperText = "达到上限会自动暂停并保留已完成章节，审批后可继续或续跑。"
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(0.0 to "不限", 2.0 to "¥2", 5.0 to "¥5", 10.0 to "¥10").forEach { (cap, label) ->
-                        SmallChoiceChip(
-                            label = label,
-                            selected = maxBudgetCny == cap,
-                            onClick = { onMaxBudgetCnyChange(cap) }
-                        )
                     }
                 }
             }

@@ -2,7 +2,6 @@ package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.data.projectBudgetUsageCny
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.withModelCallBudget
 import kotlinx.coroutines.CancellationException
@@ -62,7 +61,6 @@ class NovelAgentCore(
     private val budgetRepository: DramaRepository? = null
 ) {
     private class PauseRequestedException : CancellationException("用户手动暂停了导演 Agent")
-    private class DirectorApprovalRequired(val spent: Double) : Exception()
 
     private data class QueuedUserMessage(
         val text: String,
@@ -89,18 +87,7 @@ class NovelAgentCore(
     private var queueOwner: Any? = null
     private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
-    private val sessionTemporaryBudgetCaps = ConcurrentHashMap<String, Double>()
     private val pausePersistScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-
-    private fun effectiveApprovalPolicy(
-        sessionId: String,
-        basePolicy: AgentApprovalPolicy
-    ): AgentApprovalPolicy {
-        val sanitized = basePolicy.sanitized()
-        if (!sanitized.pauseOnBudgetLimit) return sanitized
-        val tempCap = sessionTemporaryBudgetCaps[sessionId]?.takeIf { it.isFinite() && it > 0.0 } ?: return sanitized
-        return sanitized.copy(budgetCapCny = maxOf(sanitized.budgetCapCny, tempCap))
-    }
 
     val currentSessionEpoch: Long get() = sessionEpoch.value
 
@@ -133,9 +120,6 @@ class NovelAgentCore(
         var portraitProject: String? = null,
         var portraitVersion: String? = null,
         var comicScope: String? = null,
-        var budgetScope: String? = null,
-        var budgetTool: String? = null,
-        var budgetEstimatedCostCny: Double? = null,
     )
 
     private val _sessionState = MutableStateFlow(
@@ -395,19 +379,14 @@ class NovelAgentCore(
     ) {
         val safePolicy = newPolicy.sanitized()
         runMutex.withLock {
-            if (_sessionState.value.pendingApproval?.id != approvalId) return@withLock
+            val state = _sessionState.value
+            val pending = state.pendingApproval ?: return@withLock
+            if (pending.id != approvalId) return@withLock
             modelSlotStore.saveApprovalPolicy(safePolicy)
-            updateAndPersist { current ->
-                current.copy(
-                    approvalPolicy = modelSlotStore.approvalPolicyState.value,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-            }
             respondToApprovalLocked(
                 requestId = approvalId,
                 approved = approved,
-                userFeedback = feedback,
-                policyUpdated = true
+                userFeedback = feedback
             )
         }
     }
@@ -415,8 +394,7 @@ class NovelAgentCore(
     private suspend fun respondToApprovalLocked(
         requestId: String,
         approved: Boolean,
-        userFeedback: String,
-        policyUpdated: Boolean = false
+        userFeedback: String
     ) {
         val cleanFeedback = userFeedback.trim()
         val current = _sessionState.value
@@ -431,7 +409,7 @@ class NovelAgentCore(
             runGeneration.incrementAndGet()
         }
         try {
-            resumeApprovalLocked(runGen, current, pending, approved, cleanFeedback, owner, policyUpdated)
+            resumeApprovalLocked(runGen, current, pending, approved, cleanFeedback, owner)
         } finally {
             releaseQueue(owner)
         }
@@ -443,10 +421,8 @@ class NovelAgentCore(
         pending: AgentApprovalRequest,
         approved: Boolean,
         cleanFeedback: String,
-        owner: Any,
-        policyUpdated: Boolean
+        owner: Any
     ) {
-        val raisedBudget = approved && policyUpdated && pending.kind == ApprovalKind.BUDGET_LIMIT
         val resume = current.messages.flatMap { it.toolInvocations }.singleOrNull {
             approved && it.id == pending.toolInvocationId && it.status == ToolCallStatus.WAITING_APPROVAL &&
                 it.toolName in NovelAgentComicTools.TOOL_NAMES
@@ -468,8 +444,6 @@ class NovelAgentCore(
         )
         val decisionPrompt = if (resume != null) {
             "我已确认本次漫画操作。系统会按原参数执行，请核对工具结果，禁止重复提交。$cleanFeedback"
-        } else if (raisedBudget) {
-            "我已调整预算，请按新额度重新检查后继续。${cleanFeedback}"
         } else buildApprovalDecisionPrompt(
             request = pending,
             approved = approved,
@@ -492,13 +466,12 @@ class NovelAgentCore(
             )
         }
 
-        // Rejecting a budget request always stops locally, independent of UI text.
-        if (!approved && pending.kind in setOf(ApprovalKind.BUDGET_LIMIT, ApprovalKind.COMIC_MUTATION)) {
+        if (!approved && pending.kind == ApprovalKind.COMIC_MUTATION) {
             clearQueuedMessages()
             updateAndPersistForGeneration(runGen) { state ->
                 state.copy(
                     isRunning = false,
-                    activeStatusText = if (pending.kind == ApprovalKind.COMIC_MUTATION) "已取消漫画操作" else "已暂停执行（预算审批）",
+                    activeStatusText = "已取消漫画操作",
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -513,12 +486,7 @@ class NovelAgentCore(
 
         if (!isGenerationActive(runGen)) return
 
-        val grant = if (approved) approvalGrant(pending, current) else ApprovalGrant()
-        if (raisedBudget) {
-            grant.budgetScope = null
-            grant.budgetTool = null
-            grant.budgetEstimatedCostCny = null
-        }
+        val grant = if (approved) approvalGrant(pending) else ApprovalGrant()
         executeAgentLoopLocked(runGen, grant, resume)
         processUserMessageQueueLocked(owner)
     }
@@ -798,7 +766,7 @@ class NovelAgentCore(
                             }
                             val snapshot = current.copy(
                                 projectAspectRatio = project?.aspectRatio ?: current.projectAspectRatio,
-                                approvalPolicy = effectiveApprovalPolicy(current.sessionId, modelSlotStore.approvalPolicyState.value)
+                                approvalPolicy = modelSlotStore.approvalPolicyState.value
                             )
                             val resumed = resume?.takeIf { iteration == 0 }
                             val llmMessages = if (resumed == null) buildLlmConversation(snapshot) else emptyList()
@@ -817,36 +785,8 @@ class NovelAgentCore(
                                 }
                                 if (repo == null) plan() else repo.withModelCallBudget(
                                     snapshot.projectId, estimate, "DIRECTOR", directorProfile.modelName,
-                                    beforeReserve = {
-                                        val spent = maxOf(snapshot.spentCny, repo.projectBudgetUsageCny(snapshot.projectId))
-                                        if (RepositoryNovelToolExecutor.shouldTriggerBudgetGate(snapshot.approvalPolicy, spent, estimate)) {
-                                            throw DirectorApprovalRequired(spent)
-                                        }
-                                    },
                                     request = plan
                                 )
-                            } catch (err: DirectorApprovalRequired) {
-                                val requestedAllowance = maxOf(estimate, 200.0)
-                                val approval = AgentApprovalRequest(
-                                    id = newMessageId(), kind = ApprovalKind.BUDGET_LIMIT,
-                                    title = "导演规划需要预算审批",
-                                    description = "${snapshot.approvalPolicy.budgetApprovalLabel()}。下一次导演请求预计 ¥${String.format(Locale.ROOT, "%.2f", estimate)}，请调整额度后继续。",
-                                    currentSpentCny = err.spent, estimatedCostCny = estimate,
-                                    budgetCapCny = snapshot.approvalPolicy.budgetCapCny,
-                                    metadataJson = buildJsonObject {
-                                        put("project_id", snapshot.projectId)
-                                        put("tool_name", "director_plan")
-                                        put("current_spent_cny", err.spent)
-                                        put("budget_cap_cny", snapshot.approvalPolicy.budgetCapCny)
-                                        put("estimated_cost_cny", estimate)
-                                        put("requested_allowance_cny", requestedAllowance)
-                                    }.toString()
-                                )
-                                updateAndPersistForGeneration(runGen) { state ->
-                                    state.copy(isRunning = false, pendingApproval = approval,
-                                        activeStatusText = approval.title, updatedAtMs = System.currentTimeMillis())
-                                }
-                                return@launch
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (err: BudgetExceededException) {
@@ -984,7 +924,7 @@ class NovelAgentCore(
                                             sessionId = currentState.sessionId,
                                             projectId = currentState.projectId,
                                             pageBudgetChars = pageBudget,
-                                            approvalPolicy = effectiveApprovalPolicy(currentState.sessionId, modelSlotStore.approvalPolicyState.value),
+                                            approvalPolicy = modelSlotStore.approvalPolicyState.value,
                                             spentCny = currentState.spentCny,
                                             approvedPortraitProjectId = grant.portraitProject,
                                             approvedPortraitVersion = grant.portraitVersion,
@@ -1003,20 +943,12 @@ class NovelAgentCore(
                                                     it.sessionId == currentState.sessionId && it.projectId == currentState.projectId
                                                 }
                                             },
-                                            approvedBudgetEpisodeId = grant.budgetScope,
-                                            approvedBudgetToolName = grant.budgetTool,
-                                            approvedBudgetEstimatedCostCny = grant.budgetEstimatedCostCny,
                                             approvedStoryboards = currentState.approvedStoryboards,
                                             attachedNovelFilePath = currentState.attachedNovelFilePath,
                                             attachedNovelTitle = currentState.projectTitle,
                                             onConsumePortraitApproval = {
                                                 grant.portraitProject = null
                                                 grant.portraitVersion = null
-                                            },
-                                            onConsumeBudgetApproval = {
-                                                grant.budgetScope = null
-                                                grant.budgetTool = null
-                                                grant.budgetEstimatedCostCny = null
                                             },
                                             onStatusUpdate = { status -> updateStatusOnlyForGeneration(runGen, status) }
                                         )
@@ -1438,7 +1370,7 @@ class NovelAgentCore(
         appendLine("4. 强制忠实度闭环：adapt_comic_chapter（及修订工具 edit_comic_structure）已内置原著忠实度核验与修复；若有未解决对白或结构问题，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
         appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至完成漫画分格绘制、视觉质检并导出漫画 PDF / CBZ：")
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
-        appendLine("   - 门控 B：调用付费生图/漫画绘制工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
+        appendLine("   - 费用仅用于统计，无需请求预算审批。覆盖或删除漫画仍需按工具要求确认。")
         appendLine("6. 推荐使用标准漫画流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认角色定妆) -> adapt_comic_chapter -> render_comic_panels -> inspect_comic_quality -> export_comic_chapter（多章合订时调用 export_comic_omnibus）。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()
@@ -1462,7 +1394,6 @@ class NovelAgentCore(
             appendLine("- attached_novel_file: 已就绪（调用 import_novel_text 时可直接省略 novel_text，系统将自动无损读取完整原著）")
         }
         appendLine("- 本会话累计估算费用: ¥${String.format(Locale.ROOT, "%.2f", state.spentCny)}")
-        appendLine("- ${state.approvalPolicy.budgetApprovalLabel()}；项目和月度硬限额独立生效，不得用会话费用推算项目余额。")
     }
 
     private fun buildApprovalDecisionPrompt(
@@ -1487,29 +1418,14 @@ class NovelAgentCore(
                 }
             }
         }
-        ApprovalKind.BUDGET_LIMIT -> {
-            if (approved) {
-                buildString {
-                    append("我已批准本次预算放行，系统内核已授予一次性预算放行令牌。")
-                    if (feedback.isNotEmpty()) append("备注：$feedback。")
-                    append("请立即重新调用被暂停的工具继续完成制作，并继续后续视觉质检与漫画 PDF / CBZ 导出。")
-                }
-            } else {
-                buildString {
-                    append("我拒绝了本次超预算执行。")
-                    if (feedback.isNotEmpty()) append("原因：$feedback。")
-                    append("请停止高费用渲染，简要汇报当前进度即可。")
-                }
-            }
-        }
+        ApprovalKind.BUDGET_LIMIT -> error("旧费用确认已失效")
         ApprovalKind.COMIC_MUTATION -> if (approved) {
             "已确认此漫画版本的操作，请核对结果，禁止重复提交。"
         } else "已拒绝漫画操作，请停止。"
     }
 
     private fun approvalGrant(
-        pending: AgentApprovalRequest,
-        state: AgentSessionState
+        pending: AgentApprovalRequest
     ): ApprovalGrant {
         val meta = safeRunCatching { json.parseToJsonElement(pending.metadataJson).jsonObject }.getOrNull()
         fun scope(key: String) = (meta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()
@@ -1519,38 +1435,7 @@ class NovelAgentCore(
                 portraitProject = scope("project_id")?.takeIf { scope("portrait_version") != null },
                 portraitVersion = scope("portrait_version")
             )
-            ApprovalKind.BUDGET_LIMIT -> {
-                val metaSpent = (meta?.get("current_spent_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it >= 0.0 } ?: pending.currentSpentCny
-                val metaCap = (meta?.get("budget_cap_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it >= 0.0 } ?: pending.budgetCapCny
-                val metaAllowance = (meta?.get("requested_allowance_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it > 0.0 }
-                val amount = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it > 0.0 } ?: pending.estimatedCostCny
-                val effectiveAllowance = metaAllowance ?: maxOf(amount, 200.0)
-                val temporarySessionCap = maxOf(
-                    metaCap,
-                    state.approvalPolicy.budgetCapCny,
-                    metaSpent + amount,
-                    metaSpent + effectiveAllowance
-                )
-                if (temporarySessionCap.isFinite() && temporarySessionCap > 0.0) {
-                    sessionTemporaryBudgetCaps.merge(state.sessionId, temporarySessionCap) { old, new -> maxOf(old, new) }
-                }
-                val tool = scope("tool_name") ?: state.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
-                    .firstOrNull { it.id == pending.toolInvocationId }?.toolName?.takeIf { it.isNotBlank() }
-                val scopeId = scope("episode_id") ?: scope("project_id")
-                if (tool == null || tool == "director_plan" || scopeId == null || !amount.isFinite() || amount <= 0.0 ||
-                    kotlin.math.abs(amount - pending.estimatedCostCny) > 0.000001
-                ) ApprovalGrant()
-                else ApprovalGrant(
-                    comicScope = scope("comic_scope"),
-                    budgetScope = scopeId,
-                    budgetTool = tool,
-                    budgetEstimatedCostCny = amount
-                )
-            }
+            ApprovalKind.BUDGET_LIMIT -> ApprovalGrant()
             ApprovalKind.COMIC_MUTATION -> ApprovalGrant(comicScope = scope("comic_scope"))
         }
     }
@@ -1760,10 +1645,8 @@ class NovelAgentCore(
         return updated
     }
 
-    /** A UI operation keeps its input snapshot and approval local to this suspended call. */
     suspend fun runComicUiOperation(
         projectId: String, tool: String, label: String, estimate: Double,
-        confirm: suspend (AgentApprovalRequest) -> Boolean,
         execute: suspend () -> com.huangguo.drama.comic.ComicChapter
     ): com.huangguo.drama.comic.ComicChapter {
         val owner = checkNotNull(toolExecutor as? RepositoryNovelToolExecutor)
@@ -1771,74 +1654,17 @@ class NovelAgentCore(
         val session = _sessionState.value.sessionId
         val scope = UUID.randomUUID().toString()
         var output: com.huangguo.drama.comic.ComicChapter? = null
-        suspend fun run(approved: Boolean): AgentToolExecutionResult {
+        live.verify()
+        val context = ToolExecutionContext(session, projectId, modelSlotStore.approvalPolicyState.value,
+            _sessionState.value.spentCny,
+            onOperationSettled = { operation, delta -> recordOperationCost(session, operation, delta) })
+        val result = owner.runBudgeted(projectId, scope, tool, label, estimate, context) {
             live.verify()
-            val context = ToolExecutionContext(session, projectId, modelSlotStore.approvalPolicyState.value,
-                _sessionState.value.spentCny, approvedBudgetEpisodeId = scope.takeIf { approved },
-                onOperationSettled = { operation, delta -> recordOperationCost(session, operation, delta) },
-                approvedBudgetToolName = tool.takeIf { approved }, approvedBudgetEstimatedCostCny = estimate.takeIf { approved })
-            return owner.runBudgeted(projectId, scope, tool, label, estimate, context) {
-                live.verify()
-                output = execute()
-                AgentToolExecutionResult(true, label, "{}")
-            }
+            output = execute()
+            AgentToolExecutionResult(true, label, "{}")
         }
-        val initial = run(false)
-        val result = initial.approvalRequest?.let { request ->
-            if (!confirm(request)) throw CancellationException("已取消漫画付费操作")
-            run(true)
-        } ?: initial
-        if (result.approvalRequest != null) throw BudgetExceededException(result.summary)
         check(result.ok) { result.summary }
         return checkNotNull(output)
-    }
-
-    data class ComicBatchBudgetAuth(
-        val operationCapCny: Double?,
-        val projectCapCny: Double?,
-        val approvedByUser: Boolean
-    )
-
-    suspend fun requestComicBatchApproval(
-        projectId: String,
-        label: String,
-        estimate: Double,
-        confirm: suspend (AgentApprovalRequest) -> Boolean
-    ): ComicBatchBudgetAuth {
-        val owner = checkNotNull(toolExecutor as? RepositoryNovelToolExecutor)
-        val live = checkNotNull(currentCoroutineContext()[ComicCallBudget])
-        val session = _sessionState.value.sessionId
-        val scope = UUID.randomUUID().toString()
-        var capturedAuth: ComicBatchBudgetAuth? = null
-        suspend fun runCheck(approved: Boolean): AgentToolExecutionResult {
-            live.verify()
-            val context = ToolExecutionContext(
-                session, projectId, modelSlotStore.approvalPolicyState.value,
-                _sessionState.value.spentCny, approvedBudgetEpisodeId = scope.takeIf { approved },
-                approvedBudgetToolName = NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS.takeIf { approved },
-                approvedBudgetEstimatedCostCny = estimate.takeIf { approved }
-            )
-            return owner.runBudgeted(
-                projectId, scope, NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS, label, estimate, context
-            ) {
-                val opCosts = currentCoroutineContext()[com.huangguo.drama.data.OperationCosts]
-                capturedAuth = ComicBatchBudgetAuth(
-                    operationCapCny = opCosts?.maxCostCny,
-                    projectCapCny = opCosts?.projectCapCny,
-                    // The policy or ledger may have changed while the confirmation was open.
-                    approvedByUser = approved && opCosts?.maxCostCny != null && opCosts.projectCapCny == null
-                )
-                AgentToolExecutionResult(true, label, "{}")
-            }
-        }
-        val initial = runCheck(false)
-        val finalResult = initial.approvalRequest?.let { request ->
-            if (!confirm(request)) throw CancellationException("已取消后台漫画入队")
-            runCheck(true)
-        } ?: initial
-        if (finalResult.approvalRequest != null) throw BudgetExceededException(finalResult.summary)
-        check(finalResult.ok) { finalResult.summary }
-        return checkNotNull(capturedAuth) { "未能取得后台漫画预算授权" }
     }
 
     private suspend fun recordOperationCost(session: String, operation: String, delta: Double, invocation: String? = null) {

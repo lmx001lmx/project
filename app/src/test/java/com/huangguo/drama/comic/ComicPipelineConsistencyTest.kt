@@ -912,43 +912,25 @@ class ComicPipelineConsistencyTest {
     }
 
     @Test
-    fun concurrentAttemptsRespectOneOperationLimitAndDoNotDowngradeBudgetStops() = runTest {
+    fun concurrentAttemptsBothCountPastLegacyOperationLimit() = runTest {
         val store = ComicBookStore(tempFolder.root)
         val chapter = createChapterWithPanels(store, panels = List(2) { ComicPanel("p$it", it, visualPrompt = "rain") })
         val operation = OperationCosts(maxCostCny = 0.15)
         val calls = mutableListOf<String>()
-        val backend = object : AgentLlmBackend {
-            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
-                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult =
-                throw AssertionError("script was dispatched")
-            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
-                imageFile: File, expectedDescription: String): VisionInspectionResult =
-                throw AssertionError("vision was dispatched")
-        }
-        val pipeline = ComicGenerationPipeline(store, llmBackend = backend, panelImageGenerator = { panel, _, _, out ->
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { panel, _, _, out ->
             calls += panel.id
             kotlinx.coroutines.yield()
             Result.success(writeValidPng(out))
         })
         withContext(operation) {
-            val render = runCatching { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 2) }
-            assertTrue(render.exceptionOrNull() is BudgetExceededException)
-            val script = runCatching { pipeline.adaptChapter(chapter.projectId, "new", "title", "rain",
-                llmProfile = testVisionProfile(), apiKey = "test") }
-            assertTrue(script.exceptionOrNull() is BudgetExceededException)
-            assertTrue(store.loadChapter(chapter.projectId, "new") == null)
-            val panel = chapter.panels.first().copy(status = ComicPanelStatus.READY,
-                imagePath = writeValidPng(tempFolder.newFile("inspection.png")).path)
-            val vision = runCatching { ComicQualityGate(backend).inspectPanel(panel, chapter.artStyle,
-                testVisionProfile(), "test", pipeline.visionCall(chapter.projectId, chapter.id)) }
-            assertTrue(vision.exceptionOrNull() is BudgetExceededException)
+            pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 2)
         }
-        assertEquals(1, calls.size)
-        assertEquals(0.15, operation.amountCny(), 0.00001)
+        assertEquals(2, calls.size)
+        assertEquals(0.30, operation.amountCny(), 0.00001)
     }
 
     @Test
-    fun stopsBeforeOverBudgetAttemptAndOnlyRecordsCompletedCalls() = runTest {
+    fun failedAttemptIsExcludedAndSubsequentCallsAreRecorded() = runTest {
         val store = ComicBookStore(tempFolder.root)
         val chapter = createChapterWithPanels(store, panels = List(2) { ComicPanel("p$it", it, visualPrompt = "scene") })
         var attempts = 0
@@ -958,13 +940,10 @@ class ComicPipelineConsistencyTest {
             if (attempts == 1) Result.failure(java.io.IOException("retry")) else Result.success(writeValidPng(out))
         }, actualCostRecorder = { receipts.add(it.amountCny) })
         val operation = OperationCosts(maxCostCny = 0.15)
-        try {
             withContext(operation) { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 1) }
-            fail("budget stop expected")
-        } catch (_: BudgetExceededException) { }
-        assertEquals(2, attempts)
-        assertEquals(listOf(0.15), receipts)
-        assertEquals(0.15, operation.amountCny(), 0.00001)
+        assertEquals(3, attempts)
+        assertEquals(listOf(0.15, 0.15), receipts)
+        assertEquals(0.30, operation.amountCny(), 0.00001)
     }
 
     @Test

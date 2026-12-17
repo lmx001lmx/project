@@ -363,7 +363,7 @@ internal fun StoryboardShotCard(
             compiledPromptsByShot = compiledPromptsByShot,
             providerBadge = providerBadge,
             isBusy = isBusy,
-            hasVideo = mediaExistence.hasVideo,
+            hasKeyframe = mediaExistence.hasKeyframe,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
             playingAudioShotId = playingAudioShotId,

@@ -216,28 +216,7 @@ internal fun NovelImportAndSettingsCard(
                 selected = false,
                 enabled = episodes.isNotEmpty()
             ) {
-                onEnqueueAutoProduceProject(maxBudgetCny)
-            }
-            Text(
-                text = "预算熔断",
-                color = HuangguoColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            listOf(
-                "不限" to 0.0,
-                "¥50" to 50.0,
-                "¥200" to 200.0,
-                "¥500" to 500.0,
-                "¥1000" to 1000.0,
-                "¥2000" to 2000.0
-            ).forEach { (budgetLabel, budgetValue) ->
-                ChipButton(
-                    label = budgetLabel,
-                    selected = maxBudgetCny == budgetValue
-                ) {
-                    onMaxBudgetCnyChange(budgetValue)
-                }
+                onEnqueueAutoProduceProject(0.0)
             }
         }
     }

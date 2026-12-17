@@ -69,7 +69,8 @@ internal fun QueueActiveTaskCard(
     task: QueueTaskItem,
     onPauseActiveBatch: (String) -> Unit,
     onCancelTask: (String) -> Unit,
-    onRetryTask: ((String) -> Unit)?
+    onRetryTask: ((String) -> Unit)?,
+    onOpenProject: (String) -> Unit
 ) {
     val clamped = task.progressPercent.coerceIn(0, 100)
     val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
@@ -213,10 +214,10 @@ internal fun QueueActiveTaskCard(
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
-            } else if (isFailedTask && onRetryTask != null) {
+            } else if ((isFailedTask || task.isCancelled) && onRetryTask != null) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "重试任务",
+                    text = if (task.isCancelled) "重新入队" else "重试任务",
                     color = HuangguoColors.FlameOrange,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -233,6 +234,9 @@ internal fun QueueActiveTaskCard(
             }
         }
 
+        if (task.projectId.isNotBlank()) {
+            Text("打开项目", modifier = Modifier.clickable { onOpenProject(task.projectId) }.padding(vertical = 8.dp))
+        }
         LinearProgressIndicator(
             progress = { clamped / 100f },
             modifier = Modifier
@@ -250,7 +254,6 @@ internal fun QueueCheckpointCard(
     checkpoint: BatchCheckpointUiItem,
     onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit,
     onDiscardCheckpoint: (String) -> Unit,
-    onRequestBudgetTopUp: (BatchCheckpointUiItem) -> Unit
 ) {
     val modeLabel = formatWorkModeLabel(checkpoint.mode)
     val modeStyle = resolveQueueModeBadgeStyle(checkpoint.mode, modeLabel)
@@ -367,17 +370,14 @@ internal fun QueueCheckpointCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(HuangguoColors.AccentSoftBg)
                     .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .clickable {
-                        if (checkpoint.canTopUpBudget) {
-                            onRequestBudgetTopUp(checkpoint)
-                        } else onResumeCheckpoint(checkpoint)
+                    .clickable { onResumeCheckpoint(checkpoint)
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (checkpoint.canTopUpBudget) "输入新预算" else "继续执行",
+                    text = "继续执行",
                     color = HuangguoColors.MangoGold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

@@ -1,5 +1,7 @@
 package com.huangguo.drama
 
+import com.huangguo.drama.data.estimateRemainingProduction
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,9 +67,10 @@ internal fun rememberStudioProjectStatus(
         }
     }
     LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting,
-        studioImageConfig, studioLlmConfig, status.lockedShotIds) {
+        studioImageConfig, studioLlmConfig, status.lockedShotIds, ledgerVersion) {
         if (projectId.isNotBlank()) {
             kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.
+            status.bookRemainingCost = runCatchingCancellable { repository.estimateRemainingProduction(projectId) }.getOrNull()
             status.longFormReadinessItems = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
             }.getOrElse { emptyList() }

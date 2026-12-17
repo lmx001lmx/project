@@ -243,16 +243,24 @@ internal fun ProjectStudioTopChrome(
 }
 
 @Composable
-internal fun ProjectStudioPreviewOverlay(
-    project: DramaProject,
-    selectedEpisodeId: String,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-    episodeState: ProjectStudioEpisodeState,
-    onAddShotReviewNote: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String) -> ShotReviewNote)?,
-    onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
-    onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
-) {
+internal fun ProjectStudioPreviewOverlay(episodeState: ProjectStudioEpisodeState) {
+    val preview = episodeState.preview ?: return
+    var failed by remember(preview) { mutableStateOf(false) }
+    val close = { episodeState.preview = null }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = close,
+        title = { Text("分镜 ${preview.number}") },
+        text = {
+            if (failed) Text("无法打开分镜图片，请检查文件或重新生成。")
+            else coil.compose.AsyncImage(
+                model = File(preview.path),
+                contentDescription = "分镜 ${preview.number} 预览",
+                modifier = Modifier.fillMaxWidth(),
+                onError = { failed = true }
+            )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = close) { Text("关闭") } }
+    )
 }
 
 @Composable

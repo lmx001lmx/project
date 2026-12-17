@@ -128,7 +128,9 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val imageHostUploader = ImageHostUploader(okHttpClient)
         val scriptGenerator = LlmScriptGenerator(httpSupport)
 
+        comicBookStore = ComicBookStore(filesDir)
         repository = DramaRepository(
+            comicBookStore = comicBookStore,
             dao = database.dramaDao(),
             configStore = configStore,
             scriptGenerator = scriptGenerator,
@@ -151,7 +153,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         agentSkillStore = AgentSkillStore(File(filesDir, "agent_skills"))
         novelAgentClient = NovelAgentClient(httpClient = okHttpClient)
         val agentClient = novelAgentClient
-        comicBookStore = ComicBookStore(filesDir)
         val comicReferenceUploader: suspend (File) -> String? = { file ->
             val hostCfg = configStore.getImageHostConfig()
             if (repository.isImageHostReady(hostCfg)) {

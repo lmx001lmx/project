@@ -129,17 +129,11 @@ data class WorkerCheckpoint(
         const val PAUSE_REASON_COMIC_CHECKPOINT = "comic_checkpoint"
     }
 
-    fun requiresBudgetRefill(): Boolean {
-        if (pauseReason.isNotBlank()) return pauseReason == PAUSE_REASON_BATCH_BUDGET
-        if (pauseRefillable) return true
-        return lastStage.contains("预算熔断") ||
-            (mode == BatchGenerationWorker.MODE_BATCH_COMIC && lastStage.contains("批次预算上限"))
-    }
+    fun requiresBudgetRefill(): Boolean = false
 
     fun requireComicResumeBudget(cap: Double, spent: Double) {
-        require(cap.isFinite() && cap >= maxBudgetCny && spent.isFinite() && spent >= 0.0 &&
-            (!requiresBudgetRefill() || cap > maxOf(maxBudgetCny, spent))) {
-            "批次预算不足，请提高累计上限再继续"
+        require(cap.isFinite() && cap >= 0.0 && spent.isFinite() && spent >= 0.0) {
+            "漫画批次账本数据无效"
         }
     }
 
@@ -350,15 +344,8 @@ class WorkerCheckpointStore(
             }) { "漫画队列断点已变化，请重新核对任务" }
             val routes = approvedRoutes.ifBlank { current?.comicRouteDigest.orEmpty() }
             val effectiveOpCap = authOpCap ?: current?.comicAuthOpCapCny
-            // A fresh, bounded approval may replace the old Agent threshold. Ordinary queue
-            // resumes still inherit it. Independent project/monthly hard stops remain in the ledger.
-            if (approvedByUser) require(authOpCap != null && authOpCap.isFinite() && authOpCap >= 0.0 &&
-                authProjCap == null && approvedRoutes.isNotBlank()) { "漫画单次审批缺少金额或计价信息" }
             val effectiveProjCap = if (approvedByUser) null else authProjCap ?: current?.comicAuthProjectCapCny
-            check((effectiveOpCap == null && effectiveProjCap == null) || routes.isNotBlank()) {
-                "漫画模型计价摘要缺失，请从漫画创建页重新确认费用"
-            }
-            check(routes.isBlank() || routes == liveRoutes) { "漫画模型或计价已变化，请从漫画创建页重新确认费用后续跑" }
+            check(routes.isBlank() || routes == liveRoutes) { "漫画模型或计价已变化，请从漫画创建页重新选择模型后续跑" }
             val balance = current?.carriedCostCny ?: ((current?.accumulatedCostCny ?: 0.0) - recorded).coerceAtLeast(0.0)
             val admission = ComicBatchCoordinator.admitBudget(file, meta, cap, recorded, balance, loadChapter) { spent ->
                 current?.requireComicResumeBudget(cap, spent)
@@ -374,7 +361,7 @@ class WorkerCheckpointStore(
         }
     }
 
-    /** Android 15 can exhaust its quota before runGeneration even starts. A queued refill is still unapproved. */
+    /** Android 15 can exhaust its quota before runGeneration even starts. */
     fun pauseComicOnTimeout(name: String, spec: BackgroundJobSpec?, version: Long): WorkerCheckpoint? = lock.withLock {
         val current = loadUnlocked(name)
         if (current == null && (version >= 0 || checkpointFile(name).exists() || spec == null)) return@withLock null
@@ -1786,7 +1773,6 @@ class BatchGenerationWorker(
 
         val approvedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
         val approvedByUser = inputData.getBoolean(KEY_COMIC_USER_APPROVED, false)
-        if (approvedByUser) require(KEY_COMIC_AUTH_OP_CAP in inputData.keyValueMap) { "漫画单次审批缺少金额" }
         val authOpCap = if (KEY_COMIC_AUTH_OP_CAP in inputData.keyValueMap) {
             inputData.getDouble(KEY_COMIC_AUTH_OP_CAP, Double.NaN).also {
                 require(it.isFinite() && it >= 0.0) { "漫画批次授权操作上限无效" }
@@ -1809,10 +1795,7 @@ class BatchGenerationWorker(
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
         val visionSlot = if (savedMeta.enableQualityGate) slotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val liveRoutes = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
-        // A legacy request without a recorded approval must not gain spending authority on
-        // restart. Allow local work and cache hits, but give the ledger no paid headroom.
-        val needsRequote = authOpCap == null && slotStore.approvalPolicyState.value.pauseOnBudgetLimit
-        val costs = OperationCosts(id = batchId, maxCostCny = if (needsRequote) 0.0 else authOpCap, projectCapCny = authProjCap)
+        val costs = OperationCosts(id = batchId)
         var lastRecordedCost = 0.0
         val recordedCost = try {
             repository.batchCostCny(batchId).also {
@@ -1931,26 +1914,6 @@ class BatchGenerationWorker(
                             }
                             budget.verify()
                             repository.requireProductionAllowed(projectId)
-                            if (maxBudgetCny > 0.0) {
-                                val existingChapter = comicStore.loadChapter(projectId, input.chapterId)
-                                val chapterEst = ComicGenerationPipeline.estimateBatchComicCostCny(
-                                    chapters = listOf(input),
-                                    meta = meta,
-                                    characters = allChars,
-                                    scenes = scenes,
-                                    scriptProfile = scriptSlot?.first,
-                                    scriptApiKey = scriptSlot?.second.orEmpty(),
-                                    imageCostCny = imageCost,
-                                    visionProfile = visionSlot?.first,
-                                    visionApiKey = visionSlot?.second.orEmpty(),
-                                    existingChapters = existingChapter?.let { mapOf(it.id to it) }.orEmpty()
-                                )
-                                accumulatedCostCny = readCumulativeCostCny()
-                                if (accumulatedCostCny + chapterEst > maxBudgetCny + 1e-9) {
-                                    batchLimit.paused = true
-                                    throw BudgetExceededException("已触达漫画批次预算上限（¥${String.format(java.util.Locale.US, "%.2f", maxBudgetCny)}），已保存断点")
-                                }
-                            }
 
                             val resultChapter = pipeline.executeBatchChapterLifecycle(
                                 projectId = projectId,
@@ -2007,10 +1970,8 @@ class BatchGenerationWorker(
                         val doneNow = coordinator.progress.value.completedChapters
                         val pausedPct = ((doneNow.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 99)
                         val msg = stop.message?.takeIf { it.isNotBlank() } ?: "漫画批次已暂停，已保存断点"
-                        val refillable = stop is BudgetExceededException && batchLimit.paused
                         val reason = when {
                             stop is ComicCheckpointException -> WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT
-                            refillable -> WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET
                             else -> WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET
                         }
                         checkpointStore.update(workName) { current ->
@@ -2027,7 +1988,7 @@ class BatchGenerationWorker(
                                 lastStage = if (base.paused) base.lastStage else msg,
                                 paused = true,
                                 pauseReason = if (base.paused) base.pauseReason else reason,
-                                pauseRefillable = if (base.paused) base.pauseRefillable else refillable,
+                                pauseRefillable = false,
                                 maxBudgetCny = maxBudgetCny,
                                 accumulatedCostCny = accumulatedCostCny,
                                 carriedCostCny = base.carriedCostCny ?: carriedCost,
@@ -2415,9 +2376,6 @@ object BatchGenerationScheduler {
         authorizedProjectCapCny: Double? = null,
         approvedByUser: Boolean = false
     ): String {
-        if (approvedByUser) require(authorizedOperationCapCny != null && authorizedProjectCapCny == null && routeDigest.isNotBlank()) {
-            "漫画单次审批缺少金额或计价信息"
-        }
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
         authorizedOperationCapCny?.let { require(it.isFinite() && it >= 0.0) { "漫画授权操作预算无效" } }
@@ -2437,7 +2395,7 @@ object BatchGenerationScheduler {
         }
         val batchId = normalizeComicBatchId(initialPayload.batchId)
             ?: error("漫画批次任务清单身份无效")
-        check((expectedBatchId == null || expectedBatchId == batchId) && effectiveMaxBudget >= initialPayload.maxBudgetCny) {
+        check(expectedBatchId == null || expectedBatchId == batchId) {
             "漫画批次清单已变化，请重新核对任务"
         }
         val checkpoint = WorkerCheckpointStore(context).comicCheckpoint(canonicalManifest, initialPayload)
@@ -2572,7 +2530,7 @@ object BatchGenerationScheduler {
         var previous: WorkerCheckpoint? = null
         val updated = store.update(cleanName) { existing ->
             previous = existing
-            // A queued comic refill has not consumed the pause yet. Invalidate its version before cancellation.
+            // A queued comic resume has not consumed the pause yet. Invalidate its version before cancellation.
             if (existing?.paused == true) return@update existing.takeIf { it.mode == BatchGenerationWorker.MODE_BATCH_COMIC }
             when {
                 existing != null -> existing.copy(
@@ -2684,19 +2642,14 @@ object BatchGenerationScheduler {
         val manager = WorkManager.getInstance(context)
         val active = withContext(Dispatchers.IO) { manager.getWorkInfosForUniqueWork(checkpoint.toJobSpec().uniqueWorkName).get() }
         check(active.none { !it.state.isFinished }) { "已有任务正在执行，无法重复恢复" }
-        val budgetPaused = checkpoint.requiresBudgetRefill()
         val resolvedBudget = maxBudgetCnyOverride?.takeIf { it.isFinite() && it >= 0.0 }
-        if (budgetPaused && resolvedBudget == null) return null
         if (maxBudgetCnyOverride != null && resolvedBudget == null) return null
-        if (resolvedBudget != null && resolvedBudget <= latestCumulativeSpendCny(context, checkpoint)) return null
         if (checkpoint.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
             val file = File(checkpoint.comicManifestPath).canonicalFile
             if (file.parentFile != File(context.filesDir, "comic_batches").canonicalFile || ComicBatchCoordinator.isRunning(file)) return null
             val meta = ComicBatchCoordinator.readJobPayload(file) ?: return null
             val id = checkpoint.batchId.ifBlank { checkpoint.toJobSpec().batchId }
             if (meta.projectId != checkpoint.projectId || (id.isNotBlank() && id != meta.batchId)) return null
-            if (budgetPaused && (resolvedBudget ?: 0.0) <= checkpoint.maxBudgetCny) return null
-            if ((resolvedBudget ?: checkpoint.maxBudgetCny) < meta.maxBudgetCny) return null
         }
         val spec = checkpoint.toJobSpec().copy(maxBudgetCny = resolvedBudget ?: checkpoint.maxBudgetCny)
         withContext(NonCancellable + Dispatchers.IO) {
@@ -2725,7 +2678,6 @@ object BatchGenerationScheduler {
         if (resumeFrom != null) check(checkpoint == resumeFrom) { "断点已变化，请刷新后重试" }
         else {
             check(checkpoint?.paused != true) { "任务已暂停，请从断点恢复" }
-            check(checkpoint == null || checkpoint.maxBudgetCny == spec.maxBudgetCny) { "批次预算已变化，请从当前断点恢复" }
         }
         if (checkpoint != null) {
             check(checkpoint.toJobSpec().workName == workName && checkpoint.mode == spec.mode &&
@@ -2743,7 +2695,7 @@ object BatchGenerationScheduler {
                 val file = File(spec.comicManifestPath).canonicalFile
                 check(file.parentFile == File(context.filesDir, "comic_batches").canonicalFile) { "漫画批次路径无效" }
                 val meta = checkNotNull(ComicBatchCoordinator.ensureBatchIdentity(file)) { "漫画批次断点已变化或正在执行" }
-                check(meta.projectId == spec.projectId && spec.maxBudgetCny >= meta.maxBudgetCny &&
+                check(meta.projectId == spec.projectId &&
                     (spec.ledgerId.isBlank() || spec.ledgerId == meta.batchId) &&
                     (checkpoint == null || (File(checkpoint.comicManifestPath).canonicalFile == file &&
                         (checkpoint.batchId.isBlank() || checkpoint.batchId == meta.batchId)))) { "漫画批次已被替换" }
@@ -2851,7 +2803,8 @@ object BatchGenerationScheduler {
             val manager = WorkManager.getInstance(context)
             val latest = manager.getWorkInfoById(task.id).get()
             check(latest != null && latest.state == task.state &&
-                (latest.state == WorkInfo.State.FAILED || latest.state == WorkInfo.State.ENQUEUED)) {
+                (latest.state == WorkInfo.State.FAILED || latest.state == WorkInfo.State.CANCELLED ||
+                    latest.state == WorkInfo.State.ENQUEUED)) {
                 "任务状态已变化，请刷新队列"
             }
             val spec = checkNotNull(BackgroundJobSpec.fromTags(latest.tags)) { "无法还原任务参数或章节清单，请检查断点" }
@@ -2859,12 +2812,15 @@ object BatchGenerationScheduler {
             val checkpoint = WorkerCheckpointStore(context).load(spec.workName)
             val version = latest.tags.singleOrNull { it.startsWith(TAG_COMIC_RESUME_VERSION) }
                 ?.removePrefix(TAG_COMIC_RESUME_VERSION)?.toLongOrNull()
-            val pending = checkpoint?.takeIf { spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC && it.updatedAtMs == version }
+            val pending = checkpoint?.takeIf {
+                (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC && it.updatedAtMs == version) ||
+                    (latest.state == WorkInfo.State.CANCELLED && it.requestId == latest.id.toString())
+            }
             check(pending != null || (version == null && (checkpoint == null || checkpoint.requestId.isEmpty())) ||
                 checkpoint?.requestId == latest.id.toString()) {
                 "该任务已有更新的执行记录，请从最新断点恢复"
             }
-            enqueueAndAwait(context, spec, policy, ignorePowerLimits = false,
+            enqueueAndAwait(context, pending?.toJobSpec() ?: spec, policy, ignorePowerLimits = false,
                 if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending)
         }
     }

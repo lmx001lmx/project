@@ -137,7 +137,10 @@ internal class ProjectStudioSessionState {
     val exportJobTracker = StudioExportJobTracker()
 }
 
+internal data class ShotPreview(val number: Int, val path: String)
+
 internal class ProjectStudioEpisodeState {
+    var preview by mutableStateOf<ShotPreview?>(null)
     var lastExportedSrtFile by mutableStateOf<File?>(null)
     var lastCoverPosterFile by mutableStateOf<File?>(null)
     var lastJianyingZipFile by mutableStateOf<File?>(null)

@@ -84,7 +84,16 @@ fun ExternalImportReview(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = {
+            if (!importProject && source != null && failure == null) {
+                TextButton(enabled = !busy, onClick = {
+                    if (busy) return@TextButton
+                    busy = true
+                    onImportProject(source)
+                }) { Text("导入本地项目") }
+            }
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
         confirmButton = {
             if (source != null && failure == null) {
                 TextButton(enabled = !busy, onClick = {

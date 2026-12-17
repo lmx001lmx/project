@@ -78,7 +78,6 @@ internal class AgentComicRuntime(
     val legacyStorageState: AgentLegacyStorageState,
     val tasks: MutableMap<String, ComicUiTask>,
     val batchCoordinators: MutableMap<String, ComicBatchCoordinator>,
-    val payments: ComicPaymentGate,
     private val latestProjectProvider: () -> String
 ) {
     var launchLegacyStoragePermission: (String) -> Unit = {}
@@ -263,8 +262,14 @@ internal class AgentComicRuntime(
         )
     }
 
-    fun launchComicTask(type: String, paid: Boolean = false, action: suspend (progress: (String) -> Unit) -> Unit) {
+    fun launchComicTask(
+        type: String,
+        paid: Boolean = false,
+        onFinally: () -> Unit = {},
+        action: suspend (progress: (String) -> Unit) -> Unit
+    ) {
         if (tasks[pid] != null || !isCurrent() || !agentCore.isSessionReady(sessionEpoch)) {
+            runCatching { onFinally() }
             Toast.makeText(context, "请等待当前漫画任务完成或取消", Toast.LENGTH_SHORT).show()
             return
         }
@@ -287,6 +292,8 @@ internal class AgentComicRuntime(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (oom: OutOfMemoryError) {
+                if (current()) Toast.makeText(context, "$type 失败：内存不足，请稍后重试", Toast.LENGTH_LONG).show()
             } catch (err: Exception) {
                 if (current()) Toast.makeText(context, "$type 失败：${err.message.orEmpty()}", Toast.LENGTH_LONG).show()
             }
@@ -294,6 +301,7 @@ internal class AgentComicRuntime(
         tasks[pid] = ComicUiTask(id, type, job)
         comicStatusMessage = type
         job.invokeOnCompletion {
+            runCatching { onFinally() }
             scope.launch {
                 if (tasks[pid]?.id == id) {
                     tasks.remove(pid)
@@ -325,7 +333,7 @@ internal class AgentComicRuntime(
         val guard = checkNotNull(currentCoroutineContext()[ComicCallBudget]).withSnapshot {
             check(repository.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新确认" }
         }
-        return agentCore.runComicUiOperation(pid, tool, label, estimate, confirm = payments::confirm) {
+        return agentCore.runComicUiOperation(pid, tool, label, estimate) {
             withContext(Dispatchers.IO + guard) {
                 guard.verify()
                 if (expected != null) {

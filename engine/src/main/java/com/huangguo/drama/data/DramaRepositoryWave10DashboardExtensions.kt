@@ -1,5 +1,17 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.HuangguoApp
+import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.isProductionReady
+import com.huangguo.drama.domain.ComicProductionStats
+import com.huangguo.drama.domain.ProductionCostEstimate
+import com.huangguo.drama.domain.model.ImageModelConfig
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.ProjectProducerDashboardAnalyzer
@@ -7,12 +19,52 @@ import com.huangguo.drama.domain.ProjectProducerDashboardReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
-/**
- * Wave-10 制片人项目总览仓库扩展。
- *
- * 通过组合 [DramaRepository] 已公开的响应式查询与成本/审片聚合接口，
- * 在不改动 `DramaRepository.kt` 的前提下生成 [ProjectProducerDashboardReport]。
- */
+private suspend fun DramaRepository.comicStats(projectId: String, config: ImageModelConfig) = withContext(Dispatchers.IO) {
+    val chapters = comicBookStore.archiveChapters(projectId).filter { it.isPrimaryEdition }
+    if (chapters.isEmpty()) return@withContext null
+    val vision = (appContext?.applicationContext as? HuangguoApp)?.agentModelSlotStore
+        ?.resolveProfileWithApiKey(AgentModelSlot.VISION)?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
+    val price = estimateImageCallCostCny(config)
+    var ready = 0
+    var failed = 0
+    var candidates = 0
+    var exported = 0
+    var remaining = 0
+    var cost = 0.0
+    var calls = 0
+    fun exists(path: String) = path.isNotBlank() && File(path.removePrefix("file://")).let { it.isFile && it.length() > 0 }
+    for (chapter in chapters) {
+        val pending = chapter.panels.filterNot { it.isProductionReady(chapter.enableQualityGate, vision != null) }
+        ready += chapter.panels.size - pending.size
+        failed += pending.count { it.status == ComicPanelStatus.FAILED || it.qualityStatus == ComicQualityStatus.VISION_FAILED }
+        candidates += chapter.panels.sumOf { panel -> panel.candidates.count { exists(it.imagePath) } }
+        val delivered = chapter.exportedVersion == chapter.contentVersion && (
+            exists(chapter.exportedPdfPath) || exists(chapter.exportedCbzPath) ||
+                (chapter.exportedStripPaths.isNotEmpty() && chapter.exportedStripPaths.all(::exists))
+            )
+        if (delivered) exported++
+        if (!delivered || pending.isNotEmpty()) remaining++
+        val estimate = ComicGenerationPipeline.estimateChapterRenderAndRepair(
+            pending, price, chapter.enableQualityGate, vision?.first, vision?.second.orEmpty()
+        )
+        cost += estimate.costCny
+        calls += estimate.imageCalls
+    }
+    ComicProductionStats(chapters.size, chapters.count { it.panels.isNotEmpty() }, chapters.sumOf { it.panels.size },
+        ready, failed, candidates, exported, remaining, calls, cost)
+}
+
+suspend fun DramaRepository.estimateRemainingProduction(projectId: String, episodeId: String? = null): ProductionCostEstimate =
+    withContext(Dispatchers.IO) {
+        val config = resolveImageConfigForProject(projectId)
+        if (episodeId == null) comicStats(projectId, config)?.let {
+            return@withContext ProductionCostEstimator.estimateComic(it, config)
+        }
+        val episodes = observeEpisodes(projectId).first().filter { episodeId == null || it.id == episodeId }
+        ProductionCostEstimator.estimateBookRemainingCost(episodes, observeProjectShots(projectId).first().groupBy { it.episodeId },
+            config, getLockedShotIds())
+    }
+
 suspend fun DramaRepository.buildProjectProducerDashboard(
     projectId: String
 ): ProjectProducerDashboardReport {
@@ -35,11 +87,14 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
         null
     }
 
+    val config = resolveImageConfigForProject(cleanProjectId)
+    val comics = comicStats(cleanProjectId, config)
     val bookCostEstimate = try {
-        ProductionCostEstimator.estimateBookRemainingCost(
+        if (comics != null) ProductionCostEstimator.estimateComic(comics, config)
+        else ProductionCostEstimator.estimateBookRemainingCost(
             episodes = episodes,
             shotsByEpisode = shots.groupBy { it.episodeId },
-            imageConfig = imageConfigFlow.first(),
+            imageConfig = config,
             lockedShotIds = getLockedShotIds()
         )
     } catch (e: CancellationException) {
@@ -74,6 +129,7 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
         actualCostSummary = actualCostSummary,
         bookCostEstimate = bookCostEstimate,
         governanceConfig = governanceConfig,
-        reviewNotesByEpisode = reviewNotesByEpisode
+        reviewNotesByEpisode = reviewNotesByEpisode,
+        comics = comics
     )
 }

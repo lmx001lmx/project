@@ -41,22 +41,14 @@ import java.io.IOException
 private val budgetRecoveryRequired = booleanPreferencesKey("budget_recovery_required")
 private val budgetJson = Json { encodeDefaults = true }
 
-private val videoConfigsKey = stringPreferencesKey("video_model_configs_encrypted")
 private val llmConfigKey = stringPreferencesKey("llm_model_config_encrypted")
 private val imageConfigKey = stringPreferencesKey("image_model_config_encrypted")
-private val ttsConfigKey = stringPreferencesKey("tts_model_config_encrypted")
-private val lipSyncConfigKey = stringPreferencesKey("lipsync_model_config_encrypted")
 private val imageHostConfigKey = stringPreferencesKey("image_host_config_encrypted")
-private val audioHostConfigKey = stringPreferencesKey("audio_host_config_encrypted")
 private val costGovernanceConfigKey = stringPreferencesKey("cost_governance_config_encrypted")
 private val encryptedPreferenceKeys: List<Preferences.Key<String>> = listOf(
-    videoConfigsKey,
     llmConfigKey,
     imageConfigKey,
-    ttsConfigKey,
-    lipSyncConfigKey,
     imageHostConfigKey,
-    audioHostConfigKey,
     costGovernanceConfigKey
 )
 

@@ -113,23 +113,23 @@ fun ComicPanelEditorDialog(
     onReview: (() -> Unit)? = null,
     onConfirmReplacement: (() -> Unit)? = null
 ) {
-    val expected = remember(panel.id) { panel }
+    val expected = remember(panel.id, panel.revision) { panel }
     val scope = rememberCoroutineScope()
-    var saving by remember(panel.id) { mutableStateOf(false) }
-    var saveFailed by remember(panel.id) { mutableStateOf(false) }
-    val editableBubbles = remember(panel.id) {
+    var saving by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    var saveFailed by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    val editableBubbles = remember(panel.id, panel.revision) {
         mutableStateListOf<ComicSpeechBubble>().apply { addAll(panel.bubbles) }
     }
-    var showPromptSection by remember(panel.id) { mutableStateOf(false) }
-    var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
+    var showPromptSection by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    var showMetadataSection by remember(panel.id, panel.revision) { mutableStateOf(false) }
     var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
 
-    var promptDraft by remember(panel.id) { mutableStateOf(panel.visualPrompt) }
-    var cameraAngleDraft by remember(panel.id) { mutableStateOf(panel.cameraAngle) }
-    var charactersDraft by remember(panel.id) {
+    var promptDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.visualPrompt) }
+    var cameraAngleDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.cameraAngle) }
+    var charactersDraft by remember(panel.id, panel.revision) {
         mutableStateOf(panel.characterNames.joinToString(", "))
     }
-    var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
+    var aspectDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.aspect) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
     }
@@ -137,8 +137,8 @@ fun ComicPanelEditorDialog(
     val trimmedCamera = cameraAngleDraft.trim()
     val drawingChanged = trimmedPrompt != expected.visualPrompt || trimmedCamera != expected.cameraAngle ||
         parsedCharacters != expected.characterNames || aspectDraft != expected.aspect
-    var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
-    var dragTailMode by remember(panel.id) { mutableStateOf(false) }
+    var selectedBubbleIdx by remember(panel.id, panel.revision) { mutableIntStateOf(0) }
+    var dragTailMode by remember(panel.id, panel.revision) { mutableStateOf(false) }
 
     val allAnchors = remember { ComicBubbleAnchor.entries.toList() }
     val repairSuggestion = remember(panel) { ComicGenerationPipeline.suggestedRepairPromptFor(panel) }
