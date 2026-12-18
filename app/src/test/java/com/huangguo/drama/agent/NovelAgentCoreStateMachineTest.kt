@@ -556,7 +556,7 @@ class NovelAgentCoreStateMachineTest {
     }
 
     @Test
-    fun contextCompactor_autoCompactsBeforeLlm_andCompactContextNowPersists() = runTest {
+    fun contextCompactor_compactsRequestsAndPreservesPersistedHistory() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("context_compactor")
         val slotStore = setupSlotStore(filesDir)
@@ -619,19 +619,49 @@ class NovelAgentCoreStateMachineTest {
         assertEquals(8, sentToLlm.size)
         assertTrue(sentToLlm[1].content.orEmpty().contains("压缩摘要"))
 
-        // 2. 前端调用 compactContextNow() 一键压缩并持久化
-        val compacted = core.compactContextNow()
-        assertTrue(compacted)
-        assertEquals(7, core.sessionState.value.messages.size)
-        assertEquals("summary_msg", core.sessionState.value.messages.first().id)
+        val fullHistory = core.sessionState.value.messages
+        assertTrue(core.compactContextNow())
+        assertEquals(fullHistory, core.sessionState.value.messages)
+        assertEquals(fullHistory, sessionStore.loadSession("sess_compact_test")?.messages)
+        assertTrue(core.buildLlmConversation(core.sessionState.value)[1].content.orEmpty().contains("压缩摘要"))
 
-        val persisted = sessionStore.loadSession("sess_compact_test")
-        assertNotNull(persisted)
-        assertEquals(7, persisted?.messages?.size)
-
-        // 3. 再次压缩保持最近窗口稳定（不会继续丢失消息）
         core.compactContextNow()
-        assertEquals(7, core.sessionState.value.messages.size)
+        assertEquals(fullHistory, core.sessionState.value.messages)
+        core.sendUserMessage("继续下一章")
+        assertEquals(fullHistory, core.sessionState.value.messages.take(fullHistory.size))
+        assertEquals(core.sessionState.value.messages, sessionStore.loadSession("sess_compact_test")?.messages)
+    }
+
+    @Test
+    fun manualCompactionKeepsOldNativeReplayAndFullToolArgumentsOnDisk() = runTest {
+        val dir = tempFolder.newFolder()
+        val store = AgentSessionStore(dir)
+        val args = """{"source":"${"原文".repeat(20_000)}","path":"/books/chapter/source.txt"}"""
+        val replay = AgentNativeReplay(AgentProviderKind.GEMINI, listOf(buildJsonObject {
+            put("thoughtSignature", "signed-history")
+        }))
+        val history = listOf(
+            AgentChatMessage("old_user", AgentMessageRole.USER, "读取原文"),
+            AgentChatMessage("old_tool", AgentMessageRole.ASSISTANT, "", nativeReplay = replay,
+                toolInvocations = listOf(AgentToolInvocation("read", "read_chapter_source", "读取", args,
+                    ToolCallStatus.SUCCEEDED)))
+        ) + (1..12).map { index ->
+            AgentChatMessage("later_$index", if (index % 2 == 1) AgentMessageRole.USER else AgentMessageRole.ASSISTANT,
+                "后续消息 $index")
+        }
+        val session = AgentSessionState("signed_history", messages = history)
+        val core = NovelAgentCore(setupSlotStore(dir), store,
+            LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("收到") },
+            LambdaToolExecutor { _, _, _ -> AgentToolExecutionResult(true, "完成", "{}") },
+            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = session,
+            contextCompactor = { messages, _ -> messages.takeLast(2) })
+
+        assertTrue(core.compactContextNow())
+        assertEquals(history, core.sessionState.value.messages)
+        val reloaded = checkNotNull(store.loadSession(session.sessionId))
+        assertEquals(history, reloaded.messages)
+        assertEquals(replay, reloaded.messages[1].nativeReplay)
+        assertEquals(args, reloaded.messages[1].toolInvocations.single().argumentsJson)
     }
 
     @Test

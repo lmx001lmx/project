@@ -178,6 +178,8 @@ fun AgentDirectorScreen(
     onResumeIncompleteComicBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
     onDiscardIncompleteComicBatch: ((ComicIncompleteBatch) -> Unit)? = null,
     comicStudioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
+    queuedMessageCount: Int = 0,
+    onClearQueuedMessages: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -238,12 +240,22 @@ fun AgentDirectorScreen(
     // 旧版费用确认（BUDGET_LIMIT）已退役：不再阻塞输入，用户直接发送新指令即可覆盖解除。
     val blockingApproval = sessionState.pendingApproval?.takeUnless { it.kind == ApprovalKind.BUDGET_LIMIT }
     val busy = sessionState.isRunning || isImportingNovel || isComicBusy || blockingApproval != null
+    val inputEnabled = !isImportingNovel && !isComicBusy && blockingApproval == null
+    fun stopTasks() {
+        if (isComicBusy) onCancelComicBusy()
+        if (sessionState.isRunning) onPauseRun()
+    }
     fun sendPrompt(text: String, onQueued: () -> Unit = {}) {
         when {
             text.isBlank() -> return
-            busy -> Toast.makeText(context, "请先完成当前任务或确认待处理操作", Toast.LENGTH_SHORT).show()
+            !inputEnabled -> Toast.makeText(context, "请先完成当前任务或确认待处理操作", Toast.LENGTH_SHORT).show()
             !isDirectorReady -> openModelSettings()
-            else -> onSendMessage(text, onQueued)
+            else -> onSendMessage(text) {
+                onQueued()
+                if (sessionState.isRunning) {
+                    Toast.makeText(context, "消息已加入队列", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
     val lastPrompt = remember(sessionState.messages) {
@@ -302,11 +314,18 @@ fun AgentDirectorScreen(
         }
         else -> "暂无作品 · 选章节 → 审分镜 → 出图 → 导出"
     }
+    var delivering by remember { mutableStateOf(false) }
     fun deliver(episode: Episode, action: (String) -> Unit) {
+        if (delivering) return
+        delivering = true
         scope.launch {
-            if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
-                action(episode.exportedComicPath)
-            } else Toast.makeText(context, "漫画成品已失效，请重新导出", Toast.LENGTH_SHORT).show()
+            try {
+                if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
+                    action(episode.exportedComicPath)
+                } else Toast.makeText(context, "漫画成品已失效，请重新导出", Toast.LENGTH_SHORT).show()
+            } finally {
+                delivering = false
+            }
         }
     }
 
@@ -453,7 +472,6 @@ fun AgentDirectorScreen(
                         ) {
                             WarmPaperSandChip(label = "新对话") {
                                 onCreateNewNovelChat()
-                                Toast.makeText(context, "已新建对话", Toast.LENGTH_SHORT).show()
                             }
                             val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits ||
                                 sessionState.approvalPolicy.pauseAfterChapterStoryboard
@@ -462,8 +480,13 @@ fun AgentDirectorScreen(
                                 accentText = anyApprovalGate
                             ) {
                                 val cur = sessionState.approvalPolicy
-                                val next = cur.copy(pauseAfterCharacterPortraits = !cur.pauseAfterCharacterPortraits)
-                                onUpdateApprovalPolicy(next)
+                                val gates = (if (cur.pauseAfterCharacterPortraits) 1 else 0) +
+                                    (if (cur.pauseAfterChapterStoryboard) 2 else 0)
+                                val next = (gates + 1) % 4
+                                onUpdateApprovalPolicy(cur.copy(
+                                    pauseAfterCharacterPortraits = (next and 1) != 0,
+                                    pauseAfterChapterStoryboard = (next and 2) != 0
+                                ))
                             }
                             WarmPaperSandChip(label = "技能") {
                                 skillsOpenedFromHub = false
@@ -500,7 +523,7 @@ fun AgentDirectorScreen(
                                 },
                                 badge = if (isImportingNovel) "导入中" else "执行中",
                                 canStop = (sessionState.isRunning || isComicBusy) && !isImportingNovel,
-                                onStop = if (isComicBusy) onCancelComicBusy else onPauseRun,
+                                onStop = ::stopTasks,
                                 onClick = { showPipelineSheet = true }
                             )
                         }
@@ -552,10 +575,20 @@ fun AgentDirectorScreen(
                 },
                 bottomBar = {
                     Column {
+                        if (queuedMessageCount > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("待发送 $queuedMessageCount 条消息", color = HuangguoColors.TextMuted, fontSize = 12.sp)
+                                TextButton(onClick = onClearQueuedMessages) { Text("清空队列") }
+                            }
+                        }
                         AgentComposerBar(
                             text = composerText,
                             onTextChange = { drafts[draftKey] = it },
-                            isRunning = sessionState.isRunning,
+                            isRunning = sessionState.isRunning || isComicBusy,
                             isImportingNovel = isImportingNovel,
                             hasProject = activeProject != null,
                             hasCompletedEpisodes = completedEpisodes.isNotEmpty(),
@@ -568,7 +601,8 @@ fun AgentDirectorScreen(
                                     if (drafts[draftKey].trim() == trimmed) drafts[draftKey] = ""
                                 }
                             },
-                            onPauseRun = onPauseRun
+                            onPauseRun = ::stopTasks,
+                            inputEnabled = inputEnabled
                         )
                         if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) bottomNavigation()
                     }

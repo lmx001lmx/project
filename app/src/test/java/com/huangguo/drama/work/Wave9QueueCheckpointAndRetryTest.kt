@@ -1,6 +1,7 @@
 package com.huangguo.drama.work
 
 import androidx.work.ListenableWorker
+import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
 import com.huangguo.drama.ui.queue.QueueTaskItem
@@ -83,6 +84,25 @@ class Wave9QueueCheckpointAndRetryTest {
         )
         assertEquals(BatchGenerationWorker.ERROR_CATEGORY_NETWORK, catIo)
         assertTrue(retryIo)
+    }
+
+    @Test
+    fun classifyWorkerError_usesStructuredHttpStatusFromWrappedAdapterErrors() {
+        val expected = mapOf(
+            400 to (BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT to false),
+            401 to (BatchGenerationWorker.ERROR_CATEGORY_AUTH to false),
+            402 to (BatchGenerationWorker.ERROR_CATEGORY_QUOTA to false),
+            403 to (BatchGenerationWorker.ERROR_CATEGORY_AUTH to false),
+            404 to (BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT to false),
+            408 to (BatchGenerationWorker.ERROR_CATEGORY_TIMEOUT to true),
+            422 to (BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT to false),
+            429 to (BatchGenerationWorker.ERROR_CATEGORY_RATE_LIMIT to true),
+            503 to (BatchGenerationWorker.ERROR_CATEGORY_SERVER to true)
+        )
+        expected.forEach { (status, classification) ->
+            val error = RuntimeException("network operation failed", AdapterException(status, "请求失败"))
+            assertEquals("HTTP $status", classification, BatchGenerationWorker.classifyWorkerError(error))
+        }
     }
 
     @Test

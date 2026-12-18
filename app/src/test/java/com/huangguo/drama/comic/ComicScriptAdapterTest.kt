@@ -245,6 +245,27 @@ class ComicScriptAdapterTest {
     }
 
     @Test
+    fun offlineAdaptationPreservesWhispersAndThoughts() {
+        val chapter = ComicScriptAdapter.buildFallbackComicChapter(
+            projectId = "proj_local",
+            chapterId = "ch_whisper",
+            chapterTitle = "耳语",
+            chapterText = "沈砚低声说道：“别惊动他们。”\n\n林晚心里暗想：“必须保持安静。”",
+            format = ComicFormat.WEBTOON_STRIP,
+            artStyle = ComicArtStyle.ANIME_CEL,
+            characters = sampleCharacters,
+            scenes = sampleScenes
+        )
+        val bubbles = chapter.panels.flatMap { it.bubbles }
+        assertTrue(bubbles.any { it.text == "别惊动他们。" && it.type == ComicBubbleType.WHISPER })
+        assertTrue(bubbles.any { it.text == "必须保持安静。" && it.type == ComicBubbleType.THOUGHT })
+        assertTrue(ComicScriptAdapter.buildComicScriptMessages(
+            "耳语", "原文", ComicArtStyle.ANIME_CEL, ComicFormat.WEBTOON_STRIP,
+            sampleCharacters, sampleScenes
+        ).first().content.orEmpty().contains("WHISPER"))
+    }
+
+    @Test
     fun buildFallbackComicChapter_extractsChineseAndEnglishQuotesAndNarration() {
         val novelText = """
             暴雨砸在雨夜天穹大厦的玻璃幕墙上，霓虹在积水中碎成一片冷光。

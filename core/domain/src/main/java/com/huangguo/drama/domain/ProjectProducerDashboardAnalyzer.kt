@@ -169,7 +169,12 @@ object ProjectProducerDashboardAnalyzer {
             val epShots = shotsByEpisode[episode.id].orEmpty()
             if (epShots.isEmpty()) continue
 
-            val lintSummary = PromptSafetyLintChecker.lintEpisodeShots(epShots)
+            val lintSummary = PromptSafetyLintChecker.lintEpisodeShots(
+                epShots,
+                characters = projectCharacters,
+                scenes = projectScenes,
+                storyBibleNotes = project.storyBibleNotes
+            )
             highRiskPromptCount += lintSummary.highRiskCount
             mediumRiskPromptCount += lintSummary.mediumRiskCount
 

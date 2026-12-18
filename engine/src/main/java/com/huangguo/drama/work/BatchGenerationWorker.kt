@@ -44,6 +44,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.BatchCostContext
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
@@ -1183,6 +1184,17 @@ class BatchGenerationWorker(
             }
             if (chain.any { it is IllegalArgumentException }) {
                 return ERROR_CATEGORY_INVALID_INPUT to false
+            }
+
+            val httpCode = chain.filterIsInstance<AdapterException>()
+                .firstOrNull { it.httpCode in 400..599 }?.httpCode ?: 0
+            when (httpCode) {
+                401, 403 -> return ERROR_CATEGORY_AUTH to false
+                402 -> return ERROR_CATEGORY_QUOTA to false
+                408 -> return ERROR_CATEGORY_TIMEOUT to true
+                429 -> return ERROR_CATEGORY_RATE_LIMIT to true
+                in 400..499 -> return ERROR_CATEGORY_INVALID_INPUT to false
+                in 500..599 -> return ERROR_CATEGORY_SERVER to true
             }
 
             val combinedMessage = chain

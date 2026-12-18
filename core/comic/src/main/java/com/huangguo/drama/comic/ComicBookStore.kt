@@ -283,8 +283,8 @@ class ComicBookStore(
         fun publish(path: String, revision: Int): String {
             val source = File(path)
             require(source.canonicalFile.parentFile == stagingDir(task).canonicalFile)
-            val target = panelImageFile(live.projectId, live.id, panel.id, revision)
-            val destination = if (target.exists()) File(target.parentFile, "${target.nameWithoutExtension}_${task.id}.png") else target
+            val target = panelImageFile(live.projectId, live.id, panel.id, revision.coerceAtLeast(1))
+            val destination = if (target.exists()) File(target.parentFile, "${target.nameWithoutExtension}_${UUID.randomUUID()}.png") else target
             publishNewMedia(source, destination)
             published.add(destination)
             return destination.absolutePath
@@ -1270,10 +1270,11 @@ class ComicBookStore(
         val existing = readChapterLocked(targetFile) ?: return@withLock null
 
         if (expectedChapter != null && (expectedChapter.createdAtMs != existing.createdAtMs ||
-                expectedChapter.pages.map { it.pageIndex to it.panelIds } != existing.pages.map { it.pageIndex to it.panelIds })) {
+                expectedChapter.format != existing.format ||
+                expectedChapter.readingPanelIdsByPosition() != existing.readingPanelIdsByPosition())) {
             return@withLock null
         }
-        val pageIndices = existing.pages.mapTo(mutableSetOf()) { it.pageIndex }
+        val pageIndices = existing.readingPanelIdsByPosition().keys
         val sanitizedPageIndex = pageIndices.filter { it <= lastReadPageIndex }.maxOrNull()
             ?: pageIndices.minOrNull() ?: lastReadPageIndex.coerceAtLeast(0)
         val sanitizedBookmarks = if (bookmarkedPageIndices == null) {
@@ -2200,14 +2201,7 @@ class ComicBookStore(
             if (prior.fidelityReport == chapter.fidelityReport && prior.dialogue() != chapter.dialogue()) {
                 saved = saved.copy(fidelityReport = null)
             }
-            if (prior.pages.map { it.panelIds } != saved.pages.map { it.panelIds }) {
-                val pageByPanel = saved.pages.flatMap { page -> page.panelIds.map { it to page.pageIndex } }.toMap()
-                fun remap(index: Int) = prior.pages.firstOrNull { it.pageIndex == index }?.panelIds
-                    ?.firstNotNullOfOrNull(pageByPanel::get)
-                saved = saved.copy(lastReadPageIndex = remap(prior.lastReadPageIndex) ?:
-                    prior.lastReadPageIndex.coerceIn(0, saved.pages.lastIndex.coerceAtLeast(0)),
-                    bookmarkedPageIndices = prior.bookmarkedPageIndices.mapNotNull(::remap).distinct().sorted())
-            }
+            saved = saved.withReadingProgressFrom(prior)
         }
         return saved.copy(lastProductionBatchId = task?.batch?.batchId
             ?: if (changed) "" else prior?.lastProductionBatchId.orEmpty())
@@ -3730,7 +3724,7 @@ class ComicBookStore(
         )
         private val FIDELITY_SPEAKER_EXCLUDES = setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然")
         private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
-        private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.(png|jpg|webp)$")
+        private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.(png|jpg|jpeg|webp)$")
         private val CANDIDATE_FILE_REGEX = Regex("^(.+)_cand_[A-Za-z0-9-]+\\.(png|jpg|jpeg|webp)$")
     }
 }

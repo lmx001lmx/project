@@ -103,6 +103,7 @@ internal fun EditShotDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var visualPrompt by rememberSaveable(shot.id) { mutableStateOf(shot.visualPrompt) }
+    var localError by remember(shot.id) { mutableStateOf<String?>(null) }
     var dialogue by rememberSaveable(shot.id) { mutableStateOf(shot.dialogue) }
     var narration by rememberSaveable(shot.id) { mutableStateOf(shot.narration) }
     var keyframeLocalPath by rememberSaveable(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
@@ -122,8 +123,8 @@ internal fun EditShotDialog(
                     keyframeLocalPath = copied.absolutePath
                     uploadNotice = "已选相册图片，正在上传图床..."
                     uploadNotice = onUploadLocalImage(copied).fold(
-                        onSuccess = { url ->
-                            "图床上传成功，已填入首帧 URL"
+                        onSuccess = {
+                            "图床上传成功，已保存本地首帧"
                         },
                         onFailure = { "已保存本地预览（${it.message}）" }
                     )
@@ -138,7 +139,7 @@ internal fun EditShotDialog(
         }
     }
 
-    BackHandler { onDismiss() }
+    BackHandler { if (!saving && !isUploadingImage) onDismiss() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -146,7 +147,7 @@ internal fun EditShotDialog(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onDismiss() }
+            ) { if (!saving && !isUploadingImage) onDismiss() }
             .padding(horizontal = 18.dp, vertical = 24.dp)
             .imePadding(),
         contentAlignment = Alignment.Center
@@ -176,7 +177,7 @@ internal fun EditShotDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it; localError = null }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("角色台词 (Dialogue)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = narration, onValueChange = { narration = it }, label = { Text("旁白 (Narration)") }, minLines = 2, maxLines = 4, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -231,20 +232,26 @@ internal fun EditShotDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                if (errorMessage != null) Text(errorMessage, color = HuangguoColors.MangoGold, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss, enabled = !saving) { Text("取消", color = HuangguoColors.TextSecondary) }
+                val displayError = localError ?: errorMessage
+                if (displayError != null) Text(displayError, color = HuangguoColors.MangoGold, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss, enabled = !saving && !isUploadingImage) { Text("取消", color = HuangguoColors.TextSecondary) }
                 TextButton(enabled = !saving && !isUploadingImage, onClick = {
-                onSave(
-                    shot.copy(
-                        visualPrompt = visualPrompt,
-                        dialogue = dialogue,
-                        narration = narration,
-                        keyframeLocalPath = keyframeLocalPath,
-                        sceneId = selectedSceneId,
-                        scale = scale,
-                        characterIds = selectedCharIds.toList()
+                    if (visualPrompt.isBlank()) {
+                        localError = "画面 Prompt 描述不能为空"
+                        return@TextButton
+                    }
+                    localError = null
+                    onSave(
+                        shot.copy(
+                            visualPrompt = visualPrompt,
+                            dialogue = dialogue,
+                            narration = narration,
+                            keyframeLocalPath = keyframeLocalPath,
+                            sceneId = selectedSceneId,
+                            scale = scale,
+                            characterIds = selectedCharIds.toList()
+                        )
                     )
-                )
                 }) {
                     Text("保存", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
                 }

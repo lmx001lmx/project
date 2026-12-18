@@ -1,6 +1,6 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.NetworkAddresses
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentProviderKind
@@ -9,7 +9,6 @@ import com.huangguo.drama.agent.confidentProviderKindFromUrl
 import com.huangguo.drama.agent.scriptChatProtocol
 import com.huangguo.drama.agent.scriptProviderAuthHeaders
 import com.huangguo.drama.agent.supportsSlot
-import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.data.chapterDisplayLabel
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
@@ -85,7 +84,6 @@ class ProductionPreflightChecker(
     httpClient: OkHttpClient = defaultPreflightClient()
 ) {
     private val probeClient: OkHttpClient = httpClient.newBuilder()
-        .lanOnlyCleartext()
         .sameOriginRedirects()
         .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -951,7 +949,7 @@ class ProductionPreflightChecker(
         val trimmed = url.trim()
         val parsed = trimmed.toHttpUrlOrNull() ?: return false
         return parsed.scheme.equals("http", ignoreCase = true) &&
-            !LanOnlyCleartextInterceptor.isLanOrLocalHost(parsed.host)
+            !NetworkAddresses.isLanOrLocalHost(parsed.host)
     }
 
     private fun applyPublicCleartextWarningIfNeeded(
@@ -961,8 +959,8 @@ class ProductionPreflightChecker(
         if (item.status == PreflightStatus.ERROR || !isPublicCleartextHttpUrl(url)) {
             return item
         }
-        val warning = "当前使用公网明文 http:// 地址，将被安全策略拦截并存在凭证泄露风险"
-        val hint = "公网服务请改用 https://；仅本机或局域网自建服务（如 192.168.x.x / 10.x.x.x / localhost / .local）允许使用 http://"
+        val warning = "当前使用公网明文 http:// 地址，传输内容未经 TLS 加密"
+        val hint = "如服务支持，可使用 https:// 加密传输"
         return item.copy(
             status = PreflightStatus.WARN,
             detail = if (item.detail.isNotBlank()) "${item.detail}；$warning" else warning,
@@ -990,7 +988,6 @@ class ProductionPreflightChecker(
         const val STAGE_PROMPT_SAFETY = "提示词过审自检"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
-            .lanOnlyCleartext()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

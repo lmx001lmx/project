@@ -44,7 +44,8 @@ internal fun AgentComposerBar(
     onImportNovelFile: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     onSend: () -> Unit,
-    onPauseRun: () -> Unit
+    onPauseRun: () -> Unit,
+    inputEnabled: Boolean = true
 ) {
     Column(
         modifier = Modifier
@@ -63,7 +64,7 @@ internal fun AgentComposerBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             WarmPaperSandChip(label = "导入小说") {
-                if (!isImportingNovel) onImportNovelFile()
+                if (!isImportingNovel && !isRunning && inputEnabled) onImportNovelFile()
             }
             if (hasProject) {
                 WarmPaperSandChip(label = "角色定妆") {
@@ -92,7 +93,7 @@ internal fun AgentComposerBar(
 
         // 28dp 全圆角纸白悬浮胶囊输入框（对齐 NativeChatActivity composer）
         val hasDraft = text.isNotBlank()
-        val showStop = isRunning
+        val showStop = isRunning && (!hasDraft || !inputEnabled)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -109,7 +110,7 @@ internal fun AgentComposerBar(
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(HuangguoColors.SandContainer)
-                    .clickable(enabled = !isImportingNovel, onClick = onOpenPlusMenu),
+                    .clickable(enabled = inputEnabled && !isRunning, onClick = onOpenPlusMenu),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -138,6 +139,7 @@ internal fun AgentComposerBar(
                 BasicTextField(
                     value = text,
                     onValueChange = onTextChange,
+                    enabled = inputEnabled,
                     maxLines = 4,
                     textStyle = TextStyle(
                         color = HuangguoColors.TextPrimary,
@@ -161,7 +163,7 @@ internal fun AgentComposerBar(
                             else -> HuangguoColors.SandContainer
                         }
                     )
-                    .clickable(enabled = showStop || hasDraft) {
+                    .clickable(enabled = showStop || (hasDraft && inputEnabled)) {
                         if (showStop) onPauseRun() else onSend()
                     },
                 contentAlignment = Alignment.Center

@@ -62,6 +62,7 @@ import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicSceneBibleEntry
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.ui.workbench.DestructiveActionDialog
 import java.io.File
 import java.util.UUID
 
@@ -88,7 +89,35 @@ fun ComicBibleSheet(
 
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
-    StudioBottomSheet(onDismiss = { if (!submission.busy) onDismiss() }) {
+    var showDiscardConfirm by remember(initialState) { mutableStateOf(false) }
+    val hasUnsavedChanges = state != initialState ||
+        seriesSeedText != initialState.seriesSeed?.toString().orEmpty() ||
+        pinnedSeedTexts.any { (charKey, text) ->
+            val initialSeedText = initialState.characters
+                .firstOrNull { it.characterName.trim().lowercase() == charKey }
+                ?.pinnedSeed?.toString().orEmpty()
+            text != initialSeedText
+        } ||
+        newOutfitNames.values.any { it.isNotBlank() } ||
+        newNames.values.any { it.isNotBlank() }
+    fun requestDismiss() {
+        if (submission.busy) return
+        if (hasUnsavedChanges) showDiscardConfirm = true else onDismiss()
+    }
+    if (showDiscardConfirm) {
+        DestructiveActionDialog(
+            title = "放弃未保存的修改？",
+            message = "视觉圣经中还有未保存的更改，关闭后这些修改将丢失。",
+            onDismiss = { showDiscardConfirm = false },
+            onConfirm = {
+                showDiscardConfirm = false
+                onDismiss()
+            },
+            confirmLabel = "放弃修改",
+            dismissLabel = "继续编辑"
+        )
+    }
+    StudioBottomSheet(onDismiss = { requestDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -121,7 +150,7 @@ fun ComicBibleSheet(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onDismiss, enabled = !submission.busy) {
+                    IconButton(onClick = { requestDismiss() }, enabled = !submission.busy) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -477,7 +506,7 @@ fun ComicBibleSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss, enabled = !submission.busy) { Text("取消", color = HuangguoColors.TextSecondary) }
+                    TextButton(onClick = { requestDismiss() }, enabled = !submission.busy) { Text("取消", color = HuangguoColors.TextSecondary) }
                     Button(
                         enabled = !submission.busy && !invalidSeed,
                         onClick = {

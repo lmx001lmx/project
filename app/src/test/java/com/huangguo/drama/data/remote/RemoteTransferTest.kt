@@ -13,27 +13,43 @@ import java.io.IOException
 
 class RemoteTransferTest {
     @Test
-    fun redirectsCannotForwardCredentialsOrDownloadFromAnUnconfiguredLocalPort() {
+    fun redirectsCannotForwardModelCredentialsToAnotherOrigin() {
         MockWebServer().use { provider ->
             MockWebServer().use { other ->
-                val base = provider.url("/")
-                val client = OkHttpClient()
                 other.enqueue(MockResponse().setBody("unexpected"))
-                for (guarded in listOf(client.forModelSubmissions(), client.mediaDownloads(base.toString()))) {
-                    provider.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/")))
-                    val request = Request.Builder().url(base).header("X-Key", "local-key").build()
-                    assertThrows(IOException::class.java) { guarded.newCall(request).execute().close() }
-                    assertEquals(0, other.requestCount)
+                provider.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/")))
+                val request = Request.Builder().url(provider.url("/")).header("X-Key", "local-key").build()
+                assertThrows(IOException::class.java) {
+                    OkHttpClient().forModelSubmissions().newCall(request).execute().close()
                 }
+                assertEquals(0, other.requestCount)
             }
         }
     }
 
     @Test
-    fun chunkedStreamsEnforceLimitAndAcceptExactSizeOnConfiguredLanOrigin() {
+    fun mediaDownloadsAllowHttpAndRedirectsToAnotherLocalPort() {
+        MockWebServer().use { provider ->
+            MockWebServer().use { media ->
+                media.enqueue(MockResponse().setBody("image"))
+                provider.enqueue(MockResponse().setResponseCode(302).setHeader("Location", media.url("/image")))
+                val request = Request.Builder().url(provider.url("/media")).build()
+                OkHttpClient().newCall(request).execute().use { response ->
+                    assertEquals(200, response.code)
+                    assertEquals("image", response.body!!.string())
+                }
+                val received = media.takeRequest()
+                assertEquals(null, received.getHeader("Authorization"))
+                assertEquals(null, received.getHeader("X-Key"))
+            }
+        }
+    }
+
+    @Test
+    fun chunkedStreamsEnforceLimitAndAcceptExactSizeOnLanOrigin() {
         MockWebServer().use { server ->
             val url = server.url("/media")
-            val client = OkHttpClient().mediaDownloads(url.toString())
+            val client = OkHttpClient()
             val request = Request.Builder().url(url).build()
             for (size in listOf(4L, 3L)) {
                 server.enqueue(MockResponse().setChunkedBody("1234", 1))

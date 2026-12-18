@@ -87,6 +87,12 @@ class NovelAgentCore(
     private var queueOwner: Any? = null
     private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
+    private data class ManualContextView(
+        val sessionId: String,
+        val source: List<AgentChatMessage>,
+        val messages: List<AgentChatMessage>
+    )
+    @Volatile private var manualContextView: ManualContextView? = null
     private val pausePersistScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     val currentSessionEpoch: Long get() = sessionEpoch.value
@@ -552,6 +558,7 @@ class NovelAgentCore(
             sessionEpoch.value += 1L
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
+            manualContextView = null
             _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
         }
     }
@@ -598,10 +605,10 @@ class NovelAgentCore(
                 return@withLock false
             }
 
+            manualContextView = ManualContextView(current.sessionId, current.messages.toList(), preserved)
             updateAndPersist { state ->
                 state.copy(
-                    messages = preserved,
-                    activeStatusText = "已压缩会话上下文（${state.messages.size} → ${preserved.size} 条）",
+                    activeStatusText = "已压缩请求上下文（${state.messages.size} → ${preserved.size} 条），完整历史已保留",
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -1262,15 +1269,22 @@ class NovelAgentCore(
         (nativeReplay?.blocks?.sumOf { it.toString().length } ?: 0)
 
     fun buildLlmConversation(state: AgentSessionState): List<AgentLlmMessage> {
+        val manualView = manualContextView
+        val requestMessages = if (manualView != null && manualView.sessionId == state.sessionId &&
+            state.messages.take(manualView.source.size) == manualView.source) {
+            manualView.messages + state.messages.drop(manualView.source.size)
+        } else {
+            state.messages
+        }
         val effectiveMessages = contextCompactor?.let { compactor ->
             val contextHint = state.projectTitle.ifBlank { state.sessionId }
-            val compacted = safeRunCatching { compactor(state.messages, contextHint) }.getOrNull()
-            if (compacted != null && (compacted.isNotEmpty() || state.messages.isEmpty())) {
+            val compacted = safeRunCatching { compactor(requestMessages, contextHint) }.getOrNull()
+            if (compacted != null && (compacted.isNotEmpty() || requestMessages.isEmpty())) {
                 preserveSignedTurns(state.messages, compacted)
             } else {
-                state.messages
+                requestMessages
             }
-        } ?: state.messages
+        } ?: requestMessages
 
         val result = mutableListOf<AgentLlmMessage>()
         result.add(

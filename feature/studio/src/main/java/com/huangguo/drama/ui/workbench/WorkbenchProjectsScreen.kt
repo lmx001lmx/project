@@ -261,7 +261,7 @@ fun WorkbenchProjectsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     WorkbenchProjectQuickAccessPanel(
-                        readyRemoteCount = 0,
+                        readyRemoteCount = if (configuredImageProviderId.isNotBlank()) 1 else 0,
                         onGoToModelHub = onGoToModelHub,
                         isImportingBackup = isImportingBackup,
                         onImportBackupClick = {

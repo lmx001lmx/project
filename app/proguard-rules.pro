@@ -49,12 +49,6 @@
 -dontwarn androidx.room.paging.**
 
 # =========================================================
-# AndroidX Media3 (ExoPlayer / Transformer / Effect)
-# =========================================================
--keep class androidx.media3.** { *; }
--dontwarn androidx.media3.**
-
-# =========================================================
 # OkHttp & Okio
 # =========================================================
 -keepattributes SourceFile, LineNumberTable
@@ -86,7 +80,6 @@
 # =========================================================
 -keepclassmembers class com.huangguo.drama.data.DramaRepository {
     android.content.Context appContext;
-    com.huangguo.drama.media.EpisodeMediaComposer mediaComposer;
     com.huangguo.drama.data.remote.LlmScriptGenerator scriptGenerator;
     com.huangguo.drama.data.remote.LlmScriptGenerator llmScriptGenerator;
     java.io.File exportsDir;

@@ -62,7 +62,8 @@ internal fun CharacterAssetCard(
     onOpenTurnaroundPreview: (CharacterAsset) -> Unit,
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)?,
     onOpenCharacterVariants: ((String) -> Unit)?,
-    onDeleteCharacter: (String) -> Unit
+    onDeleteCharacter: (String) -> Unit,
+    onEditCharacter: (CharacterAsset) -> Unit
 ) {
     val portraitModel = resolveImageModel(char.referenceImageUrl)
     val portraitBusy = "portrait:${char.id}" in busyAssetActions
@@ -161,6 +162,7 @@ internal fun CharacterAssetCard(
             )
             val hasTurnaround = char.id in turnaroundCharacterIds
             val turnaroundBusy = "turnaround:${char.id}" in busyAssetActions
+            val charRefImgBusy = "char_ref_img:${char.id}" in busyAssetActions
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -198,6 +200,11 @@ internal fun CharacterAssetCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ChipButton(
+                    label = "编辑角色",
+                    selected = false,
+                    enabled = !portraitBusy && !outfitBusy && !turnaroundBusy && !charRefImgBusy && !isCopyingRefImage && !isBatchGeneratingAssets && !isMergingCharacters
+                ) { onEditCharacter(char) }
+                ChipButton(
                     label = if (portraitBusy) "生成定妆照中..." else "一键定妆照",
                     selected = portraitModel != null,
                     enabled = !portraitBusy && !isBatchGeneratingAssets
@@ -207,7 +214,6 @@ internal fun CharacterAssetCard(
                     selected = hasTurnaround,
                     enabled = !turnaroundBusy && !isBatchGeneratingAssets
                 ) { onGenerateCharacterTurnaround(char.id) }
-                val charRefImgBusy = "char_ref_img:${char.id}" in busyAssetActions
                 ChipButton(
                     label = if (charRefImgBusy) "导入参考图中..." else "相册导入参考图",
                     selected = false,

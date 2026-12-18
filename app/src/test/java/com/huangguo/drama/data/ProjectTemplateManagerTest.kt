@@ -71,6 +71,25 @@ class ProjectTemplateManagerTest {
     }
 
     @Test
+    fun `concurrent saves use independent temporary files`() {
+        val file = File(tempFolder.newFolder("concurrent"), "x")
+        val templates = ProjectTemplateManager.builtInTemplates()
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val futures = (0 until 20).map { index ->
+                executor.submit(java.util.concurrent.Callable {
+                    ProjectTemplateManager.saveTemplateToFile(templates[index % templates.size], file)
+                })
+            }
+            futures.forEach { it.get() }
+            assertTrue(ProjectTemplateManager.loadTemplateFromFile(file) in templates)
+            assertEquals(listOf("x"), file.parentFile!!.listFiles()!!.map { it.name })
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun `builtInTemplates provides at least 3 templates and file save list load works`() {
         val builtIns = ProjectTemplateManager.builtInTemplates()
         assertTrue("Built-in template count should be >= 3", builtIns.size >= 3)

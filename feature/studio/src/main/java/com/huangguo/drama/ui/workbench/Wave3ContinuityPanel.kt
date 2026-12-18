@@ -71,8 +71,23 @@ fun ContinuityTrackerPanel(
     var descriptionInput by remember { mutableStateOf("") }
     var endEpisodeInput by remember { mutableStateOf("") }
     val safeEpisodeIndex = currentEpisodeIndex.coerceAtLeast(1)
+    val parsedEndEpisode = endEpisodeInput.trim().toIntOrNull()
+    val invalidEndEpisode = endEpisodeInput.isNotBlank() &&
+        (parsedEndEpisode == null || parsedEndEpisode < safeEpisodeIndex || onAddStateWithEndEpisode == null)
     val effectiveWarningCount = warningCount.coerceAtLeast(0)
     val activeEnabledCount = activeStates.count { it.isActive }
+    var deleteTarget by remember(currentEpisodeIndex) { mutableStateOf<ContinuityStateUiItem?>(null) }
+    deleteTarget?.let { item ->
+        DestructiveActionDialog(
+            title = "删除连续性状态？",
+            message = "将删除「${item.subject}」的${item.category.label}记录。需要暂时停用时，可使用停用按钮保留记录。",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                if (activeStates.any { it.id == item.id }) onDeleteState(item.id)
+            }
+        )
+    }
 
     Wave3CollapsiblePanelCard(
         title = "跨集连续性追踪",
@@ -246,6 +261,11 @@ fun ContinuityTrackerPanel(
                     },
                     label = { Text("结束集数（可选，留空表示持续生效）", fontSize = 12.sp) },
                     placeholder = { Text("例如：${safeEpisodeIndex + 2}（不小于第 ${safeEpisodeIndex} 集）", fontSize = 12.sp) },
+                    enabled = onAddStateWithEndEpisode != null,
+                    isError = invalidEndEpisode,
+                    supportingText = if (invalidEndEpisode) {
+                        { Text("结束集数不能早于第 ${safeEpisodeIndex} 集") }
+                    } else null,
                     singleLine = true,
                     colors = wave3TextFieldColors(),
                     modifier = Modifier
@@ -261,10 +281,7 @@ fun ContinuityTrackerPanel(
                         onClick = {
                             val cleanSubject = subjectInput.trim()
                             val cleanDesc = descriptionInput.trim()
-                            val parsedEndEpisode = endEpisodeInput.trim()
-                                .toIntOrNull()
-                                ?.takeIf { it >= safeEpisodeIndex }
-                            if (cleanSubject.isNotEmpty() && cleanDesc.isNotEmpty()) {
+                            if (cleanSubject.isNotEmpty() && cleanDesc.isNotEmpty() && !invalidEndEpisode) {
                                 if (onAddStateWithEndEpisode != null) {
                                     onAddStateWithEndEpisode(selectedCategory, cleanSubject, cleanDesc, parsedEndEpisode)
                                 } else {
@@ -276,7 +293,7 @@ fun ContinuityTrackerPanel(
                                 showAddForm = false
                             }
                         },
-                        enabled = subjectInput.isNotBlank() && descriptionInput.isNotBlank(),
+                        enabled = subjectInput.isNotBlank() && descriptionInput.isNotBlank() && !invalidEndEpisode,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HuangguoColors.MangoGold,
@@ -327,7 +344,7 @@ fun ContinuityTrackerPanel(
                         onToggleActive = onToggleStateActive?.let { callback ->
                             { callback(item.id, !item.isActive) }
                         },
-                        onDelete = { onDeleteState(item.id) }
+                        onDelete = { deleteTarget = item }
                     )
                 }
             }

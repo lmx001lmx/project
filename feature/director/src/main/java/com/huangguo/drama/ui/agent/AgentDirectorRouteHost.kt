@@ -93,6 +93,7 @@ fun rememberAgentDirectorRoute(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessionState by agentCore.sessionState.collectAsState()
+    val queuedMessageCount by agentCore.queuedMessageCount.collectAsState()
     val registryState by modelSlotStore.registryState.collectAsState()
     val configuredKeyAliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
     val comicRequiresVision = registryState.profileFor(AgentModelSlot.VISION)?.credentialsReady(configuredKeyAliases) == true
@@ -263,9 +264,11 @@ fun rememberAgentDirectorRoute(
                             builtIn = s.builtIn
                         )
                     }
-                }.getOrDefault(emptyList())
+                }
             }
-            skillItems = loaded
+            loaded.onSuccess { skillItems = it }.onFailure {
+                Toast.makeText(context, "读取技能失败：${it.message.orEmpty()}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -273,10 +276,45 @@ fun rememberAgentDirectorRoute(
         reloadSkills()
     }
 
+    fun canChangeSession(): Boolean {
+        val current = agentCore.sessionState.value
+        val blocked = current.isRunning || tasks.isNotEmpty() || isImportingNovel ||
+            agentCore.queuedMessageCount.value > 0 ||
+            current.pendingApproval?.let { it.kind != ApprovalKind.BUDGET_LIMIT } == true
+        if (blocked) Toast.makeText(context, "请先完成、停止当前任务或处理审批，再切换会话", Toast.LENGTH_LONG).show()
+        return !blocked
+    }
+
+    var changingSession by remember { mutableStateOf(false) }
     fun launchAgentAction(block: suspend () -> Unit) {
+        if (changingSession || !canChangeSession()) return
+        changingSession = true
         scope.launch {
-            runCatchingCancellable { block() }.onFailure {
-                Toast.makeText(context, "操作失败，请重试", Toast.LENGTH_LONG).show()
+            try {
+                runCatchingCancellable { block() }.onFailure {
+                    Toast.makeText(context, "操作失败，请重试", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                changingSession = false
+            }
+        }
+    }
+
+    var compacting by remember { mutableStateOf(false) }
+    fun compactContext() {
+        if (compacting || changingSession || !canChangeSession()) return
+        compacting = true
+        scope.launch {
+            try {
+                runCatchingCancellable { agentCore.compactContextNow() }.onSuccess { compacted ->
+                    Toast.makeText(context,
+                        if (compacted) "已压缩请求上下文，原始历史已保留" else "当前上下文较精简，无需压缩",
+                        Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "压缩上下文失败：${it.message.orEmpty()}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                compacting = false
             }
         }
     }
@@ -360,7 +398,13 @@ fun rememberAgentDirectorRoute(
             scenes = scenes,
             registryState = registryState,
             configuredKeyAliases = configuredKeyAliases,
+            queuedMessageCount = queuedMessageCount,
+            onClearQueuedMessages = agentCore::clearQueuedMessages,
             onSendMessage = { text, onQueued ->
+                if (changingSession) {
+                    Toast.makeText(context, "会话正在切换，请稍后发送", Toast.LENGTH_SHORT).show()
+                    return@AgentDirectorScreen
+                }
                 val epoch = agentCore.currentSessionEpoch
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     runCatchingCancellable {
@@ -376,9 +420,9 @@ fun rememberAgentDirectorRoute(
                     }
                 }
             },
-            onImportNovelFile = onImportNovelFile,
+            onImportNovelFile = { if (canChangeSession() && !changingSession) onImportNovelFile() },
             onDeleteProject = { projectId ->
-                scope.launch {
+                launchAgentAction {
                     runCatchingCancellable { repository.deleteProject(projectId) }
                         .onSuccess {
                             historyRevision++
@@ -420,7 +464,7 @@ fun rememberAgentDirectorRoute(
                 activeProject?.let { project -> launchAgentAction { agentCore.createNewSession(project.id, project.title) } }
             },
             onCreateNewNovelChat = {
-                scope.launch {
+                launchAgentAction {
                     agentCore.createNewSession(projectId = "", projectTitle = "")
                 }
             },
@@ -679,16 +723,7 @@ fun rememberAgentDirectorRoute(
                     }
                 }
             },
-            onCompactContext = {
-                scope.launch {
-                    val compacted = agentCore.compactContextNow()
-                    Toast.makeText(
-                        context,
-                        if (compacted) "已压缩历史上下文，节省 Token" else "当前上下文较精简，无需压缩",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
+            onCompactContext = ::compactContext
         )
     }
 }

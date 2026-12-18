@@ -1,5 +1,6 @@
 package com.huangguo.drama
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -71,6 +72,38 @@ class Wave12LifecycleAndImportTest {
         val mainIntent = Intent(Intent.ACTION_MAIN)
         assertNull(extractExternalImportUri(mainIntent))
         assertNull(extractExternalImportUri(null))
+    }
+
+    @Test
+    fun sharedClipDataFindsExternalUriAndRejectsOwnProvider() {
+        val external = Uri.parse("content://com.example.provider/book.txt")
+        val own = Uri.parse("content://${com.huangguo.drama.engine.BuildConfig.APP_ID}.fileprovider/private/book.txt")
+        val share = Intent(Intent.ACTION_SEND).apply {
+            clipData = ClipData.newRawUri("book", own).apply {
+                addItem(ClipData.Item(external))
+            }
+        }
+        assertEquals(external, extractExternalImportUri(share))
+        share.clipData = ClipData.newRawUri("book", own)
+        assertNull(extractExternalImportUri(share))
+    }
+
+    @Test
+    fun sharedTextAcceptsHtmlAndWildcardButRejectsBlankOrNonText() {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/html"
+            putExtra(Intent.EXTRA_HTML_TEXT, "<p>原著正文</p>")
+        }
+        assertEquals("原著正文", extractSharedText(share)?.trim())
+        share.type = "*/*"
+        share.putExtra(Intent.EXTRA_TEXT, "纯文本正文")
+        assertEquals("纯文本正文", extractSharedText(share))
+        share.type = "image/png"
+        assertNull(extractSharedText(share))
+        share.type = "text/plain"
+        share.removeExtra(Intent.EXTRA_HTML_TEXT)
+        share.putExtra(Intent.EXTRA_TEXT, "  \n ")
+        assertNull(extractSharedText(share))
     }
 
     @Test

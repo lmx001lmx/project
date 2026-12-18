@@ -53,6 +53,16 @@ class Wave8ModelHubPanelsTest {
     }
 
     @Test
+    fun endpointValidationChecksSyntaxAndAllowsLocalHttpServices() {
+        listOf("http://localhost:8080/v1", "http://192.168.1.10:8000", "http://[fd00::1]:8080/v1", "https://api.example.com/v1").forEach {
+            assertTrue(it, isValidHttpUrl(it))
+        }
+        listOf("http://.", "http:///v1", "http://bad host/v1", "https://example.com:99999", "file:///tmp/model", "http://user:pass@example.com").forEach {
+            assertFalse(it, isValidHttpUrl(it))
+        }
+    }
+
+    @Test
     fun formatByteSize_formatsAcrossUnits() {
         assertEquals("0 B", formatByteSize(-128L))
         assertEquals("0 B", formatByteSize(0L))

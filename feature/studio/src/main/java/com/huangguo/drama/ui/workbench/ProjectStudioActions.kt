@@ -62,5 +62,7 @@ data class ProjectStudioWave3Actions(
     val onAnalyzePacing: (suspend (episodeId: String) -> Result<String>)? = null,
     val onAutoOptimizePacing: (suspend (episodeId: String) -> Result<Int>)? = null,
     val nextRedoLabel: String? = null,
-    val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null
+    val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null,
+    val onAddContinuityStateWithEndEpisode: (suspend (projectId: String, episodeId: String, category: ContinuityCategoryUi, subject: String, description: String, endEpisodeIndex: Int?) -> Result<Unit>)? = null,
+    val onToggleContinuityStateActive: (suspend (stateId: String, active: Boolean) -> Result<Unit>)? = null
 )

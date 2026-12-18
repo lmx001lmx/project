@@ -113,6 +113,9 @@ fun HuangguoRootApp(
     val externalImportBanner = remember { mutableStateOf<String?>(null) }
     pendingSharedText?.let { text ->
         var importing by remember(text) { mutableStateOf(false) }
+        val directorTarget = remember(text, agentCore) {
+            agentCore?.captureMessageTarget()?.takeIf { agentCore.isSessionReady(it.third) }
+        }
         AlertDialog(
             onDismissRequest = { if (!importing) onSharedTextConsumed(text) },
             title = { Text("导入分享的文本（${text.length} 字）") },
@@ -121,32 +124,64 @@ fun HuangguoRootApp(
                 TextButton(enabled = !importing, onClick = { onSharedTextConsumed(text) }) { Text("取消") }
             },
             confirmButton = {
-                TextButton(enabled = !importing, onClick = {
-                    if (importing) return@TextButton
-                    importing = true
-                    scope.launch {
-                        runCatchingCancellable {
-                            withContext(Dispatchers.IO) {
-                                val file = File.createTempFile("shared_", ".txt", context.cacheDir)
+                Column {
+                    if (agentEnabled && agentCore != null) {
+                        TextButton(enabled = !importing && directorTarget != null, onClick = {
+                            val target = directorTarget ?: return@TextButton
+                            if (importing) return@TextButton
+                            importing = true
+                            scope.launch {
                                 try {
-                                    file.writeText(text)
-                                    importNovelFileCreatingProject(
-                                        repository, file, text.trimStart().lineSequence().first().take(40),
-                                        DramaGenre.NOVEL_GENERAL, ComicAspectRatio.PORTRAIT_3_4.ratio, ""
-                                    ).getOrThrow()
+                                    runCatchingCancellable {
+                                        val title = text.trimStart().lineSequence().first().take(40)
+                                        agentCore.sendUserMessage(
+                                            text = "我分享了小说文本《$title》。请按原文解析章节与角色，先生成角色设定图等待确认，再继续生成漫画。",
+                                            attachedNovelTitle = title,
+                                            attachedNovelText = text,
+                                            expectedSessionId = target.first,
+                                            expectedProjectId = target.second,
+                                            expectedSessionEpoch = target.third,
+                                            onQueued = {
+                                                onSharedTextConsumed(text)
+                                                navController.navigate(TopTab.DIRECTOR.route) { launchSingleTop = true }
+                                            }
+                                        )
+                                    }.onFailure {
+                                        externalImportBanner.value = "发送文本失败：${it.message ?: "请重试"}"
+                                    }
                                 } finally {
-                                    file.delete()
+                                    importing = false
                                 }
                             }
-                        }.onSuccess {
-                            onSharedTextConsumed(text)
-                            navController.navigate(buildStudioRoute(it.id))
-                        }.onFailure {
-                            importing = false
-                            externalImportBanner.value = "文本导入失败：${it.message ?: "请检查文本格式"}"
-                        }
+                        }) { Text("发送给导演") }
                     }
-                }) { Text(if (importing) "正在导入…" else "导入本地项目") }
+                    TextButton(enabled = !importing, onClick = {
+                        if (importing) return@TextButton
+                        importing = true
+                        scope.launch {
+                            runCatchingCancellable {
+                                withContext(Dispatchers.IO) {
+                                    val file = File.createTempFile("shared_", ".txt", context.cacheDir)
+                                    try {
+                                        file.writeText(text)
+                                        importNovelFileCreatingProject(
+                                            repository, file, text.trimStart().lineSequence().first().take(40),
+                                            DramaGenre.NOVEL_GENERAL, ComicAspectRatio.PORTRAIT_3_4.ratio, ""
+                                        ).getOrThrow()
+                                    } finally {
+                                        file.delete()
+                                    }
+                                }
+                            }.onSuccess {
+                                onSharedTextConsumed(text)
+                                navController.navigate(buildStudioRoute(it.id))
+                            }.onFailure {
+                                importing = false
+                                externalImportBanner.value = "文本导入失败：${it.message ?: "请检查文本格式"}"
+                            }
+                        }
+                    }) { Text(if (importing) "处理中…" else "导入本地项目") }
+                }
             }
         )
     }
@@ -192,8 +227,11 @@ fun HuangguoRootApp(
 
     fun navigateTopTab(route: String) {
         if (route == currentRoute) return
-        // A queue opened over Studio belongs to that project, not to the saved workbench tab.
-        val saveTab = navController.previousBackStackEntry?.destination?.route != "studio/{projectId}"
+        if (route == TopTab.QUEUE.route && currentRoute == "studio/{projectId}") {
+            navController.navigate(route) { launchSingleTop = true }
+            return
+        }
+        val saveTab = navController.currentBackStackEntry?.destination?.route != "studio/{projectId}"
         if (route == navController.graph.findStartDestination().route) {
             navController.popBackStack(route, inclusive = false, saveState = saveTab)
             return

@@ -95,8 +95,11 @@ internal fun CharacterAssetsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var storyBibleDraft by remember(projectId, storyBibleNotes) { mutableStateOf(storyBibleNotes) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showAddSceneDialog by remember { mutableStateOf(false) }
+    var showAddDialog by remember(projectId) { mutableStateOf(false) }
+    var showAddSceneDialog by remember(projectId) { mutableStateOf(false) }
+    var editingCharacter by remember(projectId) { mutableStateOf<CharacterAsset?>(null) }
+    var editingScene by remember(projectId) { mutableStateOf<SceneAsset?>(null) }
+    var showCleanupConfirmation by remember(projectId) { mutableStateOf(false) }
     var previewTurnaroundChar by remember { mutableStateOf<CharacterAsset?>(null) }
     var editingOutfitCharId by remember { mutableStateOf<String?>(null) }
     var mergingSourceCharId by remember { mutableStateOf<String?>(null) }
@@ -151,7 +154,7 @@ internal fun CharacterAssetsTab(
                         .clip(RoundedCornerShape(12.dp))
                         .background(HuangguoColors.WarningSoftBg)
                         .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isCleaningUnusedAssets) { onCleanupUnusedAssets() }
+                        .clickable(enabled = !isCleaningUnusedAssets) { showCleanupConfirmation = true }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -371,7 +374,8 @@ internal fun CharacterAssetsTab(
                 onOpenTurnaroundPreview = { previewTurnaroundChar = it },
                 onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
                 onOpenCharacterVariants = onOpenCharacterVariants,
-                onDeleteCharacter = onDeleteCharacter
+                onDeleteCharacter = onDeleteCharacter,
+                onEditCharacter = { editingCharacter = it }
             )
         }
         item {
@@ -420,24 +424,40 @@ internal fun CharacterAssetsTab(
                 },
                 onDeriveSceneVariant = onDeriveSceneVariant,
                 onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary,
-                onDeleteScene = onDeleteScene
+                onDeleteScene = onDeleteScene,
+                onEditScene = { editingScene = it }
             )
         }
     }
 
-    if (showAddSceneDialog) {
-        AddSceneDialog(
-            projectId = projectId,
-            onDismiss = { showAddSceneDialog = false },
-            onSaveScene = onSaveScene
+    if (showCleanupConfirmation) {
+        DestructiveActionDialog(
+            title = "清理未引用资产？",
+            message = "将删除当前未被分镜引用的 $unusedCount 个角色或场景及其项目内图片。此操作无法撤销。",
+            onDismiss = { showCleanupConfirmation = false },
+            onConfirm = {
+                showCleanupConfirmation = false
+                if (!isCleaningUnusedAssets && unusedCount > 0) onCleanupUnusedAssets()
+            },
+            confirmLabel = "确认清理"
         )
     }
 
-    if (showAddDialog) {
+    if (showAddSceneDialog || editingScene != null) {
+        AddSceneDialog(
+            projectId = projectId,
+            onDismiss = { showAddSceneDialog = false; editingScene = null },
+            onSaveScene = onSaveScene,
+            initial = editingScene
+        )
+    }
+
+    if (showAddDialog || editingCharacter != null) {
         AddCharacterDialog(
             projectId = projectId,
-            onDismiss = { showAddDialog = false },
-            onSaveCharacter = onSaveCharacter
+            onDismiss = { showAddDialog = false; editingCharacter = null },
+            onSaveCharacter = onSaveCharacter,
+            initial = editingCharacter
         )
     }
 

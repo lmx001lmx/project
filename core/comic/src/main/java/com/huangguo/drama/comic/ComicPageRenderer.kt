@@ -117,10 +117,13 @@ object ComicLayoutEngine {
         val usableW = (pageWidth - margin * 2f).coerceAtLeast(1f)
         val usableH = (pageHeight - margin * 2f).coerceAtLeast(1f)
 
+        fun panelWeight(index: Int): Float =
+            customPanelWeights[index].takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+
         fun weightFraction(idxA: Int, idxB: Int, defaultRatio: Float): Float {
             if (customPanelWeights.size <= max(idxA, idxB)) return defaultRatio
-            val a = customPanelWeights[idxA].coerceIn(0.25f, 4.0f)
-            val b = customPanelWeights[idxB].coerceIn(0.25f, 4.0f)
+            val a = panelWeight(idxA)
+            val b = panelWeight(idxB)
             return (a / (a + b)).coerceIn(0.22f, 0.78f)
         }
 
@@ -128,7 +131,7 @@ object ComicLayoutEngine {
             ComicPageLayoutTemplate.STRIP_VERTICAL -> {
                 val rows = 3
                 val weights = if (customPanelWeights.size >= rows) {
-                    customPanelWeights.take(rows).map { it.coerceIn(0.3f, 3.0f) }
+                    List(rows) { panelWeight(it).coerceIn(0.3f, 3.0f) }
                 } else {
                     List(rows) { 1.0f }
                 }
@@ -197,8 +200,16 @@ object ComicLayoutEngine {
 
             ComicPageLayoutTemplate.DYNAMIC_5 -> {
                 val availH = usableH - gap * 2f
-                val row0H = availH * 0.30f
-                val row1H = availH * 0.36f
+                val rowWeights = if (customPanelWeights.size >= 5) {
+                    listOf(
+                        0.30f * panelWeight(0),
+                        0.36f * (panelWeight(1) + panelWeight(2)) / 2f,
+                        0.34f * (panelWeight(3) + panelWeight(4)) / 2f
+                    )
+                } else listOf(0.30f, 0.36f, 0.34f)
+                val totalWeight = rowWeights.sum()
+                val row0H = availH * rowWeights[0] / totalWeight
+                val row1H = availH * rowWeights[1] / totalWeight
                 val y1 = y0 + row0H + gap
                 val y2 = y1 + row1H + gap
 
@@ -771,7 +782,8 @@ class ComicPageRenderer {
         val VERTICAL_ROTATE_CHARS: Set<Char> = setOf(
             '「', '」', '『', '』', '（', '）', '(', ')',
             '—', '―', '…', 'ー', '～', '~', '-',
-            '【', '】', '《', '》', '〈', '〉', '〔', '〕', '[', ']'
+            '【', '】', '《', '》', '〈', '〉', '〔', '〕', '[', ']',
+            '！', '？', '：', '；', '!', '?', ':', ';'
         )
         val VERTICAL_OFFSET_PUNCTUATION: Set<Char> = setOf(
             '、', '。', '，', '．'

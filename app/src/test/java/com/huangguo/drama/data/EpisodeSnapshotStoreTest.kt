@@ -185,7 +185,7 @@ class EpisodeSnapshotStoreTest {
     }
 
     @Test
-    fun `corrupt json file degrades safely to empty list and recovers on save`() = runBlocking {
+    fun `corrupt json file remains unchanged when saving a new snapshot`() = runBlocking {
         val (store, dir) = newStore()
         dir.mkdirs()
         val corruptFile = File(dir, "snapshot_ep_broken.json")
@@ -199,15 +199,16 @@ class EpisodeSnapshotStoreTest {
         assertFalse(store.deleteSnapshot("ep_broken", "any_id"))
         assertTrue(EpisodeSnapshotStore.parseSnapshotsJson("invalid json").isEmpty())
 
-        // 损坏状态下继续保存快照，应原子覆盖并恢复可用
-        val recovered = store.saveSnapshot(
-            projectId = "proj_1",
-            episodeId = "ep_broken",
-            label = "灾难恢复快照",
-            shots = listOf(buildRichShot("shot_recovered", episodeId = "ep_broken", projectId = "proj_1"))
-        )
-        assertEquals(listOf(recovered.id), store.listSnapshots("ep_broken").map { it.id })
-        assertEquals("shot_recovered", store.restoreShots("ep_broken", recovered.id)?.single()?.id)
+        val original = corruptFile.readText(Charsets.UTF_8)
+        assertTrue(runCatching {
+            store.saveSnapshot(
+                projectId = "proj_1",
+                episodeId = "ep_broken",
+                label = "新快照",
+                shots = listOf(buildRichShot("shot_new", episodeId = "ep_broken", projectId = "proj_1"))
+            )
+        }.isFailure)
+        assertEquals(original, corruptFile.readText(Charsets.UTF_8))
     }
 
 

@@ -375,9 +375,8 @@ class ComicGenerationPipeline(
                         llmProfile.modelName, estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length })) {
                         llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     } else llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
-                    val parsed = ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
+                    ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
                         chapterTitle, format, artStyle, chapterNumber, readingDirection)
-                    parsed.takeIf { count == null || it.panels.size == count }
                 } catch (error: Exception) {
                     error.rethrowComicStop()
                     null
@@ -991,6 +990,10 @@ class ComicGenerationPipeline(
                 this.originalReferenceUrl = resolvedOriginalRef
                 this.maskReferenceUrl = resolvedMaskRef
             }
+            val paidCheckpoints = mutableListOf<File>()
+            val referenceDigests = withContext(Dispatchers.IO) {
+                combinedRefs.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+            }
             val candidate = try {
                 generateCandidate(
                     task = task,
@@ -1008,7 +1011,9 @@ class ComicGenerationPipeline(
                     repairAttempt = false,
                     bible = bible,
                     regionEdit = regionEdit,
-                    sceneConsistencyAnchors = sceneConsistencyAnchors
+                    sceneConsistencyAnchors = sceneConsistencyAnchors,
+                    referenceDigests = referenceDigests,
+                    paidCheckpoints = paidCheckpoints
                 )
             } catch (err: Exception) {
                 err.rethrowComicStop()
@@ -1024,6 +1029,10 @@ class ComicGenerationPipeline(
                 candidates = original.candidates
             )
             comicStore.commitPanel(task, original, committedCandidate, recordUndo = true, undoLabel = "局部重绘")
+            if (safeCandidate.status == ComicPanelStatus.READY &&
+                safeCandidate.qualityStatus != ComicQualityStatus.VISION_ERROR) {
+                clearPaidPanelCheckpoints(task, paidCheckpoints)
+            }
             val latest = comicStore.current(task)
             val baseReport = regionEdit.report ?: referenceRegionEditReport(safeCandidate, localMaskFile)
             val resolvedReport = if (safeCandidate.status == ComicPanelStatus.READY) {
@@ -1113,22 +1122,32 @@ class ComicGenerationPipeline(
                             val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                                 referenceContext = referenceContext)
                             val seededPending = pending.copy(seed = effectiveSeed)
+                            val paidCheckpoints = mutableListOf<File>()
                             val candidate = try {
                                 if (config != null) checkRemoteProvider(config)
                                 checkProject(projectId)
-                                val refs = uploads.resolveAll(
-                                    resolveReferencePaths(seededPending, portraits, scenes, bible,
-                                        chapter.selectedCharacterNames, referenceContext)
-                                ) {
+                                val references = resolveReferencePaths(seededPending, portraits, scenes, bible,
+                                    chapter.selectedCharacterNames, referenceContext)
+                                val referenceDigests = withContext(Dispatchers.IO) {
+                                    references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+                                }
+                                val refs = uploads.resolveAll(references, expectedDigests = referenceDigests) {
                                     comicStore.verifyPanel(task, original)
                                 }
-                                generateCandidate(task, dir, original, seededPending, config, refs, anchors, retries, gate, profile, key, heal, repair, bible, sceneConsistencyAnchors = sceneAnchors)
+                                generateCandidate(task, dir, original, seededPending, config, refs, anchors, retries, gate,
+                                    profile, key, heal, repair, bible, sceneConsistencyAnchors = sceneAnchors,
+                                    referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints)
                             } catch (error: Exception) {
                                 error.rethrowComicStop()
                                 seededPending.failed(error.message ?: "漫画生图失败")
                             }
                             checkProject(projectId)
-                            comicStore.commitPanel(task, original, candidate)
+                            comicStore.commitPanel(task, original, candidate).also {
+                                if (candidate.status == ComicPanelStatus.READY &&
+                                    candidate.qualityStatus != ComicQualityStatus.VISION_ERROR) {
+                                    clearPaidPanelCheckpoints(task, paidCheckpoints)
+                                }
+                            }
                         }
                         progressLock.withLock {
                             currentCoroutineContext().ensureActive()
@@ -1145,6 +1164,14 @@ class ComicGenerationPipeline(
         }
     }
 
+    private suspend fun clearPaidPanelCheckpoints(task: ComicBookStore.Task, directories: List<File>) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching {
+                comicStore.withCheckpointOwner(task) { directories.distinct().forEach { it.deleteRecursively() } }
+            }
+        }
+    }
+
     private fun ComicPanel.failed(reason: String) = copy(status = ComicPanelStatus.FAILED,
         failureReason = reason.ifBlank { "漫画质检未通过" }, errorMessage = reason.ifBlank { "漫画质检未通过" })
 
@@ -1153,13 +1180,46 @@ class ComicGenerationPipeline(
         anchors: Map<String, String>, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?,
         key: String, heal: Boolean, repairAttempt: Boolean, bible: ComicBibleState? = null,
         regionEdit: ComicRegionEditElement? = null,
-        sceneConsistencyAnchors: Map<String, String> = emptyMap()
+        sceneConsistencyAnchors: Map<String, String> = emptyMap(),
+        referenceDigests: List<String>,
+        paidCheckpoints: MutableList<File>
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
+        val reviewFiles = mutableMapOf<String, File>()
         suspend fun draw(panel: ComicPanel, redraw: Boolean): ComicPanel {
             val input = applyAppearanceAnchors(panel, anchors, bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
+            val requestDigest = withContext(Dispatchers.IO) {
+                comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
+                    original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
+                        ComicPublishManifest.sha256Hex(File(it))
+                    }, chapter.artStyle.name, chapter.artStyle.compilePanelPrompt(input), input.aspect.name,
+                    panel.revision.toString(), panel.seed?.toString(), Json.encodeToString(referenceDigests),
+                    config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
+                    regionEdit?.instruction, regionEdit?.regionSummary,
+                    regionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
+            }
+            val manifest = withComicCheckpoint("漫画重绘") {
+                File(comicStore.candidateResumeDir(projectId, chapter.id, panel.id), "draws/$requestDigest/manifest.json")
+            }
+            paidCheckpoints += checkNotNull(manifest.parentFile)
+            val cached = withContext(Dispatchers.IO) {
+                withComicCheckpoint("漫画重绘") { manifest.loadPaidPanelImage(requestDigest) }
+            }
+            if (cached != null) {
+                val target = File(dir, "resume_${UUID.randomUUID()}.png")
+                withContext(Dispatchers.IO) {
+                    withComicCheckpoint("漫画重绘") { cached.file.copyTo(target) }
+                }
+                if (regionEdit != null) {
+                    regionEdit.report = cached.regionReport
+                    finishPipelineRegionComposite(target, regionEdit)
+                }
+                reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
+                return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true)
+            }
             val attempts = retries.coerceIn(0, 10) + 1
+            var paidImageSaved = false
             for (attempt in 1..attempts) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
@@ -1169,22 +1229,44 @@ class ComicGenerationPipeline(
                     regionEdit?.report = null
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
                         ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
-                    val generated = remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
+                    suspend fun preserve(generated: File) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            withComicCheckpoint("漫画重绘") {
+                                comicStore.withCheckpointOwner(task) {
+                                    if (generated.canonicalFile != target.canonicalFile) generated.copyTo(target)
+                                    check(ComicExporter.isDecodableImage(target)) { "漫画分格图片无法解码" }
+                                    manifest.savePaidPanelImage(requestDigest, target, regionEdit?.report)
+                                    paidImageSaved = true
+                                }
+                            }
+                        }
+                    }
+                    remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
                         amount, panel.id, attempt, config,
                         action = when {
                             regionEdit != null -> "COMIC_INPAINT"
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
-                        suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, target, panel.seed, regionEdit)
-                        if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
+                        suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, target, panel.seed,
+                            regionEdit, onGenerated = { preserve(it) })
+                        try {
+                            if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
+                        } catch (error: Exception) {
+                            if (!paidImageSaved) {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    if (ComicExporter.isDecodableImage(target)) preserve(target)
+                                }
+                            }
+                            throw error
+                        }
                     }
-                    if (generated.canonicalFile != target.canonicalFile) generated.copyTo(target)
-                    if (!ComicExporter.isDecodableImage(target)) throw IOException("漫画分格图片无法解码")
                     if (regionEdit != null) finishPipelineRegionComposite(target, regionEdit)
+                    reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
                     return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true)
                 } catch (error: Exception) {
                     error.rethrowComicStop()
+                    if (paidImageSaved) throw error
                     if (attempt == attempts) return panel.failed(error.message ?: "生图失败")
                     delay(RETRY_BACKOFF_BASE_MS * attempt)
                 }
@@ -1195,9 +1277,24 @@ class ComicGenerationPipeline(
         if (gate == null || first.status != ComicPanelStatus.READY) return first
         suspend fun inspect(panel: ComicPanel): ComicPanelQualityReport {
             comicStore.verifyPanel(task, original)
+            val reviewFile = checkNotNull(reviewFiles[panel.imagePath])
+            val reviewDigest = withContext(Dispatchers.IO) {
+                comicRequestDigest(gate.reviewDigest(panel, chapter.artStyle, profile, key),
+                    ComicPublishManifest.sha256Hex(File(panel.imagePath)))
+            }
+            val cached = withContext(Dispatchers.IO) {
+                withComicCheckpoint("漫画审核") { reviewFile.loadPaidPanelReview(reviewDigest) }
+            }
+            if (cached != null) return cached
             return try {
                 gate.inspectPanel(panel, chapter.artStyle, profile, key,
-                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) })
+                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }).also { report ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        withComicCheckpoint("漫画审核") {
+                            comicStore.withCheckpointOwner(task) { reviewFile.savePaidPanelReview(reviewDigest, report) }
+                        }
+                    }
+                }
             } catch (stop: BudgetExceededException) {
                 // Preserve the billed drawing when only the review was interrupted.
                 if (!original.hasReadableImage()) {
@@ -1502,7 +1599,8 @@ class ComicGenerationPipeline(
         referenceImagePaths: List<String>,
         targetFile: File,
         seed: Long?,
-        regionEdit: ComicRegionEditElement? = null
+        regionEdit: ComicRegionEditElement? = null,
+        onGenerated: suspend (File) -> Unit = {}
     ): File {
         val seeded = seededPanelImageGenerator
         suspend fun generateFile(): File {
@@ -1513,7 +1611,9 @@ class ComicGenerationPipeline(
                 panelImageGenerator(panel, artStyle, referenceImagePaths, targetFile)
             }
             val value = result.getOrThrow()
-            return (if (value is Result<*>) value.getOrThrow() else value) as File
+            val file = (if (value is Result<*>) value.getOrThrow() else value) as File
+            onGenerated(file)
+            return file
         }
         var combinedContext: CoroutineContext = kotlin.coroutines.EmptyCoroutineContext
         if (seed != null) combinedContext += ComicRenderSeedElement(seed)

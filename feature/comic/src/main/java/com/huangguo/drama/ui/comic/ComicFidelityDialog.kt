@@ -220,24 +220,30 @@ fun ComicFidelityDialog(
                 ) {
                     if (filteredIssues.isEmpty()) {
                         item {
+                            val passed = report != null && issues.isEmpty()
+                            val tint = if (passed) HuangguoColors.EmeraldDone else HuangguoColors.TextSecondary
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(HuangguoColors.SuccessSoftBg)
+                                    .background(if (passed) HuangguoColors.SuccessSoftBg else HuangguoColors.SurfaceCard)
                                     .padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
+                                    imageVector = if (passed) Icons.Rounded.CheckCircle else Icons.Rounded.Refresh,
                                     contentDescription = null,
-                                    tint = HuangguoColors.EmeraldDone,
+                                    tint = tint,
                                     modifier = Modifier.size(28.dp)
                                 )
                                 Text(
-                                    text = "当前对白与原著顺序及说话人完全吻合！",
-                                    color = HuangguoColors.EmeraldDone,
+                                    text = when {
+                                        report == null -> "尚未校验，请点击下方按钮生成报告"
+                                        issues.isNotEmpty() -> "当前筛选下没有问题"
+                                        else -> "本次校验未发现对白问题"
+                                    },
+                                    color = tint,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )

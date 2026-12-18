@@ -116,8 +116,8 @@ data class EpisodeSnapshot(
 /**
  * 「章节分镜版本快照与一键回滚」端侧原子存储引擎。
  *
- * 按章节隔离文件存储（`snapshot_<safeEpisodeId>.json`），使用 [Mutex] 串行化并发读写，
- * 并通过同目录 `.tmp` + `fsync` + 原子替换落盘；遇到损坏 JSON 文件时安全降级为空列表。
+ * 按章节隔离文件存储（`snapshot_<safeEpisodeId>.json`），使用共享路径锁串行化并发读写，
+ * 并通过同目录 `.tmp` + `fsync` + 原子替换落盘；损坏文件仅在展示时降级，写入前必须读取成功。
  */
 class EpisodeSnapshotStore(
     private val storageDir: File,
@@ -140,12 +140,10 @@ class EpisodeSnapshotStore(
         val normalizedLabel = label.trim().ifEmpty { "分镜快照" }
         val file = snapshotFileFor(normalizedEpisodeId)
         ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val existing = if (preserveHistory) {
-                require(shots.all { it.projectId == normalizedProjectId && it.episodeId == normalizedEpisodeId }) {
-                    "分镜与快照归属不符"
-                }
-                readCheckedLocked(file, normalizedProjectId, normalizedEpisodeId)
-            } else readSnapshotsLocked(file)
+            require(shots.all { it.projectId == normalizedProjectId && it.episodeId == normalizedEpisodeId }) {
+                "分镜与快照归属不符"
+            }
+            val existing = readCheckedLocked(file, normalizedProjectId, normalizedEpisodeId)
 
             val now = System.currentTimeMillis()
             val maxExistingCreatedAt = existing.maxOfOrNull { it.createdAt } ?: 0L

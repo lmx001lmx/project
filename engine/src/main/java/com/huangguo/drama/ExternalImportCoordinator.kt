@@ -7,6 +7,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import androidx.core.text.HtmlCompat
+import java.util.UUID
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.NovelChapterParser
@@ -36,7 +39,49 @@ internal fun isExternalContentUri(uri: Uri, packageName: String = com.huangguo.d
         !authority.startsWith("$packageName.", ignoreCase = true) && !uri.path.isNullOrBlank()
 }
 
+private fun pendingExternalFile(context: Context, uri: Uri): File? {
+    if (uri.scheme != "content" || uri.authority != "${context.packageName}.fileprovider") return null
+    val parts = uri.pathSegments
+    if (parts.size != 3 || parts[0] != "pending_external" ||
+        !Regex("[a-f0-9-]{36}").matches(parts[1]) || parts[2].contains('/') || parts[2].contains('\\')) return null
+    val root = File(context.cacheDir, "pending_external").canonicalFile
+    val directory = File(root, parts[1]).canonicalFile
+    val file = File(directory, parts[2]).canonicalFile
+    return file.takeIf { directory.parentFile == root && it.parentFile == directory && it.isFile }
+}
+
+fun discardPendingExternalDocument(context: Context, uri: Uri) {
+    pendingExternalFile(context, uri)?.parentFile?.deleteRecursively()
+}
+
+suspend fun retainExternalImportUri(context: Context, uri: Uri): Uri = withContext(Dispatchers.IO) {
+    requireExternalReadAccess(context, uri)
+    if (pendingExternalFile(context, uri) != null) return@withContext uri
+    runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    if (context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) {
+        return@withContext uri
+    }
+    val document = describeExternalDocument(context, uri)
+    val directory = File(context.cacheDir, "pending_external/${UUID.randomUUID()}")
+    check(directory.mkdirs()) { "无法暂存分享文件" }
+    try {
+        val safeTitle = document.title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").ifBlank { "import" }
+        val file = File(directory, "$safeTitle.${document.extension}")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            file.outputStream().use { output -> copyBounded(input, output, externalImportLimit(document.extension)) }
+        } ?: error("无法读取分享文件")
+        currentCoroutineContext().ensureActive()
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    } catch (error: Throwable) {
+        directory.deleteRecursively()
+        throw error
+    }
+}
+
 private fun requireExternalReadAccess(context: Context, uri: Uri) {
+    if (pendingExternalFile(context, uri) != null) return
     require(isExternalContentUri(uri, context.packageName)) { "仅支持其他应用分享的内容文件" }
     val provider = context.packageManager.resolveContentProvider(requireNotNull(uri.authority), 0)
     require(provider == null || (provider.packageName != context.packageName &&
@@ -64,9 +109,28 @@ fun extractExternalImportUri(intent: Intent?): Uri? {
             else -> null
         }
         uri?.takeIf { isExternalContentUri(it) }
+            ?: if (intent.action == Intent.ACTION_SEND) {
+                intent.clipData?.let { clip ->
+                    (0 until clip.itemCount).firstNotNullOfOrNull { index ->
+                        clip.getItemAt(index).uri?.takeIf { isExternalContentUri(it) }
+                    }
+                }
+            } else null
     } catch (_: RuntimeException) {
         null // Malformed or incorrectly typed extras from another app.
     }
+}
+
+fun extractSharedText(intent: Intent?): String? {
+    if (intent?.action != Intent.ACTION_SEND) return null
+    val type = intent.type?.substringBefore(';')?.lowercase()
+    if (type != null && type != "*/*" && !type.startsWith("text/")) return null
+    return runCatching {
+        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra(Intent.EXTRA_HTML_TEXT)?.let {
+                HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+            }?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 }
 
 fun shouldProcessExternalImportIntent(

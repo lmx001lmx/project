@@ -84,15 +84,16 @@ object StorageSpaceGuard {
     }
 
     fun resolveExistingDirectory(targetDir: File): File {
-        var current: File? = if (targetDir.exists() && targetDir.isFile) {
-            targetDir.parentFile
+        val absoluteTarget = targetDir.absoluteFile
+        var current: File? = if (absoluteTarget.isFile) {
+            absoluteTarget.parentFile
         } else {
-            targetDir
+            absoluteTarget
         }
         while (current != null && !current.exists()) {
             current = current.parentFile
         }
-        return current ?: targetDir
+        return current ?: absoluteTarget
     }
 
     private fun formatMb(bytes: Long): String {

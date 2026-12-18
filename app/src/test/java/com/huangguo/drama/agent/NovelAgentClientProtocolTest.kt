@@ -132,7 +132,7 @@ class NovelAgentClientProtocolTest {
                 "function":{"name":"adapt_chapter_storyboard","arguments":"{}"}}]}}]}"""))
             val client = NovelAgentClient(maxRetries = 0)
             val profile = AgentModelProfile("director", "test", AgentProviderKind.OPENAI_COMPATIBLE,
-                server.url("/v1").toString(), "deepseek-reasoner", "alias")
+                server.url("/v1").toString(), "proxy/custom-reasoner", "alias")
             val turn = client.completeWithTools(profile, "test", sampleConversation.take(2), listOf(sampleToolSpec))
             val assistant = AgentLlmMessage("assistant", turn.content, turn.toolCalls, nativeReplay = turn.nativeReplay)
             assertEquals(JsonPrimitive("opaque-test-field"), client.encodeMessage(assistant, profile)["reasoning_content"])
@@ -142,6 +142,31 @@ class NovelAgentClientProtocolTest {
             }
             assertNull(client.encodeMessage(assistant.copy(toolCalls = emptyList()), profile)["reasoning_content"])
         } finally { server.shutdown() }
+    }
+
+    @Test
+    fun anthropicDisablesThinkingForToolHistoryWithoutNativeSignature() {
+        val client = NovelAgentClient()
+        val profile = AgentModelProfile("director", "test", AgentProviderKind.ANTHROPIC,
+            "https://example.com", "claude-sonnet-4-5", "alias", thinkingEnabled = true)
+        val payload = client.buildChatPayload(profile, sampleConversation, listOf(sampleToolSpec))
+        assertNull(payload["thinking"])
+        assertTrue(profile.thinkingEnabled)
+        assertTrue(client.buildChatPayload(profile, sampleConversation.take(2), listOf(sampleToolSpec)).containsKey("thinking"))
+        val messages = payload.getValue("messages").jsonArray
+        assertEquals("tool_use", messages[1].jsonObject.getValue("content").jsonArray.last().jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("tool_result", messages[2].jsonObject.getValue("content").jsonArray.single().jsonObject.getValue("type").jsonPrimitive.content)
+    }
+
+    @Test
+    fun geminiSkipsBlankConversationTurnsWithoutDroppingToolResults() {
+        val client = NovelAgentClient()
+        val profile = AgentModelProfile("director", "test", AgentProviderKind.GEMINI,
+            "https://example.com", "gemini-2.5-pro", "alias")
+        val original = client.buildChatPayload(profile, sampleConversation, listOf(sampleToolSpec))
+        val padded = listOf(AgentLlmMessage("user", " \n"), AgentLlmMessage("assistant", "")) +
+            sampleConversation + AgentLlmMessage("user", null)
+        assertEquals(original, client.buildChatPayload(profile, padded, listOf(sampleToolSpec)))
     }
 
     @Test

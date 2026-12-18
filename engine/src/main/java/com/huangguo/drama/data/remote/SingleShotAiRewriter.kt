@@ -17,7 +17,6 @@ import kotlinx.coroutines.delay
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -261,7 +260,6 @@ class SingleShotAiRewriter(
         """.trimIndent()
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .lanOnlyCleartext()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

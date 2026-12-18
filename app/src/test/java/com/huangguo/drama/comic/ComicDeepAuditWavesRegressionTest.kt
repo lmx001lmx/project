@@ -230,6 +230,34 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun firstRevisionCanPublishMultipleHistoryImagesWithoutOverwritingMedia() {
+        val store = ComicBookStore(temp.root)
+        val oldImage = writePng(store.panelImageFile("p", "ch", "panel"), Color.RED)
+        val original = store.saveChapter(ComicChapter("ch", "p", 1, "初章", panels = listOf(
+            ComicPanel("panel", 0, visualPrompt = "雨", status = ComicPanelStatus.READY,
+                imagePath = oldImage.path))))
+        val task = store.beginTask("p", "ch", expectedChapter = original)
+        try {
+            val staging = store.stagingDir(task)
+            val history = listOf(writePng(File(staging, "first.png"), Color.GREEN),
+                writePng(File(staging, "second.png"), Color.BLUE))
+            val fresh = writePng(File(staging, "new.png"), Color.WHITE)
+            val panel = original.panels.single()
+            store.commitPanel(task, panel, panel.copy(revision = 1, imagePath = fresh.path,
+                historyImagePaths = history.map { it.path }))
+            val saved = store.current(task)
+            val result = saved.panels.single()
+            val paths = result.historyImagePaths + result.imagePath
+            assertEquals(4, paths.distinct().size)
+            assertTrue(paths.all { ComicExporter.isDecodableImage(File(it)) })
+            assertTrue(oldImage.path in result.historyImagePaths)
+            assertEquals(saved, ComicBookStore(temp.root).loadChapter("p", "ch"))
+        } finally {
+            store.finishTask(task)
+        }
+    }
+
+    @Test
     fun legacyHistoryRecoversOnlyForTheOriginalChapterAndNeverRecreatesADeletedFile() {
         val store = ComicBookStore(temp.root)
         val original = store.saveChapter(ComicChapter("ch", "p", 1, "初章", createdAtMs = 10))
@@ -474,6 +502,15 @@ class ComicDeepAuditWavesRegressionTest {
         val validZip = bundleZip.readBytes()
         val validManifest = sidecar.readBytes()
         try {
+            val relativeTarget = File("missing-storage-probe-${System.nanoTime()}/nested")
+            val existingParent = StorageSpaceGuard.resolveExistingDirectory(relativeTarget)
+            assertTrue(existingParent.isAbsolute)
+            assertTrue(existingParent.isDirectory)
+            StorageSpaceGuard.availableBytesProvider = { probe ->
+                assertEquals(existingParent, probe)
+                1024L
+            }
+            assertEquals(1024L, StorageSpaceGuard.getAvailableBytes(relativeTarget))
             StorageSpaceGuard.availableBytesProvider = { 0L }
             val noRoom = runCatching { rewrite(validZip.size.toLong()) }.exceptionOrNull()
             assertTrue(noRoom?.message.orEmpty().contains("空间不足"))

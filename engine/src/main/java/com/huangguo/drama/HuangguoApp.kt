@@ -107,7 +107,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     // Coil can initialize before onCreate. Share the same connection pool and policy either way.
     internal val networkClient by lazy {
         OkHttpClient.Builder()
-            .lanOnlyCleartext()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

@@ -36,7 +36,8 @@ internal fun SceneAssetCard(
     onPickRefImage: (String) -> Unit,
     onDeriveSceneVariant: (sceneId: String, variantLabel: String) -> Unit,
     onSaveSceneToGlobalLibrary: ((String) -> Unit)?,
-    onDeleteScene: (String) -> Unit
+    onDeleteScene: (String) -> Unit,
+    onEditScene: (SceneAsset) -> Unit
 ) {
     val sceneImageModel = resolveImageModel(sc.localImagePath.ifBlank { sc.referenceImageUrl })
     val sceneArtBusy = "scene_art:${sc.id}" in busyAssetActions
@@ -71,6 +72,11 @@ internal fun SceneAssetCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                ChipButton(
+                    label = "编辑场景",
+                    selected = false,
+                    enabled = !sceneArtBusy && "scene_ref_img:${sc.id}" !in busyAssetActions && "derive_scene:${sc.id}" !in busyAssetActions
+                ) { onEditScene(sc) }
                 ChipButton(
                     label = if (sceneArtBusy) "生成概念图中..." else "一键概念图",
                     selected = sceneImageModel != null,

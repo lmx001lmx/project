@@ -650,6 +650,7 @@ fun GenerationQueueScreen(
                     checkpoint = checkpoint,
                     onResumeCheckpoint = onResumeCheckpoint,
                     onDiscardCheckpoint = onDiscardCheckpoint,
+                    onOpenProject = onOpenProject,
                 )
             }
         }

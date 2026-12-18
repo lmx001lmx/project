@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
@@ -318,10 +319,15 @@ fun rememberQueueState(
             }
         }
         val registered = runCatching {
-            context.registerReceiver(receiver, IntentFilter().apply {
+            val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_BATTERY_CHANGED)
                 addAction(ConnectivityManager.CONNECTIVITY_ACTION)
-            })
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
         }.isSuccess
         onDispose {
             if (registered) runCatching { context.unregisterReceiver(receiver) }

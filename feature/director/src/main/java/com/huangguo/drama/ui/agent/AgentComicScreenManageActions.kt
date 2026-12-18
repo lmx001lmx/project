@@ -320,11 +320,7 @@ internal fun AgentComicRuntime.toggleComicFormat(newFormat: ComicFormat) {
                 val pages = ComicScriptAdapter.autoAssignPages(live.panels, newFormat)
                 val pageByPanel = pages.flatMap { page -> page.panelIds.map { it to page.pageIndex } }.toMap()
                 val panels = live.panels.map { it.copy(pageIndex = pageByPanel.getValue(it.id)) }
-                val newPageByOld = live.panels.sortedBy { it.panelIndex }.groupBy { it.pageIndex }
-                    .mapValues { (_, group) -> pageByPanel.getValue(group.first().id) }
                 val changed = live.copy(format = newFormat, panels = panels, pages = pages,
-                    lastReadPageIndex = newPageByOld[live.lastReadPageIndex] ?: 0,
-                    bookmarkedPageIndices = live.bookmarkedPageIndices.mapNotNull(newPageByOld::get).distinct().sorted(),
                     updatedAtMs = System.currentTimeMillis())
                 currentCoroutineContext()[ComicCallBudget]?.verify()
                 val task = store.beginTask(pid, current.id, job = currentCoroutineContext()[Job]) { initial ->

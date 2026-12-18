@@ -60,25 +60,53 @@ internal fun buildStudioWave3Actions(
     onUpdatePacing: (Int?, String) -> Unit,
     beginAnalysis: (String, String) -> (() -> Unit) = { _, _ -> {} }
 ): ProjectStudioWave3Actions {
+    suspend fun addContinuityState(
+        projId: String,
+        epId: String,
+        catUi: ContinuityCategoryUi,
+        subject: String,
+        desc: String,
+        endEpisodeIndex: Int?
+    ): Result<Unit> {
+        return try {
+            require(projId == projectId) { "项目已变化，请刷新后重试" }
+            val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: error("章节不存在")
+            require(endEpisodeIndex == null || endEpisodeIndex >= epIdx) { "结束集数不能早于开始集数" }
+            val mappedCat = mapContinuityCategoryFromUi(catUi)
+            withContext(Dispatchers.IO) {
+                repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).upsertEntry(
+                    ContinuityEntry(
+                        id = "cont_${java.util.UUID.randomUUID()}",
+                        projectId = projId,
+                        category = mappedCat,
+                        subjectName = subject.trim(),
+                        description = desc.trim(),
+                        startEpisodeIndex = epIdx,
+                        endEpisodeIndex = endEpisodeIndex
+                    )
+                )
+            }
+            onWave3Refresh()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
     return ProjectStudioWave3Actions(
         continuityStates = wave3ContinuityItems,
         continuityWarningsCount = wave3ContinuityWarningCount,
         continuityWarningSummary = wave3ContinuityWarningSummary,
         onAddContinuityState = { projId, epId, catUi, subject, desc ->
+            addContinuityState(projId, epId, catUi, subject, desc, null)
+        },
+        onAddContinuityStateWithEndEpisode = ::addContinuityState,
+        onToggleContinuityStateActive = { stateId, active ->
             try {
-                val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: error("章节不存在")
-                val mappedCat = mapContinuityCategoryFromUi(catUi)
                 withContext(Dispatchers.IO) {
-                    repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).upsertEntry(
-                        ContinuityEntry(
-                            id = "cont_${java.util.UUID.randomUUID()}",
-                            projectId = projId,
-                            category = mappedCat,
-                            subjectName = subject.trim(),
-                            description = desc.trim(),
-                            startEpisodeIndex = epIdx
-                        )
-                    )
+                    check(repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+                        .setEntryActive(projectId, stateId, active)) { "连续性状态已删除，请刷新后重试" }
                 }
                 onWave3Refresh()
                 Result.success(Unit)

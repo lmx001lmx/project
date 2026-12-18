@@ -48,7 +48,7 @@ fun ExternalImportReview(
     agentEnabled: Boolean,
     onDismiss: () -> Unit,
     onImportProject: (ExternalDocument) -> Unit,
-    onSend: (ReviewedNovel) -> Unit,
+    onSend: (ReviewedNovel, (String) -> Unit) -> Unit,
     describe: suspend (Uri) -> ExternalDocument,
     preview: suspend (ExternalDocument) -> ReviewedNovel
 ) {
@@ -56,6 +56,7 @@ fun ExternalImportReview(
     var document by remember(uri) { mutableStateOf<ExternalDocument?>(null) }
     var reviewed by remember(uri) { mutableStateOf<ReviewedNovel?>(null) }
     var failure by remember(uri) { mutableStateOf<String?>(null) }
+    var sendFailure by remember(uri) { mutableStateOf<String?>(null) }
     var busy by remember(uri) { mutableStateOf(false) }
     LaunchedEffect(uri) {
         runCatchingCancellable { describe(uri) }
@@ -66,7 +67,7 @@ fun ExternalImportReview(
     val novel = reviewed
     val importProject = !agentEnabled || source?.isArchive == true
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(if (novel == null) "确认导入文件" else "发送前预览") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -82,6 +83,7 @@ fun ExternalImportReview(
                         Text(if (importProject) "将导入本地项目。" else "先在本地解析小说，预览后可选择发送给导演。")
                     }
                 }
+                sendFailure?.let { Text(it.take(250)) }
             }
         },
         dismissButton = {
@@ -92,7 +94,7 @@ fun ExternalImportReview(
                     onImportProject(source)
                 }) { Text("导入本地项目") }
             }
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
         },
         confirmButton = {
             if (source != null && failure == null) {
@@ -101,7 +103,13 @@ fun ExternalImportReview(
                     busy = true
                     when {
                         importProject -> onImportProject(source)
-                        novel != null -> onSend(novel)
+                        novel != null -> {
+                            sendFailure = null
+                            onSend(novel) { message ->
+                                sendFailure = message
+                                busy = false
+                            }
+                        }
                         else -> scope.launch {
                             try {
                                 runCatchingCancellable { preview(source) }

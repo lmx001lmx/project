@@ -1,6 +1,5 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -157,7 +156,6 @@ internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T {
 }
 
 fun OkHttpClient.forModelSubmissions(): OkHttpClient = newBuilder()
-    .lanOnlyCleartext()
     .sameOriginRedirects()
     .retryOnConnectionFailure(false)
     .addNetworkInterceptor { chain ->
@@ -229,7 +227,6 @@ class HttpAdapterSupport(
     private data class TrustedOrigin(val url: HttpUrl)
 
     val httpClient = httpClient.newBuilder()
-        .lanOnlyCleartext()
         .addNetworkInterceptor { chain ->
             val request = chain.request()
             val origin = request.tag(TrustedOrigin::class.java)

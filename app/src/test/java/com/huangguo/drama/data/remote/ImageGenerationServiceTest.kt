@@ -105,6 +105,31 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `generated image can be downloaded from another local http endpoint without model credentials`() = runTest {
+        MockWebServer().use { media ->
+            val imageUrl = media.url("/image.png").toString()
+            val bytes = byteArrayOf(1, 2, 3, 4)
+            server.enqueue(MockResponse().setBody("""{"data":[{"url":"$imageUrl"}]}"""))
+            media.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            val service = ImageGenerationService(support, tempDir)
+            val result = service.generateKeyframe(
+                config = ImageModelConfig(
+                    providerType = ImageProviderType.OPENAI_COMPAT,
+                    baseUrl = server.url("/v1").toString(),
+                    modelName = "image-test",
+                    apiKey = "sk-image-test"
+                ),
+                prompt = "漫画分格",
+                shotLabel = "第一格",
+                outputName = "local_media"
+            )
+            assertArrayEquals(bytes, result.localFile.readBytes())
+            assertEquals(1, server.requestCount)
+            assertEquals(null, media.takeRequest().getHeader("Authorization"))
+        }
+    }
+
+    @Test
     fun `openai compat includes image and image_urls when referenceImageUrls provided`() = runTest {
         val fakePngBytes = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -665,6 +690,34 @@ class ImageGenerationServiceTest {
         val genBody = genReq.body.readUtf8()
         assertTrue(genBody.contains(remoteRef))
         assertFalse(genBody.contains("local_only.png"))
+    }
+
+    @Test
+    fun `CDN retries do not repeat the paid generation request`() = runTest {
+        val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
+        val downloadUrl = server.url("/cdn/retry.png").toString()
+        server.enqueue(MockResponse().setBody("""{"data":[{"url":"$downloadUrl"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(bytes)))
+
+        val result = ImageGenerationService(support, tempDir).generateKeyframe(
+            config = ImageModelConfig(
+                providerType = ImageProviderType.OPENAI_COMPAT,
+                baseUrl = server.url("/api/v3").toString(),
+                modelName = "doubao-seedream-3-0-t2i-250415",
+                apiKey = "sk-test",
+                size = "1280x720"
+            ),
+            prompt = "测试下载恢复",
+            shotLabel = "S01",
+            outputName = "retry_download"
+        )
+
+        assertTrue(result.localFile.readBytes().contentEquals(bytes))
+        assertEquals(3, server.requestCount)
+        assertEquals("POST", server.takeRequest().method)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("GET", server.takeRequest().method)
     }
 
     @Test

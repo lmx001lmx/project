@@ -84,13 +84,14 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     onAnalyzePacing: () -> Unit,
     onAutoOptimizePacing: () -> Unit,
     onStatusMessage: (String) -> Unit,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    onAddContinuityStateWithEndEpisode: ((ContinuityCategoryUi, String, String, Int?) -> Unit)? = null,
+    onToggleContinuityStateActive: ((String, Boolean) -> Unit)? = null
 ) {
-    val hiddenToolsCount = remember(currentEp, selectedEpisodeId, shots.isNotEmpty()) {
+    val hiddenToolsCount = remember(currentEp, shots.isNotEmpty()) {
         var count = 0
-        if (currentEp != null) count += 4 // Undo/Redo, Continuity, Prompt Presets, Safety & Pacing
-        if (shots.isNotEmpty()) count += 1 // Batch multi-select management
-        if (selectedEpisodeId.isNotBlank()) count += 1 // WorkManager background queue
+        if (currentEp != null) count += 4
+        if (shots.isNotEmpty()) count += 1
         count
     }
 
@@ -157,7 +158,7 @@ internal fun AdvancedDirectorToolsDisclosureCard(
 
         if (!expanded) {
             Text(
-                text = "撤销重做 · 批量多选 · 后台持久化队列 · 连贯性追踪 · 提示词预设 · 风控体检",
+                text = "撤销重做 · 批量多选 · 连贯性追踪 · 提示词预设 · 风控体检",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -269,6 +270,8 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                     isExtracting = isExtractingContinuity,
                     initiallyExpanded = false,
                     onAddState = onAddContinuityState,
+                    onAddStateWithEndEpisode = onAddContinuityStateWithEndEpisode,
+                    onToggleStateActive = onToggleContinuityStateActive,
                     onDeleteState = onDeleteContinuityState,
                     onAutoExtractFromChapter = onAutoExtractContinuity
                 )

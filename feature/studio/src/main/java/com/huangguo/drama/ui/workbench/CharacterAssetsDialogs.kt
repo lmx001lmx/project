@@ -39,16 +39,17 @@ import java.util.UUID
 internal fun AddSceneDialog(
     projectId: String,
     onDismiss: () -> Unit,
-    onSaveScene: (SceneAsset) -> Unit
+    onSaveScene: (SceneAsset) -> Unit,
+    initial: SceneAsset? = null
 ) {
-    var sceneName by remember(projectId) { mutableStateOf("") }
-    var envPrompt by remember(projectId) { mutableStateOf("") }
-    var lighting by remember(projectId) { mutableStateOf("霓虹冷青与暖金强对比") }
-    var sceneRefUrl by remember(projectId) { mutableStateOf("") }
+    var sceneName by remember(projectId, initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var envPrompt by remember(projectId, initial?.id) { mutableStateOf(initial?.environmentPrompt.orEmpty()) }
+    var lighting by remember(projectId, initial?.id) { mutableStateOf(initial?.lightingStyle ?: "霓虹冷青与暖金强对比") }
+    var sceneRefUrl by remember(projectId, initial?.id) { mutableStateOf(initial?.referenceImageUrl.orEmpty()) }
     AlertDialog(
         onDismissRequest = { onDismiss() },
         containerColor = HuangguoColors.SurfaceDark,
-        title = { Text("新建场景一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (initial == null) "新建场景一致性卡片" else "编辑场景一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = sceneName, onValueChange = { sceneName = it }, label = { Text("场景名 (如：暴雨天穹大厦门口)") }, singleLine = true, colors = studioFieldColors())
@@ -58,19 +59,19 @@ internal fun AddSceneDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (sceneName.isNotBlank()) {
-                    onSaveScene(
-                        SceneAsset(
-                            id = "scene_${UUID.randomUUID().toString().take(8)}",
-                            projectId = projectId,
-                            name = sceneName.trim(),
-                            environmentPrompt = envPrompt.ifBlank { sceneName.trim() },
-                            lightingStyle = lighting.trim(),
-                            referenceImageUrl = sceneRefUrl.trim()
-                        )
-                    )
-                }
+            TextButton(enabled = sceneName.isNotBlank(), onClick = {
+                val original = initial ?: SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = sceneName.trim(),
+                    environmentPrompt = envPrompt.ifBlank { sceneName.trim() }
+                )
+                onSaveScene(original.copy(
+                    name = sceneName.trim(),
+                    environmentPrompt = envPrompt.ifBlank { sceneName.trim() },
+                    lightingStyle = lighting.trim(),
+                    referenceImageUrl = sceneRefUrl.trim()
+                ))
                 onDismiss()
             }) { Text("保存场景", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold) }
         },
@@ -84,42 +85,45 @@ internal fun AddSceneDialog(
 internal fun AddCharacterDialog(
     projectId: String,
     onDismiss: () -> Unit,
-    onSaveCharacter: (CharacterAsset) -> Unit
+    onSaveCharacter: (CharacterAsset) -> Unit,
+    initial: CharacterAsset? = null
 ) {
-    var name by remember(projectId) { mutableStateOf("") }
-    var roleTag by remember(projectId) { mutableStateOf("主角") }
-    var appearance by remember(projectId) { mutableStateOf("") }
-    var wardrobe by remember(projectId) { mutableStateOf("") }
-    var refUrl by remember(projectId) { mutableStateOf("") }
+    var name by remember(projectId, initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var roleTag by remember(projectId, initial?.id) { mutableStateOf(initial?.roleTag ?: "主角") }
+    var appearance by remember(projectId, initial?.id) { mutableStateOf(initial?.appearancePrompt.orEmpty()) }
+    var wardrobe by remember(projectId, initial?.id) { mutableStateOf(initial?.wardrobePrompt.orEmpty()) }
+    var refUrl by remember(projectId, initial?.id) { mutableStateOf(initial?.referenceImageUrl.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = { onDismiss() },
         containerColor = HuangguoColors.SurfaceDark,
-        title = { Text("新建角色一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (initial == null) "新建角色一致性卡片" else "编辑角色一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("角色名") }, singleLine = true, colors = studioFieldColors())
                 OutlinedTextField(value = roleTag, onValueChange = { roleTag = it }, label = { Text("角色定位 (如：男主/反派)") }, singleLine = true, colors = studioFieldColors())
                 OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外貌特征锚点 (脸型/发型/气质)") }, minLines = 2, colors = studioFieldColors())
                 OutlinedTextField(value = wardrobe, onValueChange = { wardrobe = it }, label = { Text("固定服饰描述") }, singleLine = true, colors = studioFieldColors())
-                OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (选填)") }, singleLine = true, colors = studioFieldColors())
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (name.isNotBlank()) {
-                    onSaveCharacter(
-                        CharacterAsset(
-                            id = "char_${UUID.randomUUID().toString().take(8)}",
-                            projectId = projectId,
-                            name = name.trim(),
-                            roleTag = roleTag.trim(),
-                            appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
-                            wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
-                            referenceImageUrl = refUrl.trim(),
-                        )
-                    )
-                }
+            TextButton(enabled = name.isNotBlank(), onClick = {
+                val original = initial ?: CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = name.trim(),
+                    roleTag = roleTag.trim(),
+                    appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
+                    wardrobePrompt = wardrobe.ifBlank { "精致现代服装" }
+                )
+                onSaveCharacter(original.copy(
+                    name = name.trim(),
+                    roleTag = roleTag.trim(),
+                    appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
+                    wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
+                    referenceImageUrl = refUrl.trim()
+                ))
                 onDismiss()
             }) {
                 Text("保存角色", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)

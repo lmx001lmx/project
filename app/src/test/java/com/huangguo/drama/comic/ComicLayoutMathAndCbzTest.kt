@@ -82,6 +82,39 @@ class ComicLayoutMathAndCbzTest {
     }
 
     @Test
+    fun dynamicLayoutUsesFirstPanelWeightWithoutOverlappingRows() {
+        val baseline = ComicLayoutEngine.computePagePanelRects(
+            ComicPageLayoutTemplate.DYNAMIC_5, 1000f, 1500f,
+            customPanelWeights = List(5) { 1f }
+        )
+        val weighted = ComicLayoutEngine.computePagePanelRects(
+            ComicPageLayoutTemplate.DYNAMIC_5, 1000f, 1500f,
+            customPanelWeights = listOf(3f, 1f, 1f, 1f, 1f)
+        )
+        assertTrue(weighted[0].height > baseline[0].height)
+        assertTrue(weighted[1].height < baseline[1].height)
+        assertEquals(baseline[4].bottom, weighted[4].bottom, 0.01f)
+        for (i in weighted.indices) {
+            for (j in i + 1 until weighted.size) {
+                assertFalse(weighted[i].overlaps(weighted[j]))
+            }
+        }
+    }
+
+    @Test
+    fun nonFiniteWeightsProduceFinitePanelBounds() {
+        for (template in ComicPageLayoutTemplate.entries) {
+            val rects = ComicLayoutEngine.computePagePanelRects(
+                template, 1000f, 1500f,
+                customPanelWeights = listOf(Float.NaN, Float.POSITIVE_INFINITY, 1f, 1f, 1f)
+            )
+            assertTrue(rects.all {
+                it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+            })
+        }
+    }
+
+    @Test
     fun computePagePanelRects_heroAndUnevenTemplates_preserveExpectedProportions() {
         val heroTop = ComicLayoutEngine.computePagePanelRects(
             ComicPageLayoutTemplate.HERO_TOP_3,

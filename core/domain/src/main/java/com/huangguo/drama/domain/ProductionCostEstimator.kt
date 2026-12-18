@@ -40,7 +40,7 @@ data class ComicProductionStats(
 object ProductionCostEstimator {
     fun estimateComic(stats: ComicProductionStats, config: ImageModelConfig) = ProductionCostEstimate(
         totalShots = stats.panels,
-        pendingPanelShots = stats.panels - stats.ready,
+        pendingPanelShots = (stats.panels - stats.ready).coerceAtLeast(0),
         estimatedImageCalls = stats.imageCalls,
         imageCostCny = stats.imageCalls * imagePricePerCallCny(config),
         totalCostCny = stats.costCny,
@@ -96,7 +96,8 @@ object ProductionCostEstimator {
         val imageCalls = pendingPanels.size
         val imageCost = imageCalls * imagePricePerCallCny(imageProvider)
         val etaSec = imageCalls * imageEtaSecondsPerCall(imageProvider)
-        val summary = "待绘 $imageCalls 格 · 预估 ¥${"%.2f".format(imageCost)} · 约 ${ceil(etaSec / 60.0).toInt().coerceAtLeast(1)} 分钟"
+        val minutes = if (imageCalls == 0) 0 else ceil(etaSec / 60.0).toInt().coerceAtLeast(1)
+        val summary = "待绘 $imageCalls 格 · 预估 ¥${"%.2f".format(imageCost)} · 约 $minutes 分钟"
         return ProductionCostEstimate(
             totalShots = shots.size,
             pendingPanelShots = pendingPanels.size,

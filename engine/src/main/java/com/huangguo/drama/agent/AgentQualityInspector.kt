@@ -1,6 +1,5 @@
 package com.huangguo.drama.agent
 
-import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicPanelStatus

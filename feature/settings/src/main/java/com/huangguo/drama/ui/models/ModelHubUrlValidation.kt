@@ -1,10 +1,11 @@
 package com.huangguo.drama.ui.models
 
-fun isValidHttpUrl(url: String): Boolean {
-    val trimmed = url.trim()
-    if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-        return false
-    }
-    val afterScheme = trimmed.substringAfter("://")
-    return afterScheme.isNotBlank() && !afterScheme.startsWith("/") && !afterScheme.contains(" ")
-}
+import java.net.URI
+
+fun isValidHttpUrl(url: String): Boolean = runCatching {
+    val uri = URI(url.trim()).parseServerAuthority()
+    val host = uri.host.orEmpty()
+    (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)) &&
+        host.isNotBlank() && host.any { it.isLetterOrDigit() } &&
+        uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535)
+}.getOrDefault(false)

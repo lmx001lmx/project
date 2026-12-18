@@ -2,7 +2,6 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.media.moveFileAtomically
-import com.huangguo.drama.lanOnlyCleartext
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -48,7 +47,6 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.InetAddress
 import java.util.Base64
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
@@ -842,7 +840,7 @@ class ImageGenerationService(
                 ?: throw AdapterException(resp.code, "OpenAI 兼容局部重绘返回非 JSON 对象响应", resp.body)
             val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
             if (imageUrl.isNotBlank()) {
-                downloadImageToFile(imageUrl, outputFile, config.baseUrl)
+                downloadImageToFile(imageUrl, outputFile)
                 return GeneratedKeyframeResult(
                     localFile = outputFile,
                     remoteUrl = imageUrl,
@@ -981,7 +979,7 @@ class ImageGenerationService(
 
         val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
         if (imageUrl.isNotBlank()) {
-            downloadImageToFile(imageUrl, outputFile, config.baseUrl)
+            downloadImageToFile(imageUrl, outputFile)
             return GeneratedKeyframeResult(
                 localFile = outputFile,
                 remoteUrl = imageUrl,
@@ -1184,7 +1182,7 @@ class ImageGenerationService(
                             redactSensitiveText(pollResp.body)
                         )
                     }
-                    downloadImageToFile(imageUrl, outputFile, config.baseUrl)
+                    downloadImageToFile(imageUrl, outputFile)
                     return GeneratedKeyframeResult(
                         localFile = outputFile,
                         remoteUrl = imageUrl,
@@ -1265,9 +1263,9 @@ class ImageGenerationService(
         }
     }
 
-    private suspend fun downloadImageToFile(url: String, outputFile: File, providerBase: String) = withContext(Dispatchers.IO) {
+    private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
-        if (!isValidDownloadUrl(trimmedUrl, providerBase)) {
+        if (!isValidHttpUrl(trimmedUrl)) {
             throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
         }
         val request = try {
@@ -1276,25 +1274,36 @@ class ImageGenerationService(
             throw AdapterException(0, "关键帧图片下载地址格式无效")
         }
         outputFile.parentFile?.mkdirs()
-        val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
-        try {
-            support.executeCancellable(request, support.httpClient.mediaDownloads(providerBase)) { resp ->
-                if (!resp.isSuccessful) {
-                    val errBody = resp.body?.boundedText().orEmpty()
-                    throw AdapterException(resp.code, "下载关键帧图片失败 HTTP ${resp.code}", errBody)
+        for (attempt in 0..2) {
+            coroutineContext.ensureActive()
+            val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
+            try {
+                support.executeCancellable(request, support.httpClient) { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body?.boundedText().orEmpty()
+                        throw AdapterException(resp.code, "下载关键帧图片失败 HTTP ${resp.code}", errBody)
+                    }
+                    val body = resp.body ?: throw AdapterException(resp.code, "关键帧图片下载响应为空")
+                    if (tmpFile.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
+                        throw AdapterException(resp.code, "下载关键帧图片字节流为空")
+                    }
                 }
-                val body = resp.body ?: throw AdapterException(resp.code, "关键帧图片下载响应为空")
-                if (tmpFile.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
-                    throw AdapterException(resp.code, "下载关键帧图片字节流为空")
+                moveFileAtomically(tmpFile, outputFile)
+                return@withContext
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                val retryable = when (error) {
+                    is ResponseTooLargeException -> false
+                    is IOException -> true
+                    is AdapterException -> error.httpCode == 408 || error.httpCode == 429 || error.httpCode in 500..599
+                    else -> false
                 }
+                if (!retryable || attempt == 2) throw error
+            } finally {
+                tmpFile.delete()
             }
-            moveFileAtomically(tmpFile, outputFile)
-        } catch (ce: CancellationException) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw ce
-        } catch (t: Throwable) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw t
+            delay(500L * (attempt + 1))
         }
     }
 
@@ -1827,7 +1836,7 @@ class ImageHostUploader(
             if (publicUrl.isBlank()) {
                 throw AdapterException(resp.code, "免配置图床返回空响应", raw)
             }
-            if (!isValidPublicHttpUrl(publicUrl)) {
+            if (!isValidHttpUrl(publicUrl)) {
                 throw AdapterException(
                     resp.code,
                     "免配置图床返回非法 URL: ${redactSensitiveText(raw).take(240)}",
@@ -1849,7 +1858,7 @@ class ImageHostUploader(
         }
 
         val overrideUrl = config.publicUrlOverride.trim()
-        if (overrideUrl.isNotBlank() && !isValidPublicHttpUrl(overrideUrl)) {
+        if (overrideUrl.isNotBlank() && !isValidHttpUrl(overrideUrl)) {
             throw AdapterException(0, "图床公网访问地址覆盖项无效: ${overrideUrl.take(240)}")
         }
 
@@ -1872,7 +1881,7 @@ class ImageHostUploader(
                 )
             }
             val fallbackPublicUrl = uploadUrl.substringBefore("?")
-            if (overrideUrl.isBlank() && !isValidPublicHttpUrl(fallbackPublicUrl)) {
+            if (overrideUrl.isBlank() && !isValidHttpUrl(fallbackPublicUrl)) {
                 throw AdapterException(
                     resp.code,
                     "预签名直传公网地址无效: ${fallbackPublicUrl.take(240)}"
@@ -1945,7 +1954,7 @@ class ImageHostUploader(
                     raw
                 )
             }
-            if (!isValidPublicHttpUrl(publicUrl)) {
+            if (!isValidHttpUrl(publicUrl)) {
                 throw AdapterException(
                     resp.code,
                     "图床响应返回的公网 URL 非法: ${redactSensitiveText(publicUrl).take(240)}",
@@ -1956,7 +1965,7 @@ class ImageHostUploader(
         }
     }
 
-    private val uploadClient = httpClient.newBuilder().lanOnlyCleartext().sameOriginRedirects().build()
+    private val uploadClient = httpClient.newBuilder().sameOriginRedirects().build()
 
     private fun uploadProviderId(uploadUrl: String): String {
         val host = uploadUrl.trim().toHttpUrlOrNull()?.host?.trim()?.lowercase(Locale.ROOT)
@@ -2038,72 +2047,9 @@ class ImageHostUploader(
     }
 }
 
-private fun isValidDownloadUrl(url: String, providerBase: String): Boolean {
-    if (isValidPublicHttpUrl(url)) return true
-    val trimmedUrl = url.trim()
-    if (trimmedUrl.isBlank() || trimmedUrl.any { it.isWhitespace() }) return false
-    val parsedUrl = trimmedUrl.toHttpUrlOrNull() ?: return false
-    val parsedBase = providerBase.trim().toHttpUrlOrNull() ?: return false
-    if (!parsedUrl.scheme.equals("http", ignoreCase = true) && !parsedUrl.scheme.equals("https", ignoreCase = true)) {
-        return false
-    }
-    return hasSameOrigin(parsedUrl, parsedBase)
-}
-
-private fun isValidPublicHttpUrl(url: String): Boolean {
+private fun isValidHttpUrl(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isBlank() || trimmed.any { it.isWhitespace() }) return false
     val parsed = trimmed.toHttpUrlOrNull() ?: return false
-    if (!parsed.scheme.equals("http", ignoreCase = true) &&
-        !parsed.scheme.equals("https", ignoreCase = true)
-    ) {
-        return false
-    }
-    val host = parsed.host.trim()
-        .lowercase(Locale.ROOT)
-        .removePrefix("[")
-        .removeSuffix("]")
-        .trimEnd('.')
-    if (host.isBlank()) return false
-    if (host == "localhost" ||
-        host.endsWith(".localhost") ||
-        host == "metadata.google.internal" ||
-        host.endsWith(".metadata.google.internal")
-    ) {
-        return false
-    }
-    val isIpv4Literal = host.split('.').let { parts ->
-        parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } }
-    }
-    if (isIpv4Literal || host.contains(':')) {
-        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
-        if (addr.isAnyLocalAddress ||
-            addr.isLoopbackAddress ||
-            addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress ||
-            addr.isMulticastAddress
-        ) {
-            return false
-        }
-        val bytes = addr.address
-        if (bytes.size == 4) {
-            val a = bytes[0].toInt() and 0xFF
-            val b = bytes[1].toInt() and 0xFF
-            if (a == 0 ||
-                a == 10 ||
-                a == 127 ||
-                (a == 169 && b == 254) ||
-                (a == 172 && b in 16..31) ||
-                (a == 192 && b == 168)
-            ) {
-                return false
-            }
-        } else if (bytes.size == 16) {
-            // Reject IPv6 ULA (fc00::/7)
-            if ((bytes[0].toInt() and 0xfe) == 0xfc) {
-                return false
-            }
-        }
-    }
-    return true
+    return (parsed.scheme == "http" || parsed.scheme == "https") && parsed.host.isNotBlank()
 }

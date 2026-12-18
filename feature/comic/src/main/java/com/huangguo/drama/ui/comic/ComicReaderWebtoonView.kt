@@ -38,7 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -78,6 +77,7 @@ internal fun WebtoonStripReaderView(
     isBusy: Boolean,
     initialPanelIndex: Int?,
     initialPageIndex: Int,
+    bookmarkedPages: Set<Int> = emptySet(),
     previousChapter: ComicChapterSummary? = null,
     nextChapter: ComicChapterSummary? = null,
     onSelectChapter: (String) -> Unit = {},
@@ -123,18 +123,11 @@ internal fun WebtoonStripReaderView(
     val bannerOffset = if (missingCount > 0) 1 else 0
     val orderedPanels = remember(panels) { panels.sortedBy { it.panelIndex } }
     val firstIndex = remember(chapterId, orderedPanels, initialPanelIndex, initialPageIndex) {
-        val matched = orderedPanels.indexOfFirst {
-            if (initialPanelIndex != null) it.panelIndex == initialPanelIndex else it.pageIndex == initialPageIndex
-        }
-        if (matched >= 0) {
-            matched
-        } else if (initialPanelIndex == null && initialPageIndex in orderedPanels.indices) {
-            initialPageIndex
-        } else {
-            -1
-        }
+        val target = initialPanelIndex ?: initialPageIndex
+        orderedPanels.indexOfFirst { it.panelIndex == target }.takeIf { it >= 0 }
+            ?: orderedPanels.indexOfLast { it.panelIndex <= target }.coerceAtLeast(0)
     }
-    val initialListIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset
+    val initialListIndex = firstIndex + bannerOffset
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
     val zoom = remember(chapterId) { ComicZoomState() }
     val scope = rememberCoroutineScope()
@@ -147,12 +140,11 @@ internal fun WebtoonStripReaderView(
                 .takeIf { it >= 0 }
                 ?: initialPanelIndex.coerceIn(0, orderedPanels.lastIndex)
             listState.scrollToItem(matchedIdx + bannerOffset)
-        } else if (firstIndex >= 0) {
+        } else {
             listState.scrollToItem(firstIndex + bannerOffset)
         }
     }
 
-    // 顶部 Banner 占据列表第 0 项，其原始分格索引为 -1，此时进度必须是 0
     val rawVisiblePanelIdx by remember(bannerOffset) {
         derivedStateOf { listState.firstVisibleItemIndex - bannerOffset }
     }
@@ -167,28 +159,12 @@ internal fun WebtoonStripReaderView(
         }
     }
 
-    var hasScrolled by remember(chapterId) { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            hasScrolled = true
-        }
-    }
-
     LaunchedEffect(chapterId, orderedPanels, bannerOffset) {
-        val hasDistinctPages = orderedPanels.any { it.pageIndex > 0 }
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { firstVisible ->
-                if (firstIndex < 0 && !hasScrolled && firstVisible == initialListIndex) {
-                    return@collect
-                }
                 val panelIdx = (firstVisible - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
-                val pageIdx = if (hasDistinctPages) {
-                    orderedPanels.getOrNull(panelIdx)?.pageIndex?.coerceAtLeast(0) ?: panelIdx
-                } else {
-                    panelIdx
-                }
-                onActivePageChanged(pageIdx)
+                onActivePageChanged(orderedPanels[panelIdx].panelIndex)
             }
     }
 
@@ -207,6 +183,9 @@ internal fun WebtoonStripReaderView(
             .fillMaxSize()
             .comicZoomGestures(
                 state = zoom,
+                onVerticalPan = { delta ->
+                    delta + listState.dispatchRawDelta(-delta / zoom.scale) * zoom.scale
+                },
                 onTap = { offset ->
                     handleComicReaderTap(
                         x = offset.x,
@@ -226,6 +205,17 @@ internal fun WebtoonStripReaderView(
             color = HuangguoColors.MangoGold,
             trackColor = HuangguoColors.SandContainer
         )
+
+        if (zoom.isZoomed) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    text = "重置缩放",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { zoom.reset() }.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         LazyColumn(
             state = listState,
@@ -292,6 +282,7 @@ internal fun WebtoonStripReaderView(
                 WebtoonPanelCard(
                     panel = panel,
                     isBusy = isBusy,
+                    isBookmarked = panel.panelIndex in bookmarkedPages,
                     zoom = zoom,
                     onImageClick = {
                         if (panel.imagePath.isNotBlank()) {
@@ -332,6 +323,7 @@ internal fun WebtoonStripReaderView(
 private fun WebtoonPanelCard(
     panel: ComicPanel,
     isBusy: Boolean,
+    isBookmarked: Boolean,
     zoom: ComicZoomState,
     onImageClick: () -> Unit,
     onLeftEdgeClick: () -> Unit,
@@ -428,6 +420,9 @@ private fun WebtoonPanelCard(
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
+                if (isBookmarked) {
+                    Text(text = "书签", color = HuangguoColors.MangoGold, fontSize = 10.5.sp)
+                }
                 if (panel.status == ComicPanelStatus.RENDERING) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(10.dp),

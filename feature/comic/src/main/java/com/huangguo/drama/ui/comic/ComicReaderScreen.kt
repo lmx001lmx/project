@@ -281,6 +281,7 @@ fun ComicReaderScreen(
                         isBusy = isBusy,
                         initialPanelIndex = initialPanelIndex,
                         initialPageIndex = chapter.lastReadPageIndex,
+                        bookmarkedPages = bookmarkedPages,
                         previousChapter = prevChapterSummary,
                         nextChapter = nextChapterSummary,
                         onSelectChapter = onSelectChapter,
@@ -297,6 +298,7 @@ fun ComicReaderScreen(
                 ComicFormat.MANGA_PAGE -> {
                     MangaPageReaderView(
                         chapterId = chapter.id,
+                        contentVersion = chapter.contentVersion,
                         pages = chapter.pages,
                         panels = chapter.panels,
                         isBusy = isBusy,
@@ -314,6 +316,8 @@ fun ComicReaderScreen(
                         onChangePageLayout = onChangePageLayout,
                         onPanelPreviewClick = { viewingPanelId = it.id },
                         onPanelEditClick = { editingPanelId = it.id },
+                        onReviewPanel = { onInspectChapterQuality(false, it) },
+                        onRegeneratePanel = onRegeneratePanel,
                         onRenderMissingPanels = onRenderMissingPanels
                     )
                 }
@@ -634,15 +638,9 @@ fun ComicReaderScreen(
                 initialTab = initialTab,
                 isBusy = isBusy,
                 onDismiss = { inpaintTarget = null },
-                onSubmitRegionInpaint = { pId, mask, instr, hint ->
-                    inpaintTarget = null
-                    studioCallbacks.onSubmitRegionInpaint(pId, mask, instr, hint)
-                },
+                onSubmitRegionInpaint = studioCallbacks.onSubmitRegionInpaint,
                 onGenerateCandidates = studioCallbacks.onGeneratePanelCandidates,
-                onSelectCandidate = { pId, candId ->
-                    inpaintTarget = null
-                    studioCallbacks.onSelectPanelCandidate(pId, candId)
-                }
+                onSelectCandidate = studioCallbacks.onSelectPanelCandidate
             )
         } else {
             AlertDialog(

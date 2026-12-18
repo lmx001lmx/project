@@ -30,7 +30,7 @@ data class ProjectArcConfig(
  * 项目卷/弧（Volume / Story Arc）侧车 JSON 存储，位于 `sidecarRootDir/project_arcs/`，零 Room Schema 变更。
  *
  * 每个项目独立持久化至 `project_arcs_<projectId>.json`，采用 `.tmp` + `fsync` + 原子重命名，
- * 损坏 JSON 自动降级为空配置。
+ * 损坏 JSON 仅在展示时降级为空配置，修改前必须读取成功。
  */
 class ProjectArcStore(sidecarRootDir: File) {
 
@@ -53,6 +53,7 @@ class ProjectArcStore(sidecarRootDir: File) {
         val cleanId = config.projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
         return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanId)) {
+            readConfigForMutationLocked(cleanId)
             val normalized = normalizeConfig(config.copy(projectId = cleanId), System.currentTimeMillis())
             writeConfigAtomicallyLocked(cleanId, normalized)
             normalized
@@ -68,7 +69,7 @@ class ProjectArcStore(sidecarRootDir: File) {
         val claimedEpSet = cleanEpIds.toSet()
 
         return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
-            val current = readConfigLocked(cleanProjectId)
+            val current = readConfigForMutationLocked(cleanProjectId)
             val sanitizedArc = arc.copy(
                 id = cleanArcId,
                 title = cleanTitle,
@@ -118,7 +119,7 @@ class ProjectArcStore(sidecarRootDir: File) {
         val targetEpIds = episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val targetEpSet = targetEpIds.toSet()
         return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
-            val current = readConfigLocked(cleanProjectId)
+            val current = readConfigForMutationLocked(cleanProjectId)
 
             var foundArc = false
             val updatedArcs = current.arcs.map { arc ->
@@ -163,7 +164,7 @@ class ProjectArcStore(sidecarRootDir: File) {
                 return@withCanonicalPathLock readConfigLocked(cleanProjectId)
             }
 
-            val current = readConfigLocked(cleanProjectId)
+            val current = readConfigForMutationLocked(cleanProjectId)
             val newIdSet = cleanNewIds.toSet()
             val replacement = if (cleanSourceId in newIdSet) {
                 cleanNewIds
@@ -209,7 +210,7 @@ class ProjectArcStore(sidecarRootDir: File) {
     /** Keep the surviving chapter's arc, or inherit the removed chapter's arc when unassigned. */
     internal fun syncAfterEpisodeMerge(projectId: String, survivor: String, removed: String) {
         ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(projectId)) {
-            val current = readConfigLocked(projectId)
+            val current = readConfigForMutationLocked(projectId)
             val assigned = current.arcs.any { survivor in it.episodeIds }
             val arcs = current.arcs.map { arc ->
                 arc.copy(episodeIds = arc.episodeIds.mapNotNull { id ->
@@ -233,7 +234,7 @@ class ProjectArcStore(sidecarRootDir: File) {
         if (cleanProjectId.isEmpty()) return ProjectArcConfig(projectId = "")
         val deletedSet = deletedEpisodeIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
-            val current = readConfigLocked(cleanProjectId)
+            val current = readConfigForMutationLocked(cleanProjectId)
             if (deletedSet.isEmpty()) return@withCanonicalPathLock current
 
             var changed = false
@@ -255,6 +256,16 @@ class ProjectArcStore(sidecarRootDir: File) {
             writeConfigAtomicallyLocked(cleanProjectId, updated)
             updated
         }
+    }
+
+    private fun readConfigForMutationLocked(projectId: String): ProjectArcConfig {
+        val file = getArcFile(projectId)
+        if (Files.notExists(file.toPath())) {
+            return ProjectArcConfig(projectId = projectId, arcs = emptyList(), updatedAtMs = 0L)
+        }
+        val parsed = json.decodeFromString<ProjectArcConfig>(file.readText(Charsets.UTF_8))
+        require(parsed.projectId.isBlank() || parsed.projectId == projectId) { "分卷配置项目归属不符" }
+        return normalizeConfig(parsed.copy(projectId = projectId), parsed.updatedAtMs)
     }
 
     private fun readConfigLocked(projectId: String): ProjectArcConfig {

@@ -44,6 +44,27 @@ class ChapterFidelityAuditTest {
     }
 
     @Test
+    fun speechModifiersDoNotBecomePartOfTheSpeakerName() {
+        val actor = CharacterAsset("shen", "p", "沈砚", "主角", "短发", "黑衣")
+        for (verb in listOf("沉声说道", "冷笑道", "低声问道")) {
+            val source = "沈砚$verb：“等我。”"
+            val correct = shot.copy(dialogue = "沈砚：等我。", characterIds = listOf(actor.id))
+            assertEquals(DialogueStatus.MATCHED, NovelFidelityChecker.checkDialogues(source, listOf(correct), listOf(actor)).single().status)
+            assertEquals(DialogueStatus.WRONG_SPEAKER, NovelFidelityChecker.checkDialogues(source, listOf(correct.copy(dialogue = "苏晚：等我。")), listOf(actor)).single().status)
+        }
+    }
+
+    @Test
+    fun latinCharacterNamesRequireWholeWordsAndEmptyWorkHasZeroEta() {
+        val actor = CharacterAsset("ann", "p", "Ann", "主角", "short hair", "coat")
+        val report = NovelFidelityChecker.analyze(episode.copy(sourceNovelText = "Anna arrived."), listOf(shot), listOf(actor))
+        assertTrue(report.missingCharacterIds.isEmpty())
+        val estimate = com.huangguo.drama.domain.ProductionCostEstimator.estimateEpisode(emptyList())
+        assertEquals(0, estimate.estimatedSeconds)
+        assertTrue(estimate.summary.endsWith("约 0 分钟"))
+    }
+
+    @Test
     fun bothPatchActionsRequireSourceIdentityAndAnActualAnchor() {
         val generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
         val missing = NovelFidelityChecker.checkDialogues("“我不走。”", listOf(shot), emptyList())

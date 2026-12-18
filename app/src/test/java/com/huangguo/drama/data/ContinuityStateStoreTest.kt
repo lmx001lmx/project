@@ -102,6 +102,37 @@ class ContinuityStateStoreTest {
     }
 
     @Test
+    fun `active toggle persists without changing episode range or another project`() {
+        val (store, dir) = newStore()
+        val entry = ContinuityEntry(
+            id = "costume",
+            projectId = "proj_1",
+            category = ContinuityCategory.COSTUME,
+            subjectName = "林默",
+            description = "深蓝西装",
+            startEpisodeIndex = 2,
+            endEpisodeIndex = 4,
+            updatedAtMs = 1000L
+        )
+        store.upsertEntry(entry)
+        val other = entry.copy(projectId = "proj_other", description = "白色衬衫")
+        store.upsertEntry(other)
+
+        assertTrue(store.setEntryActive("proj_1", entry.id, false))
+        val reloaded = ContinuityStateStore(dir)
+        val inactive = reloaded.listEntries("proj_1").single()
+        assertEquals(entry.copy(isActive = false, updatedAtMs = inactive.updatedAtMs), inactive)
+        assertTrue(reloaded.resolveActiveForEpisode("proj_1", 3).isEmpty())
+        assertEquals(other, reloaded.listEntries("proj_other").single())
+        assertFalse(reloaded.setEntryActive("proj_1", "missing", true))
+
+        assertTrue(reloaded.setEntryActive("proj_1", entry.id, true))
+        val enabled = ContinuityStateStore(dir)
+        assertEquals(entry.id, enabled.resolveActiveForEpisode("proj_1", 4).single().id)
+        assertTrue(enabled.resolveActiveForEpisode("proj_1", 5).isEmpty())
+    }
+
+    @Test
     fun `resolveActiveForEpisode filters by episode range active flag and involvedSubjects`() {
         val (store, _) = newStore()
         store.replaceAll(

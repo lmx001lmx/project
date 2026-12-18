@@ -37,7 +37,7 @@ jobs:
         run: ./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
 
       - name: Run Lint & Release build verification
-        run: ./gradlew lintDebug assembleRelease --stacktrace --console=plain
+        run: ./gradlew lintDebug lintRelease assembleRelease --stacktrace --console=plain
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -68,4 +68,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-lint-reports
-          path: app/build/reports/lint-results-debug.*
+          path: app/build/reports/lint-results-*

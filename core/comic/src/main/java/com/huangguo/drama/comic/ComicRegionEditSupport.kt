@@ -12,11 +12,13 @@ import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
+@kotlinx.serialization.Serializable
 enum class ComicRegionEditMode(val label: String) {
     MASK_NATIVE("蒙版原生编辑"),
     REFERENCE_REDRAW("参考重绘")
 }
 
+@kotlinx.serialization.Serializable
 data class ComicRegionEditReport(
     val mode: ComicRegionEditMode,
     val maskNativeSupported: Boolean = false,

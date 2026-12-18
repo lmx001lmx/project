@@ -1,14 +1,12 @@
 package com.huangguo.drama.data
 import com.huangguo.drama.domain.model.ComicAspectRatio
 
-import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
 
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
-import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import com.huangguo.drama.data.local.StoryboardShotEntity
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -244,7 +242,6 @@ class DramaRepository(
     val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
-            .lanOnlyCleartext()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

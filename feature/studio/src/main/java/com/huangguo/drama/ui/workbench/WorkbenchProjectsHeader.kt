@@ -193,7 +193,7 @@ internal fun WorkbenchProjectQuickAccessPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "配置 Seedance / 可灵 / 海螺 / 万相",
+                        text = "配置漫画生图与视觉模型",
                         color = HuangguoColors.TextMuted,
                         fontSize = 10.sp,
                         maxLines = 1,

@@ -271,6 +271,7 @@ internal fun QueueCheckpointCard(
     checkpoint: BatchCheckpointUiItem,
     onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit,
     onDiscardCheckpoint: (String) -> Unit,
+    onOpenProject: (String) -> Unit,
 ) {
     val modeLabel = formatWorkModeLabel(checkpoint.mode)
     val modeStyle = resolveQueueModeBadgeStyle(checkpoint.mode, modeLabel)
@@ -359,6 +360,19 @@ internal fun QueueCheckpointCard(
                     fontSize = 11.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "累计费用 ¥${String.format(java.util.Locale.US, "%.2f", checkpoint.accumulatedCostCny.coerceAtLeast(0.0))}",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            if (checkpoint.projectId.isNotBlank()) {
+                Text(
+                    text = "打开项目",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { onOpenProject(checkpoint.projectId) }.padding(vertical = 4.dp)
                 )
             }
             checkpoint.failedEpisodeMessages.forEach { (id, reason) ->

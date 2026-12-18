@@ -234,6 +234,18 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
             selectedEpisodeId,
         ),
+        onAddContinuityStateWithEndEpisode = storyboardWiringOnAddContinuityStateWithEndEpisode(
+            project,
+            wave3Actions,
+            scope,
+            session,
+            selectedEpisodeId,
+        ),
+        onToggleContinuityStateActive = storyboardWiringOnToggleContinuityStateActive(
+            wave3Actions,
+            scope,
+            session,
+        ),
         onDeleteContinuityState = storyboardWiringOnDeleteContinuityState(
             wave3Actions,
             scope,

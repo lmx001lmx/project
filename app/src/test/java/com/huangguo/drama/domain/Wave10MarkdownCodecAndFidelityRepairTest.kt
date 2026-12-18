@@ -255,6 +255,12 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         val recovered: ProjectArcConfig = ProjectArcStore(sidecarDir).getArcConfig(projectId)
         assertEquals(projectId, recovered.projectId)
         assertTrue(recovered.arcs.isEmpty())
+        val original = arcFile.readText()
+        assertTrue(runCatching { store.saveArcConfig(recovered) }.isFailure)
+        assertTrue(runCatching {
+            store.upsertArc(projectId, StoryArcGroup(id = "new_arc", title = "新卷"))
+        }.isFailure)
+        assertEquals(original, arcFile.readText())
     }
 
     @Test

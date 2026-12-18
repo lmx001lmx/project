@@ -71,9 +71,40 @@ fun PromptPresetLibraryPanel(
     val customPresets = remember(presets) { presets.filter { !it.isBuiltIn } }
     val displayedPresets = if (activeTab == 0) builtInPresets else customPresets
     var selectedShotId by remember(episodeId) { mutableStateOf<String?>(null) }
+    var deleteTarget by remember(episodeId) { mutableStateOf<PromptPresetUiItem?>(null) }
+    var applyUnlockedTarget by remember(episodeId) { mutableStateOf<PromptPresetUiItem?>(null) }
     val availableShots = shots.filter { it.episodeId == episodeId && it.id !in lockedShotIds }
     val selectedShot = availableShots.firstOrNull { it.id == selectedShotId }
     val selectedLabel = selectedShot?.let { "第 ${it.shotIndex} 格" }.orEmpty()
+
+    deleteTarget?.let { preset ->
+        DestructiveActionDialog(
+            title = "删除自定义预设？",
+            message = "将删除自定义预设「${preset.name.ifBlank { "未命名预设" }}」。此操作无法撤销。",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                if (customPresets.any { it.id == preset.id }) {
+                    onDeleteCustomPreset?.invoke(preset.id)
+                }
+            }
+        )
+    }
+
+    applyUnlockedTarget?.let { preset ->
+        DestructiveActionDialog(
+            title = "批量套用预设？",
+            message = "将把预设「${preset.name.ifBlank { "未命名预设" }}」套用到本章未锁定的 ${availableShots.size} 格分镜。",
+            onDismiss = { applyUnlockedTarget = null },
+            onConfirm = {
+                applyUnlockedTarget = null
+                if (availableShots.isNotEmpty()) {
+                    onApplyToUnlockedShots(preset)
+                }
+            },
+            confirmLabel = "确认套用"
+        )
+    }
 
     Wave3CollapsiblePanelCard(
         title = "漫画画面预设库",
@@ -299,9 +330,9 @@ fun PromptPresetLibraryPanel(
                         selectedShotLabel = selectedLabel,
                         unlockedShotCount = availableShots.size,
                         onApplyToSelectedShot = { selectedShot?.let { onApplyToSelectedShot(it.id, preset) } },
-                        onApplyToUnlockedShots = { onApplyToUnlockedShots(preset) },
+                        onApplyToUnlockedShots = { if (availableShots.isNotEmpty()) applyUnlockedTarget = preset },
                         onDeleteCustomPreset = if (!preset.isBuiltIn && onDeleteCustomPreset != null) {
-                            { onDeleteCustomPreset(preset.id) }
+                            { deleteTarget = preset }
                         } else {
                             null
                         }

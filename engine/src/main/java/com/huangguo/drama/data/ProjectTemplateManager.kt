@@ -1,12 +1,10 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.media.moveFileAtomically
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * 漫画风格模板。defaultPlatformName 保存画幅比例或旧版平台名，字幕字段仅用于兼容旧模板。
@@ -171,24 +169,15 @@ object ProjectTemplateManager {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tempFile = File(parent ?: outputFile.absoluteFile.parentFile, "${outputFile.name}.tmp")
-        FileOutputStream(tempFile).use { fos ->
-            fos.write(content.toByteArray(Charsets.UTF_8))
-            fos.fd.sync()
-        }
+        val tempFile = File.createTempFile("template_${outputFile.name}.", ".tmp", outputFile.absoluteFile.parentFile)
         try {
-            Files.move(
-                tempFile.toPath(),
-                outputFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                tempFile.toPath(),
-                outputFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.fd.sync()
+            }
+            moveFileAtomically(tempFile, outputFile)
+        } finally {
+            tempFile.delete()
         }
         return outputFile
     }

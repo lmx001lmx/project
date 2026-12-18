@@ -71,6 +71,7 @@ import com.huangguo.drama.comic.ComicPage
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicReadingDirection
+import com.huangguo.drama.comic.comicReadingPages
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import com.huangguo.drama.comic.ComicLayoutEngine
@@ -83,6 +84,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun MangaPageReaderView(
     chapterId: String,
+    contentVersion: Long = 0,
     pages: List<ComicPage>,
     panels: List<ComicPanel>,
     isBusy: Boolean,
@@ -100,38 +102,13 @@ internal fun MangaPageReaderView(
     onChangePageLayout: (Int, ComicPageLayoutTemplate) -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    onReviewPanel: (String) -> Unit = {},
+    onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit
 ) {
     val panelById = remember(panels) { panels.associateBy { it.id } }
 
-    // 若 pages 尚未生成，则按 panel.pageIndex（或每 4 格一页）构建预览分页
-    val effectivePages = remember(pages, panels) {
-        if (pages.isNotEmpty()) {
-            pages.sortedBy { it.pageIndex }
-        } else if (panels.isNotEmpty()) {
-            val ordered = panels.sortedBy { it.panelIndex }
-            val grouped = ordered.groupBy { it.pageIndex.coerceAtLeast(0) }
-            if (grouped.size > 1) {
-                grouped.entries.sortedBy { it.key }.map { (pageIdx, pagePanels) ->
-                    ComicPage(
-                        pageIndex = pageIdx,
-                        panelIds = pagePanels.map { it.id },
-                        renderedPagePath = ""
-                    )
-                }
-            } else {
-                ordered.chunked(4).mapIndexed { idx, chunk ->
-                    ComicPage(
-                        pageIndex = idx,
-                        panelIds = chunk.map { it.id },
-                        renderedPagePath = ""
-                    )
-                }
-            }
-        } else {
-            emptyList()
-        }
-    }
+    val effectivePages = remember(pages, panels) { comicReadingPages(pages, panels) }
 
     if (effectivePages.isEmpty()) {
         Box(
@@ -250,6 +227,7 @@ internal fun MangaPageReaderView(
             val fallbackZoom = remember(pagePos) { ComicZoomState() }
             MangaSinglePageContent(
                 page = page,
+                contentVersion = contentVersion,
                 rightToLeft = isRightToLeft,
                 displayPageNumber = pagePos + 1,
                 totalPages = effectivePages.size,
@@ -262,6 +240,8 @@ internal fun MangaPageReaderView(
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
+                onReviewPanel = onReviewPanel,
+                onRegeneratePanel = onRegeneratePanel,
                 onRenderMissingPanels = onRenderMissingPanels,
                 onNavigateToPage = { target ->
                     coroutineScope.launch { pagerState.animateScrollToPage(target) }
@@ -406,6 +386,7 @@ internal fun MangaPageReaderView(
 @Composable
 private fun MangaSinglePageContent(
     page: ComicPage,
+    contentVersion: Long,
     rightToLeft: Boolean,
     displayPageNumber: Int,
     totalPages: Int,
@@ -418,13 +399,16 @@ private fun MangaSinglePageContent(
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    onReviewPanel: (String) -> Unit = {},
+    onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit,
     onNavigateToPage: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val renderedPagePath = page.renderedPagePath
-    var readable by remember(renderedPagePath) { mutableStateOf(false) }
-    LaunchedEffect(renderedPagePath) {
+    val renderKey = "${renderedPagePath}_v$contentVersion"
+    var readable by remember(renderKey) { mutableStateOf(false) }
+    LaunchedEffect(renderKey) {
         readable = renderedPagePath.isNotBlank() && withContext(Dispatchers.IO) {
             ComicExporter.isDecodableImage(File(renderedPagePath))
         }
@@ -481,6 +465,7 @@ private fun MangaSinglePageContent(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(resolveComicImageModel(renderedPagePath))
+                        .memoryCacheKey(renderKey)
                         .crossfade(true)
                         .build(),
                     contentDescription = "第${displayPageNumber}页漫画",
@@ -510,7 +495,6 @@ private fun MangaSinglePageContent(
                 }
             }
 
-            // 页下分格快捷查看/气泡编辑条
             if (pagePanels.isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -543,6 +527,22 @@ private fun MangaSinglePageContent(
                                 color = HuangguoColors.TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "质检",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable(enabled = !isBusy) { onReviewPanel(panel.id) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                text = "重绘",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable(enabled = !isBusy) { onRegeneratePanel(panel.id, null) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }

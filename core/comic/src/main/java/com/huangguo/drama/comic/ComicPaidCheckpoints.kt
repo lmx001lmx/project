@@ -140,9 +140,6 @@ fun File.loadAdaptationParts(
     }
     if (saved.requestDigest != digest) return mutableMapOf()
     check(saved.chunkCount == counts.size)
-    saved.completedParts.forEach { (index, part) ->
-        counts[index]?.let { check(part.chapter.panels.size == it) }
-    }
     return saved.completedParts.toMutableMap()
 }
 
@@ -182,4 +179,48 @@ fun File.loadCandidateCheckpoint(digest: String, count: Int): CandidateResumeChe
             ComicPublishManifest.sha256Hex(image) == entry.imageDigest && ComicExporter.isDecodableImage(image))
     }
     return saved
+}
+
+@Serializable
+private data class PaidPanelImage(
+    val requestDigest: String,
+    val imageDigest: String,
+    val regionReport: ComicRegionEditReport? = null
+)
+
+@Serializable
+private data class PaidPanelReview(val digest: String, val report: ComicPanelQualityReport)
+
+fun File.loadPaidPanelReview(digest: String): ComicPanelQualityReport? {
+    val saved = readPaidCheckpoint()?.let { Json.decodeFromString<PaidPanelReview>(it) } ?: return null
+    return saved.report.takeIf { saved.digest == digest && it.status != ComicQualityStatus.VISION_ERROR }
+}
+
+fun File.savePaidPanelReview(digest: String, report: ComicPanelQualityReport) {
+    if (report.status != ComicQualityStatus.VISION_ERROR) {
+        writePaidCheckpoint(Json.encodeToString(PaidPanelReview(digest, report)))
+    }
+}
+
+data class ResumedPanelImage(val file: File, val regionReport: ComicRegionEditReport?)
+
+fun File.loadPaidPanelImage(digest: String): ResumedPanelImage? {
+    val image = File(checkNotNull(parentFile), "image.png")
+    val content = readPaidCheckpoint()
+    if (content == null) {
+        check(Files.notExists(image.toPath(), LinkOption.NOFOLLOW_LINKS))
+        return null
+    }
+    val saved = Json.decodeFromString<PaidPanelImage>(content)
+    check(saved.requestDigest == digest)
+    check(Files.isRegularFile(image.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+        ComicPublishManifest.sha256Hex(image) == saved.imageDigest && ComicExporter.isDecodableImage(image))
+    return ResumedPanelImage(image, saved.regionReport)
+}
+
+fun File.savePaidPanelImage(digest: String, source: File, regionReport: ComicRegionEditReport? = null) {
+    val image = File(checkNotNull(parentFile), "image.png")
+    val imageDigest = ComicPublishManifest.sha256Hex(source)
+    ComicExporter.writeFileAtomically(image) { sink -> source.inputStream().use { it.copyTo(sink) } }
+    writePaidCheckpoint(Json.encodeToString(PaidPanelImage(digest, imageDigest, regionReport)))
 }

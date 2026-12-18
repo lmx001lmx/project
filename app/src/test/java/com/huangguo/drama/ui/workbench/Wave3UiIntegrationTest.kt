@@ -125,8 +125,10 @@ class Wave3UiIntegrationTest {
         )
         composeRule.onNodeWithText("苏晚").assertIsDisplayed()
 
-        // 删除一条既有状态
+        // 删除一条既有状态（二次确认）
         composeRule.onNodeWithTag("${Wave3TestTags.CONTINUITY_DELETE_PREFIX}c1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("确认删除").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("c1"), deletedIds)
         composeRule.onNodeWithTag("${Wave3TestTags.CONTINUITY_ITEM_PREFIX}c1").assertDoesNotExist()
@@ -215,14 +217,18 @@ class Wave3UiIntegrationTest {
         composeRule.onNodeWithText("第 2 格").assertDoesNotExist()
         composeRule.onNodeWithTag("${Wave3TestTags.PRESET_APPLY_UNLOCKED_PREFIX}builtin_noir").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("确认套用").performClick()
+        composeRule.waitForIdle()
         assertEquals(listOf("shot_2" to "builtin_noir"), appliedToSelected)
         assertEquals(listOf("builtin_noir"), appliedToUnlocked)
 
-        // 切换到自定义预设标签页并删除已有自定义预设
+        // 切换到自定义预设标签页并删除已有自定义预设（二次确认）
         composeRule.onNodeWithTag(Wave3TestTags.PRESET_TAB_CUSTOM).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("残阳古道柔焦").assertIsDisplayed()
         composeRule.onNodeWithTag("${Wave3TestTags.PRESET_DELETE_PREFIX}custom_gold").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("确认删除").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("custom_gold"), deletedCustom)
 

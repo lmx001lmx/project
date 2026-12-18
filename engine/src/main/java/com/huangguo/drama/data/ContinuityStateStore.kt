@@ -231,6 +231,22 @@ class ContinuityStateStore(private val baseDir: File) {
         lastSorted
     }
 
+    fun setEntryActive(projectId: String, entryId: String, active: Boolean): Boolean = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        val normalizedEntryId = entryId.trim()
+        val file = storeFileFor(normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId)
+        val entry = existing.firstOrNull { it.id == normalizedEntryId } ?: return@synchronized false
+        if (entry.isActive != active) {
+            val updated = entry.copy(isActive = active, updatedAtMs = System.currentTimeMillis())
+            val entries = sortEntries(existing.map { if (it.id == normalizedEntryId) updated else it })
+            writeEntriesAtomicallyLocked(file, normalizedProjectId, entries)
+            deleteLegacyFilesQuietly(normalizedProjectId)
+        }
+        true
+    }
+
     fun deleteEntry(projectId: String, entryId: String): List<ContinuityEntry> = synchronized(lock) {
         val normalizedProjectId = projectId.trim()
         val normalizedEntryId = entryId.trim()

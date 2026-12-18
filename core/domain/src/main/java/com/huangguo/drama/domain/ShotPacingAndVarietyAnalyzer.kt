@@ -44,7 +44,7 @@ object ShotPacingAndVarietyAnalyzer {
     private data class Framing(val shotIndex: Int, val scale: String?)
 
     fun analyze(shots: List<StoryboardShot>): ShotPacingReport =
-        analyzeFraming(shots.map { Framing(it.shotIndex, it.scale.name) })
+        analyzeFraming(shots.sortedBy { it.shotIndex }.map { Framing(it.shotIndex, it.scale.name) })
 
     fun analyzeComic(angles: List<Pair<Int, String>>): ShotPacingReport {
         val frames = angles.sortedBy { it.first }.map { (index, raw) ->
@@ -123,11 +123,15 @@ object ShotPacingAndVarietyAnalyzer {
         val scales = ShotScale.entries
         val result = shots.toMutableList()
         var run = 1
-        for (i in 1 until result.size) {
-            if (result[i].scale == result[i - 1].scale) {
+        val indexes = shots.indices.sortedBy { shots[it].shotIndex }
+        for (position in 1 until indexes.size) {
+            val i = indexes[position]
+            val previous = result[indexes[position - 1]]
+            if (result[i].scale == previous.scale) {
                 run++
                 if (run > MAX_CONSECUTIVE_SCALE && result[i].id !in lockedShotIds) {
-                    val alt = scales.firstOrNull { it != result[i - 1].scale && it != result.getOrNull(i + 1)?.scale }
+                    val nextScale = indexes.getOrNull(position + 1)?.let { result[it].scale }
+                    val alt = scales.firstOrNull { it != previous.scale && it != nextScale }
                         ?: ShotScale.MS
                     result[i] = result[i].copy(scale = alt)
                     run = 1

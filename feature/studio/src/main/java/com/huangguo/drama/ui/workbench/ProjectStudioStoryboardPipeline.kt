@@ -90,6 +90,8 @@ internal fun StoryboardPipelineTab(
     continuityWarningSummary: String = "",
     isExtractingContinuity: Boolean = false,
     onAddContinuityState: (ContinuityCategoryUi, String, String) -> Unit = { _, _, _ -> },
+    onAddContinuityStateWithEndEpisode: ((ContinuityCategoryUi, String, String, Int?) -> Unit)? = null,
+    onToggleContinuityStateActive: ((String, Boolean) -> Unit)? = null,
     onDeleteContinuityState: (String) -> Unit = {},
     onAutoExtractContinuity: () -> Unit = {},
     promptPresets: List<PromptPresetUiItem> = emptyList(),
@@ -330,6 +332,8 @@ internal fun StoryboardPipelineTab(
                         continuityWarningSummary = continuityWarningSummary,
                         isExtractingContinuity = isExtractingContinuity,
                         onAddContinuityState = onAddContinuityState,
+                        onAddContinuityStateWithEndEpisode = onAddContinuityStateWithEndEpisode,
+                        onToggleContinuityStateActive = onToggleContinuityStateActive,
                         onDeleteContinuityState = onDeleteContinuityState,
                         onAutoExtractContinuity = onAutoExtractContinuity,
                         promptPresets = promptPresets,
@@ -447,25 +451,30 @@ internal fun StoryboardPipelineTab(
                 characters = characters,
                 scenes = scenes,
                 onUploadLocalImage = onUploadLocalImage,
-                onDismiss = { if (!creatingShot) editingShot = null },
+                onDismiss = { if (!creatingShot) { editingShot = null; dialogError = null } },
                 onSave = { updated ->
                     if (newShotId != target.id && onSaveEditedShot != null) {
-                        if (!creatingShot) scope.launch {
+                        if (!creatingShot) {
                             creatingShot = true
-                            try {
-                                onSaveEditedShot(target, updated).fold(
-                                    onSuccess = { editingShot = null },
-                                    onFailure = { dialogError = "保存失败：${it.message}" }
-                                )
-                            } finally {
-                                creatingShot = false
+                            dialogError = null
+                            scope.launch {
+                                try {
+                                    onSaveEditedShot(target, updated).fold(
+                                        onSuccess = { editingShot = null },
+                                        onFailure = { dialogError = "保存失败：${it.message}" }
+                                    )
+                                } finally {
+                                    creatingShot = false
+                                }
                             }
                         }
                     } else if (newShotId != target.id || onCreateShot == null) {
+                        dialogError = null
                         onSaveShot(updated)
                         editingShot = null
                     } else if (!creatingShot) {
                         creatingShot = true
+                        dialogError = null
                         scope.launch {
                             try {
                                 onCreateShot(updated).fold(
@@ -473,7 +482,7 @@ internal fun StoryboardPipelineTab(
                                         editingShot = null
                                         onStatusMessage("已新增分镜 #${it.shotIndex}")
                                     },
-                                    onFailure = { onStatusMessage("新增失败：${it.message}") }
+                                    onFailure = { dialogError = "新增失败：${it.message}" }
                                 )
                             } finally {
                                 creatingShot = false

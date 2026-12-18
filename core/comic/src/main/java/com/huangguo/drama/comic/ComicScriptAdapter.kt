@@ -113,6 +113,7 @@ object ComicScriptAdapter {
 
     private val shoutCueRegex = Regex("""(喊|吼|咆哮|尖叫|喝道|怒喝|shout|yell|scream|roar)""", RegexOption.IGNORE_CASE)
     private val thoughtCueRegex = Regex("""(心想|暗想|默念|心道|思索|心里|内心|thought|wondered|muttered internally)""", RegexOption.IGNORE_CASE)
+    private val whisperCueRegex = Regex("""(低声|轻声|低语|耳语|悄声|呢喃|whisper|murmur)""", RegexOption.IGNORE_CASE)
     private val sfxCueRegex = Regex("""(轰隆|轰|砰|咔嚓|哗啦|铛|刷|咚|嗡|呼啸)""")
 
     fun summarizePreviousChapterContinuity(previousChapter: ComicChapter?): String {
@@ -189,7 +190,7 @@ object ComicScriptAdapter {
                         {
                           "speaker": "角色名（旁白或拟声词可留空）",
                           "text": "对白、旁白或拟声词文本",
-                          "type": "SPEECH | SHOUT | THOUGHT | NARRATION | SFX",
+                          "type": "SPEECH | WHISPER | SHOUT | THOUGHT | NARRATION | SFX",
                           "anchor": "TOP_LEFT | TOP_CENTER | TOP_RIGHT | BOTTOM_LEFT | BOTTOM_CENTER | BOTTOM_RIGHT | CUSTOM"
                         }
                       ]
@@ -1141,6 +1142,9 @@ object ComicScriptAdapter {
             normalized.contains("THOUGHT") || normalized.contains("INNER") || normalized.contains("MONOLOGUE") ||
                 normalized.contains("心理") || normalized.contains("内心") ->
                 ComicBubbleType.THOUGHT
+            normalized.contains("WHISPER") || normalized.contains("MURMUR") ||
+                normalized.contains("低语") || normalized.contains("耳语") || normalized.contains("轻声") ||
+                normalized.contains("悄声") -> ComicBubbleType.WHISPER
             normalized.contains("NARRAT") || normalized.contains("CAPTION") || normalized.contains("旁白") ->
                 ComicBubbleType.NARRATION
             normalized.contains("SFX") || normalized.contains("SOUND") || normalized.contains("拟声") ||
@@ -1312,6 +1316,7 @@ object ComicScriptAdapter {
                 thoughtCueRegex.containsMatchIn(prefix) -> ComicBubbleType.THOUGHT
                 dialogueText.endsWith("！") || dialogueText.endsWith("!") || shoutCueRegex.containsMatchIn(prefix) ->
                     ComicBubbleType.SHOUT
+                whisperCueRegex.containsMatchIn(prefix) -> ComicBubbleType.WHISPER
                 else -> ComicBubbleType.SPEECH
             }
             val anchor = parseBubbleAnchor(null, idx, readingDirection)

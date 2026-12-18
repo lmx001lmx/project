@@ -21,6 +21,9 @@ import com.huangguo.drama.ui.agent.ExternalImportReview
 import com.huangguo.drama.ui.agent.readNovelPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 internal data class NovelImporterHandle(
     val openPicker: () -> Unit,
@@ -77,7 +80,10 @@ internal fun rememberNovelImporter(
             agentEnabled = agentEnabled,
             describe = { describeExternalDocument(context, it) },
             preview = { readNovelPreview(context, it) },
-            onDismiss = ::consume,
+            onDismiss = {
+                consume()
+                scope.launch(Dispatchers.IO) { discardPendingExternalDocument(context, reviewUri) }
+            },
             onImportProject = { document ->
                 consume()
                 scope.launch {
@@ -98,36 +104,48 @@ internal fun rememberNovelImporter(
                             externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
                         }
                     } finally {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            discardPendingExternalDocument(context, reviewUri)
+                        }
                         activeImportCount = (activeImportCount - 1).coerceAtLeast(0)
                     }
                 }
             },
-            onSend = { novel ->
-                consume()
+            onSend = { novel, onFailure ->
                 val reviewTarget = originalTarget ?: directorTarget()
-                if (reviewTarget == null) {
-                    externalImportBanner = "原会话已失效，请重新选择小说文件"
-                } else if (agentCore != null) {
-                    if (currentRoute != TopTab.DIRECTOR.route) {
-                        if (!navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)) {
-                            navController.navigate(TopTab.DIRECTOR.route) { launchSingleTop = true }
-                        }
-                    }
+                val core = agentCore
+                if (reviewTarget == null || core == null) {
+                    onFailure("导演会话尚未就绪，请稍后重试，或选择导入本地项目")
+                } else {
                     scope.launch {
                         activeImportCount++
+                        var queued = false
                         try {
                             runCatchingCancellable {
-                                agentCore.sendUserMessage(
+                                core.sendUserMessage(
                                     text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的角色设定图等我确认，确认后再按项目画幅全自动生成漫画。",
                                     attachedNovelTitle = novel.title,
                                     attachedNovelText = novel.text,
                                     attachedBook = novel.book,
                                     expectedSessionId = reviewTarget.first,
                                     expectedProjectId = reviewTarget.second,
-                                    expectedSessionEpoch = reviewTarget.third
+                                    expectedSessionEpoch = reviewTarget.third,
+                                    onQueued = {
+                                        queued = true
+                                        consume()
+                                        scope.launch(Dispatchers.IO) {
+                                            discardPendingExternalDocument(context, reviewUri)
+                                        }
+                                        if (currentRoute != TopTab.DIRECTOR.route) {
+                                            if (!navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)) {
+                                                navController.navigate(TopTab.DIRECTOR.route) { launchSingleTop = true }
+                                            }
+                                        }
+                                    }
                                 )
                             }.onFailure { err ->
-                                externalImportBanner = err.message ?: "发送小说失败，请重新选择文件后重试"
+                                val message = err.message ?: "发送小说失败，请重试"
+                                if (queued) externalImportBanner = message else onFailure(message)
                             }
                         } finally {
                             activeImportCount = (activeImportCount - 1).coerceAtLeast(0)

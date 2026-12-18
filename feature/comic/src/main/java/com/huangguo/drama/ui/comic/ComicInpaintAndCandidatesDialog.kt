@@ -286,6 +286,7 @@ fun ComicInpaintAndCandidatesDialog(
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(resolveComicImageModel(panel.imagePath))
+                                        .memoryCacheKey("${panel.id}_r${panel.revision}_${panel.imagePath}")
                                         .crossfade(false)
                                         .build(),
                                     contentDescription = "局部重绘底图",

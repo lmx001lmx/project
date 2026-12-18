@@ -620,6 +620,64 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun stripProgressPersistsForMultiplePanelsOnOnePageAndRejectsStalePanelOrder() {
+        val store = ComicBookStore(tempFolder.root)
+        val original = sampleChapter("strip", "book", 1, "同页条漫", List(3) { ComicPanelStatus.PENDING })
+        val saved = store.saveChapter(original.copy(
+            pages = listOf(ComicPage(0, panelIds = original.panels.map { it.id }))
+        ))
+        val reading = checkNotNull(store.updateReadingProgress("book", "strip", 2, listOf(1, 2), saved))
+        assertEquals(2, reading.lastReadPageIndex)
+        assertEquals(listOf(1, 2), reading.bookmarkedPageIndices)
+        assertEquals(reading, ComicBookStore(tempFolder.root).loadChapter("book", "strip"))
+
+        val reordered = store.saveChapter(reading.copy(
+            panels = reading.panels.reversed().mapIndexed { index, panel -> panel.copy(panelIndex = index) }
+        ))
+        assertEquals(saved.pages.map { it.panelIds }, reordered.pages.map { it.panelIds })
+        assertEquals(0, reordered.lastReadPageIndex)
+        assertEquals(listOf(0, 1), reordered.bookmarkedPageIndices)
+        assertNull(store.updateReadingProgress("book", "strip", 2, listOf(2), reading))
+
+        val deleted = checkNotNull(store.deletePanel("book", "strip", "p2"))
+        assertEquals(0, deleted.lastReadPageIndex)
+        assertEquals(listOf(0), deleted.bookmarkedPageIndices)
+        assertEquals(deleted, ComicBookStore(tempFolder.root).loadChapter("book", "strip"))
+    }
+
+    @Test
+    fun readingAnchorsSurviveStripToSparseMangaAndBack() {
+        val store = ComicBookStore(tempFolder.root)
+        val original = sampleChapter("formats", "book", 1, "格式切换", List(3) { ComicPanelStatus.PENDING })
+        val strip = store.saveChapter(original.copy(lastReadPageIndex = 2, bookmarkedPageIndices = listOf(0, 2)))
+        val manga = store.saveChapter(strip.copy(
+            format = ComicFormat.MANGA_PAGE,
+            panels = strip.panels.mapIndexed { index, panel -> panel.copy(pageIndex = if (index == 0) 2 else 7) },
+            pages = listOf(ComicPage(7, panelIds = listOf("p2", "p3")), ComicPage(2, panelIds = listOf("p1")))
+        ))
+        assertEquals(7, manga.lastReadPageIndex)
+        assertEquals(listOf(2, 7), manga.bookmarkedPageIndices)
+        assertNull(store.updateReadingProgress("book", "formats", 2, listOf(2), strip))
+
+        val restored = store.saveChapter(manga.copy(format = ComicFormat.WEBTOON_STRIP))
+        assertEquals(1, restored.lastReadPageIndex)
+        assertEquals(listOf(0, 1), restored.bookmarkedPageIndices)
+        assertEquals(restored, ComicBookStore(tempFolder.root).loadChapter("book", "formats"))
+    }
+
+    @Test
+    fun unpaginatedMangaProgressMatchesReaderFallbackPages() {
+        val store = ComicBookStore(tempFolder.root)
+        val original = sampleChapter("fallback", "book", 1, "未分页", List(5) { ComicPanelStatus.PENDING })
+        val saved = store.saveChapter(original.copy(format = ComicFormat.MANGA_PAGE, panels = original.panels.reversed()))
+        val updated = checkNotNull(store.updateReadingProgress("book", "fallback", 1, listOf(0, 1, 2), saved))
+        assertEquals(1, updated.lastReadPageIndex)
+        assertEquals(listOf(0, 1), updated.bookmarkedPageIndices)
+        assertEquals(listOf(listOf("p1", "p2", "p3", "p4"), listOf("p5")),
+            comicReadingPages(saved.pages, saved.panels).map { it.panelIds })
+    }
+
+    @Test
     fun updateReadingProgressSanitizesAndPreservesOptionalBookmarks() {
         val store = ComicBookStore(tempFolder.root)
         val chapter = sampleChapter(

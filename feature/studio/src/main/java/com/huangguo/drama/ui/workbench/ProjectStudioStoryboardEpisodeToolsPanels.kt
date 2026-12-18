@@ -13,7 +13,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +45,35 @@ internal fun EpisodeSnapshotsPanel(
     onDeleteSnapshot: (snapshotId: String) -> Unit
 ) {
     val snapDateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    var restoreTarget by remember(selectedEpisodeId) { mutableStateOf<EpisodeSnapshot?>(null) }
+    var deleteTarget by remember(selectedEpisodeId) { mutableStateOf<EpisodeSnapshot?>(null) }
+    restoreTarget?.let { snapshot ->
+        DestructiveActionDialog(
+            title = "回滚整章分镜？",
+            message = "将用「${snapshot.label.ifBlank { "版本快照" }}」替换本章当前分镜。请先保存当前快照，以免丢失修改。",
+            confirmLabel = "确认回滚",
+            onDismiss = { restoreTarget = null },
+            onConfirm = {
+                restoreTarget = null
+                if (!isSavingSnapshot && !isRestoringSnapshot && episodeSnapshots.any { it.id == snapshot.id }) {
+                    onRestoreSnapshot(snapshot.id)
+                }
+            }
+        )
+    }
+    deleteTarget?.let { snapshot ->
+        DestructiveActionDialog(
+            title = "删除历史快照？",
+            message = "「${snapshot.label.ifBlank { "版本快照" }}」删除后无法恢复，不会修改当前分镜。",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                if (!isSavingSnapshot && !isRestoringSnapshot && episodeSnapshots.any { it.id == snapshot.id }) {
+                    onDeleteSnapshot(snapshot.id)
+                }
+            }
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -119,16 +151,16 @@ internal fun EpisodeSnapshotsPanel(
                         ChipButton(
                             label = if (isRestoringSnapshot) "回滚中..." else "一键回滚",
                             selected = true,
-                            enabled = !isRestoringSnapshot
+                            enabled = !isSavingSnapshot && !isRestoringSnapshot
                         ) {
-                            onRestoreSnapshot(snap.id)
+                            restoreTarget = snap
                         }
                         ChipButton(
                             label = "删除",
                             selected = false,
-                            enabled = !isRestoringSnapshot
+                            enabled = !isSavingSnapshot && !isRestoringSnapshot
                         ) {
-                            onDeleteSnapshot(snap.id)
+                            deleteTarget = snap
                         }
                     }
                 }
@@ -136,6 +168,13 @@ internal fun EpisodeSnapshotsPanel(
         }
     }
 }
+
+private data class ConfirmedBatchReplacement(
+    val episodeId: String?,
+    val findText: String,
+    val replaceText: String,
+    val scope: BatchReplaceFieldScope
+)
 
 @Composable
 internal fun BatchReplacePanel(
@@ -153,6 +192,21 @@ internal fun BatchReplacePanel(
     onPreviewBatchReplace: (episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope) -> Unit,
     onApplyBatchReplace: (episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope) -> Unit
 ) {
+    var pendingReplacement by remember(selectedEpisodeId) { mutableStateOf<ConfirmedBatchReplacement?>(null) }
+    pendingReplacement?.let { request ->
+        DestructiveActionDialog(
+            title = if (request.episodeId == null) "替换全书分镜文本？" else "替换本章分镜文本？",
+            message = "将把${if (request.episodeId == null) "全书" else "本章"}${request.scope.label}中的「${request.findText}」替换为「${request.replaceText}」。已锁定分镜会跳过，请先预览命中范围并保存快照。",
+            confirmLabel = "确认替换",
+            onDismiss = { pendingReplacement = null },
+            onConfirm = {
+                pendingReplacement = null
+                if (!isBatchReplacing) {
+                    onApplyBatchReplace(request.episodeId, request.findText, request.replaceText, request.scope)
+                }
+            }
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -233,7 +287,9 @@ internal fun BatchReplacePanel(
                 enabled = !isBatchReplacing && batchFindText.isNotEmpty()
             ) {
                 val targetEpId = if (batchReplaceWholeBook) null else selectedEpisodeId.takeIf { it.isNotBlank() }
-                onApplyBatchReplace(targetEpId, batchFindText, batchReplaceText, batchReplaceScope)
+                if (batchReplaceWholeBook || targetEpId != null) {
+                    pendingReplacement = ConfirmedBatchReplacement(targetEpId, batchFindText, batchReplaceText, batchReplaceScope)
+                }
             }
         }
         batchReplacePreview?.let { preview ->

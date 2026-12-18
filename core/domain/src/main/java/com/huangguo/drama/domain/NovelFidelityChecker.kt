@@ -104,7 +104,7 @@ object NovelFidelityChecker {
             .filter { character ->
                 val name = character.name.trim()
                 name.isNotEmpty() &&
-                    sourceText.contains(name) &&
+                    containsCharacterName(sourceText, name) &&
                     character.id !in boundCharacterIds
             }
             .distinctBy { it.id }
@@ -167,6 +167,14 @@ object NovelFidelityChecker {
     private val speechVerb = Regex("""(?:说道|说|问道|问|答道|答|喊道|喊|道)?[：:,，]?$""")
     private val clauseBoundary = Regex("""[。！？!?；;，,\r\n”」』"]""")
     private val bareName = Regex("""[\p{L}·]{1,4}""")
+    private val speechSuffix = Regex("""(?:(?:沉声|低声|轻声|高声|冷笑|苦笑|微笑|笑|怒|哽咽|缓缓|平静|激动|大声|小声|轻轻|冷冷|突然|接着|连忙|低头|抬头)(?:地|着)?)*(?:说道|说|问道|问|答道|答|喊道|喊|道)""")
+    private val latinWordCharacter = Regex("""[\p{IsLatin}\p{N}_]""")
+
+    private fun containsCharacterName(source: String, name: String): Boolean {
+        val left = if (latinWordCharacter.matches(name.first().toString())) "(?<![\\p{IsLatin}\\p{N}_])" else ""
+        val right = if (latinWordCharacter.matches(name.last().toString())) "(?![\\p{IsLatin}\\p{N}_])" else ""
+        return Regex(left + Regex.escape(name) + right).containsMatchIn(source)
+    }
 
     fun checkDialogues(
         source: String, shots: List<StoryboardShot>, characters: List<CharacterAsset>
@@ -193,7 +201,12 @@ object NovelFidelityChecker {
             val start = quote.range.first + 1 + body.indexOf(text)
             val prefix = source.substring(maxOf(0, quote.range.first - 40), quote.range.first).trimEnd()
             val speakerContext = clauseBoundary.split(speechVerb.replace(prefix, "")).last().trim()
-            val expected = characters.singleOrNull { it.name.isNotBlank() && speakerContext == it.name.trim() }
+            val speakerClause = clauseBoundary.split(prefix).last().trim().trimEnd('：', ':').trimEnd()
+            val expected = characters.filter { character ->
+                val name = character.name.trim()
+                name.isNotEmpty() && (speakerClause == name ||
+                    (speakerClause.startsWith(name) && speechSuffix.matches(speakerClause.removePrefix(name).trim())))
+            }.maxByOrNull { it.name.trim().length }
             val expectedName = expected?.name?.trim() ?: speakerContext.takeIf {
                 bareName.matches(it) && (prefix.endsWith('：') || prefix.endsWith(':'))
             }

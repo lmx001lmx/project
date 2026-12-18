@@ -94,18 +94,7 @@ fun QueueRoute(
         onBackToStudio = onBackToStudio,
         taskLogs = taskLogs,
         projects = projects,
-        onCancelTask = { taskId ->
-            scope.launch {
-                val result = runCatchingCancellable {
-                    val task = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
-                    task != null && BatchGenerationScheduler.cancel(context, task)
-                }
-                backgroundNotice = result.fold(
-                    { if (it) "后台任务已取消" else "任务状态已变化，请刷新队列" },
-                    { "取消失败：${it.message.orEmpty()}" }
-                )
-            }
-        },
+        onCancelTask = queue::cancelTask,
         onOpenProject = onOpenProject,
         onGoToModelHub = onGoToModelHub,
         onGoToWorkbench = onGoToWorkbench,

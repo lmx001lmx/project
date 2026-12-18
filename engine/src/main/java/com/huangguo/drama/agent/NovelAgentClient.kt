@@ -1,13 +1,11 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.remote.boundedText
-import com.huangguo.drama.data.remote.mediaDownloads
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.data.remote.SecretRedactor
 import com.huangguo.drama.data.remote.forModelSubmissions
-import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -77,13 +75,6 @@ private fun AgentModelProfile.replayConnectionId(): String = JsonArray(listOf(
     id, providerKind.name, AgentProviderCatalog.normalizeConnectionUrl(baseUrl), modelName.trim(), apiKeyAlias
 ).map { JsonPrimitive(it) }).toString().encodeUtf8().sha256().hex()
 
-private fun AgentModelProfile.requiresReasoningReplay(): Boolean {
-    if (providerKind != AgentProviderKind.OPENAI_COMPATIBLE) return false
-    val host = runCatching { java.net.URI(baseUrl.trim()).host }.getOrNull()
-    val model = modelName.lowercase(Locale.ROOT).substringAfterLast('/')
-    return host.equals("api.deepseek.com", ignoreCase = true) || model == "deepseek-reasoner" || model.startsWith("deepseek-v3.2")
-}
-
 /**
  * 多协议（OpenAI 兼容 / Anthropic Claude / Google Gemini）Function Calling + 多模态 Vision 质检客户端。
  * 仅对 429 / 503 限流或过载退避重试。提交结果未知时保留预留，避免重复付费。
@@ -123,10 +114,7 @@ class NovelAgentClient(
         val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
         return try {
             val turn = parseTurnResult(profile.providerKind, responseText)
-            val replay = turn.nativeReplay?.takeIf {
-                it.provider != AgentProviderKind.OPENAI_COMPATIBLE || profile.requiresReasoningReplay()
-            }
-            turn.copy(nativeReplay = replay?.copy(connectionId = profile.replayConnectionId()))
+            turn.copy(nativeReplay = turn.nativeReplay?.copy(connectionId = profile.replayConnectionId()))
         } catch (error: IOException) {
             // A malformed success response can still be billable. Stop the outer director retry loop.
             throw AgentTransportExhaustedException(error.message.orEmpty())
@@ -167,7 +155,7 @@ class NovelAgentClient(
             if (profile.providerKind == AgentProviderKind.GEMINI) {
                 remoteUrl = null
                 encodedLocalImage = try {
-                    downloadVisionImage(cleanPath, profile.baseUrl)
+                    downloadVisionImage(cleanPath)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
@@ -381,9 +369,19 @@ class NovelAgentClient(
             }
         }
 
+        val missingThinkingReplay = mergedMessages.any { (role, blocks) ->
+            role == "assistant" && blocks.any { it["type"].asStringOrNull() == "tool_use" } &&
+                blocks.none { block ->
+                    when (block["type"].asStringOrNull()) {
+                        "thinking" -> !block["signature"].asStringOrNull().isNullOrBlank()
+                        "redacted_thinking" -> !block["data"].asStringOrNull().isNullOrBlank()
+                        else -> false
+                    }
+                }
+        }
         return buildJsonObject {
             put("model", profile.modelName.trim())
-            putAnthropicGenerationOptions(profile)
+            putAnthropicGenerationOptions(if (missingThinkingReplay) profile.copy(thinkingEnabled = false) else profile)
             if (systemPrompt.isNotEmpty()) {
                 put("system", systemPrompt)
             }
@@ -475,7 +473,7 @@ class NovelAgentClient(
                     }
                     val parts = mutableListOf<JsonObject>()
                     val text = msg.content.orEmpty()
-                    if (text.isNotEmpty()) {
+                    if (text.isNotBlank()) {
                         parts.add(
                             buildJsonObject {
                                 put("text", text)
@@ -498,16 +496,10 @@ class NovelAgentClient(
                             }
                         )
                     }
-                    if (parts.isEmpty()) {
-                        parts.add(
-                            buildJsonObject {
-                                put("text", "")
-                            }
-                        )
-                    }
                     appendParts("model", parts)
                 }
                 else -> {
+                    if (msg.content.isNullOrBlank()) return@forEach
                     val part = buildJsonObject {
                         put("text", msg.content.orEmpty())
                     }
@@ -826,9 +818,9 @@ class NovelAgentClient(
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.
-    private suspend fun downloadVisionImage(url: String, providerBase: String): EncodedVisionImage {
+    private suspend fun downloadVisionImage(url: String): EncodedVisionImage {
         val request = Request.Builder().url(url).get().build()
-        return httpClient.mediaDownloads(providerBase).newCall(request).awaitResponse { response ->
+        return httpClient.newCall(request).awaitResponse { response ->
             val body = response.body ?: throw IOException("图片为空")
             if (!response.isSuccessful || body.contentLength() > VISION_RAW_FALLBACK_MAX_BYTES) {
                 throw IOException("图片下载失败或过大")
@@ -896,7 +888,7 @@ class NovelAgentClient(
 
     fun encodeMessage(msg: AgentLlmMessage, profile: AgentModelProfile? = null): JsonObject = buildJsonObject {
         put("role", msg.role)
-        if (msg.role == "assistant" && msg.toolCalls.isNotEmpty() && profile?.requiresReasoningReplay() == true) {
+        if (msg.role == "assistant" && msg.toolCalls.isNotEmpty() && profile?.providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
             msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.OPENAI_COMPATIBLE &&
                 it.connectionId == profile.replayConnectionId() }?.blocks?.singleOrNull()?.get("reasoning_content")?.let {
                 put("reasoning_content", it)
@@ -1469,7 +1461,6 @@ class NovelAgentClient(
         return withContext(Dispatchers.IO) {
             try {
                 val client = httpClient.newBuilder()
-                    .lanOnlyCleartext()
                     .followRedirects(false)
                     .callTimeout(20L, TimeUnit.SECONDS)
                     .readTimeout(20L, TimeUnit.SECONDS)
@@ -1554,7 +1545,6 @@ class NovelAgentClient(
         const val VISION_RAW_FALLBACK_MAX_BYTES = 4L * 1024L * 1024L
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .lanOnlyCleartext()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

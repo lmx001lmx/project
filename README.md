@@ -4,9 +4,9 @@
 
 [![Android CI & APK Build](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml/badge.svg?branch=main)](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml)
 
-面向**长篇小说 → 忠实原著 AI 漫画创作与多格式发行**全生命周期的原生 Android 对话式 AI 漫画工作台（Kotlin + Jetpack Compose + Material 3 + Room v6 + WorkManager + DataStore + OkHttp + Coil）。
+面向**长篇小说 → 忠实原著 AI 漫画创作与多格式发行**全生命周期的原生 Android 对话式 AI 漫画工作台（Kotlin + Jetpack Compose + Material 3 + Room v8 + WorkManager + DataStore + OkHttp + Coil）。
 
-工程已全面聚焦**纯 AI 漫画工作台**，彻底移除原视频生成、视频剪辑、TTS 配音、口型同步、Media3 播放与剧场模块，采用 **「对话式 Agent 总脑 + 方案 C『暖纸书卷』」** 前端架构（`#FBF8F3` 暖纸底色、`#FFFFFF` + `#E8E1D5` 细暖边框卡片、`#C05A3B` 陶土主色、`#F6E4D4` 暖杏用户气泡、`#231F1B` 暖墨正文）：用户以自然语言下发漫画改编任务，由 **Agent 总脑**自主编排技能、工具、生产前预检、视觉质检与生图模型完成从原著导入、角色/场景设定、分镜改编、分格绘制、局绘精修到漫画排版与 PDF/CBZ/长条图导出的全链路交付；同时保留完整工作台（`AI漫改 / 漫画书架 / 队列 / 模型`）作为辅助细调界面，支持条漫 (`9:16`)、页漫 (`3:4`)、横版 (`16:9`) 与方图 (`1:1`) 画幅。
+工程主流程聚焦**AI 漫画工作台**，旧短剧数据字段保留兼容，采用 **「对话式 Agent 总脑 + 方案 C『暖纸书卷』」** 前端架构（`#FBF8F3` 暖纸底色、`#FFFFFF` + `#E8E1D5` 细暖边框卡片、`#C05A3B` 陶土主色、`#F6E4D4` 暖杏用户气泡、`#231F1B` 暖墨正文）：用户以自然语言下发漫画改编任务，由 **Agent 总脑**自主编排技能、工具、生产前预检、视觉质检与生图模型完成从原著导入、角色/场景设定、分镜改编、分格绘制、局绘精修到漫画排版与 PDF/CBZ/长条图导出的全链路交付；同时保留完整工作台（`AI漫改 / 漫画书架 / 队列 / 模型`）作为辅助细调界面，支持条漫 (`9:16`)、页漫 (`3:4`)、横版 (`16:9`) 与方图 (`1:1`) 画幅。
 
 ## 核心能力
 
@@ -15,7 +15,7 @@
 - **五档思考模式** 支持按模型独立开关 Thinking（`Low / Medium / High / XHigh / Max`），并自动保证 Anthropic 的 `max_tokens > budget_tokens`。
 - **费用统计** 显示实际花费、剩余预估和预计总费用，支持导出实际花费账本。生成无需预算审批，覆盖和删除操作仍需确认。
 - **持久化技能库 (`AgentSkillStore`)**：支持 Markdown + YAML frontmatter 格式的 `SKILL.md` 原子持久化与路径穿越防护，采用懒加载与后台 IO 预热实现应用冷启动零主线程磁盘 I/O。
-- **上下文自动压缩与会话持久化 (`AgentContextCompactor` + `AgentSessionStore`)**：自动折叠历史轮次并保留近窗完整 `tool_call / tool_result` 输出及章节/分格/URI 锚点，具备损坏会话文件自动隔离能力。
+- **上下文压缩与会话持久化 (`AgentContextCompactor` + `AgentSessionStore`)**：自动与手动压缩仅作用于模型请求视图，保留完整会话历史、原生协议回放与工具参数；请求视图折叠历史轮次并保留近窗 `tool_call / tool_result` 及章节/分格/URI 锚点，具备损坏会话文件自动隔离能力。
 
 ### 2. 长篇小说整本导入与忠实原著分镜改编
 - **多格式整本解析与智能编码识别**：支持 `.txt` / `.epub` / `.docx` / `.md` / `.html` 导入及系统分享直达，自动识别 UTF-8 / GB18030 / GBK / UTF-16 / UTF-32 编码，支持无后缀文件按 MIME 识别、多 spine EPUB 长节自动切分与 URI 持久化读权限。
@@ -32,8 +32,8 @@
 
 ## 安全、数据完整性与工程治理
 
-- **无损数据库升级**：Room v6（`huangguo_comic.db`）内置 `MIGRATION_1_2` 至 `MIGRATION_5_6` 显式幂等迁移路径与 `task_logs` 级联清理，避免版本升级误清用户数据。
-- **网络安全与凭据脱敏**：默认全局禁明文（`network_security_config.xml`），`ImageGenerationService` 与 `LanOnlyCleartextInterceptor` 全面封堵回环/私网/云元数据（`169.254.0.0/16` 等）SSRF；脱敏配置导出、诊断包与崩溃日志自动过滤 API Key、Bearer/Basic Token 及 S3/OSS/COS 预签名查询参数；Android Keystore 别名失效自动重置重试恢复；Auto Backup 与设备迁移均排除 `sharedpref`。
+- **无损数据库升级**：Room v8（`huangguo_comic.db`）内置 `MIGRATION_1_2` 至 `MIGRATION_7_8` 显式幂等迁移路径与 `task_logs` 级联清理，避免版本升级误清用户数据。
+- **网络访问与凭据脱敏**：支持 HTTP/HTTPS、内网模型与内网媒体下载，保留系统 TLS 证书验证、媒体响应体大小限制及带认证请求的跨站重定向保护；脱敏配置导出、诊断包与崩溃日志自动过滤 API Key、Bearer/Basic Token 及 S3/OSS/COS 预签名查询参数；Auto Backup 与设备迁移均排除 `sharedpref`。
 - **生产前预检**：全空云端 API Key 自动判定不可云端生产，防止未配置凭据误报就绪。
 
 ## 环境要求与构建
@@ -44,20 +44,16 @@
   ```bash
   ./gradlew testDebugUnitTest          # 运行单元测试与 Compose UI 测试
   ./gradlew assembleDebug              # 构建 Debug APK
-  ./gradlew lintDebug assembleRelease  # 运行 Lint 与未混淆 Release 构建
+  ./gradlew lintDebug lintRelease assembleRelease  # 运行 Debug/Release Lint 与启用 R8 混淆、资源压缩的 Release 构建
   ```
-- **GitHub Actions CI**：推送至 `main`、`master` 或 `feat/comic-studio-only` 分支（或手动触发 `workflow_dispatch`）将自动执行单元测试、Debug/Release 构建与 Lint 检查，并产出 `huangguo-comic-debug-apk` 构建产物。
-- **最新构建验证（`main`）**：
-  - 状态：**通过**（[Run #50026391285](https://github.com/lmx001lmx/project/actions/runs/50026391285)，基于 `b0301b8`）
-  - 单元测试：`710 / 710` 全部通过（`testDebugUnitTest`）
-  - 构建与 Lint：`assembleDebug`、`lintDebug`、`assembleRelease` 均通过（0 错误）
-  - 可下载产物：`huangguo-comic-debug-apk`（约 17.6 MB）、`unit-test-reports`、`android-lint-reports`
+- **GitHub Actions CI**：推送至 `main`、`master` 或 `feat/comic-studio-only` 分支、向这些分支发起 PR，或手动触发 `workflow_dispatch`，将自动执行单元测试、Debug/Release 构建与 Debug/Release Lint 检查，并产出 `huangguo-comic-debug-apk`、`unit-test-reports`、`room-schemas` 与 `android-lint-reports`。
+- **构建验证与下载**：以 [GitHub Actions](https://github.com/lmx001lmx/project/actions/workflows/android-build.yml) 中对应提交的运行结果和产物为准，历史通过记录不代表当前工作区改动已经验证。
 
 ## 模块结构（13 个 Gradle 模块）
 
 工程由 `:app`、五个 `:feature` 界面模块、`:engine` 和六个 `:core` 库组成（已完整移除原音视频合成 `:core:media` 与播放时间轴 `:feature:playback` 模块，并将存储空间守卫、原子写入与导出辅助收敛至 `:core:model`）。
 
-- **`:core:*`**：`:core:model`、`:core:domain`、`:core:database`（Room v6 `huangguo_comic.db`）、`:core:agent`、`:core:comic`、`:core:design`
+- **`:core:*`**：`:core:model`、`:core:domain`、`:core:database`（Room v8 `huangguo_comic.db`）、`:core:agent`、`:core:comic`、`:core:design`
 - **`:engine`**：应用依赖装配、仓库、LLM/生图/视觉模型服务、Agent 执行、漫画管线与后台队列 Worker
 - **`:feature:*`**：`:feature:director`、`:feature:comic`、`:feature:studio`、`:feature:queue`、`:feature:settings`
 - **`:app`**：应用入口、4 Tab 导航（`AI漫改 / 漫画书架 / 队列 / 模型`）、打包与单元测试

@@ -17,7 +17,7 @@ import java.util.UUID
  * 「导演审片批注 & 修订清单」端侧原子存储引擎。
  *
  * 与 [ProjectSidecarRegistry] 共享文件锁，并通过同目录 `.tmp` + 原子重命名落盘，避免半写损坏；
- * 遇到损坏 JSON 文件时安全降级为空列表。
+ * 损坏 JSON 仅在展示时降级为空列表，修改与导出必须读取成功。
  */
 class ShotReviewNoteStore(private val storageFile: File) {
 
@@ -79,7 +79,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
         return withContext(Dispatchers.IO) {
             withLock {
-                val existing = readNotesLocked()
+                val existing = readNotesForMutationLocked()
                 val note = ShotReviewNote(
                     id = UUID.randomUUID().toString(),
                     shotId = shotId.trim(),
@@ -103,7 +103,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
     ) = withContext(Dispatchers.IO) {
         if (shotIds.isEmpty()) return@withContext
         withLock {
-            val existing = readNotesLocked()
+            val existing = readNotesForMutationLocked()
             val moved = existing.map { note ->
                 if (note.episodeId != fromEpisodeId || note.shotId !in shotIds) note
                 else note.copy(episodeId = toEpisodeId, shotId = mergedShotId ?: note.shotId)
@@ -114,7 +114,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
     suspend fun toggleResolved(noteId: String, resolved: Boolean): ShotReviewNote? = withContext(Dispatchers.IO) {
         withLock {
-            val existing = readNotesLocked()
+            val existing = readNotesForMutationLocked()
             val index = existing.indexOfFirst { it.id == noteId }
             if (index < 0) return@withLock null
 
@@ -135,7 +135,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
     suspend fun deleteNote(noteId: String): Boolean = withContext(Dispatchers.IO) {
         withLock {
-            val existing = readNotesLocked()
+            val existing = readNotesForMutationLocked()
             val nextList = existing.filterNot { it.id == noteId }
             if (nextList.size == existing.size) return@withLock false
             writeNotesAtomicallyLocked(nextList)
@@ -146,7 +146,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
     suspend fun deleteNotesForProject(projectId: String) {
         withContext(Dispatchers.IO) {
             withLock {
-                val existing = readNotesLocked()
+                val existing = readNotesForMutationLocked()
                 val nextList = existing.filterNot { it.projectId == projectId }
                 if (nextList.size != existing.size) {
                     writeNotesAtomicallyLocked(nextList)
@@ -158,7 +158,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
     suspend fun deleteNotesForEpisode(episodeId: String) {
         withContext(Dispatchers.IO) {
             withLock {
-                val existing = readNotesLocked()
+                val existing = readNotesForMutationLocked()
                 val nextList = existing.filterNot { it.episodeId == episodeId }
                 if (nextList.size != existing.size) {
                     writeNotesAtomicallyLocked(nextList)
@@ -172,7 +172,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
     internal suspend fun deleteNotesForShots(shotIds: Set<String>) {
         withContext(Dispatchers.IO) {
             withLock {
-                val existing = readNotesLocked()
+                val existing = readNotesForMutationLocked()
                 val nextList = existing.filterNot { it.shotId in shotIds }
                 if (nextList.size != existing.size) {
                     writeNotesAtomicallyLocked(nextList)
@@ -183,7 +183,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
     suspend fun exportProjectNotesJson(projectId: String): String? = withContext(Dispatchers.IO) {
         withLock {
-            val projectNotes = readNotesLocked()
+            val projectNotes = readNotesForMutationLocked()
                 .filter { it.projectId == projectId }
                 .sortedByDescending { it.createdAt }
             if (projectNotes.isEmpty()) return@withLock null
@@ -197,7 +197,7 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
         return withContext(Dispatchers.IO) {
             withLock {
-                val existing = readNotesLocked()
+                val existing = readNotesForMutationLocked()
                 val seenIds = existing.map { it.id }.toMutableSet()
                 val toAdd = mutableListOf<ShotReviewNote>()
 
@@ -222,6 +222,11 @@ class ShotReviewNoteStore(private val storageFile: File) {
                 toAdd.size
             }
         }
+    }
+
+    private fun readNotesForMutationLocked(): List<ShotReviewNote> {
+        if (Files.notExists(storageFile.toPath())) return emptyList()
+        return notesJson.decodeFromString(notesListSerializer, storageFile.readText(Charsets.UTF_8))
     }
 
     private fun readNotesLocked(): List<ShotReviewNote> {

@@ -204,7 +204,7 @@ class ShotReviewNoteStoreTest {
     }
 
     @Test
-    fun `corrupt json file degrades safely to empty list and recovers on write`() = runBlocking {
+    fun `corrupt json file cannot be overwritten or silently exported`() = runBlocking {
         val (store, file) = newStore("corrupt_notes.json")
         file.writeText("{ broken json [ not valid", Charsets.UTF_8)
 
@@ -213,9 +213,12 @@ class ShotReviewNoteStoreTest {
         assertEquals(0, store.mergeImportedNotesJson("{ broken json"))
         assertTrue(ShotReviewNoteStore.parseNotesJson("not a json array").isEmpty())
 
-        // 损坏状态下继续新增应正常原子覆盖并持久化
-        val recovered = store.addNote("proj_1", "ep_1", "shot_1", ReviewIssueTag.COMPOSITION, "恢复写入成功")
-        assertEquals(listOf(recovered.id), store.loadAll().map { it.id })
+        val original = file.readText(Charsets.UTF_8)
+        assertTrue(runCatching {
+            store.addNote("proj_1", "ep_1", "shot_1", ReviewIssueTag.COMPOSITION, "新批注")
+        }.isFailure)
+        assertTrue(runCatching { store.exportProjectNotesJson("proj_1") }.isFailure)
+        assertEquals(original, file.readText(Charsets.UTF_8))
     }
 
     @Test

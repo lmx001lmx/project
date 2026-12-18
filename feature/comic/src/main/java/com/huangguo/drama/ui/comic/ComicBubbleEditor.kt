@@ -475,6 +475,7 @@ internal fun InteractiveBubbleCanvas(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(resolveComicImageModel(panel.imagePath))
+                            .memoryCacheKey("${panel.id}_r${panel.revision}_${panel.imagePath}")
                             .crossfade(false)
                             .build(),
                         contentDescription = "分格画板预览",

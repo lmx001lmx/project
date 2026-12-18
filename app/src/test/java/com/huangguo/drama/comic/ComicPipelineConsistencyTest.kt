@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -591,7 +593,8 @@ class ComicPipelineConsistencyTest {
                 imageFile: File, expectedDescription: String): VisionInspectionResult = when (++inspections) {
                 1 -> VisionInspectionResult(false, 40, "有水印")
                 2 -> throw BudgetExceededException("待核账")
-                else -> throw CancellationException("取消复检")
+                3 -> throw CancellationException("取消复检")
+                else -> VisionInspectionResult(true, 92, "通过")
             }
         })
         suspend fun render(inspectOnly: Boolean) = pipeline.renderChapterPanels(chapter.projectId, chapter.id,
@@ -606,9 +609,52 @@ class ComicPipelineConsistencyTest {
         assertEquals(checked, store.loadChapter(chapter.projectId, chapter.id))
         assertTrue(runCatching { render(false) }.exceptionOrNull() is CancellationException)
         assertEquals(checked, store.loadChapter(chapter.projectId, chapter.id))
-        assertEquals(2, draws)
+        assertEquals(1, draws)
         assertTrue(old.isFile)
         assertFalse(File(tempFolder.root, "agent_comics/.staging").walkTopDown().any { it.isFile })
+        val recovered = render(false).panels.single()
+        assertTrue(recovered.isProductionReady(true, true))
+        assertEquals(1, draws)
+        assertEquals(4, inspections)
+        assertTrue(old.path in recovered.historyImagePaths)
+        assertFalse(store.candidateResumeDir(chapter.projectId, chapter.id, recovered.id)
+            .walkTopDown().any { it.name == "image.png" })
+    }
+
+    @Test
+    fun interruptedAutoHealOfRedrawReusesBothPaidImagesAndFirstReview() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val old = writeValidPng(tempFolder.newFile("before_redraw.png"), 3)
+        val chapter = createChapterWithPanels(store, panels = listOf(ComicPanel("a", 0, visualPrompt = "原稿",
+            status = ComicPanelStatus.READY, imagePath = old.path)))
+        var draws = 0
+        var reviews = 0
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, file ->
+            Result.success(writeValidPng(file, ++draws))
+        })
+        val gate = ComicQualityGate(object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = when (++reviews) {
+                1 -> VisionInspectionResult(false, 30, "有水印")
+                2 -> throw BudgetExceededException("审核暂停")
+                else -> VisionInspectionResult(true, 93, "通过")
+            }
+        })
+        suspend fun redraw() = pipeline.regenerateSinglePanel(chapter.projectId, chapter.id, "a",
+            promptOverride = "新的画面", qualityGate = gate, qualityLlmProfile = testVisionProfile(),
+            qualityApiKey = "test", autoHealFailedPanels = true)
+        assertTrue(runCatching { redraw() }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(chapter, store.loadChapter(chapter.projectId, chapter.id))
+        assertEquals(2, draws)
+        val result = redraw().panels.single()
+        assertEquals(2, draws)
+        assertEquals(3, reviews)
+        assertTrue(result.isProductionReady(true, true))
+        assertEquals(2, result.historyImagePaths.size)
+        assertTrue(result.historyImagePaths.all { ComicExporter.isDecodableImage(File(it)) })
+        assertTrue(old.path in result.historyImagePaths)
     }
 
     @Test
@@ -1037,6 +1083,7 @@ class ComicPipelineConsistencyTest {
             chapterText = "「我们继续往前走。」主角低声说道。",
             llmProfile = testVisionProfile().copy(providerKind = AgentProviderKind.LOCAL_BUILTIN, baseUrl = ""),
             chapterNumber = 2,
+            targetPanelCount = 4,
             enableQualityGate = true,
             selectedCharacterNames = listOf("主角", "女主")
         )
@@ -1047,6 +1094,7 @@ class ComicPipelineConsistencyTest {
         assertTrue("应包含上一话章节标题与场景", prompt.contains("初入废墟") && prompt.contains("古城废墟"))
         assertTrue(ch2.enableQualityGate)
         assertEquals(listOf("主角", "女主"), ch2.selectedCharacterNames)
+        assertEquals("雨夜废墟走廊主角持刀前进", ch2.panels.single().visualPrompt)
 
         // A queue containing only chapters one and three must not skip an already finished
         // chapter two. If no prior chapter survives, use the queue's cached context instead.
@@ -1068,6 +1116,24 @@ class ComicPipelineConsistencyTest {
         val fallback = batchPrompt("other_project")
         assertTrue(fallback.contains("批次缓存：石门前"))
         assertFalse(fallback.contains("城门已闭，改走水路"))
+    }
+
+    @Test
+    fun adaptationCheckpointRetainsValidResultDespiteTargetCountDifference() {
+        val file = tempFolder.newFile("adapt_resume.json")
+        val chapter = ComicChapter(
+            id = "ch1", projectId = "proj", chapterNumber = 1, title = "第一话",
+            panels = listOf(ComicPanel(id = "p1", panelIndex = 0, visualPrompt = "雨夜街道"))
+        )
+        val part = PaidComicPart("prompt_digest", chapter)
+        file.writePaidCheckpoint(Json.encodeToString(AdaptResumeCheckpoint("request_digest", 1, mapOf(0 to part))))
+
+        assertEquals(mapOf(0 to part), file.loadAdaptationParts("request_digest", "proj", "ch1", listOf(4)))
+        assertTrue(file.loadAdaptationParts("other_request", "proj", "ch1", listOf(4)).isEmpty())
+        try {
+            file.loadAdaptationParts("request_digest", "other_project", "ch1", listOf(4))
+            fail("应拒绝其他项目的断点")
+        } catch (_: IllegalStateException) { }
     }
 
     @Test

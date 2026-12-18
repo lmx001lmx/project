@@ -2,6 +2,7 @@ package com.huangguo.drama.ui.comic
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -80,10 +81,12 @@ internal fun Modifier.comicZoomGestures(
     state: ComicZoomState,
     trackViewport: Boolean = true,
     onTap: ((Offset) -> Unit)? = null,
-    onDoubleTap: (() -> Unit)? = null
+    onDoubleTap: (() -> Unit)? = null,
+    onVerticalPan: ((Float) -> Float)? = null
 ): Modifier = composed {
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentOnVerticalPan by rememberUpdatedState(onVerticalPan)
     this
         .then(
             if (trackViewport) Modifier.onSizeChanged { state.updateViewport(it) } else Modifier
@@ -97,15 +100,29 @@ internal fun Modifier.comicZoomGestures(
         .pointerInput(state) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
+                var totalZoom = 1f
+                var totalPan = Offset.Zero
+                var transforming = false
                 do {
                     val event = awaitPointerEvent()
                     val zoomChange = event.calculateZoom()
                     val panChange = event.calculatePan()
-                    val isPinching = event.changes.size >= 2 && abs(zoomChange - 1f) > 0.005f
-                    if (isPinching || state.isZoomed) {
-                        state.onTransform(zoomChange, panChange)
+                    if (!transforming) {
+                        totalZoom *= zoomChange
+                        totalPan += panChange
+                        val zoomMotion = abs(1f - totalZoom) * event.calculateCentroidSize(useCurrent = false)
+                        transforming = zoomMotion > viewConfiguration.touchSlop ||
+                            (state.isZoomed && totalPan.getDistance() > viewConfiguration.touchSlop)
+                    }
+                    if (transforming) {
+                        val verticalPan = if (state.isZoomed) {
+                            currentOnVerticalPan?.invoke(panChange.y) ?: panChange.y
+                        } else {
+                            panChange.y
+                        }
+                        state.onTransform(zoomChange, Offset(panChange.x, verticalPan))
                         event.changes.forEach { change ->
-                            if (change.pressed) change.consume()
+                            if (change.position != change.previousPosition) change.consume()
                         }
                     }
                 } while (event.changes.any { it.pressed })

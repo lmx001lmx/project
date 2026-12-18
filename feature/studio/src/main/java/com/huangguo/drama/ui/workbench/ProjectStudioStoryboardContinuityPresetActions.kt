@@ -31,6 +31,54 @@ internal fun storyboardWiringOnAddContinuityState(
             }
         }
 
+internal fun storyboardWiringOnAddContinuityStateWithEndEpisode(
+    project: DramaProject,
+    wave3Actions: ProjectStudioWave3Actions,
+    scope: CoroutineScope,
+    session: ProjectStudioSessionState,
+    selectedEpisodeId: String,
+): ((ContinuityCategoryUi, String, String, Int?) -> Unit)? {
+    val adder = wave3Actions.onAddContinuityStateWithEndEpisode ?: return null
+    return { category, subject, description, endEpisodeIndex ->
+        if (selectedEpisodeId.isNotBlank()) {
+            scope.launch {
+                try {
+                    adder(project.id, selectedEpisodeId, category, subject, description, endEpisodeIndex).fold(
+                        onSuccess = { session.statusBanner = "已新增连续性状态：$subject" },
+                        onFailure = { session.statusBanner = "新增连续性状态失败：${it.message ?: "未知错误"}" }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.statusBanner = "新增连续性状态失败：${e.message ?: "未知错误"}"
+                }
+            }
+        }
+    }
+}
+
+internal fun storyboardWiringOnToggleContinuityStateActive(
+    wave3Actions: ProjectStudioWave3Actions,
+    scope: CoroutineScope,
+    session: ProjectStudioSessionState,
+): ((String, Boolean) -> Unit)? {
+    val toggler = wave3Actions.onToggleContinuityStateActive ?: return null
+    return { stateId, active ->
+        scope.launch {
+            try {
+                toggler(stateId, active).fold(
+                    onSuccess = { session.statusBanner = if (active) "已启用连续性状态" else "已停用连续性状态" },
+                    onFailure = { session.statusBanner = "更新连续性状态失败：${it.message ?: "未知错误"}" }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                session.statusBanner = "更新连续性状态失败：${e.message ?: "未知错误"}"
+            }
+        }
+    }
+}
+
 internal fun storyboardWiringOnDeleteContinuityState(
     wave3Actions: ProjectStudioWave3Actions,
     scope: CoroutineScope,
