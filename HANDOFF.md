@@ -1,6 +1,6 @@
 # 小说 AI 漫画工作台 — 项目交接文档 (Handoff)
 
-> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复正在集成收尾。跨模块接线与静态检查已完成，修复已保存为 Git 提交，GitHub API 认证与仓库写权限已确认；构建、测试、lint 与真实 Room Schema 均待远端 GitHub Actions 验证。
+> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复已通过远端 GitHub Actions：778 项测试全部通过，Debug 构建、Lint 与 Release 构建通过。真实生成的 Room v8 Schema 已纳入仓库；最终归档提交的验收结果以该提交对应的 Actions 为准。GitHub API 发布与持久凭据认证已恢复。
 
 ## 1. 项目概览
 
@@ -34,7 +34,7 @@
 
 ## 3. 验收状态与远端 CI
 
-按用户要求，禁止运行本地 Gradle；本次只完成代码核查与静态检查，没有运行构建、测试或 lint。新增导演回归测试位于 `feature/director/src/test`，以验证该模块的 internal 接口；已补齐 Android 资源和 Compose/Robolectric 测试配置。
+按用户要求，未运行任何本地 Gradle 命令。源码提交 `b30757aa187df5fceac4ebc864dd18914c663816` 已通过 [GitHub Actions 50240526470](https://github.com/lmx001lmx/project/actions/runs/50240526470)：JUnit 报告共 778 项测试，0 失败、0 错误、0 跳过；Debug APK 构建、Lint 与 Release 构建均成功。新增导演回归测试位于 `feature/director/src/test`，以验证该模块的 internal 接口；已补齐 Android 资源和 Compose/Robolectric 测试配置。APK 尚未在真机或模拟器安装运行。
 
 已复用此前交付的 GitHub 授权，验证账号与仓库写权限，并将当前仓库的凭据助手改为持久存储，凭据位于仓库 Git 元数据的受限目录，不进入版本控制，不再使用有时限的内存缓存。发布使用 Git Data API 保留历史并以 `force: false` 快进更新 `main`，通过 `.github/workflows/android-build.yml` 在远端执行以下门禁：
 
@@ -43,4 +43,4 @@
 ./gradlew lintDebug assembleRelease --stacktrace --console=plain
 ```
 
-必须依据本轮提交对应的 Actions 结果确认状态，不能沿用旧基线的成功记录。全部门禁通过后，下载该次运行的 `room-schemas` artifact，将真实生成的 JSON 纳入仓库，并再次验证最终提交；不得手写 Schema 替代编译产物。
+Room Schema 已归档至 `core/database/schemas/com.huangguo.drama.data.local.DramaDatabase/8.json`，版本 8，6 张表、9 个索引，identityHash 为 `d0c880cd3a4f24395ac9390a340cb0dd`。全绿运行的 KSP 任务命中缓存，未重新导出 Schema；归档采用 [Actions 50238861698](https://github.com/lmx001lmx/project/actions/runs/50238861698) 的真实 `room-schemas` artifact（ID `17201732211`），已确认数据库源码与验收提交完全相同，且 JSON 与首次远端生成的版本逐字节一致。该产物只经原样提取，没有手写或修改。归档提交仍须由自身 Actions 完整验证，不能沿用此前运行结果；最终 Debug APK 从该次成功运行下载并核验。
