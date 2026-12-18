@@ -1,19 +1,22 @@
 package com.huangguo.drama.ui.comic
 
 import android.graphics.Bitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFormat
@@ -66,9 +69,12 @@ class ComicAuditFixesRegressionTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("80%"))
-        composeRule.onNodeWithText("80%").assertIsDisplayed().performClick()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(action.label))
-        composeRule.onAllNodesWithText("导出").onFirst().assertIsEnabled().performClick()
+        composeRule.onNodeWithText("80%").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        val exportTag = "comic_publish_export_${action.name}"
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
+        composeRule.onNodeWithTag(exportTag).assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.runOnIdle {
             assertEquals(action, exportedAction)
             assertEquals(80, exportedConfig?.compressionQuality)

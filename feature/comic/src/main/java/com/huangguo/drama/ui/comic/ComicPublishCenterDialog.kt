@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -445,6 +446,7 @@ private fun ComicPublicationOptions(
                                 Text(subtitle, color = if (action == ComicPublishBundleAction.STANDARD_PDF_CBZ && hasMixedDirections) HuangguoColors.ErrorInk else HuangguoColors.TextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Button(
+                                modifier = Modifier.testTag("comic_publish_export_${action.name}"),
                                 onClick = { onExportBundle(action, publishConfig) },
                                 enabled = allowAction,
                                 shape = RoundedCornerShape(999.dp),

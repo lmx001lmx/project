@@ -3,6 +3,7 @@ package com.huangguo.drama.ui
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,7 +28,7 @@ import org.robolectric.annotation.Config
 class PhaseTwoNavigationTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun changingProviderClearsTheDraftKeyAndOmitsUnsupportedScriptBinding() {
+    @Test fun changingProviderClearsTheDraftKeyAndSharesSupportedScriptBinding() {
         val requests = mutableListOf<Triple<String, String, Boolean>>()
         compose.setContent {
             HuangguoTheme {
@@ -41,8 +42,9 @@ class PhaseTwoNavigationTest {
         compose.onNodeWithText("Gemini").performScrollTo().performClick()
         compose.onNodeWithText("3  保存并启用总导演").assertIsNotEnabled()
         compose.onNodeWithText("Gemini API Key").performTextInput("draft-b")
+        compose.onNodeWithText("编剧也使用此模型").assertIsOn()
         compose.onNodeWithText("3  保存并启用总导演").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(listOf(Triple("preset_gemini", "draft-b", false)), requests) }
+        compose.runOnIdle { assertEquals(listOf(Triple("preset_gemini", "draft-b", true)), requests) }
     }
 
     @Test fun progressSheetPausesTheChosenWorkAndCanOpenTheFullQueue() {
@@ -83,16 +85,17 @@ class PhaseTwoNavigationTest {
             }
         }
 
-        // 折叠条展示任务总数，展开后可见全部任务而非仅 firstOrNull
         compose.onNodeWithText("共 2 项 ›").assertIsDisplayed().performClick()
         compose.onNodeWithText("后台任务 · 2").assertIsDisplayed()
         compose.onNodeWithText("第二章").assertIsDisplayed()
 
-        compose.onNodeWithTag("background_task_cancel_2").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("background_task_cancel_2").assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("second", cancelled) }
 
         compose.onNodeWithText("45%").performClick()
-        compose.onNodeWithTag("background_task_open_project_1").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("background_task_open_project_1").assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("proj_1", openedProject) }
     }
 }
