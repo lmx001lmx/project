@@ -15,6 +15,7 @@ import com.huangguo.drama.comic.ComicBatchChapterInput
 import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.comic.comicRouteDigest
+import com.huangguo.drama.comic.legacyComicRouteDigest
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.local.CostGovernanceConfig
@@ -24,7 +25,9 @@ import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.withModelCallBudget
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.ImageModelConfig
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.filterNotNull
@@ -40,6 +43,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +53,57 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(application = HuangguoApp::class, sdk = [34])
 class ComicQueueApprovalTest {
+    @Test
+    fun routesTrackModelSettingsAndCredentialPresenceWithoutKeepingKeys() {
+        val image = ImageModelConfig(apiKey = "key-one")
+        val script = AgentModelProfile("script", "编剧", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.invalid", "test-model", "script_key") to "key-two"
+        val routes = comicRouteDigest(image, script, null)
+        assertEquals(64, routes.length)
+        assertEquals(routes, comicRouteDigest(image.copy(apiKey = "rotated"), script.first to "rotated", null))
+        assertNotEquals(routes, comicRouteDigest(image.copy(apiKey = ""), script, null))
+        assertNotEquals(routes, comicRouteDigest(image.copy(modelName = "other"), script, null))
+        assertNotEquals(routes, comicRouteDigest(image, script.first.copy(temperature = 0.7) to script.second, null))
+        assertNotEquals(routes, comicRouteDigest(image, script, script))
+        assertNotEquals(routes, legacyComicRouteDigest(image, 0.0, script, null))
+    }
+
+    @Test
+    fun onlyTheMigratedRequestCanRetryWithStalePriceTags() {
+        val dir = Files.createTempDirectory("comic_route_migration").toFile()
+        try {
+            val file = ComicBatchCoordinator.prepareManifestAt(File(dir, "job.json"),
+                ComicBatchJobMetadata(projectId = "book", chapters = listOf(ComicBatchChapterInput(1, "夜雨", "雨中长街"))))
+            var meta = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+            val name = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = meta.projectId,
+                batchId = meta.batchId).workName
+            val checkpoints = File(dir, "checkpoints")
+            val store = WorkerCheckpointStore(checkpoints, workerId = "first")
+            val image = ImageModelConfig(modelName = "original")
+            val queued = legacyComicRouteDigest(image, 1.0, null, null)
+            fun admit(owner: WorkerCheckpointStore, price: Double, model: ImageModelConfig = image, version: Long = -1L) {
+                meta = owner.admitComicWork(file, meta, name, version, cap = 0.0, recorded = 3.0,
+                    queuedRoutes = queued, liveRoutes = comicRouteDigest(model, null, null),
+                    legacyRoutes = legacyComicRouteDigest(model, price, null, null)).first
+            }
+            admit(store, 1.0)
+            admit(store, 2.0)
+            val checkpoint = checkNotNull(store.load(name))
+            assertEquals(comicRouteDigest(image, null, null), checkpoint.comicRouteDigest)
+            assertEquals(3.0, checkpoint.accumulatedCostCny, 0.0)
+            assertThrows(IllegalStateException::class.java) {
+                admit(store, 2.0, image.copy(modelName = "replacement"))
+            }
+            val other = WorkerCheckpointStore(checkpoints, workerId = "other")
+            assertThrows(IllegalStateException::class.java) {
+                admit(other, 2.0, version = checkpoint.updatedAtMs)
+            }
+            assertEquals(checkpoint, store.load(name))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test(timeout = 90_000L)
     fun queuedComicKeepsAccountingAcrossManualPauseAndLegacyHardLimits() {
         val app = ApplicationProvider.getApplicationContext<HuangguoApp>()
@@ -78,11 +133,12 @@ class ComicQueueApprovalTest {
                 slots.upsertProfile(profile, "mock-key")
                 slots.assignSlot(AgentModelSlot.SCRIPT, profile.id)
                 slots.saveApprovalPolicy(AgentApprovalPolicy(pauseOnBudgetLimit = true, budgetCapCny = 10.0))
-                val routes = slots.withExecutionConfig(repo.configStore) {
+                val (routes, migratedRoutes) = slots.withExecutionConfig(repo.configStore) {
                     val image = repo.resolveImageConfigForProject(projectId)
                     val script = checkNotNull(slots.resolveProfileWithApiKey(AgentModelSlot.SCRIPT))
                     check(script.first.id == profile.id && script.second.isNotBlank())
-                    comicRouteDigest(image, repo.estimateImageCallCostCny(image), script, null)
+                    legacyComicRouteDigest(image, repo.estimateImageCallCostCny(image), script, null) to
+                        comicRouteDigest(image, script, null)
                 }
                 val file = ComicBatchCoordinator.prepareManifestAt(File(app.filesDir, "comic_batches/queued.json"),
                     ComicBatchJobMetadata(projectId = projectId, maxBudgetCny = 50.0, draftOnly = true,
@@ -95,8 +151,7 @@ class ComicQueueApprovalTest {
                 assertTrue(chapterId.isNotBlank())
                 suspend fun enqueue(): String {
                     return BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId, file,
-                        ignorePowerLimits = true, expectedBatchId = batch, routeDigest = routes,
-                        )
+                        ignorePowerLimits = true, expectedBatchId = batch, routeDigest = routes)
                 }
                 fun queued(name: String) = manager.getWorkInfosByTag(name).get().single { !it.state.isFinished }
                 suspend fun execute(request: WorkInfo): WorkInfo {
@@ -111,8 +166,7 @@ class ComicQueueApprovalTest {
                 val expired = runCatching {
                     withContext(ComicCallBudget(repo, projectId, { false })) {
                         BatchGenerationScheduler.enqueueBatchComicGeneration(app, projectId, file,
-                            expectedBatchId = batch, routeDigest = routes,
-                            authorizedOperationCapCny = 1.0, approvedByUser = true)
+                            expectedBatchId = batch, routeDigest = routes)
                     }
                 }.exceptionOrNull()
                 assertTrue(expired is kotlinx.coroutines.CancellationException)
@@ -123,7 +177,10 @@ class ComicQueueApprovalTest {
                 val spec = checkNotNull(BackgroundJobSpec.fromTags(original.tags))
                 val manual = checkNotNull(BatchGenerationScheduler.pauseWork(app, name, spec))
                 assertTrue(manual.paused)
-                assertEquals(spec.comicAuthProjectCapCny, manual.comicAuthProjectCapCny)
+                assertEquals(routes, manual.comicRouteDigest)
+                assertEquals(spec, BackgroundJobSpec.fromTags(original.tags + setOf(
+                    "hg_comic_user_approved", "hg_comic_auth_op=invalid", "hg_comic_auth_proj=0")))
+                assertFalse(spec.toTags().any { it.startsWith("hg_comic_auth_") || it == "hg_comic_user_approved" })
                 repo.withModelCallBudget(projectId, 2.0, "SCRIPT", "other") { Unit }
                 assertEquals(name, BatchGenerationScheduler.resumeWork(app, name, ignorePowerLimits = true))
                 val resumed = queued(name)
@@ -136,6 +193,7 @@ class ComicQueueApprovalTest {
                 val interrupted = execute(resumed)
                 assertEquals(BatchGenerationWorker.STAGE_PAUSED, interrupted.outputData.getString(BatchGenerationWorker.KEY_STAGE))
                 val recovery = checkNotNull(store.load(name))
+                assertEquals(migratedRoutes, recovery.comicRouteDigest)
                 assertEquals(WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT, recovery.pauseReason)
                 assertFalse(recovery.requiresBudgetRefill())
                 assertEquals("{", damaged.readText())

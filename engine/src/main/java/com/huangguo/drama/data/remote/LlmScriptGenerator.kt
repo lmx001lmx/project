@@ -207,7 +207,7 @@ class LlmScriptGenerator(
     ): String {
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         val profile = execution?.scriptProfile
-        if (execution != null) check(profile != null && execution.script == config) { "编剧连接已变化，请重新核价" }
+        if (execution != null) check(profile != null && execution.script == config) { "编剧连接已变化，请重新核对模型" }
         return buildJsonObject {
             put("model", config.modelName.ifBlank { "deepseek-chat" })
             if (profile == null) {

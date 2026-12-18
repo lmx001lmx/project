@@ -63,16 +63,26 @@ fun ComicBatchJobMetadata.productionSettings() = ComicProductionSettings(
     draftOnly = draftOnly, maxBudgetCny = maxBudgetCny
 )
 
-/** WorkManager can run days after approval. Keep a digest of the priced routes, never the keys. */
 fun comicRouteDigest(
+    image: ImageModelConfig,
+    script: Pair<AgentModelProfile, String>?, vision: Pair<AgentModelProfile, String>?
+): String = routeDigest(image, "routes-v2", script, vision)
+
+/** Older WorkManager requests included the unit price in this slot. */
+fun legacyComicRouteDigest(
     image: ImageModelConfig, price: Double,
+    script: Pair<AgentModelProfile, String>?, vision: Pair<AgentModelProfile, String>?
+): String = routeDigest(image, price.toString(), script, vision)
+
+private fun routeDigest(
+    image: ImageModelConfig, version: String,
     script: Pair<AgentModelProfile, String>?, vision: Pair<AgentModelProfile, String>?
 ): String {
     fun profile(slot: Pair<AgentModelProfile, String>?) = slot?.let {
         Json.encodeToString(AgentModelProfile.serializer(), it.first) + ":" + it.second.isNotBlank()
     }.orEmpty()
     val routes = listOf(Json.encodeToString(ImageModelConfig.serializer(), image.copy(apiKey = "")),
-        image.apiKey.isNotBlank(), price, profile(script), profile(vision)).joinToString("\u0000")
+        image.apiKey.isNotBlank(), version, profile(script), profile(vision)).joinToString("\u0000")
     return java.security.MessageDigest.getInstance("SHA-256").digest(routes.toByteArray())
         .joinToString("") { "%02x".format(it) }
 }

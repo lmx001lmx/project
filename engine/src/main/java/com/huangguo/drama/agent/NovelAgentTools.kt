@@ -622,7 +622,7 @@ class RepositoryNovelToolExecutor(
             val latestScenes = repository.observeScenes(projectId).first()
                 .filter { it.id in expectedScenes }.associateBy { it.id }
             check(latestCharacters == expectedCharacters && latestScenes == expectedScenes) {
-                "角色或场景生成输入已变化，请重新核价"
+                "角色或场景生成输入已变化，请重新核对生成任务"
             }
         })
         val scopeId = operationScope(scope, specificCharacter?.id.orEmpty(), appearanceFeedback,
@@ -1007,7 +1007,7 @@ class RepositoryNovelToolExecutor(
                 check(repository.projectModelRoutingStore.getRouting(projectId) == routing &&
                     (image == null || repository.resolveImageConfigForProject(projectId) == image) &&
                     inputs() == original) {
-                    "生成输入、锁定状态或模型路由已变化，请重新核价"
+                    "生成输入、锁定状态或模型路由已变化，请重新核对生成任务"
                 }
             }
         }

@@ -198,7 +198,7 @@ class ComicGenerationPipeline(
                     error.rethrowComicStop()
                     throw BudgetExceededException("无法核实当前生图模型")
                 }
-                if (live != config) throw BudgetExceededException("生图模型已变化，请重新核价")
+                if (live != config) throw BudgetExceededException("生图模型已变化，请重新核对模型")
             }
             verifyTarget()
         }

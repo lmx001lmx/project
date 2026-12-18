@@ -19,7 +19,7 @@ import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-/** Only the rows and model configurations used to price this agent operation may be dispatched. */
+/** Dispatch only the rows and model configurations captured for this operation. */
 class MediaGenerationPlan(
     val shots: List<StoryboardShot> = emptyList(),
     val image: ImageModelConfig? = null,
@@ -28,7 +28,7 @@ class MediaGenerationPlan(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<MediaGenerationPlan>
 
-    fun requireOriginal(shot: StoryboardShot) = check(shot in shots) { "分镜已变化，请重新核价" }
+    fun requireOriginal(shot: StoryboardShot) = check(shot in shots) { "分镜已变化，请重新核对生成任务" }
 }
 
 /** Narrow the plan to the result of our own conditional prompt or tail-frame write. */
@@ -44,7 +44,7 @@ internal suspend fun <T> withCommittedShot(original: StoryboardShot, saved: Stor
 
 internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConfig) {
     currentCoroutineContext()[MediaGenerationPlan]?.let { plan ->
-        check(plan.image == config) { "生图模型已变化，请重新核价" }
+        check(plan.image == config) { "生图模型已变化，请重新核对生成任务" }
         plan.verifyInputs()
     }
 }

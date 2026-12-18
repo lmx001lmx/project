@@ -185,13 +185,12 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
             val imageConfig = comicImageConfig()
             val scriptSlot = scriptRoute()
             val visionSlot = visionRoute()
-            val imageCost = repository.estimateImageCallCostCny(imageConfig)
             val priorId = overrideManifestFile?.let { ComicBatchCoordinator.readJobPayload(it)?.batchId }?.trim().orEmpty()
             live.verify()
-            check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核价" }
-            check(scriptSlot == scriptRoute() && visionSlot == visionRoute()) { "编剧或视觉模型已变化，请重新核价" }
+            check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核对模型" }
+            check(scriptSlot == scriptRoute() && visionSlot == visionRoute()) { "编剧或视觉模型已变化，请重新核对模型" }
             val (file, saved) = prepareComicBatch(meta, overrideManifestFile)
-            check(priorId.isBlank() || priorId == saved.batchId) { "漫画批次已变化，请重新核价" }
+            check(priorId.isBlank() || priorId == saved.batchId) { "漫画批次已变化，请重新核对任务" }
             val policy = repository.getBackgroundWorkPolicy()
             live.verify()
             BatchGenerationScheduler.enqueueBatchComicGeneration(
@@ -201,7 +200,7 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
                 policy = policy,
                 maxBudgetCny = meta.maxBudgetCny,
                 expectedBatchId = saved.batchId,
-                routeDigest = comicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot),
+                routeDigest = comicRouteDigest(imageConfig, scriptSlot, visionSlot),
             )
             file
         }

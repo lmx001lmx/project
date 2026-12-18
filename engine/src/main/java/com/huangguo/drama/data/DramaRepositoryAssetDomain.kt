@@ -235,7 +235,7 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
     withContext(Dispatchers.IO) {
         val svc = imageService ?: error("文生图服务未初始化")
         val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
-        check(expected == null || expected == character) { "角色已变化，请重新核价" }
+        check(expected == null || expected == character) { "角色已变化，请重新核对生成任务" }
         val requested = appearanceOverride?.let { character.copy(appearancePrompt = it) } ?: character
         val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
@@ -282,7 +282,7 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
     withContext(Dispatchers.IO) {
         val svc = imageService ?: error("文生图服务未初始化")
         val scene = dao.getScene(sceneId)?.toDomain() ?: error("未找到场景")
-        check(expected == null || expected == scene) { "场景已变化，请重新核价" }
+        check(expected == null || expected == scene) { "场景已变化，请重新核对生成任务" }
         val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
         val styleControls = getProjectStyleControls(project.id)
