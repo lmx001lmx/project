@@ -86,8 +86,8 @@ internal fun ImageModelConfigCard(
         apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(), size = imgSize.trim().ifBlank { "720x1280" })
 
     val imageReadyBadge = when {
-        imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地关键帧兜底"
-        imageConfig.apiKey.isNotBlank() -> "云端生图已配置"
+        imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
+        imageConfig.apiKey.isNotBlank() -> "云端绘图已配置"
         else -> "待填 API Key"
     }
     val imageReadyColor = when {
@@ -111,7 +111,7 @@ internal fun ImageModelConfigCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "分镜文生图关键帧模型 (T2I → I2V)",
+                text = "漫画绘图模型（角色 / 场景参考图 · 分格重绘）",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -129,7 +129,7 @@ internal fun ImageModelConfigCard(
             )
         }
         Text(
-            text = "用于角色定妆照、场景概念图与分镜首帧生成；未填写 Key 时自动降级本地演练关键帧。",
+            text = "用于漫画分格、角色与场景参考图和蒙版局部重绘。云端绘图需要 API Key，没有 Key 时可选择「本地演练画稿」。",
             color = HuangguoColors.TextMuted,
             fontSize = 11.sp
         )
@@ -145,7 +145,7 @@ internal fun ImageModelConfigCard(
                     text = when (p) {
                         ImageProviderType.OPENAI_COMPAT -> "Seedream/Flux (OpenAI兼容)"
                         ImageProviderType.DASHSCOPE_WANX_IMG -> "通义万相生图"
-                        ImageProviderType.LOCAL_KEYFRAME -> "本地关键帧"
+                        ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
                     },
                     color = if (active) Color.White else HuangguoColors.TextSecondary,
                     fontSize = 11.sp,
@@ -167,7 +167,7 @@ internal fun ImageModelConfigCard(
             OutlinedTextField(
                 value = imgModel,
                 onValueChange = { imgModel = it },
-                label = { Text("文生图 Model ID") },
+                label = { Text("绘图 Model ID") },
                 singleLine = true,
                 colors = hubFieldColors(),
                 modifier = Modifier.fillMaxWidth()
@@ -175,13 +175,13 @@ internal fun ImageModelConfigCard(
             OutlinedTextField(
                 value = credential.forConnection(imgBaseUrl, imgProvider),
                 onValueChange = { credential.edit(imgBaseUrl, it, imgProvider) },
-                label = { Text("文生图 API Key") },
+                label = { Text("绘图 API Key") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 colors = hubFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
-            Text("出图分辨率 (9:16 竖屏推荐 720x1280 / 1024x1792)", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+            Text("出图分辨率 (漫画竖屏推荐 720x1280 / 1024x1792)", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -209,7 +209,7 @@ internal fun ImageModelConfigCard(
                 OutlinedTextField(
                     value = imgBaseUrl,
                     onValueChange = { credential.moveTo(it, imgProvider); imgBaseUrl = it },
-                    label = { Text("文生图 Base URL") },
+                    label = { Text("绘图 Base URL") },
                     singleLine = true,
                     colors = hubFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -225,21 +225,21 @@ internal fun ImageModelConfigCard(
             }
         }
         MangoGradientButton(
-            text = "保存文生图配置",
+            text = "保存绘图配置",
             onClick = {
                 val trimmedUrl = imgBaseUrl.trim()
                 val trimmedModel = imgModel.trim()
                 if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && !isValidHttpUrl(trimmedUrl)) {
-                    onNotice("文生图 Base URL 必须以 http:// 或 https:// 开头")
+                    onNotice("绘图 Base URL 必须以 http:// 或 https:// 开头")
                 } else if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && trimmedModel.isBlank()) {
-                    onNotice("文生图 Model ID 不能为空")
+                    onNotice("绘图 Model ID 不能为空")
                 } else {
                     onSaveImage(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        DraftProbe("生图", draft, onProbeImageConnectivity)
+        DraftProbe("绘图", draft, onProbeImageConnectivity)
     }
 }
 
@@ -271,7 +271,7 @@ internal fun ImageHostConfigCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("图床上传网关 (本地首尾帧 / 干声公网直传)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text("图床（参考图、蒙版与漫画分格）", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -305,7 +305,7 @@ internal fun ImageHostConfigCard(
         when (hostMode) {
             ImageHostMode.LITTERBOX_FREE -> {
                 Text(
-                    text = "免 Key 开箱即用：自动上传本地首尾帧/参考图与干声至免费临时图床（24小时有效），无需填写 URL 或 API Key，直接点击下方保存即可启用。",
+                    text = "无需填写 URL 或 API Key。需要图片链接时，参考图、蒙版或分格图会上传到第三方免费图床。链接在 24 小时内可通过公网访问，请勿上传敏感图片。",
                     color = HuangguoColors.WarningInk,
                     fontSize = 11.sp
                 )
@@ -340,7 +340,7 @@ internal fun ImageHostConfigCard(
                 OutlinedTextField(
                     value = hostUploadUrl,
                     onValueChange = { credential.moveTo(it, hostMode); hostUploadUrl = it },
-                    label = { Text("图床上传 URL (用于本地首尾帧转公网URL)") },
+                    label = { Text("图床上传 URL (用于本地参考图/蒙版转公网URL)") },
                     singleLine = true,
                     colors = hubFieldColors(),
                     modifier = Modifier.fillMaxWidth()

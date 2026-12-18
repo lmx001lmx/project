@@ -1578,14 +1578,14 @@ class DramaRepository(
         if (cfg.providerType == ImageProviderType.LOCAL_KEYFRAME ||
             rawBase.startsWith("local://", ignoreCase = true)
         ) {
-            return@runSuspendCatching "当前处于本地演练关键帧模式（免 Key），离线出图可用"
+            return@runSuspendCatching "已选择本地演练画稿，无需 API Key 或云端连接"
         }
-        require(rawBase.isNotBlank()) { "文生图 Base URL 未配置，请填写远端接口地址" }
-        require(rawKey.isNotBlank()) { "文生图 API Key 未配置，请填写有效密钥" }
+        require(rawBase.isNotBlank()) { "漫画绘图 Base URL 未配置，请填写远端接口地址" }
+        require(rawKey.isNotBlank()) { "漫画绘图 API Key 未配置，请填写有效密钥" }
         require(
             rawBase.startsWith("http://", ignoreCase = true) ||
                 rawBase.startsWith("https://", ignoreCase = true)
-        ) { "文生图 Base URL 格式无效，必须以 http:// 或 https:// 开头" }
+        ) { "漫画绘图 Base URL 格式无效，必须以 http:// 或 https:// 开头" }
 
         val normalizedBase = httpSupport.normalizeBaseUrl(rawBase)
         val probeUrl = when (cfg.providerType) {
@@ -1604,16 +1604,16 @@ class DramaRepository(
             headers = mapOf("Authorization" to "Bearer $rawKey")
         )
         if (!res.success) {
-            error("文生图连通探测失败（${cfg.providerType.displayName}）：${res.message}")
+            error("漫画绘图连通探测失败（${cfg.providerType.displayName}）：${res.message}")
         }
-        "文生图连通正常（${cfg.providerType.displayName}）：${res.message}"
+        "漫画绘图连通正常（${cfg.providerType.displayName}）：${res.message}"
     }
 
 
     suspend fun probeImageHostConnectivity(draft: ImageHostConfig? = null): Result<String> = runSuspendCatching {
         val cfg = draft ?: configStore.getImageHostConfig()
         if (cfg.mode == ImageHostMode.LITTERBOX_FREE) {
-            return@runSuspendCatching "免费图床（Litterbox 24h）免配置就绪，可直接上传角色与关键帧外链"
+            return@runSuspendCatching "免费图床无需配置，未执行上传测试。上传的图片可通过公网链接访问 24 小时，请勿上传敏感图片。"
         }
         val rawUrl = cfg.uploadUrl.trim()
         require(rawUrl.isNotBlank()) { "图床上传地址未配置，请填写有效的 Upload URL" }

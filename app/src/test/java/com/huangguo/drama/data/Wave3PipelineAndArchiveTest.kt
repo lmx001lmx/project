@@ -156,8 +156,8 @@ class Wave3PipelineAndArchiveTest {
         assertTrue(issues.all { it.status == PreflightStatus.WARN })
 
         val epIssue = issues[0]
-        assertEquals("第2集《暗巷追凶》", epIssue.providerName)
-        assertTrue(epIssue.detail.contains("第2集《暗巷追凶》"))
+        assertEquals("第2章 暗巷追凶", epIssue.providerName)
+        assertTrue(epIssue.detail.contains("第2章 暗巷追凶"))
         assertTrue(epIssue.detail.contains("未延续纱布描述"))
         assertTrue(epIssue.actionHint.contains("连续性账本"))
 

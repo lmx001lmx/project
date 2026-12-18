@@ -5,6 +5,7 @@ import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.lanOnlyCleartext
+import com.huangguo.drama.data.chapterDisplayLabel
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.model.ComicAspectRatio
@@ -70,7 +71,7 @@ data class PreflightReport(
 
 /**
  * 真实 API 全链路联调体检引擎：
- * 依次诊断核心生产环节（编剧 LLM、文生图、熔断健康度、图床外链），
+ * 依次诊断核心生产环节（编剧模型、漫画绘图、熔断健康度、图床外链），
  * 并支持针对漫改项目执行画幅、全书故事圣经与忠实拆章就绪度检查。
  */
 class ProductionPreflightChecker(
@@ -136,8 +137,8 @@ class ProductionPreflightChecker(
                     stage = "云端生产配置",
                     providerName = "云端模型 API Key",
                     status = PreflightStatus.ERROR,
-                    detail = "编剧大模型与文生图均未配置云端 API Key，无法开启云端全链路生产",
-                    actionHint = "请在「编剧LLM & 日志」填入云端 API Key 后再执行云端绘制漫画"
+                    detail = "当前编剧和绘图配置均无法调用云端模型。",
+                    actionHint = "如需云端制作，请在「生图 & 图床」选择云端绘图模型并填写 API Key，在「编剧 & 日志」填写编剧 API Key。"
                 )
             )
         } else {
@@ -251,21 +252,21 @@ class ProductionPreflightChecker(
                 stage = STAGE_LONGFORM_FAITHFUL_LLM,
                 providerName = llmProviderName,
                 status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "未配置编剧 LLM API Key，忠实拆章将退回本地规则切分",
+                detail = "未配置编剧模型 API Key，忠实拆章仅能使用本地规则切分",
                 actionHint = "配置 DeepSeek / Qwen 等长上下文编剧模型 API Key 可实现高保真小说忠实分镜拆解"
             )
             !isValidHttpUrl(llmBaseUrl) -> PreflightCheckItem(
                 stage = STAGE_LONGFORM_FAITHFUL_LLM,
                 providerName = llmProviderName,
                 status = PreflightStatus.ERROR,
-                detail = "编剧 LLM Base URL 格式无效：${llmBaseUrl.ifBlank { "未填写" }}",
+                detail = "编剧模型 Base URL 格式无效：${llmBaseUrl.ifBlank { "未填写" }}",
                 actionHint = "请将编剧模型 Base URL 修正为以 http:// 或 https:// 开头的有效地址"
             )
             else -> PreflightCheckItem(
                 stage = STAGE_LONGFORM_FAITHFUL_LLM,
                 providerName = llmProviderName,
                 status = PreflightStatus.READY,
-                detail = "云端编剧 LLM 已就绪（模型：${llmConfig.modelName.ifBlank { "默认" }}），支持长篇章节忠实拆镜"
+                detail = "云端编剧模型已就绪（模型：${llmConfig.modelName.ifBlank { "默认" }}），支持长篇章节忠实拆镜"
             )
         }
 
@@ -273,16 +274,15 @@ class ProductionPreflightChecker(
     }
 
     /**
-     * 跨集服化道/角色/道具状态连续性预警检查：
-     * 在存在跨集状态冲突时输出清晰可定位的 WARN 项；无冲突时返回空列表，零侵入。
+     * 跨章服化道/角色/道具状态连续性预警检查：
+     * 在存在跨章状态冲突时输出清晰可定位的 WARN 项；无冲突时返回空列表，零侵入。
      */
     fun checkContinuityReadiness(
         episodes: List<EpisodeEntity>,
         continuityWarnings: List<Pair<String, String>>
     ): List<PreflightIssue> {
         val episodeLabelsById = episodes.associate { ep ->
-            val safeTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}集" }
-            ep.id.trim() to "第${ep.episodeNumber}集《$safeTitle》"
+            ep.id.trim() to chapterDisplayLabel(ep.episodeNumber, ep.title)
         }
         return buildContinuityPreflightIssues(
             episodeLabelsById = episodeLabelsById,
@@ -291,7 +291,7 @@ class ProductionPreflightChecker(
     }
 
     /**
-     * 领域模型 Episode 列表重载版本，便于上层直接传入领域剧集对象。
+     * 接受领域模型中的章节列表。
      */
     @JvmName("checkContinuityReadinessDomain")
     fun checkContinuityReadiness(
@@ -299,8 +299,7 @@ class ProductionPreflightChecker(
         continuityWarnings: List<Pair<String, String>>
     ): List<PreflightIssue> {
         val episodeLabelsById = episodes.associate { ep ->
-            val safeTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}集" }
-            ep.id.trim() to "第${ep.episodeNumber}集《$safeTitle》"
+            ep.id.trim() to chapterDisplayLabel(ep.episodeNumber, ep.title)
         }
         return buildContinuityPreflightIssues(
             episodeLabelsById = episodeLabelsById,
@@ -322,7 +321,7 @@ class ProductionPreflightChecker(
             val providerName = when {
                 resolvedEpisodeLabel != null -> resolvedEpisodeLabel
                 target.isNotEmpty() -> target
-                else -> "跨集状态连续性"
+                else -> "跨章状态连续性"
             }
             val formattedDetail = when {
                 resolvedEpisodeLabel != null && detail.isNotEmpty() ->
@@ -330,20 +329,20 @@ class ProductionPreflightChecker(
                 target.isNotEmpty() && detail.isNotEmpty() ->
                     "[$target] $detail"
                 detail.isNotEmpty() -> detail
-                else -> "检测到 [$providerName] 存在跨集状态连续性冲突"
+                else -> "检测到 [$providerName] 存在跨章状态连续性冲突"
             }
             PreflightCheckItem(
                 stage = STAGE_CONTINUITY,
                 providerName = providerName,
                 status = PreflightStatus.WARN,
                 detail = formattedDetail,
-                actionHint = "请在「连续性账本」核对跨集服化道、伤势或道具状态，或在镜头 Prompt 中补充连续性约束指令"
+                actionHint = "请在连续性账本中核对角色服饰、伤势和道具状态，并在分格提示词中补充需要延续的细节。"
             )
         }
     }
 
     /**
-     * 方案 O：对单集分镜提示词执行云端过审安全预检（血腥暴力、敏感合规、受限名人/IP 与超长截断）。
+     * 在本地检查章节分镜提示词中的风险内容与长度。
      */
     fun checkPromptSafetyReadiness(
         shots: List<StoryboardShot>,
@@ -370,7 +369,7 @@ class ProductionPreflightChecker(
             .take(3)
             .joinToString("；") { report ->
                 val terms = report.hits.take(2).joinToString("、") { it.matchedTerm }
-                "镜#${report.shotIndex}（$terms）"
+                "格 #${report.shotIndex}（$terms）"
             }
         val status = if (summary.highRiskCount > 0) PreflightStatus.ERROR else PreflightStatus.WARN
         return listOf(
@@ -378,8 +377,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_PROMPT_SAFETY,
                 providerName = "提示词风控引擎",
                 status = status,
-                detail = "${summary.summaryText} 重点镜头：$sampleShots",
-                actionHint = "请前往「分镜导演台 → 过审自检」一键执行影视化安全改写，降低云端拒审与废片率"
+                detail = "${summary.summaryText} 需检查的分格：$sampleShots",
+                actionHint = "请核对这些分格的提示词，修改有风险的内容或缩短过长的描述，再提交云端绘图。"
             )
         )
     }
@@ -426,8 +425,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_LLM,
                 providerName = providerName,
                 status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "未填写 API Key，将使用本地漫改节拍编剧引擎",
-                actionHint = "在「编剧LLM & 日志」填入 DeepSeek / Qwen 等 API Key 可启用云端分镜编剧"
+                detail = "未填写 API Key，仅可使用本地漫画编剧引擎，不会自动调用云端模型",
+                actionHint = "在「编剧 & 日志」填入 DeepSeek / Qwen 等 API Key 可启用云端漫画分格编剧"
             )
         }
         if (!isValidHttpUrl(baseUrl)) {
@@ -472,8 +471,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_IMAGE,
                 providerName = providerName,
                 status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "使用本地演练分镜关键帧（免 Key）",
-                actionHint = "切换 Seedream / 通义生图并配置 Key，可生成高清角色定妆照与首尾帧"
+                detail = "使用本地演练漫画画稿（免 Key）",
+                actionHint = "切换 Seedream / 通义万相绘图并配置 Key，可生成高清角色/场景参考图与漫画分格"
             )
         }
 
@@ -484,8 +483,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_IMAGE,
                 providerName = providerName,
                 status = PreflightStatus.ERROR,
-                detail = "已选择云端文生图，但未配置 API Key",
-                actionHint = "请在「编剧LLM & 日志」填入文生图 API Key，或切回本地关键帧演练"
+                detail = "已选择云端漫画绘图，但未配置 API Key",
+                actionHint = "请在「生图 & 图床」填入绘图 API Key，或切换为本地演练画稿"
             )
         }
         if (!isValidHttpUrl(baseUrl)) {
@@ -493,8 +492,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_IMAGE,
                 providerName = providerName,
                 status = PreflightStatus.ERROR,
-                detail = "文生图 Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
-                actionHint = "请填写以 http:// 或 https:// 开头的文生图 Base URL"
+                detail = "绘图 Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
+                actionHint = "请填写以 http:// 或 https:// 开头的绘图 Base URL"
             )
         }
         if (!probeRemote || config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) {
@@ -503,7 +502,7 @@ class ProductionPreflightChecker(
                     stage = STAGE_IMAGE,
                     providerName = providerName,
                     status = PreflightStatus.READY,
-                    detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未验证远端鉴权）"
+                    detail = "云端漫画绘图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未验证远端鉴权）"
                 ),
                 baseUrl
             )
@@ -514,7 +513,7 @@ class ProductionPreflightChecker(
                 providerName = providerName,
                 baseUrl = baseUrl,
                 apiKey = apiKey,
-                keyHintTarget = "文生图"
+                keyHintTarget = "绘图"
             ),
             baseUrl
         )
@@ -540,7 +539,7 @@ class ProductionPreflightChecker(
                 stage = STAGE_IMAGE_HOST,
                 providerName = providerName,
                 status = PreflightStatus.READY,
-                detail = "已启用免配置免费临时图床 (24h)，支持本地首尾帧与参考图公网直传"
+                detail = "已启用免配置免费临时图床 (24h)，支持本地角色/场景参考图、蒙版与漫画分格图公网直传（链接公网可访问，存在隐私风险）"
             )
         }
 
@@ -550,8 +549,8 @@ class ProductionPreflightChecker(
                 stage = STAGE_IMAGE_HOST,
                 providerName = providerName,
                 status = PreflightStatus.LOCAL_FALLBACK,
-                detail = "图床上传地址未配置，本地生图参考图将跳过公网直传",
-                actionHint = "如需为云端参考图生图提供公网图片 URL，建议启用免配置免费临时图床 (24h) 或配置 OSS 预签名直传"
+                detail = "图床上传地址未配置，本地参考图、蒙版与漫画分格图将跳过公网直传",
+                actionHint = "如需为云端参考图绘制与蒙版编辑提供公网图片 URL，建议启用免配置免费临时图床 (24h) 或配置 OSS 预签名直传"
             )
         }
 
@@ -783,7 +782,7 @@ class ProductionPreflightChecker(
             readyForCloudProduction ->
                 "云端主链路可用，但有 $warnCount 项优化警告，建议补齐以防批量绘制漫画异常"
             else ->
-                "当前为本地演练模式（免 Key 可跑通流程），填入云端模型 API Key 即可切换高清云端绘制漫画"
+                "云端制作尚未就绪，请核对编剧和绘图模型配置。如需离线绘图，可选择「本地演练画稿」。"
         }
     }
 
@@ -827,14 +826,14 @@ class ProductionPreflightChecker(
         private const val CIRCUIT_BREAKER_WARN_PENALTY = 5
 
         const val STAGE_LLM = "编剧大模型"
-        const val STAGE_IMAGE = "文生图/定妆照"
+        const val STAGE_IMAGE = "漫画绘图/参考图"
         const val STAGE_CIRCUIT = "模型服务熔断"
         const val STAGE_IMAGE_HOST = "图床外链"
 
         const val STAGE_LONGFORM_ASPECT = "漫画画幅"
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
-        const val STAGE_CONTINUITY = "跨集连续性预警"
+        const val STAGE_CONTINUITY = "跨章连续性预警"
         const val STAGE_PROMPT_SAFETY = "提示词过审自检"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
