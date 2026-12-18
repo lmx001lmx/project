@@ -80,21 +80,6 @@ data class SidecarPurgeReport(
 }
 
 /**
- * Outcome report for [ProjectSidecarRegistry.restorePortableBackupEntries].
- */
-data class SidecarRestoreReport(
-    val projectId: String,
-    val restoredCount: Int,
-    val restoredBytes: Long,
-    val restoredPaths: List<String> = emptyList(),
-    val rejectedPaths: List<String> = emptyList(),
-    val errors: List<String> = emptyList()
-) {
-    val hasErrors: Boolean
-        get() = errors.isNotEmpty() || rejectedPaths.isNotEmpty()
-}
-
-/**
  * Single orphaned sidecar file detected by [ProjectSidecarRegistry.auditOrphanedSidecars].
  */
 data class OrphanedSidecarEntry(
@@ -147,7 +132,6 @@ object ProjectSidecarRegistry {
     private const val PROJECT_ARCS_SUBDIR = "project_arcs"
     private const val DATASTORE_SUBDIR = "datastore"
 
-    private val ARC_SAFE_TOKEN_REGEX = Regex("[^a-zA-Z0-9._-]")
     private val canonicalPathLocks = ConcurrentHashMap<String, Any>()
 
     internal fun lockForPath(file: File): Any {
@@ -314,15 +298,6 @@ object ProjectSidecarRegistry {
 
     private val descriptorsById: Map<String, SidecarStoreDescriptor> =
         descriptors.associateBy { it.id }
-
-    private val backupSubdirectoryMap: Map<String, SidecarStoreDescriptor> =
-        descriptors
-            .filter {
-                it.scope == SidecarScope.PROJECT_SCOPED &&
-                    it.includeInPortableBackup &&
-                    it.subdirectory.isNotEmpty()
-            }
-            .associateBy { it.subdirectory }
 
     fun findDescriptor(id: String): SidecarStoreDescriptor? = descriptorsById[id.trim()]
 
@@ -507,185 +482,6 @@ object ProjectSidecarRegistry {
     }
 
     /**
-     * Collects all portable-backup-eligible project-scoped sidecar files for [projectId] as a
-     * deterministic map of safe POSIX relative paths to raw file bytes.
-     */
-    fun collectPortableBackupEntries(baseDir: File, projectId: String): Map<String, ByteArray> {
-        val cleanProjectId = projectId.trim()
-        if (cleanProjectId.isEmpty() || !baseDir.exists()) return emptyMap()
-
-        val canonicalBase = runCatching { baseDir.canonicalFile }.getOrElse { baseDir.absoluteFile }
-        val entries = linkedMapOf<String, ByteArray>()
-
-        for (descriptor in descriptors) {
-            if (descriptor.scope != SidecarScope.PROJECT_SCOPED || !descriptor.includeInPortableBackup) {
-                continue
-            }
-            val files = when (descriptor.storageLayout) {
-                SidecarStorageLayout.PER_PROJECT_FILE -> {
-                    val f = resolveProjectSidecarFile(baseDir, descriptor.id, cleanProjectId)
-                    if (f != null && f.exists() && f.isFile) listOf(f) else emptyList()
-                }
-
-                SidecarStorageLayout.PER_EPISODE_FILE -> {
-                    val dir = File(baseDir, descriptor.subdirectory)
-                    if (!dir.exists() || !dir.isDirectory) {
-                        emptyList()
-                    } else {
-                        dir.listFiles().orEmpty()
-                            .filter { isMatchingDataFile(it, descriptor) }
-                            .sortedBy { it.name }
-                            .filter { cleanProjectId in extractEpisodeSnapshotProjectIds(it) }
-                    }
-                }
-
-                else -> emptyList()
-            }
-
-            for (file in files) {
-                val canonicalFile = runCatching { file.canonicalFile }.getOrNull() ?: continue
-                if (!isWithinDirectory(canonicalBase, canonicalFile)) continue
-                val relPath = toRelativePosixPath(canonicalBase, canonicalFile)
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
-                entries[relPath] = bytes
-            }
-        }
-
-        return entries
-    }
-
-    /**
-     * Atomically restores portable backup sidecar entries into [baseDir] using `.tmp` + `fsync`
-     * + atomic rename, rejecting path-traversal attempts, absolute paths, and unregistered
-     * target directories.
-     */
-    fun restorePortableBackupEntries(
-        baseDir: File,
-        projectId: String,
-        entries: Map<String, ByteArray>,
-        sourceProjectId: String = projectId,
-        episodeIdMap: Map<String, String> = emptyMap()
-    ): SidecarRestoreReport {
-        val cleanProjectId = projectId.trim()
-        if (cleanProjectId.isEmpty()) {
-            return SidecarRestoreReport(
-                projectId = "",
-                restoredCount = 0,
-                restoredBytes = 0L,
-                errors = listOf("projectId must not be blank")
-            )
-        }
-        if (entries.isEmpty()) {
-            return SidecarRestoreReport(
-                projectId = cleanProjectId,
-                restoredCount = 0,
-                restoredBytes = 0L
-            )
-        }
-
-        if (!baseDir.exists()) {
-            baseDir.mkdirs()
-        }
-        val canonicalBase = runCatching { baseDir.canonicalFile }.getOrElse { baseDir.absoluteFile }
-
-        var restoredCount = 0
-        var restoredBytes = 0L
-        val restoredPaths = mutableListOf<String>()
-        val rejectedPaths = mutableListOf<String>()
-        val errors = mutableListOf<String>()
-
-        for ((rawPath, bytes) in entries) {
-            val normalizedSegments = parseSafeRelativeSegments(rawPath)
-            if (normalizedSegments == null || normalizedSegments.size != 2) {
-                rejectedPaths += rawPath
-                continue
-            }
-
-            val subdir = normalizedSegments[0]
-            val fileName = normalizedSegments[1]
-            val descriptor = backupSubdirectoryMap[subdir]
-            if (descriptor == null) {
-                rejectedPaths += rawPath
-                continue
-            }
-
-            if (!fileName.startsWith(descriptor.filePrefix) ||
-                !fileName.endsWith(descriptor.fileSuffix) ||
-                fileName.endsWith(".tmp")
-            ) {
-                rejectedPaths += rawPath
-                continue
-            }
-
-            var content = bytes
-            val targetFile = when (descriptor.storageLayout) {
-                SidecarStorageLayout.PER_PROJECT_FILE -> {
-                    resolveProjectSidecarFile(baseDir, descriptor.id, cleanProjectId)
-                }
-
-                SidecarStorageLayout.PER_EPISODE_FILE -> {
-                    try {
-                        val snapshots = auditJson.decodeFromString<List<EpisodeSnapshot>>(bytes.decodeToString())
-                        val old = snapshots.first().episodeId
-                        val id = episodeIdMap[old] ?: old.takeIf { sourceProjectId == cleanProjectId && episodeIdMap.isEmpty() }
-                        require(!id.isNullOrBlank() && old.isNotBlank() && sourceProjectId.isNotBlank())
-                        fun name(value: String) = "snapshot_${EpisodeSnapshotStore.toSafeEpisodeId(value)}.json"
-                        require(fileName == name(old) && snapshots.all { snapshot ->
-                            snapshot.projectId == sourceProjectId && snapshot.episodeId == old &&
-                                snapshot.shots.all { it.projectId == sourceProjectId && it.episodeId == old }
-                        })
-                        if (old != id || cleanProjectId != sourceProjectId) {
-                            content = prettySidecarJson.encodeToString(snapshots.map { snapshot ->
-                                snapshot.copy(projectId = cleanProjectId, episodeId = id,
-                                    shots = snapshot.shots.map { it.copy(projectId = cleanProjectId, episodeId = id) })
-                            }).encodeToByteArray()
-                        }
-                        File(File(baseDir, descriptor.subdirectory), name(id))
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-
-                else -> null
-            }
-
-            if (targetFile == null) {
-                rejectedPaths += rawPath
-                continue
-            }
-
-            val canonicalTarget = runCatching { targetFile.canonicalFile }.getOrNull()
-            if (canonicalTarget == null || !isWithinDirectory(canonicalBase, canonicalTarget)) {
-                rejectedPaths += rawPath
-                continue
-            }
-
-            try {
-                withCanonicalPathLock(targetFile) {
-                    if (descriptor.storageLayout == SidecarStorageLayout.PER_EPISODE_FILE) {
-                        require(Files.notExists(targetFile.toPath())) { "分集快照已存在，拒绝覆盖" }
-                    }
-                    writeBytesAtomically(targetFile, content)
-                }
-                restoredCount++
-                restoredBytes += content.size.toLong()
-                restoredPaths += toRelativePosixPath(canonicalBase, canonicalTarget)
-            } catch (e: Exception) {
-                errors += "Failed to restore $rawPath: ${e.message}"
-            }
-        }
-
-        return SidecarRestoreReport(
-            projectId = cleanProjectId,
-            restoredCount = restoredCount,
-            restoredBytes = restoredBytes,
-            restoredPaths = restoredPaths,
-            rejectedPaths = rejectedPaths,
-            errors = errors
-        )
-    }
-
-    /**
      * Scans project-scoped sidecar directories under [baseDir] and detects files belonging to
      * projects no longer present in [activeProjectIds].
      */
@@ -844,16 +640,13 @@ object ProjectSidecarRegistry {
             ID_CHARACTER_VARIANTS -> CharacterVariantStore.toSafeProjectId(cleanProjectId)
             ID_CONTINUITY_STATE -> ContinuityStateStore.toSafeProjectId(cleanProjectId)
             ID_PROJECT_MODEL_ROUTING -> ProjectModelRoutingStore.sanitizeProjectId(cleanProjectId)
-            ID_PROJECT_ARCS -> sanitizeArcProjectToken(cleanProjectId)
+            ID_PROJECT_ARCS -> ProjectArcStore.sanitizeProjectToken(cleanProjectId)
             else -> return null
         }
         return "${descriptor.filePrefix}${safeToken}${descriptor.fileSuffix}"
     }
 
-    private fun sanitizeArcProjectToken(projectId: String): String {
-        val cleaned = projectId.trim().replace(ARC_SAFE_TOKEN_REGEX, "_")
-        return cleaned.ifBlank { "default" }
-    }
+
 
     private fun isMatchingDataFile(file: File, descriptor: SidecarStoreDescriptor): Boolean {
         if (!file.isFile) return false
@@ -894,25 +687,6 @@ object ProjectSidecarRegistry {
                 .filter { it.isNotEmpty() }
                 .toSet()
         }.getOrDefault(emptySet())
-    }
-
-    private fun parseSafeRelativeSegments(rawPath: String): List<String>? {
-        val trimmed = rawPath.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.indexOf('\u0000') >= 0) return null
-        if (trimmed.startsWith("/") || trimmed.startsWith("\\")) return null
-        if (WINDOWS_DRIVE_PREFIX_REGEX.containsMatchIn(trimmed)) return null
-        if (trimmed.contains("\\")) return null
-
-        val segments = trimmed.split("/")
-        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
-        return segments
-    }
-
-    private fun isWithinDirectory(canonicalBase: File, canonicalTarget: File): Boolean {
-        val basePath = canonicalBase.path.trimEnd(File.separatorChar)
-        val targetPath = canonicalTarget.path
-        return targetPath.startsWith(basePath + File.separator)
     }
 
     private fun toRelativePosixPath(canonicalBase: File, canonicalTarget: File): String {

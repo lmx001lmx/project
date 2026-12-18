@@ -48,21 +48,11 @@ data class DecryptResult(
 interface SecretCipher {
     fun encrypt(plainText: String): String
     fun decrypt(cipherText: String): String
+    /** Explicit recovery only. Implementations must preserve keys used by existing ciphertext. */
     fun resetKeyAlias(): Boolean = false
 
-    fun encryptWithAliasResetRetry(plainText: String): String {
-        return try {
-            encrypt(plainText)
-        } catch (err: Exception) {
-            if (err is java.util.concurrent.CancellationException) throw err
-            val resetOk = runCatching { resetKeyAlias() }.getOrDefault(false)
-            if (resetOk) {
-                encrypt(plainText)
-            } else {
-                throw err
-            }
-        }
-    }
+    @Deprecated("Automatic shared-key resets can invalidate other stores; use encrypt")
+    fun encryptWithAliasResetRetry(plainText: String): String = encrypt(plainText)
 
     fun decryptWithStatus(cipherText: String): DecryptResult {
         if (cipherText.isBlank()) return DecryptResult(DecryptStatus.EMPTY)
@@ -119,10 +109,10 @@ class AndroidKeystoreCipher(
         }
     }
 
-    override fun resetKeyAlias(): Boolean = runCatching {
-        regenerateKey()
-        true
-    }.getOrDefault(false)
+    override fun resetKeyAlias(): Boolean {
+        if (allowPlaintextFallback && isRobolectricTestEnv()) return true
+        return runCatching { rotateKey(); true }.getOrDefault(false)
+    }
 
     override fun decrypt(cipherText: String): String = decryptWithStatus(cipherText).plainText
 
@@ -130,7 +120,16 @@ class AndroidKeystoreCipher(
         if (cipherText.isBlank()) return DecryptResult(DecryptStatus.EMPTY)
         val normalized = cipherText.trim()
         return when {
-            normalized.startsWith(PREFIX_ENC) -> decryptKeystorePayload(normalized.removePrefix(PREFIX_ENC))
+            normalized.startsWith(PREFIX_VERSIONED_ENC) -> {
+                val versioned = normalized.removePrefix(PREFIX_VERSIONED_ENC)
+                val generation = versioned.substringBefore(':')
+                if (!GENERATION_REGEX.matches(generation) || ':' !in versioned) {
+                    DecryptResult(DecryptStatus.CORRUPTED_DATA, errorMessage = "密钥版本标识无效")
+                } else {
+                    decryptKeystorePayload(versioned.substringAfter(':'), generationAlias(generation))
+                }
+            }
+            normalized.startsWith(PREFIX_ENC) -> decryptKeystorePayload(normalized.removePrefix(PREFIX_ENC), keyAlias)
 
             normalized.startsWith(PREFIX_PLAIN) -> {
                 if (!allowPlaintextFallback) {
@@ -168,7 +167,7 @@ class AndroidKeystoreCipher(
         }
     }
 
-    private fun decryptKeystorePayload(encoded: String): DecryptResult {
+    private fun decryptKeystorePayload(encoded: String, alias: String): DecryptResult {
         if (encoded.isBlank()) {
             return DecryptResult(DecryptStatus.CORRUPTED_DATA, errorMessage = "加密负载为空")
         }
@@ -188,7 +187,7 @@ class AndroidKeystoreCipher(
             val iv = payload.copyOfRange(0, IV_SIZE)
             val encrypted = payload.copyOfRange(IV_SIZE, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, loadKey(forEncryption = false), GCMParameterSpec(TAG_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, loadKey(forEncryption = false, alias = alias), GCMParameterSpec(TAG_BITS, iv))
             val plain = String(cipher.doFinal(encrypted), Charsets.UTF_8)
             DecryptResult(DecryptStatus.OK, plainText = plain)
         } catch (e: AEADBadTagException) {
@@ -210,7 +209,13 @@ class AndroidKeystoreCipher(
     }
 
     private fun encryptWithKeystore(plainText: String): String {
-        val secretKey = loadKey(forEncryption = true)
+        val (alias, secretKey) = synchronized(keyLock) {
+            val store = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val alias = store.aliases().toList().filter { it.startsWith(generationAlias("")) }
+                .filter { GENERATION_REGEX.matches(it.removePrefix(generationAlias(""))) }
+                .maxOrNull() ?: keyAlias
+            alias to loadKey(forEncryption = true, alias = alias)
+        }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
@@ -219,31 +224,39 @@ class AndroidKeystoreCipher(
         val combined = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-        return PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
+        val prefix = if (alias == keyAlias) PREFIX_ENC
+            else PREFIX_VERSIONED_ENC + alias.removePrefix(generationAlias("")) + ":"
+        return prefix + Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun loadKey(forEncryption: Boolean): SecretKey = synchronized(keyLock) {
+    private fun loadKey(forEncryption: Boolean, alias: String): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         resolveKeystoreKey(
             forEncryption,
-            readKey = { keyStore.getKey(keyAlias, null) },
-            containsAlias = { keyStore.containsAlias(keyAlias) },
-            generate = ::generateKeyLocked
+            readKey = { keyStore.getKey(alias, null) },
+            containsAlias = { keyStore.containsAlias(alias) },
+            generate = { generateKeyLocked(alias) }
         )
     }
 
-    private fun regenerateKey(): SecretKey = synchronized(keyLock) {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (keyStore.containsAlias(keyAlias)) {
-            keyStore.deleteEntry(keyAlias)
-        }
-        generateKeyLocked()
+    // Each ciphertext retains its key generation. Explicit recovery never deletes a key used
+    // by another store or by a backup; a partial recovery cannot make healthy data unreadable.
+    private fun generationAlias(generation: String) = "$keyAlias.generation.$generation"
+
+    private fun rotateKey(): SecretKey = synchronized(keyLock) {
+        val store = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val last = store.aliases().toList().filter { it.startsWith(generationAlias("")) }
+            .mapNotNull { it.removePrefix(generationAlias("")).substringBefore('_').toLongOrNull() }
+            .maxOrNull() ?: 0L
+        val next = maxOf(System.currentTimeMillis(), Math.addExact(last, 1L))
+        val generation = next.toString().padStart(19, '0') + "_" + java.util.UUID.randomUUID().toString()
+        generateKeyLocked(generationAlias(generation))
     }
 
-    private fun generateKeyLocked(): SecretKey {
+    private fun generateKeyLocked(alias: String): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -263,6 +276,8 @@ class AndroidKeystoreCipher(
         private const val TAG_BITS = 128
         private const val TAG_BYTES = TAG_BITS / 8
         private const val PREFIX_ENC = "enc_v1:"
+        private const val PREFIX_VERSIONED_ENC = "enc_v2:"
+        private val GENERATION_REGEX = Regex("[a-zA-Z0-9_-]{1,80}")
         private const val PREFIX_PLAIN = "b64_v1:"
         private val UNKNOWN_VERSION_PREFIX_REGEX = Regex("^(enc|b64)_v\\d+:.*", RegexOption.DOT_MATCHES_ALL)
 

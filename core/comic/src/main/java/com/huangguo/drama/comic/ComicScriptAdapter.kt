@@ -80,7 +80,6 @@ object ComicScriptAdapter {
     private const val MIN_TARGET_PANELS = 4
     private const val MAX_LLM_PANELS = 36
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
-    private const val MAX_LLM_BUBBLE_TEXT_CHARS = 60
     private const val MAX_NARRATION_CHARS = 42
 
     private val lenientJson = Json {
@@ -1064,11 +1063,7 @@ object ComicScriptAdapter {
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
             val rawText = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
             if (rawText.isEmpty()) return@mapIndexedNotNull null
-            val text = if (rawText.length > MAX_LLM_BUBBLE_TEXT_CHARS) {
-                rawText.safePrefix(MAX_LLM_BUBBLE_TEXT_CHARS - 1) + "…"
-            } else {
-                rawText
-            }
+            val text = rawText
             val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
             val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
             val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx, readingDirection)
@@ -1423,6 +1418,14 @@ object ComicScriptAdapter {
         }
     }
 
+    private fun containsAssetName(text: String, name: String): Boolean {
+        // Latin names and one-character names need word boundaries; otherwise "Ann" matches
+        // "Anna" and a one-character Chinese name matches ordinary words such as "天色".
+        val needsBoundary = name.length == 1 || name.all { it.isLetterOrDigit() && it.code < 128 || it.isWhitespace() }
+        if (!needsBoundary) return text.contains(name, ignoreCase = true)
+        val pattern = Regex("(?<![\\p{L}\\p{N}_])" + Regex.escape(name) + "(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE)
+        return pattern.containsMatchIn(text)
+    }
     private fun matchCharactersInSegment(
         segment: String,
         characters: List<CharacterAsset>
@@ -1430,7 +1433,7 @@ object ComicScriptAdapter {
         if (characters.isEmpty()) return emptyList()
         return characters.filter { c ->
             val name = c.name.trim()
-            name.isNotEmpty() && segment.contains(name, ignoreCase = true)
+            name.isNotEmpty() && containsAssetName(segment, name)
         }
     }
 
@@ -1441,8 +1444,8 @@ object ComicScriptAdapter {
         if (scenes.isEmpty()) return null
         return scenes.firstOrNull { s ->
             val name = s.name.trim()
-            name.isNotEmpty() && segment.contains(name, ignoreCase = true)
-        } ?: scenes.first()
+            name.isNotEmpty() && containsAssetName(segment, name)
+        }
     }
 
     private fun pickFallbackAspect(

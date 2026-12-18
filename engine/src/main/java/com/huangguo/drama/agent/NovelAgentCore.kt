@@ -1233,7 +1233,7 @@ class NovelAgentCore(
         val attached = snapshot.attachedNovelFilePath?.takeIf(String::isNotBlank)
         val source = if (attached != null) "attachment:$attached" else args.str("novel_text").encodeUtf8().sha256().hex()
         return listOf(args.str("project_id").trim(), source, args.str("title").trim().ifBlank { snapshot.projectTitle },
-            args.str("visual_style").trim().ifBlank { RepositoryNovelToolExecutor.DEFAULT_CINEMA_VISUAL_STYLE })
+            args.str("visual_style").trim().ifBlank { RepositoryNovelToolExecutor.DEFAULT_COMIC_VISUAL_STYLE })
     }
 
     fun deduplicateToolCalls(

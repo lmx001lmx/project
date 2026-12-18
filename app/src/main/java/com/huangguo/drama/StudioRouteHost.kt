@@ -203,7 +203,23 @@ internal fun StudioRouteContent(
             onBack = onBack,
             onUpdateProjectSettings = { id, ratio, notes -> repository.updateProjectProductionSettings(id, ratio, notes) },
             onOpenQueue = onOpenQueue,
-            onOpenComicStudio = { onOpenComicStudio(null, null) },
+            onOpenComicStudio = {
+                scope.launch {
+                    runCatchingCancellable {
+                        withContext(Dispatchers.IO) {
+                            val app = context.applicationContext as? HuangguoApp
+                                ?: error("漫画工坊尚未就绪")
+                            val number = eps.firstOrNull { it.id == activeStudioEpisodeId }?.episodeNumber
+                            val chapters = app.comicBookStore.listChapters(projectId)
+                            chapters.filter { (it.parentChapterNumber ?: it.chapterNumber) == number }
+                                .sortedWith(compareByDescending<com.huangguo.drama.comic.ComicChapter> { it.isPrimaryEdition }
+                                    .thenBy { it.subEpisodeIndex ?: 0 })
+                                .firstOrNull()?.id
+                        }
+                    }.onSuccess { chapterId -> onOpenComicStudio(chapterId, null) }
+                        .onFailure { Toast.makeText(context, "无法定位漫画章节，请重试", Toast.LENGTH_SHORT).show() }
+                }
+            },
             onGenerateScript = { premise, epCount, shotsPerEp ->
                 repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
             },

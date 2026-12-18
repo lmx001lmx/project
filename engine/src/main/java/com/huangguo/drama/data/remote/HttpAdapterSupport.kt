@@ -206,14 +206,7 @@ class HttpAdapterSupport(
     private data class TrustedOrigin(val url: HttpUrl)
 
     val httpClient = httpClient.newBuilder()
-        .addNetworkInterceptor { chain ->
-            val request = chain.request()
-            val origin = request.tag(TrustedOrigin::class.java)
-            if (origin != null && !hasSameOrigin(request.url, origin.url)) {
-                throw IOException("已拒绝向其他站点转发带认证的请求")
-            }
-            chain.proceed(request)
-        }
+        .sameOriginRedirects { chain -> chain.request().tag(TrustedOrigin::class.java)?.url }
         .build()
     // A POST may already be billable when the connection fails or the server returns 408.
     private val submissionClient = this.httpClient.forModelSubmissions()

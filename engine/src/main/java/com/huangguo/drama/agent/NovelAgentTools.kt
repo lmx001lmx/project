@@ -405,7 +405,7 @@ class RepositoryNovelToolExecutor(
         context: ToolExecutionContext
     ): AgentToolExecutionResult {
         val requestedTitle = args.str("title").trim().ifBlank { context.attachedNovelTitle.orEmpty() }
-        val visualStyle = args.str("visual_style").trim().ifBlank { DEFAULT_CINEMA_VISUAL_STYLE }
+        val visualStyle = args.str("visual_style").trim().ifBlank { DEFAULT_COMIC_VISUAL_STYLE }
         val parsedBook = withContext(Dispatchers.IO) {
             resolveNovelImport(context.attachedNovelFilePath, args.str("novel_text"), requestedTitle)
         }
@@ -1223,14 +1223,14 @@ class RepositoryNovelToolExecutor(
             NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA
         )
 
-        internal const val DEFAULT_CINEMA_VISUAL_STYLE =
+        internal const val DEFAULT_COMIC_VISUAL_STYLE =
             "精致国漫厚涂质感，细腻光影与线条表现，3:4 竖版漫画分格忠实原著构图"
 
         val DEFAULT_TOOL_SPECS: List<AgentToolSpec> = listOf(
             AgentToolSpec(
                 name = TOOL_GET_PROJECT_STATUS,
                 displayTitle = "查询项目进度",
-                description = "读取项目进度和成片路径。进度或导入结果含 next_episode_offset 时，传给本工具的 episode_offset 续列章节；漫画同理使用 next_comic_offset。",
+                description = "读取项目进度和漫画导出路径。进度或导入结果含 next_episode_offset 时，传给本工具的 episode_offset 续列章节；漫画同理使用 next_comic_offset。",
                 parametersSchemaJson = """
                     {
                       "type": "object",

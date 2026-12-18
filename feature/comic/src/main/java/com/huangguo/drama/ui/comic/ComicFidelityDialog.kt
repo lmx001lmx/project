@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
  * 原著章节原文与分镜对白核对及一键补救面板（Stage 1 Feature 02）。
  */
 @Composable
-fun ComicFidelityDialog(
+internal fun ComicFidelityDialog(
     isBusy: Boolean,
     statusMessage: String = "",
     chapter: ComicChapter,

@@ -45,7 +45,7 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 /**
- * 面板 1：跨集服化道 / 伤痕 / 道具 / 天气连续性追踪面板。
+ * 面板 1：跨章服化道 / 伤痕 / 道具 / 天气连续性追踪面板。
  * 采用纯 Column + FlowRow 排版，无内部纵向滚动容器，可安全嵌入任意 LazyColumn / 纵向滚动工作台。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,8 +90,8 @@ fun ContinuityTrackerPanel(
     }
 
     Wave3CollapsiblePanelCard(
-        title = "跨集连续性追踪",
-        subtitle = "第 ${safeEpisodeIndex} 集生效状态 · 服化道 / 伤痕 / 道具 / 天气",
+        title = "跨章连续性追踪",
+        subtitle = "第 ${safeEpisodeIndex} 章生效状态 · 服化道 / 伤痕 / 道具 / 天气",
         icon = HuangguoIcons.History,
         countBadgeText = "${activeEnabledCount} 项生效",
         warningBadgeText = if (effectiveWarningCount > 0) "预警 $effectiveWarningCount" else null,
@@ -208,7 +208,7 @@ fun ContinuityTrackerPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "新增跨集连续性状态（自第 ${safeEpisodeIndex} 集起生效）",
+                    text = "新增跨章连续性状态（自第 ${safeEpisodeIndex} 章起生效）",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -259,12 +259,12 @@ fun ContinuityTrackerPanel(
                     onValueChange = { raw ->
                         endEpisodeInput = raw.filter { it.isDigit() }.take(4)
                     },
-                    label = { Text("结束集数（可选，留空表示持续生效）", fontSize = 12.sp) },
-                    placeholder = { Text("例如：${safeEpisodeIndex + 2}（不小于第 ${safeEpisodeIndex} 集）", fontSize = 12.sp) },
+                    label = { Text("结束章数（可选，留空表示持续生效）", fontSize = 12.sp) },
+                    placeholder = { Text("例如：${safeEpisodeIndex + 2}（不小于第 ${safeEpisodeIndex} 章）", fontSize = 12.sp) },
                     enabled = onAddStateWithEndEpisode != null,
                     isError = invalidEndEpisode,
                     supportingText = if (invalidEndEpisode) {
-                        { Text("结束集数不能早于第 ${safeEpisodeIndex} 集") }
+                        { Text("结束章数不能早于第 ${safeEpisodeIndex} 章") }
                     } else null,
                     singleLine = true,
                     colors = wave3TextFieldColors(),
@@ -327,7 +327,7 @@ fun ContinuityTrackerPanel(
                     .padding(14.dp)
             ) {
                 Text(
-                    text = "当前第 ${safeEpisodeIndex} 集暂无生效的跨集连续性状态，可点击「从章节正文自动抽取」或「新增状态」建立追踪。",
+                    text = "当前第 ${safeEpisodeIndex} 章暂无生效的跨章连续性状态，可点击「从章节正文自动抽取」或「新增状态」建立追踪。",
                     color = HuangguoColors.TextMuted,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
@@ -366,9 +366,9 @@ private fun ContinuityStateRowCard(
         ContinuityCategoryUi.OTHER -> HuangguoColors.SurfaceElevated to HuangguoColors.TextSecondary
     }
     val spanLabel = if (item.endEpisodeIndex != null && item.endEpisodeIndex >= item.startEpisodeIndex) {
-        "第${item.startEpisodeIndex}-${item.endEpisodeIndex}集"
+        "第${item.startEpisodeIndex}-${item.endEpisodeIndex}章"
     } else {
-        "第${item.startEpisodeIndex}集起"
+        "第${item.startEpisodeIndex}章起"
     }
 
     Column(
@@ -512,7 +512,7 @@ private fun ContinuityStateRowCard(
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = item.warningMessage.ifBlank { "检测到跨集连续性潜在冲突，建议核对分镜提示词" },
+                    text = item.warningMessage.ifBlank { "检测到跨章连续性潜在冲突，建议核对分镜提示词" },
                     color = HuangguoColors.WarningInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium

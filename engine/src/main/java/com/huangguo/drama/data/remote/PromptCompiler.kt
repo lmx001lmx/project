@@ -23,10 +23,6 @@ object PromptCompiler {
     private const val MAX_STORY_BIBLE_CHARS = 600
     private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 800
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
-    private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf(
-        "漫画", "漫剧", "二次元", "动漫", "国漫", "条漫", "页漫", "线稿", "插画", "anime", "comic", "manga", "webtoon"
-    )
-    private val LIVE_ACTION_STYLE_KEYWORDS = listOf("真人", "实拍", "写实", "live-action", "photoreal")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
     private val COSTUME_DIRECTIVE_LINE_REGEX = Regex(
         """(?:^|[-•]\s*)(?:Costume|COSTUME|服装)\b|Costume\s*\(\s*服装\s*\)""",
@@ -36,22 +32,11 @@ object PromptCompiler {
         "全局", "全员", "通用", "全部", "当前场景", "all", "global", "scene", "general"
     )
 
-    fun isLiveActionProject(project: DramaProject): Boolean {
-        val styleLower = project.visualStyle.lowercase()
-        if (NON_LIVE_ACTION_STYLE_KEYWORDS.any { it in styleLower }) return false
-        if (project.genre == DramaGenre.AI_COMIC && "真人" !in styleLower && "实拍" !in styleLower) return false
-        return LIVE_ACTION_STYLE_KEYWORDS.any { it in styleLower }
-    }
-
     fun compileNegativePrompt(
         project: DramaProject,
         customNegativePrompt: String = ""
     ): String {
-        val base = if (isLiveActionProject(project)) {
-            "3D渲染, CG感, 二次元, 动漫, 塑料磨皮脸, 蜡像质感, 畸变手指, 多余肢体, 串脸, 水印, 字幕, 文字, Logo"
-        } else {
-            "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
-        }
+        val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         return mergeNegativePrompts(base, customNegativePrompt)
     }
 
@@ -213,30 +198,18 @@ object PromptCompiler {
         customNegativePrompt: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
-        val isLiveAction = isLiveActionProject(project)
         val aspect = resolveAspectRatio(project)
         val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
         val ratio = aspect.ratio
         val isLandscape = !isSquare && aspect.isLandscape
         val parts = mutableListOf<String>()
 
-        parts += when {
-            !isLiveAction -> "漫画单格，${aspect.displayName}，${shot.scale.label}构图，主体清晰，画面层次分明"
-            isSquare -> "静态电影剧照，${ratio}方画幅电影感首帧构图，${shot.scale.label}电影构图，画面定格清晰"
-            isLandscape -> "静态电影剧照，${ratio}宽银幕电影感首帧构图（${ratio}电影宽屏首帧构图，${aspect.displayName}），${shot.scale.label}电影构图，画面定格清晰"
-            else -> "静态电影剧照，${ratio}竖屏影视首帧构图，${shot.scale.label}人物构图，画面定格清晰"
-        }
-
+        parts += "漫画单格，${aspect.displayName}，${shot.scale.label}构图，主体清晰，画面层次分明"
         val subject = buildString {
             append("主体画面：")
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    when {
-                        !isLiveAction -> "表现剧情关键瞬间的漫画单格"
-                        isSquare -> "方画幅电影级真人写实叙事定格画面"
-                        isLandscape -> "电影级真人写实叙事定格画面"
-                        else -> "竖屏影视核心冲突定格画面"
-                    }
+                    "表现剧情关键瞬间的漫画单格"
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -310,17 +283,9 @@ object PromptCompiler {
             parts += "全书美术与时代设定锚点（Story Bible）：$storyBibleAnchor"
         }
 
-        if (isLiveAction) {
-            parts += if (isLandscape) {
-                "实拍摄影约束：真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
-            } else {
-                "实拍摄影约束：真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
-            }
-        }
-
         val cleanedNegative = mergeNegativePrompts("", customNegativePrompt)
         val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
-        val quality = if (isLiveAction) "8K电影级细节，真实肌肤质感与景深层次" else "细节清晰，造型与画风统一"
+        val quality = "细节清晰，造型与画风统一"
         parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
         return parts.joinToString("。")
     }
@@ -370,16 +335,11 @@ object PromptCompiler {
         val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
         val ratio = aspect.ratio
         val isLandscape = !isSquare && aspect.isLandscape
-        val isLiveAction = isLiveActionProject(project)
 
         val subjectContent = buildString {
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (!isLiveAction) {
-                        "表现剧情关键瞬间的漫画单格"
-                    } else {
-                        if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏真人写实叙事画面"
-                    }
+                    "表现剧情关键瞬间的漫画单格"
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -462,14 +422,6 @@ object PromptCompiler {
         val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
         if (storyBibleAnchor.isNotEmpty()) {
             sections += "【全书美术与时代设定锚点（Story Bible）】$storyBibleAnchor"
-        }
-
-        if (isLiveAction) {
-            sections += if (isLandscape) {
-                "【真人实拍摄影约束】真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
-            } else {
-                "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
-            }
         }
 
         return sections.joinToString("\n")

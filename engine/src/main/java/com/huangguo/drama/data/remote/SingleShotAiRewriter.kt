@@ -239,13 +239,6 @@ class SingleShotAiRewriter(
         private const val REWRITE_MAX_BACKOFF_MS = 20_000L
         private const val DEFAULT_RATIONALE = "已结合前后镜上下文完成单格画面与台词优化。"
 
-        private val THINK_BLOCK_REGEX = Regex(
-            """<think\b[^>]*>[\s\S]*?</think>""",
-            RegexOption.IGNORE_CASE
-        )
-        private val FENCE_REGEX = Regex("""```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)```""")
-        private val UNCLOSED_FENCE_REGEX = Regex("""```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]+)$""")
-
         @OptIn(ExperimentalSerializationApi::class)
         private val lenientJson = Json {
             ignoreUnknownKeys = true
@@ -375,133 +368,7 @@ class SingleShotAiRewriter(
             """.trimIndent()
         }
 
-        private fun stripReasoningThinkBlocks(raw: String): String {
-            if (raw.isEmpty()) return ""
-            var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
-            val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
-            if (orphanThinkClose >= 0) {
-                cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
-            }
-            return cleaned.trim()
-        }
-
-        private fun extractJsonObjectPayload(raw: String): String {
-            val cleaned = stripReasoningThinkBlocks(raw)
-            if (cleaned.isEmpty()) return ""
-
-            val fencedBlocks = FENCE_REGEX.findAll(cleaned)
-                .map { it.groupValues[1].trim() }
-                .filter { it.isNotEmpty() }
-                .toList()
-            val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") }
-            if (preferredFenced != null) {
-                if (isValidJsonObject(preferredFenced)) return preferredFenced
-                repairTruncatedJsonObject(preferredFenced)?.let { return it }
-                return preferredFenced
-            }
-            if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
-
-            val candidate = UNCLOSED_FENCE_REGEX.find(cleaned)
-                ?.groupValues?.getOrNull(1)?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: cleaned
-
-            val firstBrace = candidate.indexOf('{')
-            if (firstBrace < 0) return candidate
-
-            extractBalancedJsonObjectFrom(candidate, firstBrace)
-                ?.takeIf { isValidJsonObject(it) }
-                ?.let { return it }
-
-            repairTruncatedJsonObject(candidate.substring(firstBrace))
-                ?.let { return it }
-
-            val lastBrace = candidate.lastIndexOf('}')
-            return if (lastBrace > firstBrace) {
-                candidate.substring(firstBrace, lastBrace + 1)
-            } else {
-                candidate.substring(firstBrace)
-            }
-        }
-
-        private fun extractBalancedJsonObjectFrom(source: String, startIdx: Int): String? {
-            if (startIdx !in source.indices || source[startIdx] != '{') return null
-            val stack = ArrayDeque<Char>()
-            var inString = false
-            var escaped = false
-            for (i in startIdx until source.length) {
-                val ch = source[i]
-                if (inString) {
-                    if (escaped) {
-                        escaped = false
-                    } else if (ch == '\\') {
-                        escaped = true
-                    } else if (ch == '"') {
-                        inString = false
-                    }
-                    continue
-                }
-                when (ch) {
-                    '"' -> inString = true
-                    '{', '[' -> stack.addLast(ch)
-                    '}' -> {
-                        if (stack.isEmpty() || stack.last() != '{') return null
-                        stack.removeLast()
-                        if (stack.isEmpty()) return source.substring(startIdx, i + 1)
-                    }
-                    ']' -> {
-                        if (stack.isEmpty() || stack.last() != '[') return null
-                        stack.removeLast()
-                    }
-                }
-            }
-            return null
-        }
-
-        private fun isValidJsonObject(candidate: String): Boolean {
-            if (candidate.isBlank()) return false
-            return runCatching { lenientJson.parseToJsonElement(candidate) is JsonObject }
-                .getOrDefault(false)
-        }
-
-        private fun repairTruncatedJsonObject(truncated: String): String? {
-            val clean = truncated.trim()
-            if (!clean.startsWith("{")) return null
-
-            var inString = false
-            var escaped = false
-            var lastCommaOutsideString = -1
-            val stack = ArrayDeque<Char>()
-
-            for (i in clean.indices) {
-                val ch = clean[i]
-                if (inString) {
-                    if (escaped) {
-                        escaped = false
-                    } else if (ch == '\\') {
-                        escaped = true
-                    } else if (ch == '"') {
-                        inString = false
-                    }
-                    continue
-                }
-                when (ch) {
-                    '"' -> inString = true
-                    '{', '[' -> stack.addLast(ch)
-                    '}' -> if (stack.isNotEmpty() && stack.last() == '{') stack.removeLast()
-                    ']' -> if (stack.isNotEmpty() && stack.last() == '[') stack.removeLast()
-                    ',' -> if (stack.size == 1) lastCommaOutsideString = i
-                }
-            }
-
-            if (!inString && stack.size == 1 && stack.last() == '{' && !clean.endsWith(':')) {
-                val closed = clean.removeSuffix(",") + "}"
-                if (isValidJsonObject(closed)) return closed
-            }
-            if (lastCommaOutsideString <= 0) return null
-            val completeFields = clean.substring(0, lastCommaOutsideString) + "}"
-            return completeFields.takeIf { isValidJsonObject(it) }
-        }
+        private fun extractJsonObjectPayload(raw: String): String = LlmJsonPayloads.extractJsonObjectPayload(raw)
 
         private fun JsonObject.firstString(vararg keys: String): String? {
             for (key in keys) {

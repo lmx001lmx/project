@@ -1,0 +1,35 @@
+# 重复实现与旧功能残留修复
+
+基线 `cf3a5ad` 已经 Actions #267（50389352869）验收成功：全模块单测、Debug、Lint/Release 和上传均完成。本文件所述新改动须独立 CI 验收。
+
+## 本轮改动
+
+- 图片路径统一 `resolveComicImageModel`；两处灯箱统一 `ComicZoomState/comicZoomGestures`，保留各自 3x/4x 上限和视口边界。
+- LLM 思维块清洗、围栏、平衡扫描与修复迁到 `LlmJsonPayloads`。单镜允许保留完整标量字段；剧本只保留完成的容器。修复截断数组被内部首对象抢先匹配的问题。
+- Anthropic 协议常量和输出限额共用；启用思考时为答复另留 4096 token，关闭思考仍尊重显式正数上限。OpenAI 原样发送 low/medium/high/xhigh/max，不再静默折叠。
+- 存储容量复用格式化器；ProjectArc 文件名策略共用且文件名不变；带认证重定向校验统一，保留 HttpAdapterSupport 每请求的 opt-out。
+- 仅对确认不在跨模块 API 或测试中使用的漫画 UI 收窄 internal；报告的“18个符号”没有给出名称，未盲目按数量收窄。
+- 新 Worker Data/Tag 停止写入字幕、合片、对口型参数；队列 fallback 只认现有任务前缀。旧 checkpoint/tag 的反序列化保留，避免遗留任务丢失。
+- 提示词编译统一漫画静态构图，不再按“写实”自动插入真人实拍约束；修正本地占位图和 Agent 工具文案。历史会话中的媒体路径仍保留通用提取兼容。
+- 去掉 audio 的 512MB 导入特例，工作台统一使用实际支持的文档格式上限。修正章/导出/分格术语。
+- 旧预算审批只保留枚举和读取时取消的兼容行为，删除未使用的审批卡详细 UI。旧音视频费用仍可核销，但不再承诺已退役的分镜续接入口；旧路由字段仍校验防密钥泄漏，避免破坏备份兼容。
+- Keystore 普通写入不再尝试自动 reset。显式恢复改为新版本 alias，不删除旧 key；enc_v1 与 enc_v2 均可读，新密文记录 generation。恢复失败先保留原文件，DataStore 在删除前统一扫描损坏项；增加模型中心确认重置入口。
+- 移除无人调用的注册表原始字节备份/恢复 API，正式版本化 ProjectBackupManager 导入器继续负责身份重映射和类型校验，消除两套恢复契约。
+- 全局账本汇总排除 historicalCopy；项目历史总成本保持原口径。medium shot 按真实中景识别，缺省景别用空值区分。LLM 对白不再 60 字截断；空景不兜底注入首场景，短名/拉丁名采用边界匹配。
+- 技能保存等待持久化完成后关闭，失败保留正文并可重试；保存中禁止取消与重复提交。单镜上下文使用该格全部绑定角色，去掉前 6 人截断。
+- 工作台进入漫画工坊先匹配当前章/主稿；队列体检保留活动工程；日志统计依赖完整列表而非仅条数。
+
+## 清单中已由前轮完成或不能按汇总表直接删除的部分
+
+- IMAGE 预检、singleTop、多文件分享、对话思考入口、四槽位编辑跳转、局绘矩形/取消、气泡 Undo、AI 改写 Undo、条漫文件名补零等见 FOLLOWUP_FIXES.md，#267 已通过。
+- Room 外键需要 REPLACE/UPSERT 与迁移共同改造；v1-v7 Schema 不能凭当前表结构补造。保留数据库 v8。
+- PromptSafetyLintChecker 当前明确是长度检查；未凭“仅检长度”添加无规则来源的内容过滤。
+- StudioSessionViewModel/StudioWindowClass/DramaPosterArtwork 及 ExportDeliveryHelper 的接入或删除、平板多栏、列表中未列名的 35+ 死方法，尚未逐符号改造，不能宣称全部清理。
+- 发行中心/作品库的全链路 busy 状态与真机取消/缩放/拖拽仍需设备验证；本轮未假称已完成。
+
+## 验证
+
+- 共享 JSON/协议与既有网络测试共 11 项独立 JVM 通过。
+- 账本汇总回归 7 项独立 JVM 通过，包含导入历史不重复计费。
+- 另新增配置恢复、技能保存失败保留草稿、长对白与资产误注的 Android/Compose 回归，等待远端执行。
+- Kotlin PSI 全仓语法/命名参数检查及 git diff --check；本机无 SDK，不运行本地 Gradle。

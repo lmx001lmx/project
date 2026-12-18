@@ -32,6 +32,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,10 +59,13 @@ internal fun AgentSkillEditorDialog(
     initialSkill: AgentSkillUiItem?,
     existingNames: Set<String>,
     onDismiss: () -> Unit,
-    onSave: (AgentSkillUiItem) -> Unit,
+    onSave: suspend (AgentSkillUiItem) -> Unit,
     onRequestDelete: (() -> Unit)?,
     onRequestResetBuiltIn: (() -> Unit)?
 ) {
+    val scope = rememberCoroutineScope()
+    var isSaving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val isEditing = initialSkill != null
     val isBuiltIn = initialSkill?.builtIn == true
 
@@ -102,7 +108,7 @@ internal fun AgentSkillEditorDialog(
     )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -139,7 +145,8 @@ internal fun AgentSkillEditorDialog(
                         fontWeight = FontWeight.Bold
                     )
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = { if (!isSaving) onDismiss() },
+                            enabled = !isSaving,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -162,7 +169,7 @@ internal fun AgentSkillEditorDialog(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { if (!isEditing) nameInput = it },
-                        enabled = !isEditing,
+                        enabled = !isEditing && !isSaving,
                         singleLine = true,
                         isError = (attemptedSave || nameInput.isNotEmpty()) && nameValidationError != null,
                         label = {
@@ -183,6 +190,7 @@ internal fun AgentSkillEditorDialog(
                     )
 
                     OutlinedTextField(
+                        enabled = !isSaving,
                         value = titleInput,
                         onValueChange = { titleInput = it },
                         singleLine = true,
@@ -197,6 +205,7 @@ internal fun AgentSkillEditorDialog(
                     )
 
                     OutlinedTextField(
+                        enabled = !isSaving,
                         value = descriptionInput,
                         onValueChange = { descriptionInput = it },
                         minLines = 2,
@@ -212,6 +221,7 @@ internal fun AgentSkillEditorDialog(
                     )
 
                     OutlinedTextField(
+                        enabled = !isSaving,
                         value = bodyInput,
                         onValueChange = { bodyInput = it },
                         minLines = 6,
@@ -260,6 +270,7 @@ internal fun AgentSkillEditorDialog(
                             )
                         }
                         Switch(
+                            enabled = !isSaving,
                             checked = enabledInput,
                             onCheckedChange = { enabledInput = it },
                             colors = SwitchDefaults.colors(
@@ -283,12 +294,12 @@ internal fun AgentSkillEditorDialog(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (onRequestDelete != null) {
-                            TextButton(onClick = onRequestDelete) {
+                            TextButton(enabled = !isSaving, onClick = onRequestDelete) {
                                 Text("删除", color = HuangguoColors.CrimsonHot, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         if (onRequestResetBuiltIn != null) {
-                            TextButton(onClick = onRequestResetBuiltIn) {
+                            TextButton(enabled = !isSaving, onClick = onRequestResetBuiltIn) {
                                 Text("恢复默认", color = HuangguoColors.TextSecondary, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -296,7 +307,8 @@ internal fun AgentSkillEditorDialog(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = onDismiss,
+                            onClick = { if (!isSaving) onDismiss() },
+                            enabled = !isSaving,
                             shape = RoundedCornerShape(999.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, HuangguoColors.BorderSubtle),
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -311,18 +323,30 @@ internal fun AgentSkillEditorDialog(
                                 attemptedSave = true
                                 if (!canSave) return@Button
                                 val finalTitle = titleInput.trim().ifBlank { trimmedName }
-                                onSave(
-                                    AgentSkillUiItem(
-                                        name = trimmedName,
-                                        title = finalTitle,
-                                        description = descriptionInput.trim(),
-                                        body = bodyInput.trim(),
-                                        enabled = enabledInput,
-                                        builtIn = isBuiltIn
-                                    )
-                                )
+                                isSaving = true
+                                saveError = null
+                                scope.launch {
+                                    try {
+                                        onSave(
+                                            AgentSkillUiItem(
+                                                name = trimmedName,
+                                                title = finalTitle,
+                                                description = descriptionInput.trim(),
+                                                body = bodyInput.trim(),
+                                                enabled = enabledInput,
+                                                builtIn = isBuiltIn
+                                            )
+                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        saveError = "保存失败，正文已保留，请重试。"
+                                    } finally {
+                                        isSaving = false
+                                    }
+                                }
                             },
-                            enabled = canSave,
+                            enabled = !isSaving,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = HuangguoColors.MangoGold,
@@ -331,7 +355,7 @@ internal fun AgentSkillEditorDialog(
                                 disabledContentColor = HuangguoColors.TextMuted
                             )
                         ) {
-                            Text("保存", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (isSaving) "保存中…" else "保存", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

@@ -34,7 +34,7 @@ data class ComicWorksHubPublishScope(
     val scopeNote: String
 )
 
-fun comicWorksPublishScopeForSingle(chapter: ComicChapter): ComicWorksHubPublishScope =
+internal fun comicWorksPublishScopeForSingle(chapter: ComicChapter): ComicWorksHubPublishScope =
     ComicWorksHubPublishScope(
         chapters = listOf(chapter),
         allPrimaries = false,

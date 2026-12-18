@@ -56,13 +56,8 @@ object AgentContextCompactor {
     }
 
     private val pathKeys = setOf(
-        "video_path",
-        "output_path",
-        "final_video_path",
-        "preview_video_path",
-        "mp4_path",
+        "output_path", "output_mp4_path",
         "file_path",
-        "audio_path",
         "image_path",
         "portrait_path",
         "keyframe_path", "exported_pdf_path", "exported_cbz_path", "exported_cover_path", "rendered_path", "rendered_page_path",

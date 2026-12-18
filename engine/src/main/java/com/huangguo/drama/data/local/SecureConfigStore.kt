@@ -266,24 +266,32 @@ class SecureConfigStore(
     suspend fun resetCorruptedEncryptedConfigs(): Int {
         var cleared = 0
         appContext.modelConfigDataStore.edit { prefs ->
-            for (key in encryptedPreferenceKeys) {
+            val damaged = encryptedPreferenceKeys.filter { key ->
                 val raw = prefs[key]
-                if (!raw.isNullOrBlank()) {
+                if (raw == null) false else {
                     val result = cipher.decryptWithStatus(raw)
-                    if (result.isKeystoreFailure) {
-                        if (key == costGovernanceConfigKey) prefs[budgetRecoveryRequired] = true
-                        prefs.remove(key)
-                        cleared++
-                    }
+                    result.isKeystoreFailure || runCatching {
+                        when (key) {
+                            llmConfigKey -> json.decodeFromString<LlmModelConfig>(result.plainText)
+                            imageConfigKey -> json.decodeFromString<ImageModelConfig>(result.plainText)
+                            imageHostConfigKey -> json.decodeFromString<ImageHostConfig>(result.plainText)
+                            costGovernanceConfigKey -> decodeBudget(result.plainText)
+                            else -> Unit
+                        }
+                    }.isFailure
                 }
             }
-        }
-        if (cleared > 0) {
-            runCatching { cipher.resetKeyAlias() }
+            if (damaged.isNotEmpty()) {
+                check(cipher.resetKeyAlias()) { "无法创建恢复密钥，原配置已保留" }
+                for (key in damaged) {
+                    if (key == costGovernanceConfigKey) prefs[budgetRecoveryRequired] = true
+                    prefs.remove(key)
+                }
+            }
+            cleared = damaged.size
         }
         return cleared
     }
-
     suspend fun clearAllForTest() {
         appContext.modelConfigDataStore.edit { prefs ->
             prefs.clear()
@@ -345,10 +353,10 @@ class SecureConfigStore(
             allowOverwriteInvalidated = allowOverwriteInvalidated
         )
         if (key == costGovernanceConfigKey) {
-            prefs[key] = cipher.encryptWithAliasResetRetry(budgetJson.encodeToString(value))
+            prefs[key] = cipher.encrypt(budgetJson.encodeToString(value))
             prefs.remove(budgetRecoveryRequired)
         } else {
-            prefs[key] = cipher.encryptWithAliasResetRetry(json.encodeToString(value))
+            prefs[key] = cipher.encrypt(json.encodeToString(value))
         }
     }
 
@@ -547,10 +555,10 @@ class SecureConfigStore(
             requireNotNull(bundle.backgroundWorkPolicy).toDomain()
             // A full encrypted snapshot replaces even blank keys. Never inherit credentials from the target device.
             val encrypted = buildMap<Preferences.Key<String>, String> {
-                put(llmConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.llmConfig))))
-                put(imageConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.imageConfig))))
-                put(imageHostConfigKey, cipher.encryptWithAliasResetRetry(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
-                put(costGovernanceConfigKey, cipher.encryptWithAliasResetRetry(budgetJson.encodeToString(budget)))
+                put(llmConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.llmConfig))))
+                put(imageConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageConfig))))
+                put(imageHostConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
+                put(costGovernanceConfigKey, cipher.encrypt(budgetJson.encodeToString(budget)))
             }
             slots.restoreEncryptedBackup(agent) {
                 appContext.modelConfigDataStore.edit { prefs ->

@@ -221,7 +221,7 @@ data class ComicPanel(
     val aspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
     val visualPrompt: String,
     val safeZoneHint: String = "top 25% clean background",
-    val cameraAngle: String = "medium shot",
+    val cameraAngle: String = "",
     val characterNames: List<String> = emptyList(),
     val sceneName: String = "",
     val bubbles: List<ComicSpeechBubble> = emptyList(),

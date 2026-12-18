@@ -1,0 +1,309 @@
+package com.huangguo.drama.data.remote
+
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+data class ExtractedJsonPayload(
+    val json: String,
+    val wasTruncatedRepaired: Boolean
+)
+
+/** Shared reasoning removal, JSON extraction and bounded repair for model responses. */
+@OptIn(ExperimentalSerializationApi::class)
+internal object LlmJsonPayloads {
+    private val THINK_BLOCK_REGEX = Regex("""<think\b[^>]*>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+    private val FENCE_REGEX = Regex("""```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)```""")
+    private val UNCLOSED_FENCE_REGEX = Regex("""```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]+)$""")
+    private val containerJson = Json { allowTrailingComma = true }
+    private val lenientJson = Json { isLenient = true; allowTrailingComma = true }
+    fun stripReasoningThinkBlocks(raw: String): String {
+        if (raw.isEmpty()) return ""
+        var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
+        val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
+        if (orphanThinkClose >= 0) {
+            cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
+        }
+        return cleaned.trim()
+    }
+
+    fun extractJsonPayloadWithStatus(raw: String): ExtractedJsonPayload {
+        val trimmed = stripReasoningThinkBlocks(raw)
+        if (trimmed.isEmpty()) return ExtractedJsonPayload("", false)
+        val fencedBlocks = FENCE_REGEX.findAll(trimmed)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
+        if (preferredFenced != null) {
+            if (isValidContainer(preferredFenced)) {
+                return ExtractedJsonPayload(preferredFenced, false)
+            }
+            repairTruncatedJson(preferredFenced)?.let {
+                return ExtractedJsonPayload(it, true)
+            }
+            return ExtractedJsonPayload(preferredFenced, false)
+        }
+        if (fencedBlocks.isNotEmpty()) return ExtractedJsonPayload(fencedBlocks.first(), false)
+
+        val candidateSource = UNCLOSED_FENCE_REGEX.find(trimmed)
+            ?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: trimmed
+
+        val firstBracket = candidateSource.indexOf('[')
+        val firstBrace = candidateSource.indexOf('{')
+        val startIndices = listOf(firstBracket, firstBrace)
+            .filter { it >= 0 }
+            .sorted()
+
+        // Check each possible root before trying a nested opening brace. A truncated array
+        // must remain an array of complete records, rather than silently returning its first item.
+        for (startIdx in startIndices) {
+            val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
+            if (balanced != null && isValidContainer(balanced)) {
+                return ExtractedJsonPayload(balanced, false)
+            }
+            val repaired = repairTruncatedJson(candidateSource.substring(startIdx))
+            if (repaired != null) return ExtractedJsonPayload(repaired, true)
+        }
+        val lastBracket = candidateSource.lastIndexOf(']')
+        val lastBrace = candidateSource.lastIndexOf('}')
+        val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
+        val hasBraceRange = firstBrace >= 0 && lastBrace > firstBrace
+        val fallback = if (hasBracketRange && (!hasBraceRange || firstBracket < firstBrace)) {
+            candidateSource.substring(firstBracket, lastBracket + 1)
+        } else if (hasBraceRange) {
+            candidateSource.substring(firstBrace, lastBrace + 1)
+        } else {
+            candidateSource
+        }
+        return ExtractedJsonPayload(fallback, false)
+    }
+
+    fun extractJsonPayload(raw: String): String = extractJsonPayloadWithStatus(raw).json
+
+    private fun extractBalancedJsonFrom(source: String, startIdx: Int): String? {
+        if (startIdx !in source.indices) return null
+        val openChar = source[startIdx]
+        if (openChar != '{' && openChar != '[') return null
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (i in startIdx until source.length) {
+            val ch = source[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> {
+                    if (stack.isEmpty() || stack.last() != '{') return null
+                    stack.removeLast()
+                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
+                }
+                ']' -> {
+                    if (stack.isEmpty() || stack.last() != '[') return null
+                    stack.removeLast()
+                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isValidContainer(candidate: String): Boolean {
+        if (candidate.isBlank()) return false
+        val element = runCatching { containerJson.parseToJsonElement(candidate) }.getOrNull() ?: return false
+        return when (element) {
+            is JsonObject -> true
+            is kotlinx.serialization.json.JsonArray -> element.isNotEmpty() && element.all { it is JsonObject }
+            else -> false
+        }
+    }
+
+    private fun repairTruncatedJson(truncated: String): String? {
+        val clean = truncated.trim()
+        if (clean.isEmpty() || (clean[0] != '{' && clean[0] != '[')) return null
+
+        // Collect completed container boundaries ('}' / ']') outside strings so we salvage only
+        // complete objects/arrays and never fabricate half-truncated string values or empty stubs.
+        val cutPoints = mutableListOf<Int>()
+        var inString = false
+        var escaped = false
+        for (i in clean.indices) {
+            val ch = clean[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '}', ']' -> cutPoints.add(i + 1)
+            }
+        }
+
+        val maxBacktrackSteps = 64
+        var steps = 0
+        for (idx in cutPoints.size - 1 downTo 0) {
+            if (steps++ >= maxBacktrackSteps) break
+            val cutPos = cutPoints[idx]
+            if (cutPos <= 1 || cutPos > clean.length) continue
+            val prefix = clean.substring(0, cutPos)
+            val candidate = closeOpenJsonPrefix(prefix) ?: continue
+            if (isValidContainer(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun closeOpenJsonPrefix(prefix: String): String? {
+        val sb = StringBuilder(prefix.trimEnd())
+        if (sb.isEmpty()) return null
+
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (i in 0 until sb.length) {
+            val ch = sb[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> {
+                    if (stack.isEmpty() || stack.last() != '{') return null
+                    stack.removeLast()
+                }
+                ']' -> {
+                    if (stack.isEmpty() || stack.last() != '[') return null
+                    stack.removeLast()
+                }
+            }
+        }
+
+        if (inString) {
+            if (escaped && sb.isNotEmpty() && sb[sb.length - 1] == '\\') {
+                sb.deleteCharAt(sb.length - 1)
+            }
+            sb.append('"')
+        } else {
+            while (sb.isNotEmpty() && (sb[sb.length - 1].isWhitespace() || sb[sb.length - 1] == ',')) {
+                sb.deleteCharAt(sb.length - 1)
+            }
+        }
+
+        for (i in stack.size - 1 downTo 0) {
+            sb.append(if (stack[i] == '{') '}' else ']')
+        }
+        return sb.toString()
+    }
+
+    fun extractJsonObjectPayload(raw: String): String {
+        val cleaned = stripReasoningThinkBlocks(raw)
+        if (cleaned.isEmpty()) return ""
+
+        val fencedBlocks = FENCE_REGEX.findAll(cleaned)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") }
+        if (preferredFenced != null) {
+            if (isValidJsonObject(preferredFenced)) return preferredFenced
+            repairTruncatedJsonObject(preferredFenced)?.let { return it }
+            return preferredFenced
+        }
+        if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
+
+        val candidate = UNCLOSED_FENCE_REGEX.find(cleaned)
+            ?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: cleaned
+
+        val firstBrace = candidate.indexOf('{')
+        if (firstBrace < 0) return candidate
+
+        extractBalancedJsonFrom(candidate, firstBrace)
+            ?.takeIf { isValidJsonObject(it) }
+            ?.let { return it }
+
+        repairTruncatedJsonObject(candidate.substring(firstBrace))
+            ?.let { return it }
+
+        val lastBrace = candidate.lastIndexOf('}')
+        return if (lastBrace > firstBrace) {
+            candidate.substring(firstBrace, lastBrace + 1)
+        } else {
+            candidate.substring(firstBrace)
+        }
+    }
+
+    private fun isValidJsonObject(candidate: String): Boolean {
+        if (candidate.isBlank()) return false
+        return runCatching { lenientJson.parseToJsonElement(candidate) is JsonObject }
+            .getOrDefault(false)
+    }
+
+    private fun repairTruncatedJsonObject(truncated: String): String? {
+        val clean = truncated.trim()
+        if (!clean.startsWith("{")) return null
+
+        var inString = false
+        var escaped = false
+        var lastCommaOutsideString = -1
+        val stack = ArrayDeque<Char>()
+
+        for (i in clean.indices) {
+            val ch = clean[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> if (stack.isNotEmpty() && stack.last() == '{') stack.removeLast()
+                ']' -> if (stack.isNotEmpty() && stack.last() == '[') stack.removeLast()
+                ',' -> if (stack.size == 1) lastCommaOutsideString = i
+            }
+        }
+
+        if (!inString && stack.size == 1 && stack.last() == '{' && !clean.endsWith(':')) {
+            val closed = clean.removeSuffix(",") + "}"
+            if (isValidJsonObject(closed)) return closed
+        }
+        if (lastCommaOutsideString <= 0) return null
+        val completeFields = clean.substring(0, lastCommaOutsideString) + "}"
+        return completeFields.takeIf { isValidJsonObject(it) }
+    }
+
+}

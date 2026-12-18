@@ -90,7 +90,7 @@ private fun matchesHubFilter(snapshot: ComicWorksChapterSnapshot?, filter: HubSt
  * 成本、进度与下一步同屏展示，版本管理/回收站/视觉圣经等高级项默认收起。
  */
 @Composable
-fun ComicWorksHubSheet(
+internal fun ComicWorksHubSheet(
     chapters: List<ComicChapter>,
     productionPlan: ComicBookProductionPlan?,
     qualityReport: ComicProjectQualityReport?,

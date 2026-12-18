@@ -36,8 +36,11 @@ fun ResponseBody.copyBounded(output: OutputStream, limit: Long): Long {
     return total
 }
 
-internal fun OkHttpClient.Builder.sameOriginRedirects() = addNetworkInterceptor { chain ->
-    if (!hasSameOrigin(chain.call().request().url, chain.request().url)) {
+internal fun OkHttpClient.Builder.sameOriginRedirects(
+    trustedOrigin: (okhttp3.Interceptor.Chain) -> okhttp3.HttpUrl? = { it.call().request().url }
+) = addNetworkInterceptor { chain ->
+    val origin = trustedOrigin(chain)
+    if (origin != null && !hasSameOrigin(origin, chain.request().url)) {
         throw IOException("已拒绝向其他站点转发带认证的请求")
     }
     chain.proceed(chain.request())

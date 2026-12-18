@@ -22,7 +22,7 @@ import com.huangguo.drama.comic.isProductionReady
 import java.io.File
 
 /** 作品架异步加载载荷：章节、制片计划、质检报告与可恢复删除批次。 */
-data class ComicWorksHubData(
+internal data class ComicWorksHubData(
     val chapters: List<ComicChapter>,
     val productionPlan: ComicBookProductionPlan?,
     val qualityReport: ComicProjectQualityReport?,

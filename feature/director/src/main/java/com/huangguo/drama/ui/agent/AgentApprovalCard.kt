@@ -261,55 +261,7 @@ internal fun AgentApprovalCard(
                     }
                 }
 
-                ApprovalKind.BUDGET_LIMIT -> {
-                    Text(
-                        text = "费用确认已改为自动统计，这条确认来自旧版本会话。" +
-                            "可选择继续或取消；若提交无响应，直接发送一条新指令即可解除。",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                    Button(
-                        onClick = {
-                            if (!isSubmittingApproval) {
-                                onRespondApproval(approval.id, true, feedbackText.trim())
-                            }
-                        },
-                        enabled = !isSubmittingApproval,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HuangguoColors.MangoGold,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isSubmittingApproval) "正在提交…" else "继续执行",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            if (!isSubmittingApproval) {
-                                onRespondApproval(
-                                    approval.id,
-                                    false,
-                                    feedbackText.trim().ifBlank { "取消旧费用确认" }
-                                )
-                            }
-                        },
-                        enabled = !isSubmittingApproval,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "取消本次任务",
-                            color = HuangguoColors.TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                ApprovalKind.BUDGET_LIMIT -> Unit
 
                 ApprovalKind.COMIC_MUTATION, ApprovalKind.SKILL_OVERWRITE -> {
                     val detailRows = remember(approval.id, approval.metadataJson) {

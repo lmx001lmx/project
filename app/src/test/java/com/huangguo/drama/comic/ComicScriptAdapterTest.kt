@@ -58,6 +58,25 @@ class ComicScriptAdapterTest {
     )
 
     @Test
+    fun longModelDialogueIsNotSilentlyTruncated() {
+        val dialogue = "保留原文对白与标点。".repeat(12)
+        val response = """{"panels":[{"visual_prompt":"雨夜","bubbles":[{"text":"$dialogue"}]}]}"""
+        val chapter = ComicScriptAdapter.parseComicChapterFromLlmJson(response, "project", "chapter", "开篇")
+        assertEquals(dialogue, chapter.panels.first().bubbles.first().text)
+    }
+
+    @Test
+    fun unmatchedSceneAndShortCharacterNameAreNotInjected() {
+        val character = CharacterAsset(id = "c", projectId = "p", name = "天")
+        val scene = SceneAsset(id = "s", projectId = "p", name = "宫殿")
+        val chapter = ComicScriptAdapter.buildFallbackComicChapter(
+            projectId = "p", chapterId = "ch", chapterTitle = "开篇", chapterText = "天色已晚，雨落在空旷的街头。",
+            characters = listOf(character), scenes = listOf(scene)
+        )
+        assertTrue(chapter.panels.all { it.characterNames.isEmpty() && it.sceneName.isEmpty() })
+    }
+
+    @Test
     fun buildComicScriptMessages_includesStyleFormatAssetsAndNoTextRule() {
         val messages = ComicScriptAdapter.buildComicScriptMessages(
             chapterTitle = "第一章 雨夜重逢",

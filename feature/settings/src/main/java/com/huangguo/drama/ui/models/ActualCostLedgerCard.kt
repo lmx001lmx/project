@@ -307,11 +307,11 @@ private fun PendingModelCharges(
                 color = HuangguoColors.TextSecondary, fontSize = 12.sp)
             if (item.videoShotId.isNotBlank()) {
                 Text("分镜 ${item.videoShotId} · " + if (item.acceptedTaskId.isBlank()) "无任务 ID，待查接单状态"
-                    else "已接单 ${item.acceptedTaskId}，请从分镜续接原任务", fontSize = 12.sp)
+                    else "已接单 ${item.acceptedTaskId}，请在供应商侧核对原任务", fontSize = 12.sp)
             }
             Row {
                 TextButton(enabled = !saving, onClick = { selected = item to true }) {
-                    Text(if (item.videoShotId.isNotBlank()) "已扣费 / 绑定任务" else "已扣费")
+                    Text(if (item.videoShotId.isNotBlank()) "已扣费 / 记录原任务" else "已扣费")
                 }
                 if (item.acceptedTaskId.isBlank()) {
                     TextButton(enabled = !saving, onClick = { selected = item to false }) {
@@ -335,7 +335,7 @@ private fun PendingModelCharges(
                 Column {
                     Text("${item.label} · ¥${item.amountCny}\n请求 ${item.id}\n$action")
                     if (video && charged && item.videoProviderId.isNotBlank()) {
-                        Text("如需续接，填写供应商确认的原任务 ID，核销后到分镜继续。仅在确认任务已结束或已绑定时留空。")
+                        Text("旧版音视频请求仅保留账单核销。可填写供应商确认的原任务 ID，用于记录凭据。")
                         OutlinedTextField(value = taskId, onValueChange = { taskId = it }, enabled = !saving,
                             singleLine = true, label = { Text("原任务 ID（可选）") },
                             placeholder = { Text(item.acceptedTaskId) })

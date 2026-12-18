@@ -620,9 +620,7 @@ class NovelAgentClient(
 
     private fun JsonObjectBuilder.putAnthropicGenerationOptions(profile: AgentModelProfile) {
         val budget = profile.thinkingEffort.budgetTokens.takeIf { profile.thinkingEnabled }
-        // Anthropic requires max_tokens > budget_tokens, even when the caller specifies maxTokens > 0.
-        val rawLimit = profile.maxTokens.takeIf { it > 0 } ?: maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, (budget ?: 0) + 1)
-        val limit = if (budget != null) maxOf(rawLimit, budget + 1) else rawLimit
+        val limit = anthropicOutputLimit(profile.maxTokens, budget)
         put("max_tokens", limit)
         if (budget != null) {
             put("thinking", buildJsonObject {
@@ -2097,8 +2095,6 @@ class NovelAgentClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
-        private const val ANTHROPIC_API_VERSION = "2023-06-01"
-        private const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
         private const val VISION_MAX_EDGE_PX = 1536
         private const val VISION_MAX_BYTES = 1_500_000
         internal const val VISION_COMPRESS_THRESHOLD_BYTES = 2L * 1024L * 1024L

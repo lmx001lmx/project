@@ -279,7 +279,7 @@ internal fun EpisodeQuickNavigatorBar(
         } else {
             episodes.filter { ep ->
                 ep.title.contains(q, ignoreCase = true) ||
-                    "第${ep.episodeNumber}集".contains(q, ignoreCase = true) ||
+                    "第${ep.episodeNumber}章".contains(q, ignoreCase = true) ||
                     "第${ep.episodeNumber}章".contains(q, ignoreCase = true) ||
                     ep.episodeNumber.toString() == q
             }
@@ -303,14 +303,14 @@ internal fun EpisodeQuickNavigatorBar(
                 modifier = Modifier.weight(1f)
             )
             ChipButton(
-                label = "跳至首个未成片章",
+                label = "跳至首个未导出章",
                 selected = false,
                 enabled = firstUnexportedEp != null
             ) {
                 if (firstUnexportedEp != null) {
                     searchQuery = ""
                     onSelectEpisode(firstUnexportedEp.id)
-                    onStatusMessage("已定位至首个未成片章：第${firstUnexportedEp.episodeNumber}集 ${firstUnexportedEp.title}")
+                    onStatusMessage("已定位至首个未导出章：第${firstUnexportedEp.episodeNumber}章 ${firstUnexportedEp.title}")
                 }
             }
         }
@@ -318,9 +318,9 @@ internal fun EpisodeQuickNavigatorBar(
             items(filteredEpisodes, key = { it.id }) { ep ->
                 val epRow = episodeProgressById[ep.id]
                 val epLabel = if (epRow != null && epRow.totalShots > 0) {
-                    "第${ep.episodeNumber}集 (${epRow.completedShots}/${epRow.totalShots})"
+                    "第${ep.episodeNumber}章 (${epRow.completedShots}/${epRow.totalShots})"
                 } else {
-                    "第${ep.episodeNumber}集"
+                    "第${ep.episodeNumber}章"
                 }
                 ChipButton(
                     label = epLabel,

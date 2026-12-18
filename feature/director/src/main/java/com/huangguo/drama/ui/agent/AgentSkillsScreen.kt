@@ -67,7 +67,7 @@ internal val SKILL_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 fun AgentSkillsScreen(
     skills: List<AgentSkillUiItem>,
     onBack: () -> Unit,
-    onSaveSkill: (AgentSkillUiItem) -> Unit,
+    onSaveSkill: suspend (AgentSkillUiItem) -> Result<Unit>,
     onToggleEnabled: (name: String, enabled: Boolean) -> Unit,
     onDeleteSkill: (name: String) -> Unit,
     onResetBuiltIn: (name: String) -> Unit,
@@ -257,7 +257,7 @@ fun AgentSkillsScreen(
             existingNames = skills.map { it.name }.toSet(),
             onDismiss = { showCreateDialog = false },
             onSave = { created ->
-                onSaveSkill(created)
+                onSaveSkill(created).getOrThrow()
                 showCreateDialog = false
             },
             onRequestDelete = null,
@@ -272,7 +272,7 @@ fun AgentSkillsScreen(
             existingNames = skills.map { it.name }.toSet(),
             onDismiss = { editingSkill = null },
             onSave = { updated ->
-                onSaveSkill(updated)
+                onSaveSkill(updated).getOrThrow()
                 editingSkill = null
             },
             onRequestDelete = if (!activeEdit.builtIn) {

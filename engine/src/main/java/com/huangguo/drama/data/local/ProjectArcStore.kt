@@ -337,12 +337,9 @@ class ProjectArcStore(sidecarRootDir: File) {
         )
     }
 
-    private fun sanitizeProjectToken(projectId: String): String {
-        val cleaned = projectId.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        return cleaned.ifBlank { "default" }
-    }
-
     companion object {
+        internal fun sanitizeProjectToken(projectId: String): String = projectId.trim()
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
         private const val DIR_NAME = "project_arcs"
         private val json = Json {
             ignoreUnknownKeys = true

@@ -172,7 +172,7 @@ fun Wave8StudioModalHost(
             previousShot = epShots.getOrNull(idx - 1),
             currentShot = targetShot,
             nextShot = epShots.getOrNull(idx + 1),
-            characterNotes = characters.take(6).joinToString("；") { "${it.name}：${it.appearancePrompt.take(40)}" }
+            characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" }
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, projectRoutingConfig, llmConfig) {

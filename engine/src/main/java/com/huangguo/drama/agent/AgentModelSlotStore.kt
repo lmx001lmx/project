@@ -494,10 +494,10 @@ class AgentModelSlotStore(
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
                 synchronized(secretsLock) {
+                    check(cipher.resetKeyAlias()) { "无法创建恢复密钥，原密钥文件已保留" }
                     if (encryptedSecretsFile.exists() && !encryptedSecretsFile.delete()) {
                         throw IOException("无法删除已损坏的加密密钥文件: ${encryptedSecretsFile.name}")
                     }
-                    runCatching { cipher.resetKeyAlias() }
                     secretsCorrupted = false
                     _secretsCorruptedState.value = false
                     cachedSecrets = emptyMap()
@@ -1034,7 +1034,7 @@ class AgentModelSlotStore(
             }
         } else {
             val plain = json.encodeToString(stringMapSerializer, snapshot)
-            val encrypted = cipher.encryptWithAliasResetRetry(plain)
+            val encrypted = cipher.encrypt(plain)
             writeFileAtomically(encryptedSecretsFile, encrypted)
         }
     }

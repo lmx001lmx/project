@@ -75,7 +75,8 @@ class PromptCompilerTest {
             scene = sampleScene
         )
 
-        assertTrue(prompt.contains("静态电影剧照"))
+        assertTrue(prompt.contains("漫画单格"))
+        assertFalse(prompt.contains("实拍摄影约束"))
         assertTrue(prompt.contains("9:16"))
         assertTrue(prompt.contains("无文字"))
         assertTrue(prompt.contains("无水印"))

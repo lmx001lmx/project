@@ -48,20 +48,9 @@ enum class AgentThinkingEffort(
         budgetTokens = 24576
     );
 
-    /**
-     * Value safe to send as OpenAI-compatible `reasoning_effort`.
-     *
-     * `xhigh` / `max` are app-internal tiers; the OpenAI-compatible wire vocabulary only has
-     * `minimal` / `low` / `medium` / `high`, so every endpoint that accepts the field at all
-     * accepts `high`. Higher tiers keep their larger [budgetTokens] for Anthropic / Gemini,
-     * where the thinking budget is sent explicitly instead of as an effort string.
-     */
-    val openAiWireValue: String
-        get() = when (this) {
-            LOW -> "low"
-            MEDIUM -> "medium"
-            HIGH, XHIGH, MAX -> "high"
-        }
+    /** Gateways may expose additional tiers; transmit the user's selection unchanged. */
+    val openAiWireValue: String get() = wireValue
+
 }
 
 @Serializable

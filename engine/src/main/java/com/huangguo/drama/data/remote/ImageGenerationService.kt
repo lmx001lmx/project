@@ -296,8 +296,8 @@ class ImageGenerationService(
         val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val ratio = if (isSquare) "1:1" else aspect.ratio
         val framingLabel = when {
-            isSquare -> "方画幅${ratio}电影感构图"
-            aspect.isLandscape -> "${ratio}宽银幕电影感构图"
+            isSquare -> "方画幅${ratio}漫画构图"
+            aspect.isLandscape -> "${ratio}横向漫画构图"
             else -> "竖屏${ratio}影视构图"
         }
         val namePart = character.name.trim().ifBlank { "核心角色" }
@@ -1599,7 +1599,7 @@ class ImageGenerationService(
             }
             canvas.drawText("画面提示词摘要", 64f, cardRect.top + 42f, labelPaint)
 
-            val summary = prompt.trim().ifBlank { "竖屏 9:16 电影感分镜关键帧" }.take(180)
+            val summary = prompt.trim().ifBlank { "漫画单格插画" }.take(180)
             val promptPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.rgb(232, 236, 244)
                 textSize = 23f

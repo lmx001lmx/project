@@ -878,8 +878,6 @@ class BatchGenerationWorker(
             WorkerPayloadManifestStore.MANIFEST_DIR_NAME
         )
         val targetEpisodeIds = resolveEpisodeIds(inputData, manifestDir)
-        val burnSubtitles = inputData.getBoolean(KEY_BURN_SUBTITLES, true)
-        val enableLipSync = inputData.getBoolean(KEY_ENABLE_LIP_SYNC, false)
         val maxBudgetCny = inputData.getDouble(KEY_MAX_BUDGET_CNY, 0.0)
         if (!maxBudgetCny.isFinite() || maxBudgetCny < 0.0) {
             return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "批次预算无效"))
@@ -891,8 +889,6 @@ class BatchGenerationWorker(
                 episodeId = rawEpisodeId,
                 projectId = rawProjectId,
                 episodeIds = targetEpisodeIds,
-                burnSubtitles = burnSubtitles,
-                enableAutoLipSync = enableLipSync,
                 maxBudgetCny = maxBudgetCny,
                 targetShotCount = targetShotCount
             ).workName
@@ -953,7 +949,7 @@ class BatchGenerationWorker(
             // Persist the resolved selection before the first paid call or a possible timeout.
             val checkpoint = checkpointStore.update(workName) { current ->
                 current?.copy(episodeIds = requested) ?: WorkerCheckpoint(workName, mode, projectId = rawProjectId,
-                    episodeIds = requested, burnSubtitles = burnSubtitles, enableAutoLipSync = enableLipSync,
+                    episodeIds = requested,
                     maxBudgetCny = maxBudgetCny, targetShotCount = targetShotCount)
             }
             if (checkpoint == null) return Result.retry()
@@ -2134,9 +2130,6 @@ data class BackgroundJobSpec(
             add(TAG_EXPLICIT_SCOPE)
             add(TAG_PREFIX_SCOPE_HASH + scopeHash(episodeIds))
         }
-        add("$TAG_PREFIX_BURN${if (burnSubtitles) 1 else 0}")
-        assembly?.let { add(TAG_PREFIX_ASSEMBLY + Json.encodeToString(it)) }
-        add("$TAG_PREFIX_LIP_SYNC${if (enableAutoLipSync) 1 else 0}")
         if (maxBudgetCny > 0.0) add("$TAG_PREFIX_BUDGET$maxBudgetCny")
         add("$TAG_PREFIX_TARGET_SHOT_COUNT${targetShotCount.coerceAtLeast(1)}")
         if (comicManifestPath.isNotEmpty()) add("$TAG_PREFIX_COMIC_MANIFEST$comicManifestPath")
@@ -2437,9 +2430,6 @@ object BatchGenerationScheduler {
             BatchGenerationWorker.KEY_PROJECT_ID to spec.projectId,
             BatchGenerationWorker.KEY_EPISODE_IDS to if (manifestPath != null) "" else cleanedEpisodeIds.joinToString(","),
             BatchGenerationWorker.KEY_EPISODE_IDS_MANIFEST to manifestPath.orEmpty(),
-            BatchGenerationWorker.KEY_BURN_SUBTITLES to spec.burnSubtitles,
-            BatchGenerationWorker.KEY_ASSEMBLY to spec.assembly?.let { Json.encodeToString(it) }.orEmpty(),
-            BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
             BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
             BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
             BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,

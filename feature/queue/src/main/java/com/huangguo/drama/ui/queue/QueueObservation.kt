@@ -39,17 +39,9 @@ internal fun resolveWorkNameFromWorkInfo(info: WorkInfo): String =
     BackgroundJobSpec.fromTags(info.tags)?.workName?.trim()?.takeIf { it.isNotEmpty() }
         ?: info.progress.getString(BatchGenerationWorker.KEY_WORK_NAME)?.trim()?.takeIf { it.isNotEmpty() }
         ?: info.outputData.getString(BatchGenerationWorker.KEY_WORK_NAME)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: info.tags.firstOrNull { tag ->
-            tag.startsWith("auto_produce_project_") ||
-                tag.startsWith("auto_project_") ||
-                tag.startsWith("merge_long_film_") ||
-                tag.startsWith("batch_adapt_") ||
-                tag.startsWith("batch_comic_") ||
-                tag.startsWith("assemble_ep_") ||
-                tag.startsWith("batch_ep_") ||
-                tag.startsWith("auto_produce_")
-        }?.trim()
-        .orEmpty()
+        ?: info.tags.firstOrNull { tag -> ACTIVE_WORK_PREFIXES.any { tag.startsWith(it) } }?.trim().orEmpty()
+
+private val ACTIVE_WORK_PREFIXES = listOf("batch_adapt_", "batch_comic_", "batch_ep_")
 
 private fun WorkInfo.toQueueTaskItem(
     episodeTitleById: Map<String, String> = emptyMap(),
@@ -80,25 +72,9 @@ private fun WorkInfo.toQueueTaskItem(
         jobSpec?.episodeId?.takeIf { it.isNotBlank() }
             ?: progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
             ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
-    } ?: tags.firstOrNull {
-        it.startsWith("auto_produce_project_") ||
-            it.startsWith("auto_project_") ||
-            it.startsWith("merge_long_film_") ||
-            it.startsWith("batch_adapt_") ||
-            it.startsWith("batch_comic_") ||
-            it.startsWith("assemble_ep_") ||
-            it.startsWith("batch_ep_") ||
-            it.startsWith("auto_produce_")
-    }
-        ?.removePrefix("auto_produce_project_")
-        ?.removePrefix("auto_project_")
-        ?.removePrefix("merge_long_film_")
-        ?.removePrefix("batch_adapt_")
-        ?.removePrefix("batch_comic_")
-        ?.removePrefix("assemble_ep_")
-        ?.removePrefix("batch_ep_")
-        ?.removePrefix("auto_produce_")
-        ?: id.toString().take(8)
+    } ?: tags.firstNotNullOfOrNull { tag ->
+        ACTIVE_WORK_PREFIXES.firstOrNull { tag.startsWith(it) }?.let { tag.removePrefix(it) }
+    } ?: id.toString().take(8)
     val stage = outputData.getString(BatchGenerationWorker.KEY_STAGE) ?: progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
     val paused = stage == BatchGenerationWorker.STAGE_PAUSED
     val defaultProgress = outputData.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT,

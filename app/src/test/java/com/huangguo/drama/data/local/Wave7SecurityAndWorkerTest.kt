@@ -11,6 +11,7 @@ import androidx.work.ListenableWorker
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.DiagnosticBundleExporter
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.work.BackgroundJobSpec
@@ -56,6 +57,46 @@ class Wave7SecurityAndWorkerTest {
         tempDir.deleteRecursively()
         File(context.filesDir, HuangguoApp.CRASH_LOG_FILE_NAME).delete()
         File(context.filesDir, DiagnosticBundleExporter.CRASH_LOGS_DIR_NAME).deleteRecursively()
+    }
+
+    @Test
+    fun encryptionFailureNeverResetsTheSharedKey() {
+        var resets = 0
+        val cipher = object : SecretCipher {
+            override fun encrypt(plainText: String): String = error("temporary unavailable")
+            override fun decrypt(cipherText: String): String = cipherText
+            override fun resetKeyAlias(): Boolean { resets++; return true }
+        }
+        assertTrue(runCatching { cipher.encryptWithAliasResetRetry("new value") }.isFailure)
+        assertEquals(0, resets)
+    }
+
+    @Test
+    fun recoveryKeepsHealthyConfigsAndRefusesFailedRotation() = runTest {
+        val cipher = object : SecretCipher {
+            var broken = false
+            var allowRotation = false
+            override fun encrypt(plainText: String) = plainText
+            override fun decrypt(cipherText: String): String {
+                if (broken && cipherText.contains("damaged")) error("unreadable")
+                return cipherText
+            }
+            override fun resetKeyAlias(): Boolean = allowRotation
+        }
+        val store = SecureConfigStore(context, cipher)
+        store.clearAllForTest()
+        try {
+            store.saveLlmConfig(LlmModelConfig(modelName = "damaged"))
+            store.saveImageConfig(ImageModelConfig(modelName = "healthy"))
+            cipher.broken = true
+            assertTrue(runCatching { store.resetCorruptedEncryptedConfigs() }.isFailure)
+            assertFalse(store.getConfigHealthState().isHealthy)
+            assertEquals("healthy", store.getImageConfig().modelName)
+            cipher.allowRotation = true
+            assertEquals(1, store.resetCorruptedEncryptedConfigs())
+            assertEquals("healthy", store.getImageConfig().modelName)
+            assertTrue(store.getConfigHealthState().isHealthy)
+        } finally { store.clearAllForTest() }
     }
 
     @Test
@@ -133,7 +174,7 @@ class Wave7SecurityAndWorkerTest {
     fun `cost configuration distinguishes missing settings from corruption and key reset`() = runTest {
         val cipher = object : SecretCipher {
             var overrideText: String? = null
-            override fun resetKeyAlias(): Boolean = error("The agent vault still uses this key")
+            override fun resetKeyAlias(): Boolean = true
             override fun encrypt(plainText: String) = plainText
             override fun decrypt(cipherText: String) = overrideText ?: cipherText
         }

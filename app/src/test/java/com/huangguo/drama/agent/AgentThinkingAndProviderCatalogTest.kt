@@ -162,7 +162,7 @@ class AgentThinkingAndProviderCatalogTest {
             maxTokens = 8192
         )
         val officialMaxPayload = client.buildChatPayload(officialMax, sampleMessages, emptyList())
-        assertEquals("high", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("max", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
         assertEquals(8192, officialMaxPayload["max_completion_tokens"]?.jsonPrimitive?.intOrNull)
 
         for (model in listOf("gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "unknown-gateway-model")) {
@@ -185,14 +185,14 @@ class AgentThinkingAndProviderCatalogTest {
             modelName = "openai/gpt-5"
         )
         val proxyMaxPayload = client.buildChatPayload(proxyMax, sampleMessages, emptyList())
-        assertEquals("high", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("max", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
 
         listOf(
             AgentThinkingEffort.LOW to "low",
             AgentThinkingEffort.MEDIUM to "medium",
             AgentThinkingEffort.HIGH to "high",
-            AgentThinkingEffort.XHIGH to "high",
-            AgentThinkingEffort.MAX to "high"
+            AgentThinkingEffort.XHIGH to "xhigh",
+            AgentThinkingEffort.MAX to "max"
         ).forEach { (effort, expectedWire) ->
             val p = officialMax.copy(thinkingEffort = effort)
             val payload = client.buildChatPayload(p, sampleMessages, emptyList())

@@ -32,8 +32,8 @@ internal fun scriptChatProtocol(kind: AgentProviderKind): ScriptChatProtocol = w
     else -> ScriptChatProtocol.OPENAI
 }
 
-private const val ANTHROPIC_API_VERSION = "2023-06-01"
-private const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
+internal const val ANTHROPIC_API_VERSION = "2023-06-01"
+internal const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
 
 internal fun resolveProviderEndpointWithPath(baseUrl: String, transformPath: (String) -> String): String {
     val trimmed = baseUrl.trim()
@@ -167,10 +167,7 @@ internal fun JsonObject.toScriptProtocolBody(
         ScriptChatProtocol.OPENAI -> this
         ScriptChatProtocol.ANTHROPIC -> buildJsonObject {
             if (model.isNotEmpty()) put("model", model)
-            // Anthropic requires max_tokens > budget_tokens, even when the caller specifies maxTokens > 0.
-            val rawLimit = requestedMaxTokens.takeIf { it > 0 }
-                ?: maxOf(DEFAULT_ANTHROPIC_MAX_TOKENS, (thinkingBudget ?: 0) + 1)
-            val limit = if (thinkingBudget != null) maxOf(rawLimit, thinkingBudget + 1) else rawLimit
+            val limit = anthropicOutputLimit(requestedMaxTokens, thinkingBudget)
             put("max_tokens", limit)
             if (thinkingBudget != null) {
                 put("thinking", buildJsonObject {
@@ -268,3 +265,12 @@ internal fun extractScriptFinishReason(json: JsonObject, protocol: ScriptChatPro
             if (raw.equals("MAX_TOKENS", ignoreCase = true)) "length" else raw
         }
     }
+
+// Extended thinking shares max_tokens with the answer. Reserve the normal response allowance.
+internal fun anthropicOutputLimit(requested: Int, budget: Int?): Int {
+    if (budget == null && requested > 0) return requested
+    val responseAllowance = DEFAULT_ANTHROPIC_MAX_TOKENS
+    val minimum = (budget?.toLong()?.plus(responseAllowance) ?: responseAllowance.toLong())
+        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    return maxOf(requested, minimum)
+}

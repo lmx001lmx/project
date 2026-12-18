@@ -2,8 +2,6 @@ package com.huangguo.drama.ui.comic
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint as AndroidPaint
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -12,8 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,9 +50,10 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -64,7 +61,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +81,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -124,7 +119,7 @@ private val INPAINT_PRESETS = listOf(
  * 局部区域涂抹重绘（Inpainting）+ 一键多方案抽卡对比台（Stage 2 Features 05 & 06）。
  */
 @Composable
-fun ComicInpaintAndCandidatesDialog(
+internal fun ComicInpaintAndCandidatesDialog(
     panel: ComicPanel,
     initialTab: Int = 0, // 0: 局部涂抹重绘, 1: 多候选抽卡对照
     isBusy: Boolean = false,
@@ -790,19 +785,8 @@ private fun ComicCandidateLightboxDialog(
     val context = LocalContext.current
     val candidateIndex = panel.candidates.indexOfFirst { it.id == candidateId }
     val candidate = panel.candidates.getOrNull(candidateIndex) ?: return
-    var zoomScale by remember(candidate.id) { mutableFloatStateOf(1f) }
-    var panOffset by remember(candidate.id) { mutableStateOf(Offset.Zero) }
-    var imageSize by remember(candidate.id) { mutableStateOf(IntSize.Zero) }
+    val zoomState = remember(candidate.id, candidate.imagePath) { ComicZoomState(maxScale = 4f) }
     val aspectRatio = panel.aspect.aspectRatio.coerceIn(0.25f, 4.0f)
-
-    fun clampPan(offset: Offset, scale: Float, size: IntSize): Offset {
-        val maxX = (size.width * (scale - 1f) / 2f).coerceAtLeast(0f)
-        val maxY = (size.height * (scale - 1f) / 2f).coerceAtLeast(0f)
-        return Offset(
-            x = offset.x.coerceIn(-maxX, maxX),
-            y = offset.y.coerceIn(-maxY, maxY)
-        )
-    }
 
     Dialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -818,30 +802,7 @@ private fun ComicCandidateLightboxDialog(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(candidate.id) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (zoomScale > 1.01f) {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                } else {
-                                    zoomScale = 2f
-                                    panOffset = Offset.Zero
-                                }
-                            }
-                        )
-                    }
-                    .pointerInput(candidate.id) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
-                            zoomScale = nextScale
-                            panOffset = if (nextScale <= 1.01f) {
-                                Offset.Zero
-                            } else {
-                                clampPan(panOffset + pan, nextScale, imageSize)
-                            }
-                        }
-                    }
+                    .comicZoomGestures(zoomState, trackViewport = false)
                     .padding(horizontal = 14.dp, vertical = 94.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -849,15 +810,12 @@ private fun ComicCandidateLightboxDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(aspectRatio)
-                        .onSizeChanged { size ->
-                            imageSize = size
-                            panOffset = clampPan(panOffset, zoomScale, size)
-                        }
+                        .onSizeChanged { zoomState.updateViewport(it) }
                         .graphicsLayer(
-                            scaleX = zoomScale,
-                            scaleY = zoomScale,
-                            translationX = panOffset.x,
-                            translationY = panOffset.y
+                            scaleX = zoomState.scale,
+                            scaleY = zoomState.scale,
+                            translationX = zoomState.pan.x,
+                            translationY = zoomState.pan.y
                         )
                         .clip(RoundedCornerShape(14.dp))
                         .background(HuangguoColors.InsetSurface),

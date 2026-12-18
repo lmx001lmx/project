@@ -655,22 +655,17 @@ fun rememberAgentDirectorRoute(
             },
             skills = skillItems,
             onSaveSkill = { item ->
-                val store = skillStore ?: return@AgentDirectorScreen
-                scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        store.saveSkill(
-                            name = item.name,
-                            title = item.title,
-                            description = item.description,
-                            body = item.body,
-                            enabled = item.enabled
-                        )
+                val store = skillStore
+                if (store == null) {
+                    Result.failure(IllegalStateException("技能存储尚未就绪"))
+                } else {
+                    val result = withContext(Dispatchers.IO) {
+                        store.saveSkill(item.name, item.title, item.description, item.body, item.enabled)
                     }
-                    res.onSuccess {
+                    result.map {
                         reloadSkills()
                         Toast.makeText(context, "已保存技能：${item.title.ifBlank { item.name }}", Toast.LENGTH_SHORT).show()
-                    }.onFailure { err ->
-                        Toast.makeText(context, "保存技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                        Unit
                     }
                 }
             },

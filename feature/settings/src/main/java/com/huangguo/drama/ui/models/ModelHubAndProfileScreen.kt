@@ -90,7 +90,9 @@ fun ModelHubAndProfileScreen(
     onScanOrphanedStorage: () -> Unit = {},
     onCleanupOrphanedStorage: (OrphanedStorageReport) -> Unit = {},
     onExportDiagnosticBundle: () -> Unit = {},
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    configRecoveryMessage: String? = null,
+    onResetCorruptedConfigs: (suspend () -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -147,6 +149,9 @@ fun ModelHubAndProfileScreen(
                 )
             }
 
+            if (configRecoveryMessage != null && onResetCorruptedConfigs != null) {
+                ConfigRecoveryNotice(configRecoveryMessage, onResetCorruptedConfigs)
+            }
             ModelHubTabRow(
                 selectedTab = selectedTab,
                 onSelectTab = { selectedTab = it }

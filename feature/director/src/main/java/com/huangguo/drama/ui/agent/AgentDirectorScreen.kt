@@ -153,7 +153,7 @@ fun AgentDirectorScreen(
     onNewProjectSession: () -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     skills: List<AgentSkillUiItem> = emptyList(),
-    onSaveSkill: (AgentSkillUiItem) -> Unit = {},
+    onSaveSkill: suspend (AgentSkillUiItem) -> Result<Unit> = { Result.success(Unit) },
     onToggleSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteSkill: (String) -> Unit = {},
     onResetBuiltInSkill: (String) -> Unit = {},

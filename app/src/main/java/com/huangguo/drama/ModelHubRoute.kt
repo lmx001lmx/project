@@ -81,6 +81,12 @@ internal fun ModelHubRoute(
     var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
     var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
     val wave8ConfigStore = repository.configStore
+    val configHealth by wave8ConfigStore.configHealthStateFlow.collectAsState(
+        initial = com.huangguo.drama.data.local.ConfigHealthState()
+    )
+    val agentSlots = (context.applicationContext as? HuangguoApp)?.agentModelSlotStore
+    val secretsCorrupted by (agentSlots?.secretsCorruptedState
+        ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
     var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
     var storageDiagnosticsState by remember { mutableStateOf(Wave8StorageAndDiagnosticsUiState()) }
     var pendingImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
@@ -153,7 +159,7 @@ internal fun ModelHubRoute(
             runCatchingCancellable { repository.getProviderHealthStatuses() }.getOrElse { emptyList() }
         )
     }
-    LaunchedEffect(taskLogs.size) {
+    LaunchedEffect(taskLogs) {
         modelCallStats = runCatchingCancellable { repository.summarizeModelCallLogs() }.getOrNull()
         ledgerSummary = runCatchingCancellable { repository.summarizeActualCostLedger() }.getOrNull()
         providerHealthStatuses = runCatchingCancellable { repository.getProviderHealthStatuses() }.getOrElse { emptyList() }
@@ -192,6 +198,17 @@ internal fun ModelHubRoute(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,
         onOpenModelRoles = onOpenModelRoles,
+        configRecoveryMessage = when {
+            secretsCorrupted -> "Agent 密钥文件无法读取，已阻止覆盖。请恢复备份或显式重置。"
+            !configHealth.isHealthy -> configHealth.message
+            else -> null
+        },
+        onResetCorruptedConfigs = {
+            withContext(Dispatchers.IO) {
+                if (secretsCorrupted) agentSlots?.resetCorruptedSecrets()
+                if (!configHealth.isHealthy) wave8ConfigStore.resetCorruptedEncryptedConfigs()
+            }
+        },
         ledgerRepository = repository,
         activeDefaultProviderId = activeDefaultProviderId,
         llmConfig = inputs.llmConfig,

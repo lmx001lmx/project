@@ -348,7 +348,7 @@ object ProjectProducerDashboardAnalyzer {
                 episodeId = firstUnadapted.id,
                 shotId = null,
                 title = "${unadaptedEpisodes.size} 个章节尚未拆镜改编",
-                detail = "下一待拆镜章节：第${firstUnadapted.episodeNumber}集《${firstUnadapted.title}》",
+                detail = "下一待拆镜章节：第${firstUnadapted.episodeNumber}章《${firstUnadapted.title}》",
                 actionLabel = "去拆镜"
             )
         }
@@ -357,7 +357,7 @@ object ProjectProducerDashboardAnalyzer {
         if (openNotes.isNotEmpty()) {
             val (epKey, firstNote) = openNotes.first()
             val targetEpId = firstNote.episodeId.ifBlank { epKey }
-            val epLabel = episodeById[targetEpId]?.let { "第${it.episodeNumber}集" } ?: "分镜表"
+            val epLabel = episodeById[targetEpId]?.let { "第${it.episodeNumber}章" } ?: "分镜表"
             items += ProducerBlockerItem(
                 id = "open_review_notes",
                 severity = ProducerBlockerSeverity.WARNING,
@@ -373,7 +373,7 @@ object ProjectProducerDashboardAnalyzer {
         // Low pacing episodes -> Tab 2 (Storyboard)
         if (qualityRisk.lowPacingEpisodeIds.isNotEmpty()) {
             val firstLowEpId = qualityRisk.lowPacingEpisodeIds.first()
-            val epLabel = episodeById[firstLowEpId]?.let { "第${it.episodeNumber}集《${it.title}》" } ?: "部分章节"
+            val epLabel = episodeById[firstLowEpId]?.let { "第${it.episodeNumber}章《${it.title}》" } ?: "部分章节"
             items += ProducerBlockerItem(
                 id = "low_pacing_episodes",
                 severity = ProducerBlockerSeverity.WARNING,
@@ -381,7 +381,7 @@ object ProjectProducerDashboardAnalyzer {
                 episodeId = firstLowEpId,
                 shotId = null,
                 title = "${qualityRisk.lowPacingEpisodeIds.size} 个章节镜头节奏偏单调",
-                detail = "$epLabel 节奏评分低于 $LOW_PACING_SCORE_THRESHOLD（项目均分 ${qualityRisk.averagePacingScore}），建议一键优化景别与运镜",
+                detail = "$epLabel 节奏评分低于 $LOW_PACING_SCORE_THRESHOLD（项目均分 ${qualityRisk.averagePacingScore}），建议一键优化景别与构图",
                 actionLabel = "优化节奏"
             )
         }
@@ -419,7 +419,7 @@ object ProjectProducerDashboardAnalyzer {
                 episodeId = firstReady.id,
                 shotId = null,
                 title = "${readyToExport.size} 个章节已就绪待导出",
-                detail = "第${firstReady.episodeNumber}集《${firstReady.title}》全部分镜已就绪，可直接导出漫画 PDF / CBZ",
+                detail = "第${firstReady.episodeNumber}章《${firstReady.title}》全部分镜已就绪，可直接导出漫画 PDF / CBZ",
                 actionLabel = "去导出"
             )
         }

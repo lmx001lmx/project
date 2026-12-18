@@ -165,7 +165,8 @@ object ActualCostLedgerAnalyzer {
         recentLimit: Int = 20,
         chapters: List<LedgerShotContext> = emptyList()
     ): ActualCostLedgerSummary {
-        if (entries.isEmpty()) return ActualCostLedgerSummary.EMPTY
+        val payments = entries.filterNot { it.historicalCopy }
+        if (payments.isEmpty()) return ActualCostLedgerSummary.EMPTY
 
         val labels = LedgerLabels(shotContext, chapters)
 
@@ -181,7 +182,7 @@ object ActualCostLedgerAnalyzer {
         var firstTs = Long.MAX_VALUE
         var lastTs = Long.MIN_VALUE
 
-        for (entry in entries) {
+        for (entry in payments) {
             val isSucceeded = entry.outcome.equals("SUCCEEDED", ignoreCase = true)
             if (isSucceeded) succeeded++ else rejected++
             val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
@@ -217,7 +218,7 @@ object ActualCostLedgerAnalyzer {
             .associate { it.key to it.value }
 
         return ActualCostLedgerSummary(
-            entryCount = entries.size,
+            entryCount = payments.size,
             succeededCount = succeeded,
             rejectedCount = rejected,
             totalAmountCny = totalAmount,
@@ -227,7 +228,7 @@ object ActualCostLedgerAnalyzer {
             byProject = projectAgg.toSummaries(),
             byEpisode = episodeAgg.map { (key, agg) -> agg.toSummary(key.second) }.sortedByDescending { it.amountCny },
             byProvider = providerAgg.toSummaries(),
-            recentEntries = entries.sortedByDescending { it.timestamp }.take(recentLimit.coerceAtLeast(0)),
+            recentEntries = payments.sortedByDescending { it.timestamp }.take(recentLimit.coerceAtLeast(0)),
             byStage = sortedByStage
         )
     }

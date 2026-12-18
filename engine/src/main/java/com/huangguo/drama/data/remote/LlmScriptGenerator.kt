@@ -194,11 +194,6 @@ private data class FidelityDialoguePatchEnvelope(
     val patches: List<FidelityDialoguePatch> = emptyList()
 )
 
-data class ExtractedJsonPayload(
-    val json: String,
-    val wasTruncatedRepaired: Boolean
-)
-
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport,
     private val circuitBreaker: ProviderCircuitBreaker? = null
@@ -326,7 +321,6 @@ class LlmScriptGenerator(
 
     // Keep rejecting prose markers like [编剧提示], but accept complete model JSON with trailing commas.
     @OptIn(ExperimentalSerializationApi::class)
-    private val containerJson = Json { allowTrailingComma = true }
 
     private fun safeFailure(error: Exception, apiKey: String, limit: Int = 60): String =
         SecretRedactor.redactKnown(error.message ?: error.javaClass.simpleName, apiKey).take(limit)
@@ -2671,218 +2665,9 @@ class LlmScriptGenerator(
         .filterNot { it.isEmpty() || (it.startsWith("第") && it.length <= 24) }
         .take(3).joinToString(" ").let { if (it.length > 180) "${it.take(180)}…" else it }
 
-    internal fun stripReasoningThinkBlocks(raw: String): String {
-        if (raw.isEmpty()) return ""
-        var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
-        val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
-        if (orphanThinkClose >= 0) {
-            cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
-        }
-        return cleaned.trim()
-    }
-
-    fun extractJsonPayloadWithStatus(raw: String): ExtractedJsonPayload {
-        val trimmed = stripReasoningThinkBlocks(raw)
-        if (trimmed.isEmpty()) return ExtractedJsonPayload("", false)
-        val fenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
-        val fencedBlocks = fenceRegex.findAll(trimmed)
-            .map { it.groupValues[1].trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-        val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
-        if (preferredFenced != null) {
-            if (isValidContainer(preferredFenced)) {
-                return ExtractedJsonPayload(preferredFenced, false)
-            }
-            repairTruncatedJson(preferredFenced)?.let {
-                return ExtractedJsonPayload(it, true)
-            }
-            return ExtractedJsonPayload(preferredFenced, false)
-        }
-        if (fencedBlocks.isNotEmpty()) return ExtractedJsonPayload(fencedBlocks.first(), false)
-
-        val unclosedFenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]+)$")
-        val candidateSource = unclosedFenceRegex.find(trimmed)
-            ?.groupValues?.getOrNull(1)?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: trimmed
-
-        val firstBracket = candidateSource.indexOf('[')
-        val firstBrace = candidateSource.indexOf('{')
-        val startIndices = listOf(firstBracket, firstBrace)
-            .filter { it >= 0 }
-            .sorted()
-
-        // 1. Prefer a complete, balanced, strictly valid JSON container (ignores prose tags like [编剧提示])
-        for (startIdx in startIndices) {
-            val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
-            if (balanced != null && isValidContainer(balanced)) {
-                return ExtractedJsonPayload(balanced, false)
-            }
-        }
-
-        // 2. Repair truncated mid-stream JSON by backtracking to completed container boundaries ('}' / ']')
-        for (startIdx in startIndices) {
-            val repaired = repairTruncatedJson(candidateSource.substring(startIdx))
-            if (repaired != null) {
-                return ExtractedJsonPayload(repaired, true)
-            }
-        }
-
-        val lastBracket = candidateSource.lastIndexOf(']')
-        val lastBrace = candidateSource.lastIndexOf('}')
-        val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
-        val hasBraceRange = firstBrace >= 0 && lastBrace > firstBrace
-        val fallback = if (hasBracketRange && (!hasBraceRange || firstBracket < firstBrace)) {
-            candidateSource.substring(firstBracket, lastBracket + 1)
-        } else if (hasBraceRange) {
-            candidateSource.substring(firstBrace, lastBrace + 1)
-        } else {
-            candidateSource
-        }
-        return ExtractedJsonPayload(fallback, false)
-    }
-
-    fun extractJsonPayload(raw: String): String = extractJsonPayloadWithStatus(raw).json
-
-    private fun extractBalancedJsonFrom(source: String, startIdx: Int): String? {
-        if (startIdx !in source.indices) return null
-        val openChar = source[startIdx]
-        if (openChar != '{' && openChar != '[') return null
-        val stack = ArrayDeque<Char>()
-        var inString = false
-        var escaped = false
-        for (i in startIdx until source.length) {
-            val ch = source[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{', '[' -> stack.addLast(ch)
-                '}' -> {
-                    if (stack.isEmpty() || stack.last() != '{') return null
-                    stack.removeLast()
-                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
-                }
-                ']' -> {
-                    if (stack.isEmpty() || stack.last() != '[') return null
-                    stack.removeLast()
-                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
-                }
-            }
-        }
-        return null
-    }
-
-    private fun isValidContainer(candidate: String): Boolean {
-        if (candidate.isBlank()) return false
-        val element = runCatching { containerJson.parseToJsonElement(candidate) }.getOrNull() ?: return false
-        return when (element) {
-            is JsonObject -> true
-            is kotlinx.serialization.json.JsonArray -> element.isNotEmpty() && element.all { it is JsonObject }
-            else -> false
-        }
-    }
-
-    private fun repairTruncatedJson(truncated: String): String? {
-        val clean = truncated.trim()
-        if (clean.isEmpty() || (clean[0] != '{' && clean[0] != '[')) return null
-
-        // Collect completed container boundaries ('}' / ']') outside strings so we salvage only
-        // complete objects/arrays and never fabricate half-truncated string values or empty stubs.
-        val cutPoints = mutableListOf<Int>()
-        var inString = false
-        var escaped = false
-        for (i in clean.indices) {
-            val ch = clean[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '}', ']' -> cutPoints.add(i + 1)
-            }
-        }
-
-        val maxBacktrackSteps = 64
-        var steps = 0
-        for (idx in cutPoints.size - 1 downTo 0) {
-            if (steps++ >= maxBacktrackSteps) break
-            val cutPos = cutPoints[idx]
-            if (cutPos <= 1 || cutPos > clean.length) continue
-            val prefix = clean.substring(0, cutPos)
-            val candidate = closeOpenJsonPrefix(prefix) ?: continue
-            if (isValidContainer(candidate)) {
-                return candidate
-            }
-        }
-        return null
-    }
-
-    private fun closeOpenJsonPrefix(prefix: String): String? {
-        val sb = StringBuilder(prefix.trimEnd())
-        if (sb.isEmpty()) return null
-
-        val stack = ArrayDeque<Char>()
-        var inString = false
-        var escaped = false
-        for (i in 0 until sb.length) {
-            val ch = sb[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{', '[' -> stack.addLast(ch)
-                '}' -> {
-                    if (stack.isEmpty() || stack.last() != '{') return null
-                    stack.removeLast()
-                }
-                ']' -> {
-                    if (stack.isEmpty() || stack.last() != '[') return null
-                    stack.removeLast()
-                }
-            }
-        }
-
-        if (inString) {
-            if (escaped && sb.isNotEmpty() && sb[sb.length - 1] == '\\') {
-                sb.deleteCharAt(sb.length - 1)
-            }
-            sb.append('"')
-        } else {
-            while (sb.isNotEmpty() && (sb[sb.length - 1].isWhitespace() || sb[sb.length - 1] == ',')) {
-                sb.deleteCharAt(sb.length - 1)
-            }
-        }
-
-        for (i in stack.size - 1 downTo 0) {
-            sb.append(if (stack[i] == '{') '}' else ']')
-        }
-        return sb.toString()
-    }
+    internal fun stripReasoningThinkBlocks(raw: String): String = LlmJsonPayloads.stripReasoningThinkBlocks(raw)
+    fun extractJsonPayloadWithStatus(raw: String): ExtractedJsonPayload = LlmJsonPayloads.extractJsonPayloadWithStatus(raw)
+    fun extractJsonPayload(raw: String): String = LlmJsonPayloads.extractJsonPayload(raw)
 
     private fun mapBundleToDomain(
         projectId: String,
@@ -3921,7 +3706,6 @@ class LlmScriptGenerator(
         private const val MAX_CHUNK_HANDOFF_TAIL_CHARS = 350
         private const val MAX_EPISODES_PER_REQUEST = 120
         private const val MAX_SHOTS_PER_CHAPTER = 120
-        private val THINK_BLOCK_REGEX = Regex("""<think\b[^>]*>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
         private val CHARACTER_NAME_DELIMITER_REGEX = Regex("""[,，、/|+&;；\s()（）\[\]【】]+""")
         private val PARENTHETICAL_SUFFIX_REGEX = Regex("""[（(][^）)]{1,12}[）)]$""")
         private val LOCAL_BIBLE_STOPWORDS = setOf(

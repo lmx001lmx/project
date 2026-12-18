@@ -51,6 +51,27 @@ class DirectorStateRestorationTest {
     }
 
     @Test
+    fun failedSkillSaveKeepsDraftAndAllowsRetry() {
+        var attempts = 0
+        composeRule.setContent {
+            HuangguoTheme {
+                AgentSkillEditorDialog(
+                    initialSkill = AgentSkillUiItem("draft", "草稿", "说明", "保留我的正文", true, false),
+                    existingNames = setOf("draft"), onDismiss = {},
+                    onSave = { attempts++; error("storage failed") },
+                    onRequestDelete = null, onRequestResetBuiltIn = null
+                )
+            }
+        }
+        composeRule.onNodeWithText("保存").performClick()
+        composeRule.onNodeWithText("保存失败，正文已保留，请重试。").assertIsDisplayed()
+        composeRule.onNodeWithText("Markdown 执行正文 / 约束指令").performScrollTo()
+        composeRule.onNodeWithText("保留我的正文").assertIsDisplayed()
+        composeRule.onNodeWithText("保存").performClick()
+        composeRule.runOnIdle { assertEquals(2, attempts) }
+    }
+
+    @Test
     fun newSkillDialogRestoresDraftBeforeSaving() {
         val restoration = StateRestorationTester(composeRule)
         var saved: AgentSkillUiItem? = null
@@ -59,7 +80,7 @@ class DirectorStateRestorationTest {
                 AgentSkillsScreen(
                     skills = emptyList(),
                     onBack = {},
-                    onSaveSkill = { saved = it },
+                    onSaveSkill = { saved = it; Result.success(Unit) },
                     onToggleEnabled = { _, _ -> },
                     onDeleteSkill = {},
                     onResetBuiltIn = {}
@@ -98,7 +119,7 @@ class DirectorStateRestorationTest {
                 AgentSkillsScreen(
                     skills = listOf(skill),
                     onBack = {},
-                    onSaveSkill = {},
+                    onSaveSkill = { Result.success(Unit) },
                     onToggleEnabled = { _, _ -> },
                     onDeleteSkill = { deleted = it },
                     onResetBuiltIn = {}

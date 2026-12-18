@@ -616,8 +616,9 @@ class NovelAgentComicToolsTest {
     @Test
     fun pacingIgnoresPlaceholderAnglesAndKeepsPanelIndexes() {
         val analyzer = com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
-        val defaults = List(5) { it to "medium shot" }
+        val defaults = List(5) { it to "" }
         assertTrue(analyzer.analyzeComic(defaults).issues.isEmpty())
+        assertTrue(analyzer.analyzeComic(List(5) { it to "medium shot" }).issues.isNotEmpty())
         val frames = listOf("全景", "全景", "", "全景", "wide shot", "全景", "俯拍全景")
         val report = analyzer.analyzeComic(frames.mapIndexed { i, angle -> i to angle })
         assertEquals(listOf(6), report.issues.single().affectedShotIndexes)

@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
-import java.util.Locale
 
 @Composable
 internal fun LocalStorageUsageSection(
@@ -62,7 +61,7 @@ internal fun LocalStorageUsageSection(
             val report = storageReport
             Text(
                 text = if (report != null) {
-                    "共 ${formatStorageMb(report.totalBytes)} · ${report.fileCount} 文件"
+                    "共 ${formatByteSize(report.totalBytes)} · ${report.fileCount} 文件"
                 } else {
                     "正在统计占用…"
                 },
@@ -113,7 +112,7 @@ internal fun LocalStorageUsageSection(
                             )
                         }
                         Text(
-                            text = "${formatStorageMb(bytes)} ($pct%)",
+                            text = "${formatByteSize(bytes)} ($pct%)",
                             color = HuangguoColors.TextPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -124,9 +123,4 @@ internal fun LocalStorageUsageSection(
         }
 
     }
-}
-
-private fun formatStorageMb(bytes: Long): String {
-    val safeBytes = bytes.coerceAtLeast(0L)
-    return String.format(Locale.US, "%.2f MB", safeBytes / (1024.0 * 1024.0))
 }

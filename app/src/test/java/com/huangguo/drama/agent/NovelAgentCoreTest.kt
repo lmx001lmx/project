@@ -33,6 +33,7 @@ class NovelAgentCoreTest {
     val tempFolder = TemporaryFolder()
 
     private class FakeSecretCipher : SecretCipher {
+        override fun resetKeyAlias(): Boolean = true
         override fun encrypt(plainText: String): String {
             val encoded = Base64.getEncoder().encodeToString(plainText.toByteArray(Charsets.UTF_8))
             return "ENC_TEST:$encoded"

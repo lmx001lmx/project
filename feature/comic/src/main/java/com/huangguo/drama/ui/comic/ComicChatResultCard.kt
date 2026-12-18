@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.huangguo.drama.ui.theme.HuangguoColors
-import java.io.File
 
 /**
  * 暖纸书卷风格的对话流「漫画产物内联预览卡片」。
@@ -143,7 +142,7 @@ fun ComicChatResultCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 previews.forEachIndexed { index, path ->
-                    val imageModel = remember(path) { resolveChatCardImageModel(path) }
+                    val imageModel = remember(path) { resolveComicImageModel(path) }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -411,19 +410,5 @@ private fun ComicSecondaryActionButton(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
-    }
-}
-
-private fun resolveChatCardImageModel(path: String): Any {
-    val trimmed = path.trim()
-    return if (
-        trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("content://", ignoreCase = true) ||
-        trimmed.startsWith("file://", ignoreCase = true)
-    ) {
-        trimmed
-    } else {
-        File(trimmed)
     }
 }

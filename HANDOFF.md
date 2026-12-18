@@ -8,6 +8,8 @@
 
 附件后续可靠性与交互修复见 [FOLLOWUP_FIXES.md](FOLLOWUP_FIXES.md)。新增网络/序列化回归与技能工具回归合计 16 项独立 JVM 测试通过；完整 Android 构建与真机交互仍须按本轮新提交验收，不能沿用 #263 的结果。文档列出了报告不成立的结论与仍未完成的结构性改造。
 
+最新：`cf3a5ad` 的 [Actions #267](https://github.com/lmx001lmx/project/actions/runs/50389352869) 已全部 success。重复实现、旧短剧残留与健康度清单修复见 [CLEANUP_FIXES.md](CLEANUP_FIXES.md)，本轮新代码尚待独立 CI。
+
 ## 1. 项目概览
 
 * **应用定位**：**对话式 Agent 总脑驱动的长篇小说 → 忠实原著 AI 漫画工作台**（`小说 AI 漫画工作台`）。用户以自然语言向总脑（`DIRECTOR`）下发任务，总脑自主编排工具、技能（`SKILL.md`）、预检与 `SCRIPT / IMAGE / VISION` 槽位模型，完成小说导入、角色/场景设定、忠实分镜改编、漫画分格绘制、视觉质检与 PDF / CBZ / 图片发行。

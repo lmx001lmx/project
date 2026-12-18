@@ -60,7 +60,7 @@ internal fun BookProductionProgressCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "全书进度：共 ${episodes.size} 章 · 已成片 $exportedEpisodeCount 章",
+                text = "全书进度：共 ${episodes.size} 章 · 已导出 $exportedEpisodeCount 章",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,

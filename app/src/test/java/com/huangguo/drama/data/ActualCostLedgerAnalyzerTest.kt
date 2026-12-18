@@ -71,6 +71,15 @@ class ActualCostLedgerAnalyzerTest {
     }
 
     @Test
+    fun historicalCopiesDoNotInflateGlobalCosts() {
+        val payment = entry("payment", "shot", 1000L, 2.0)
+        val copy = payment.copy(id = "imported", projectId = "restored", historicalCopy = true)
+        val summary = ActualCostLedgerAnalyzer.summarize(listOf(payment, copy))
+        assertEquals(2.0, summary.totalAmountCny, 0.0001)
+        assertEquals(1, summary.entryCount)
+        assertEquals(listOf("payment"), summary.recentEntries.map { it.id })
+    }
+    @Test
     fun `summarize aggregates totals and project episode provider dimensions`() {
         val entries = listOf(
             entry("e1", "shot_1", 1_000L, 1.8),

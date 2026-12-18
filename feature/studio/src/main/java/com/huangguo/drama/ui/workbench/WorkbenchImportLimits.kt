@@ -9,7 +9,6 @@ import java.io.InputStream
 
 fun workbenchImportLimit(type: String): Long = when (type) {
     "zip" -> ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES
-    "audio" -> 512L * 1024 * 1024
     "json" -> ProjectBackupManager.MAX_ZIP_TEXT_ENTRY_BYTES
     "docx", "epub" -> NovelChapterParser.MAX_EPUB_TOTAL_BYTES
     else -> NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES

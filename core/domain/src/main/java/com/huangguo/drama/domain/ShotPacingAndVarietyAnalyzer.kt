@@ -50,7 +50,6 @@ object ShotPacingAndVarietyAnalyzer {
         val frames = angles.sortedBy { it.first }.map { (index, raw) ->
             val angle = raw.trim().lowercase().replace('-', ' ')
             val scale = when {
-                angle == "medium shot" -> null
                 "大特写" in angle || "extreme close" in angle || angle == "ecu" -> "ECU"
                 "特写" in angle || "close up" in angle || angle == "cu" -> "CU"
                 "近景" in angle || "medium close" in angle -> "MCU"
