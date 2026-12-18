@@ -73,7 +73,7 @@ class ProjectModelRoutingUiTest {
         assertEquals("编剧 LLM 模型", findSecretViolationField(leakedLlm))
 
         val leakedVideo = clean.copy(videoModelName = "Bearer eyJhbGciOiJIUzI1NiJ9")
-        assertEquals("视频模型", findSecretViolationField(leakedVideo))
+        assertEquals("扩展模型", findSecretViolationField(leakedVideo))
     }
 
     @Test

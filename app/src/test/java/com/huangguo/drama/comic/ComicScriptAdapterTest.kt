@@ -448,9 +448,11 @@ class ComicScriptAdapterTest {
 
         // Step 2: renderChapterPanels (逐格出图 + 进度回调 + 参考图注入)
         val progressSteps = mutableListOf<Pair<Int, Int>>()
+        val shenPortrait = writeComicTestPng(tempFolder.newFile("shen.png"))
+        val linPortrait = writeComicTestPng(tempFolder.newFile("lin.png"), 2)
         val portraitMap = mapOf(
-            "沈砚" to "/tmp/portraits/shen.png",
-            "林晚" to "/tmp/portraits/lin.png"
+            "沈砚" to shenPortrait.absolutePath,
+            "林晚" to linPortrait.absolutePath
         )
         val rendered = pipeline.renderChapterPanels(
             projectId = "proj_pipe",
@@ -463,8 +465,8 @@ class ComicScriptAdapterTest {
         assertEquals(2, generationCalls.get())
         assertEquals(listOf(1 to 2, 2 to 2), progressSteps)
         assertTrue(rendered.panels.all { it.status == ComicPanelStatus.READY && File(it.imagePath).exists() })
-        assertEquals(listOf("/tmp/portraits/shen.png"), receivedRefs[0])
-        assertEquals(listOf("/tmp/portraits/shen.png", "/tmp/portraits/lin.png"), receivedRefs[1])
+        assertEquals(listOf(shenPortrait.absolutePath), receivedRefs[0])
+        assertEquals(listOf(shenPortrait.absolutePath, linPortrait.absolutePath), receivedRefs[1])
 
         // Step 3: 断点续跑校验 —— 再次调用 renderChapterPanels 应跳过全部已 READY 且文件存在的格
         val resumed = pipeline.renderChapterPanels(
