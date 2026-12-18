@@ -119,7 +119,7 @@ class StoryboardMarkdownCodecRegressionTest {
         assertEquals("站住", first.dialogue)
         assertEquals(1, preview.updatedCount)
         assertEquals(1, preview.addedCount)
-        assertEquals(listOf("你休想"), preview.updatedShots[1].dialogue)
+        assertEquals("你休想", preview.updatedShots[1].dialogue)
     }
 
     @Test

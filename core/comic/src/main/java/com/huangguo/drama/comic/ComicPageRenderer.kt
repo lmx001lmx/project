@@ -836,7 +836,7 @@ class ComicPageRenderer {
         // 2. 叠加 crisp 黑色漫画边框
         val borderWidth = ((safeWidth * 0.008f).coerceIn(4f, 10f) * style.panelBorderWidthScale).coerceAtLeast(1f)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = borderWidth
             strokeJoin = Paint.Join.MITER
@@ -1072,7 +1072,7 @@ class ComicPageRenderer {
         val borderStroke = ((safePageW * 0.0045f).coerceIn(4f, 8f) * style.pageBorderWidthScale).coerceAtLeast(1f)
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = borderStroke
         }
@@ -1373,11 +1373,11 @@ class ComicPageRenderer {
         val radius = min(rect.width, rect.height) * 0.28f
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = style.bubbleFill
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = strokeW
             strokeJoin = Paint.Join.ROUND
@@ -1510,11 +1510,11 @@ class ComicPageRenderer {
         path.close()
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = if (monochrome) style.bubbleFill else style.shoutBg
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = strokeW * 1.45f
             strokeJoin = Paint.Join.MITER
@@ -1592,11 +1592,11 @@ class ComicPageRenderer {
         val gapLen = (strokeW * 2.2f).coerceIn(6f, 14f)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = style.whisperFill
         }
         val dashedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.whisperInk
             strokeWidth = (strokeW * 0.85f).coerceAtLeast(2f)
             strokeCap = Paint.Cap.ROUND
@@ -1635,11 +1635,11 @@ class ComicPageRenderer {
         val puffRadius = (min(rect.width, rect.height) * 0.19f).coerceIn(14f, 44f)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = style.bubbleFill
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = strokeW
         }
@@ -1688,11 +1688,11 @@ class ComicPageRenderer {
     ) {
         val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = if (monochrome) style.narrationMono else style.narrationBg
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = (strokeW * 0.8f).coerceAtLeast(2f)
         }
@@ -1719,7 +1719,7 @@ class ComicPageRenderer {
         val outlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
             typeface = sfxTypeface
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             strokeWidth = ((textSize * 0.22f).coerceIn(5f, 16f) * style.sfxStrokeWidthScale).coerceAtLeast(1f)
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
@@ -1728,7 +1728,7 @@ class ComicPageRenderer {
         val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
             typeface = sfxTypeface
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = if (monochrome) style.ink else style.sfxAccent
         }
 
@@ -2006,7 +2006,7 @@ class ComicPageRenderer {
         val dotStep = (minSide / 34f).coerceIn(14f, 34f)
         val baseDotR = (dotStep * 0.12f).coerceIn(1.3f, 2.8f)
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = Color.argb(28, 20, 20, 24)
         }
         var row = 0
@@ -2034,7 +2034,7 @@ class ComicPageRenderer {
         val lineCount = 32
         val maxRadius = sqrt(halfW * halfW + halfH * halfH) * 1.05f
         val speedlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = Color.argb(40, 20, 20, 24)
             strokeCap = Paint.Cap.ROUND
         }
@@ -2074,14 +2074,14 @@ class ComicPageRenderer {
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = if (monochrome) style.paperMono else style.paperWarm
         }
         canvas.drawRect(rect, bgPaint)
 
         // 柔和网格纹理线
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = if (monochrome) 0x18000000 else 0x1A8C7853
             strokeWidth = 2f
         }
@@ -2125,7 +2125,7 @@ class ComicPageRenderer {
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            this.style = Paint.Style.FILL
             color = if (monochrome) style.paperMono else style.paperWarm
         }
         canvas.drawRect(0f, 0f, width, height, bgPaint)
@@ -2709,12 +2709,12 @@ class ComicPageRenderer {
         canvas.drawColor(if (monochrome) style.paperMono else style.paperWarm)
         val frameMargin = (width * 0.045f).coerceIn(32f, 72f)
         val outerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.ink
             strokeWidth = ((width * 0.0035f).coerceIn(3f, 6f) * style.pageBorderWidthScale).coerceAtLeast(1f)
         }
         val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+            this.style = Paint.Style.STROKE
             color = style.mutedText
             strokeWidth = ((width * 0.0018f).coerceIn(1.5f, 3f) * style.pageBorderWidthScale).coerceAtLeast(1f)
         }
