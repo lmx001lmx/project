@@ -18,6 +18,9 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.kotlinx.coroutines.test)
     implementation(project(":core:model"))
     implementation(project(":core:database"))
     implementation(project(":core:domain"))
