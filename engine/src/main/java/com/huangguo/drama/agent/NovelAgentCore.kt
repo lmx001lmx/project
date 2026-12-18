@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 长篇小说影视化自主导演 Agent 核心（ReAct 工具编排循环 + 内核级审批令牌 + 连续失败熔断 + 消息队列 + 每步会话落盘）。
+ * 长篇小说漫画化自主导演 Agent 核心（ReAct 工具编排循环 + 内核级审批令牌 + 连续失败熔断 + 消息队列 + 每步会话落盘）。
  */
 class NovelAgentCore(
     private val modelSlotStore: AgentModelSlotStore,
@@ -1361,11 +1361,11 @@ class NovelAgentCore(
     }
 
     fun buildSystemPrompt(state: AgentSessionState): String = buildString {
-        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 忠实原著的 AI 漫画作品。")
+        appendLine("你是长篇小说漫画化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 忠实原著的 AI 漫画作品。")
         appendLine()
         appendLine("【铁律与创作标准】")
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
-        appendLine("2. ${state.projectAspectRatio} 精致国漫/漫画视觉规范：所有画面提示词、角色设定图、关键帧与漫画分格必须严格遵循 ${state.projectAspectRatio} 画幅与全书美术圣经。")
+        appendLine("2. ${state.projectAspectRatio} 精致国漫/漫画视觉规范：所有画面提示词、角色与场景设定图及漫画分格必须严格遵循 ${state.projectAspectRatio} 画幅与全书美术圣经。")
         appendLine("3. 绝不截断章节：导入或读取小说时必须完整保留全部章节内容。")
         appendLine("4. 强制忠实度闭环：adapt_comic_chapter（及修订工具 edit_comic_structure）已内置原著忠实度核验与修复；若有未解决对白或结构问题，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
         appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至完成漫画分格绘制、视觉质检并导出漫画 PDF / CBZ：")

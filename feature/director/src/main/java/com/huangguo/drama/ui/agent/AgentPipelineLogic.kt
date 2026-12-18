@@ -103,16 +103,17 @@ internal fun buildPipelineStages(
     )
     val inspectStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY
+            it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY ||
+                it.toolName == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY
         },
         assetCompleted = false,
         isSessionRunning = isSessionRunning
     )
     val storyboardStatus = resolveStageStatus(
         matching = invocations.filter {
-            it.toolName == RepositoryNovelToolExecutor.TOOL_ADAPT_CHAPTER_STORYBOARD
+            it.toolName == NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
         },
-        assetCompleted = hasExportedComic || episodes.any { it.synopsis.isNotBlank() },
+        assetCompleted = hasExportedComic,
         isSessionRunning = isSessionRunning
     )
     val panelStatus = resolveStageStatus(
@@ -147,12 +148,11 @@ internal fun buildPipelineStages(
         ),
         PipelineStageItem(
             stepIndex = 2,
-            title = "角色定妆(生图)",
-            detail = if (characters.isNotEmpty()) {
-                "$portraitReadyCount/${characters.size} 角色定妆"
-            } else {
-                stageFallbackLabel(portraitStatus)
-            },
+            title = "角色与场景参考图",
+            detail = buildList {
+                if (characters.isNotEmpty()) add("角色 $portraitReadyCount/${characters.size}")
+                if (scenes.isNotEmpty()) add("场景 $sceneImageReadyCount/${scenes.size}")
+            }.joinToString(" · ").ifBlank { stageFallbackLabel(portraitStatus) },
             status = portraitStatus
         ),
         PipelineStageItem(
