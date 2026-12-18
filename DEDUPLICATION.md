@@ -37,3 +37,5 @@
 远端验收更新：顺序校验修复提交 `05e4a24` 的 Actions #263（50372943299）已全部成功，包含单测/Debug、Lint/Release 与工件上传。本结果不覆盖后续附件修复。
 
 后续跨文件重复与残留清理见 [CLEANUP_FIXES.md](CLEANUP_FIXES.md)。上一批 cf3a5ad 已由 Actions #267 完成验收，新批次需独立验收。
+
+清理批次最终验收：c63f90d / Actions #273（50406837766）success，846 项测试零失败，Debug/Lint/Release 与上传均通过。

@@ -48,3 +48,9 @@ CI #270：engine 已通过，comic UI 编译发现灯箱重置/倍率文本仍�
 CI #271：engine、comic、director、studio/settings 编译推进完成；app 队列体检工程来源引用超出作用域，已改为上一个工作台工程/唯一运行工程/当前导演工程。3 个 Compose 回归定位为旧费用审批测试仍期待退役操作，以及技能失败提示未接入可见布局；已隐藏退役卡、更新行为断言并补上失败提示。
 
 CI #272：全模块源码编译完成，共 846 项测试，2 项失败。视觉请求断言更新为思考预算外保留 4096 token；发布弹窗仅禁用会修改配置/发起任务的操作，已有后台导出期间允许关闭窗口，导入和其他忙碌操作仍禁止关闭。
+
+## 最终远端验收
+
+生产源码 `c63f90d` 对应 [Actions #273](https://github.com/lmx001lmx/project/actions/runs/50406837766) 最终 success。
+116 份 JUnit XML 共 846 项测试，0 失败、0 错误、0 跳过；Debug 构建、Debug/Release Lint、Release 构建和 APK/测试/Schema/Lint 工件上传均成功。
+本次经 Git Data API 保留本地原始 commit/tree SHA，使用 force=false 快进 main。设备交互仍未执行；不能将构建通过当作真机验收。

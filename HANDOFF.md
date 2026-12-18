@@ -8,7 +8,7 @@
 
 附件后续可靠性与交互修复见 [FOLLOWUP_FIXES.md](FOLLOWUP_FIXES.md)。新增网络/序列化回归与技能工具回归合计 16 项独立 JVM 测试通过；完整 Android 构建与真机交互仍须按本轮新提交验收，不能沿用 #263 的结果。文档列出了报告不成立的结论与仍未完成的结构性改造。
 
-最新：`cf3a5ad` 的 [Actions #267](https://github.com/lmx001lmx/project/actions/runs/50389352869) 已全部 success。重复实现、旧短剧残留与健康度清单修复见 [CLEANUP_FIXES.md](CLEANUP_FIXES.md)，本轮新代码尚待独立 CI。
+最新：`cf3a5ad` 的 [Actions #267](https://github.com/lmx001lmx/project/actions/runs/50389352869) 已全部 success。重复实现、旧短剧残留与健康度清单修复见 [CLEANUP_FIXES.md](CLEANUP_FIXES.md)，生产源码 `c63f90d` 已通过 [Actions #273](https://github.com/lmx001lmx/project/actions/runs/50406837766)：846 项测试零失败，Debug、Lint/Release 与全部上传成功。
 
 ## 1. 项目概览
 
