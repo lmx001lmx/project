@@ -695,9 +695,9 @@ class NovelAgentComicToolsTest {
         assertTrue(inspectOnly.ok)
         val inspectOnlyPayload = json.parseToJsonElement(inspectOnly.payloadJson).jsonObject
         assertEquals(false, inspectOnlyPayload["passed"]?.jsonPrimitive?.booleanOrNull)
-        val advice = inspectOnlyPayload["text_advice"]!!.jsonArray.map { it.jsonObject }
-        assertTrue(advice.any { it["field"]?.jsonPrimitive?.content == "visual_prompt" })
-        assertTrue(advice.any { it["bubble_id"]?.jsonPrimitive?.content == "speech-risk" })
+        val advice = inspectOnlyPayload["text_advice"]!!.jsonArray
+        assertTrue(advice.isEmpty())
+        assertEquals(0, inspectOnlyPayload["text_advice_count"]?.jsonPrimitive?.intOrNull)
         assertTrue("chapter_pacing_advice" in inspectOnlyPayload)
         val failedPanels = inspectOnlyPayload["failed_panels"]!!.jsonArray
         assertEquals(1, failedPanels.size)
@@ -713,7 +713,10 @@ class NovelAgentComicToolsTest {
             ComicQualityGate.LOCAL_FALLBACK_SCORE,
             persistedAfterInspectOnly.panels.sortedBy { it.panelIndex }[0].qualityScore
         )
-        assertEquals(0, persistedAfterInspectOnly.panels.first { it.id == failPanelId }.qualityScore)
+        val failedPanelAfterInspect = persistedAfterInspectOnly.panels.first { it.id == failPanelId }
+        assertEquals(0, failedPanelAfterInspect.qualityScore)
+        assertEquals("雨中挥刀斩首", failedPanelAfterInspect.visualPrompt)
+        assertEquals("地面喷血", failedPanelAfterInspect.bubbles.single { it.id == "speech-risk" }.text)
 
         // 2) 开启 auto_regenerate 且允许重绘成功：仅对失败格重试 1 次，仍只算本地检查
         failOnRegen = false

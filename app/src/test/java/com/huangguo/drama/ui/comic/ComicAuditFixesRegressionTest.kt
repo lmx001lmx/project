@@ -107,12 +107,19 @@ class ComicAuditFixesRegressionTest {
             composeRule.onAllNodesWithText("发布预检与多平台导出中心").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
-        composeRule.onNodeWithTag(exportTag).performClick()
+        composeRule.onNodeWithTag(exportTag).assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.runOnIdle {
+            assertTrue(export.value.running)
+            assertEquals("正在合成第 1 话…", export.value.message)
+        }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("comic_publication_status"))
         composeRule.onNodeWithText("发布预检与多平台导出中心").assertIsDisplayed()
         composeRule.onNodeWithText("正在合成第 1 话…").assertIsDisplayed()
-        composeRule.onNodeWithTag("comic_publication_cancel").assertIsEnabled().performClick()
-        composeRule.onNodeWithContentDescription("关闭").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("comic_publication_cancel").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithContentDescription("关闭").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.runOnIdle {
             assertEquals(1, cancelCount)
             assertEquals(1, dismissCount)
@@ -149,12 +156,20 @@ class ComicAuditFixesRegressionTest {
         }
         composeRule.onNodeWithText("导出失败：空间不足").assertIsDisplayed()
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
-        composeRule.onNodeWithTag(exportTag).assertIsEnabled().performClick()
+        composeRule.onNodeWithTag(exportTag).assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.runOnIdle {
+            assertEquals(1, attempts)
+            assertEquals(listOf(output), export.value.files)
+            assertTrue(export.value.error == null)
+        }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("comic_publication_status"))
         composeRule.onNodeWithText("导出完成").assertIsDisplayed()
         composeRule.onNodeWithText("comic.pdf").assertIsDisplayed()
-        composeRule.onNodeWithText("打开产物").performClick()
-        composeRule.onNodeWithText("分享产物").performClick()
+        composeRule.onNodeWithText("打开产物").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("分享产物").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.runOnIdle {
             assertEquals(1, attempts)
             assertEquals(output, opened)
