@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
@@ -18,7 +20,7 @@ android {
                 } else "https://repo.maven.apache.org/maven2"
                 it.systemProperty("robolectric.dependency.repo.url", sdkRepository)
                 it.maxHeapSize = "2048m"
-                it.timeout.set(java.time.Duration.ofMinutes(8))
+                it.timeout.set(Duration.ofMinutes(8))
             }
         }
     }
