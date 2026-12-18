@@ -1,6 +1,6 @@
 # 小说 AI 漫画工作台 — 项目交接文档 (Handoff)
 
-> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复已通过远端 GitHub Actions：778 项测试全部通过，Debug 构建、Lint 与 Release 构建通过。真实生成的 Room v8 Schema 已纳入仓库；最终归档提交的验收结果以该提交对应的 Actions 为准。GitHub API 发布与持久凭据认证已恢复。
+> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」使用远端 GitHub Actions 验证单元测试、Debug 构建、Debug/Release Lint 与 Release 构建。源码提交 `f017bb7` 的 801 项单元测试、Debug 构建、Debug/Release Lint 与 Release 构建已通过远端验收；具体结果见下文。真实生成的 Room v8 Schema 已纳入仓库，v1–v7 历史 Schema 尚未取得，未手写补造。
 
 ## 1. 项目概览
 
@@ -10,7 +10,7 @@
 * **数据库**：Room `version = 8`，数据库文件名 `huangguo_comic.db`（`MIGRATION_1_2`..`MIGRATION_7_8`，9 个非破坏性索引，`.fallbackToDestructiveMigrationOnDowngrade()`），仅保留 6 张漫画/小说/工作台核心表：`drama_projects`、`character_assets`、`scene_assets`、`episodes`、`storyboard_shots`、`task_logs`（已移除 `shot_takes`、`theater_dramas`、`theater_episodes`、`watch_history`）。
 * **模型槽位**：4 个漫画核心槽位：`DIRECTOR`、`SCRIPT`、`IMAGE`、`VISION`（已移除 `VIDEO`、`VOICE`）。
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)。
-* **代码规模**：共 **410** 个 Kotlin 文件（**300** 个主源码文件 + **110** 个测试文件）；连同 15 个 Kotlin DSL 文件，已完成忽略字符串及注释的括号平衡、冲突标记和重复 import 扫描，未发现问题；版本目录中的依赖别名核对通过。这些静态检查不等于 Kotlin 编译或测试通过。
+* **代码规模**：按 Git 跟踪文件统计，共 **411** 个 Kotlin 文件（**301** 个主源码文件 + **110** 个测试文件），另有 **15** 个 Kotlin DSL 文件。文件数量不代表测试项数量；编译、测试和构建结果见下文对应提交的 Actions 记录。
 
 ## 2. 模块架构（13 个 Gradle 模块）
 
@@ -34,13 +34,19 @@
 
 ## 3. 验收状态与远端 CI
 
-按用户要求，未运行任何本地 Gradle 命令。源码提交 `b30757aa187df5fceac4ebc864dd18914c663816` 已通过 [GitHub Actions 50240526470](https://github.com/lmx001lmx/project/actions/runs/50240526470)：JUnit 报告共 778 项测试，0 失败、0 错误、0 跳过；Debug APK 构建、Lint 与 Release 构建均成功。新增导演回归测试位于 `feature/director/src/test`，以验证该模块的 internal 接口；已补齐 Android 资源和 Compose/Robolectric 测试配置。APK 尚未在真机或模拟器安装运行。
+按用户要求，未运行本地 Gradle 命令，验收使用远端 Actions。历史源码提交 `b30757aa187df5fceac4ebc864dd18914c663816` 曾通过 [GitHub Actions 50240526470](https://github.com/lmx001lmx/project/actions/runs/50240526470)：JUnit 报告共 778 项测试，0 失败、0 错误、0 跳过；Debug APK 构建、Lint 与 Release 构建均成功。该结果仅适用于该提交，后续 SSE、离线 HTML 导出与生图适配修改的验收结果见下文。导演回归测试位于 `feature/director/src/test`，用于验证该模块的 internal 接口；已配置 Android 资源和 Compose/Robolectric 测试支持。APK 尚未在真机或模拟器安装运行。
 
-已复用此前交付的 GitHub 授权，验证账号与仓库写权限，并将当前仓库的凭据助手改为持久存储，凭据位于仓库 Git 元数据的受限目录，不进入版本控制，不再使用有时限的内存缓存。发布使用 Git Data API 保留历史并以 `force: false` 快进更新 `main`，通过 `.github/workflows/android-build.yml` 在远端执行以下门禁：
+此前源码 `51b0b462673e62d49dc015f880896e3c34f2f24a` 对应 [Actions 50286270833](https://github.com/lmx001lmx/project/actions/runs/50286270833)。engine 模块编译已通过，后续 `:feature:director:compileDebugKotlin` 因 `AgentDirectorScreen.kt` 缺少 `AgentChatMessage` 导入而失败。本次 JUnit 产物仅包含 6 项已执行测试（0 失败、0 错误、0 跳过），不代表完整测试通过；Debug 构建未完成，Lint 与 Release 步骤被跳过。
+
+缺失导入已在源码提交 `23122b87e125d14062cc52b0d1fc7e64f80e23ed` 中补齐，对应 [Actions 50297142268](https://github.com/lmx001lmx/project/actions/runs/50297142268) 已通过编译并执行全模块 801 项测试，其中 2 项失败：漫画生命周期测试引用了不存在的参考图，模型路由测试仍断言旧的“视频模型”文案。Lint 与 Release 步骤被跳过。
+
+当前源码提交 `f017bb71f52785fcabe3760d21a7c77d574d2318` 已在临时目录创建真实 PNG 参考图，并将断言更新为“扩展模型”，保留原有生成、断点续跑与单格重绘断言。对应 [Actions 50298494302](https://github.com/lmx001lmx/project/actions/runs/50298494302) 的 112 份 JUnit XML 共 801 项测试，0 失败、0 错误、0 跳过，上述两项回归均通过。单测/Debug 构建与 Lint/Release 构建步骤均成功，Debug APK、测试报告、Room Schema 和 Lint 报告已上传。Debug Lint 有 34 项 Warning、3 项 Information，Release Lint 有 32 项 Warning、3 项 Information，均无 Error 或 Fatal。
+
+当前使用 Git 快进推送至 `origin/main`，不强制覆盖远端历史，并按提交 SHA 核对 `.github/workflows/android-build.yml` 的运行结果。工作流执行以下门禁：
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
-./gradlew lintDebug assembleRelease --stacktrace --console=plain
+./gradlew lintDebug lintRelease assembleRelease --stacktrace --console=plain
 ```
 
-Room Schema 已归档至 `core/database/schemas/com.huangguo.drama.data.local.DramaDatabase/8.json`，版本 8，6 张表、9 个索引，identityHash 为 `d0c880cd3a4f24395ac9390a340cb0dd`。全绿运行的 KSP 任务命中缓存，未重新导出 Schema；归档采用 [Actions 50238861698](https://github.com/lmx001lmx/project/actions/runs/50238861698) 的真实 `room-schemas` artifact（ID `17201732211`），已确认数据库源码与验收提交完全相同，且 JSON 与首次远端生成的版本逐字节一致。该产物只经原样提取，没有手写或修改。归档提交仍须由自身 Actions 完整验证，不能沿用此前运行结果；最终 Debug APK 从该次成功运行下载并核验。
+Room Schema 已归档至 `core/database/schemas/com.huangguo.drama.data.local.DramaDatabase/8.json`，版本 8，6 张表、9 个索引，identityHash 为 `d0c880cd3a4f24395ac9390a340cb0dd`。全绿运行的 KSP 任务命中缓存，未重新导出 Schema；归档采用 [Actions 50238861698](https://github.com/lmx001lmx/project/actions/runs/50238861698) 的真实 `room-schemas` artifact（ID `17201732211`），已确认数据库源码与验收提交完全相同，且 JSON 与首次远端生成的版本逐字节一致。该产物只经原样提取，没有手写或修改。v1–v7 历史 Schema 尚未取得，未用 v8 结构倒推补造；历史版本升级路径仍需原始 Schema 和设备迁移测试验证。
