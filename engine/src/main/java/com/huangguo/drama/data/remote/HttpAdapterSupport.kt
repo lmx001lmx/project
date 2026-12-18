@@ -258,7 +258,7 @@ class HttpAdapterSupport(
         sameOriginOnly: Boolean = true
     ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly)
 
-    suspend fun postJsonSseAssembled(
+    internal suspend fun postJsonSseAssembled(
         url: String,
         bodyJson: String,
         headers: Map<String, String> = emptyMap(),
