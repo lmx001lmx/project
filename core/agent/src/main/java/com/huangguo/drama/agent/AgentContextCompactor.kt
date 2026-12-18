@@ -724,16 +724,16 @@ object AgentContextCompactor {
     ): List<AgentChatMessage> {
         val current = messages.toMutableList()
 
-        // Signed provider blocks must remain paired with the exact original calls. Shrinking
-        // their argument JSON independently would replay a different request on the next turn.
+        // Strip replay before changing signed calls, retaining their text, tool results and artifacts.
         var remaining = estimateChars(current)
         if (remaining > maxTotalChars) {
             val history = current.listIterator()
             while (remaining > maxTotalChars && history.hasNext()) {
                 val turn = history.next()
                 if (turn.nativeReplay == null) continue
-                remaining -= estimateMessageChars(turn)
-                history.remove()
+                val stripped = turn.copy(nativeReplay = null)
+                remaining -= estimateMessageChars(turn) - estimateMessageChars(stripped)
+                history.set(stripped)
             }
         }
 

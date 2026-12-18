@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -114,6 +115,49 @@ class AgentThinkingControlsUiTest {
         compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 2 }
         assertEquals(1_000_000, savedProfiles.last().maxTokens)
+    }
+
+    @Test
+    fun manualCompactionTargetAcceptsLargeValuesAndRejectsInvalidInput() {
+        var savedProfile: AgentModelProfile? = null
+        var registry by mutableStateOf(registryWith(customGatewayProfile))
+        compose.setContent {
+            HuangguoTheme {
+                AgentModelSettingsScreen(
+                    registryState = registry,
+                    configuredKeyAliases = setOf(customGatewayProfile.apiKeyAlias),
+                    onBack = {},
+                    onSaveProfile = { profile, _ ->
+                        savedProfile = profile
+                        registry = registryWith(profile)
+                        Result.success(Unit)
+                    },
+                    onDeleteProfile = { Result.success(Unit) },
+                    onAssignSlot = { _, _ -> Result.success(Unit) }
+                )
+            }
+        }
+
+        openDirectorEditor()
+        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        val input = compose.onNode(hasTestTag("agentManualCompactionMaxCharsInput"))
+        input.performScrollTo().assert(hasText("48000") and hasSetTextAction()).performTextClearance()
+        compose.onNode(editorText("保存配置")).assertIsNotEnabled()
+        for (invalid in listOf("0", "-1", "abc", "2147483648")) {
+            input.performTextInput(invalid)
+            compose.onNode(editorText("保存配置")).assertIsNotEnabled()
+            input.performTextClearance()
+        }
+        input.performTextInput("240000")
+        compose.onNode(editorText("保存配置")).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { savedProfile != null }
+        assertEquals(240_000, savedProfile?.manualCompactionMaxChars)
+        assertEquals(customGatewayProfile.maxTokens, savedProfile?.maxTokens)
+
+        openDirectorEditor()
+        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("agentManualCompactionMaxCharsInput")).performScrollTo()
+            .assert(hasText("240000") and hasSetTextAction())
     }
 
     @Test

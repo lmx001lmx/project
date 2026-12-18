@@ -11,6 +11,7 @@ import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,29 @@ class AgentModelSlotStoreHardeningTest {
             legacyConfigStore.clearAllForTest()
         }
         tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun manualCompactionTargetDefaultsForOldProfilesAndSurvivesRestartAndBackup() = runTest {
+        val oldProfile = Json.decodeFromString<AgentModelProfile>("""{
+            "id":"legacy", "name":"总控", "providerKind":"OPENAI_COMPATIBLE",
+            "baseUrl":"https://api.example.com/v1", "modelName":"model", "apiKeyAlias":"legacy_key"
+        }""")
+        assertEquals(CompactionConfig().maxTotalChars, oldProfile.manualCompactionMaxChars)
+
+        val cipher = FakeSecretCipher()
+        val store = AgentModelSlotStore(tempDir, cipher)
+        val custom = oldProfile.copy(manualCompactionMaxChars = 240_000)
+        store.upsertProfile(custom, "test-key")
+        store.assignSlot(AgentModelSlot.DIRECTOR, custom.id)
+        val reopened = AgentModelSlotStore(tempDir, cipher)
+        assertEquals(custom, reopened.resolveProfile(AgentModelSlot.DIRECTOR))
+
+        val backup = reopened.encryptedBackupSnapshot()
+        val restored = AgentModelSlotStore(File(tempDir, "restored").apply { mkdirs() }, cipher)
+        restored.restoreEncryptedBackup(backup) { }
+        assertEquals(custom, restored.resolveProfile(AgentModelSlot.DIRECTOR))
+        assertEquals("test-key", restored.getApiKey(custom.apiKeyAlias))
     }
 
     @Test

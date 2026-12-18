@@ -1,5 +1,7 @@
 package com.huangguo.drama.agent
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,6 +88,50 @@ class AgentContextCompactorTest {
         assertEquals(0, result.compactedCount)
         assertEquals(result.estimatedCharsBefore, result.estimatedCharsAfter)
         assertEquals("", result.summaryMessage)
+    }
+
+    @Test
+    fun strictBudgetStripsNativeReplayWithoutDeletingRecentTextToolsOrArtifacts() {
+        for (provider in listOf(AgentProviderKind.GEMINI, AgentProviderKind.ANTHROPIC)) {
+            val replay = AgentNativeReplay(provider, listOf(buildJsonObject {
+                put("signature", "s".repeat(16_000))
+            }))
+            val recentUser = AgentChatMessage("recent_user", AgentMessageRole.USER, "导出第一章并保留产物路径")
+            val recentTurn = AgentChatMessage(
+                id = "recent_export",
+                role = AgentMessageRole.ASSISTANT,
+                content = "第一章已经导出，下一步检查排版。",
+                reasoningContent = "已检查所有页面。",
+                nativeReplay = replay,
+                toolInvocations = listOf(AgentToolInvocation(
+                    id = "export_1", toolName = "export_comic", displayTitle = "导出漫画",
+                    argumentsJson = """{"chapter_id":"chapter_1","format":"pdf"}""",
+                    status = ToolCallStatus.SUCCEEDED,
+                    summary = "第一章导出成功",
+                    payloadJson = """{"exported_pdf_path":"/books/chapter_1/comic.pdf"}""",
+                    artifactPaths = listOf("/books/chapter_1/comic.pdf")
+                )),
+                artifactPaths = listOf("/books/chapter_1/comic.pdf")
+            )
+            val history = listOf(
+                AgentChatMessage("old_user", AgentMessageRole.USER, "请制作漫画。" + "早期原文".repeat(2_000)),
+                AgentChatMessage("old_assistant", AgentMessageRole.ASSISTANT, "已建立项目。" + "历史说明".repeat(2_000)),
+                recentUser, recentTurn
+            )
+            val result = AgentContextCompactor.compact(history, "雪夜孤城",
+                CompactionConfig(maxTotalChars = 6_000, preserveRecentMessages = 2, maxCompactedDigestChars = 1_000))
+
+            assertEquals(2, result.compactedCount)
+            assertTrue(result.messages.first().content.startsWith(AgentContextCompactor.SUMMARY_HEADER))
+            assertTrue(result.estimatedCharsAfter <= 6_000)
+            assertEquals(recentUser, result.messages.first { it.id == recentUser.id })
+            assertEquals(recentTurn.copy(nativeReplay = null), result.messages.first { it.id == recentTurn.id })
+            assertEquals(replay, history.last().nativeReplay)
+
+            val unchanged = AgentContextCompactor.compact(listOf(recentUser, recentTurn),
+                config = CompactionConfig(maxTotalChars = 240_000))
+            assertEquals(listOf(recentUser, recentTurn), unchanged.messages)
+        }
     }
 
     @Test

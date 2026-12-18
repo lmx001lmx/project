@@ -9,7 +9,6 @@ import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
-import com.huangguo.drama.agent.AgentContextCompactor
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentQualityBackend
@@ -355,10 +354,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             llmBackend = agentClient,
             toolExecutor = agentToolExecutor,
             budgetRepository = repository,
-            skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() },
-            contextCompactor = { messages, projectTitle ->
-                AgentContextCompactor.compact(messages = messages, projectTitle = projectTitle).messages
-            }
+            skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() }
         )
         val initialAgentSessionId = novelAgentCore.sessionState.value.sessionId
         appScope.launch { novelAgentCore.observeApprovalPolicy() }

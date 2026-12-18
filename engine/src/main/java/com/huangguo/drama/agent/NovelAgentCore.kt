@@ -593,27 +593,30 @@ class NovelAgentCore(
                 return@withLock false
             }
             val contextHint = current.projectTitle.ifBlank { current.sessionId }
-            val compacted = if (contextCompactor != null) {
-                try {
-                    contextCompactor.invoke(current.messages, contextHint)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    return@withLock false
-                }
-            } else {
-                compactMessagesFallback(current.messages)
+            val requestMessages = requestContextMessages(current)
+            val compacted = try {
+                contextCompactor?.invoke(requestMessages, contextHint)
+                    ?: AgentContextCompactor.compact(
+                        messages = requestMessages,
+                        projectTitle = contextHint,
+                        config = CompactionConfig(
+                            maxTotalChars = modelSlotStore.resolveProfile(AgentModelSlot.DIRECTOR)
+                                ?.manualCompactionMaxChars?.takeIf { it > 0 } ?: CompactionConfig().maxTotalChars
+                        )
+                    ).messages
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@withLock false
             }
-
-            val preserved = preserveSignedTurns(current.messages, compacted)
-            if (preserved.isEmpty() || preserved == current.messages) {
+            if (compacted.isEmpty() || compacted == requestMessages) {
                 return@withLock false
             }
 
-            manualContextView = ManualContextView(current.sessionId, current.messages.toList(), preserved)
+            manualContextView = ManualContextView(current.sessionId, current.messages.toList(), compacted)
             updateAndPersist { state ->
                 state.copy(
-                    activeStatusText = "已压缩请求上下文（${state.messages.size} → ${preserved.size} 条），完整历史已保留",
+                    activeStatusText = "已压缩请求上下文（${requestMessages.size} → ${compacted.size} 条），完整历史已保留",
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -879,19 +882,7 @@ class NovelAgentCore(
 
                             val normalizedToolCalls = if (resumed != null) turnResult.toolCalls else
                                 deduplicateToolCalls(turnResult.toolCalls, usedToolCallIds, turnResult.nativeReplay != null)
-                            // Leave room for call IDs, signed blocks and the JSON envelope of each result.
-                            val callChars = AgentLlmMessage("assistant", turnResult.content,
-                                toolCalls = normalizedToolCalls, nativeReplay = turnResult.nativeReplay).requestChars()
-                            val systemChars = llmMessages.firstOrNull()?.requestChars() ?: buildSystemPrompt(snapshot).length
-                            val available = CompactionConfig().maxTotalChars - systemChars - callChars - 2_000
-                            val resultHeaders = normalizedToolCalls.sumOf { it.id.length + it.name.length + 4 }
-                            val perResult = (available - resultHeaders) / normalizedToolCalls.size
-                            // Refuse an unrepresentable new turn before any tool can write or spend money.
-                            // Existing approvals still execute the exact invocation saved by older versions.
-                            check(resumed != null || perResult >= 1_088) {
-                                "本轮工具参数或签名超过上下文容量，尚未执行工具。请减少单轮调用或改用原著附件。"
-                            }
-                            val pageBudget = minOf(32_000 / normalizedToolCalls.size, perResult - 1_024).coerceAtLeast(64)
+                            val pageBudget = (32_000 / normalizedToolCalls.size).coerceAtLeast(64)
                             val paidInTurn = mutableSetOf<Pair<String, Any>>()
                             val successfulImports = mutableMapOf<List<String>, AgentToolExecutionResult>()
                             val targetsInTurn = mutableSetOf<String>()
@@ -1276,40 +1267,22 @@ class NovelAgentCore(
         }
     }
 
-    private fun preserveSignedTurns(original: List<AgentChatMessage>, compacted: List<AgentChatMessage>): List<AgentChatMessage> {
-        val end = original.indexOfLast { it.role == AgentMessageRole.ASSISTANT }
-        val signed = original.filter { it.nativeReplay != null }.associateBy { it.id }
-        val recentStart = (original.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(0)
-        val anchor = if (end >= 0 && original[end].toolInvocations.isNotEmpty()) minOf(end, recentStart) else recentStart
-        // Keep messages inside RECENT_FULL_MESSAGES_WINDOW (and the latest tool turn) intact,
-        // including freshly read source and skill text, without truncating them during compaction.
-        val tail = original.drop(anchor)
-        val ids = tail.mapTo(hashSetOf()) { it.id }
-        return compacted.filterNot { it.id in ids }.map { signed[it.id] ?: it } + tail
-    }
-
     private fun AgentLlmMessage.requestChars(): Int = content.orEmpty().length + role.length +
         toolCallId.orEmpty().length + name.orEmpty().length + toolCalls.sumOf { it.argumentsJson.length + it.id.length + it.name.length } +
         (nativeReplay?.blocks?.sumOf { it.toString().length } ?: 0)
 
-    fun buildLlmConversation(state: AgentSessionState): List<AgentLlmMessage> {
+    private fun requestContextMessages(state: AgentSessionState): List<AgentChatMessage> {
         val manualView = manualContextView
-        val requestMessages = if (manualView != null && manualView.sessionId == state.sessionId &&
+        return if (manualView != null && manualView.sessionId == state.sessionId &&
             state.messages.take(manualView.source.size) == manualView.source) {
             manualView.messages + state.messages.drop(manualView.source.size)
         } else {
             state.messages
         }
-        val effectiveMessages = contextCompactor?.let { compactor ->
-            val contextHint = state.projectTitle.ifBlank { state.sessionId }
-            val compacted = safeRunCatching { compactor(requestMessages, contextHint) }.getOrNull()
-            if (compacted != null && (compacted.isNotEmpty() || requestMessages.isEmpty())) {
-                preserveSignedTurns(state.messages, compacted)
-            } else {
-                requestMessages
-            }
-        } ?: requestMessages
+    }
 
+    fun buildLlmConversation(state: AgentSessionState): List<AgentLlmMessage> {
+        val effectiveMessages = requestContextMessages(state)
         val result = mutableListOf<AgentLlmMessage>()
         result.add(
             AgentLlmMessage(
@@ -1361,40 +1334,6 @@ class NovelAgentCore(
             }
         }
 
-        // Keep fresh reads intact. A saved approval from an older version may contain an
-        // entire manuscript in its arguments; after execution replay a receipt in that case,
-        // never a modified signed call or an orphaned tool response.
-        val latest = result.indexOfLast { it.role == "assistant" }
-        if (latest > 0 && result[latest].toolCalls.isNotEmpty() && result.last().role == "user" &&
-            result.first().requestChars() + result.drop(latest).sumOf { it.requestChars() } > CompactionConfig().maxTotalChars) {
-            val turn = effectiveMessages.last { it.role == AgentMessageRole.ASSISTANT }
-            val receipt = turn.toolInvocations.joinToString("\n") { "${it.toolName}：${it.status} ${it.summary}" }
-            result.subList(latest, latest + 1 + turn.toolInvocations.size).clear()
-            result.add(latest, AgentLlmMessage("assistant", "工具执行记录（请勿重复提交）：\n" +
-                AgentContextCompactor.safeHeadSlice(receipt, MAX_OLD_TOOL_PAYLOAD_CHARS)))
-        }
-        val lastTurn = latest.takeIf { it > 0 && result[it].toolCalls.isNotEmpty() } ?: result.lastIndex.coerceAtLeast(1)
-        val recentCutoffIndex = minOf(lastTurn, (result.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(1))
-        for (idx in 1 until recentCutoffIndex) {
-            val msg = result[idx]
-            if (msg.role == "tool") {
-                val content = msg.content.orEmpty()
-                if (content.length > MAX_OLD_TOOL_PAYLOAD_CHARS) {
-                    result[idx] = msg.copy(
-                        content = AgentContextCompactor.compactJson(content, MAX_OLD_TOOL_PAYLOAD_CHARS)
-                    )
-                }
-            }
-        }
-        var chars = result.sumOf { it.requestChars() }
-        val limit = CompactionConfig().maxTotalChars
-        var first = 1
-        while (chars > limit && first < lastTurn) {
-            chars -= result[first++].requestChars()
-            while (first < lastTurn && result[first].role == "tool") chars -= result[first++].requestChars()
-        }
-        check(chars <= limit) { "最近工具结果超过上下文容量，请分段读取或另开会话" }
-        if (first > 1) result.subList(1, first).clear()
         return result
     }
 
@@ -1569,42 +1508,6 @@ class NovelAgentCore(
         }
     }
 
-    private fun compactMessagesFallback(messages: List<AgentChatMessage>): List<AgentChatMessage> {
-        if (messages.size <= RECENT_FULL_MESSAGES_WINDOW) return messages
-        val splitIdx = messages.size - RECENT_FULL_MESSAGES_WINDOW
-        val older = messages.subList(0, splitIdx)
-        val recent = messages.subList(splitIdx, messages.size)
-        val summaryBody = buildString {
-            appendLine("已自动压缩较早的 ${older.size} 条历史对话摘要：")
-            older.forEachIndexed { idx, msg ->
-                val roleLabel = when (msg.role) {
-                    AgentMessageRole.USER -> "用户"
-                    AgentMessageRole.ASSISTANT -> "导演"
-                    AgentMessageRole.SYSTEM -> "系统"
-                }
-                val textPreview = msg.content.trim().replace(Regex("\\s+"), " ").take(80)
-                val toolsSummary = if (msg.toolInvocations.isNotEmpty()) {
-                    msg.toolInvocations.joinToString(", ") { "${it.toolName}:${it.status.name}" }
-                } else {
-                    ""
-                }
-                append("- #${idx + 1}[$roleLabel] ")
-                if (textPreview.isNotEmpty()) append(textPreview)
-                if (toolsSummary.isNotEmpty()) {
-                    if (textPreview.isNotEmpty()) append(" | ")
-                    append("工具: $toolsSummary")
-                }
-                appendLine()
-            }
-        }.trim()
-        val summaryMsg = AgentChatMessage(
-            id = newMessageId(),
-            role = AgentMessageRole.SYSTEM,
-            content = summaryBody
-        )
-        return listOf(summaryMsg) + recent
-    }
-
     internal fun extractProjectBindingFromPayload(
         payloadJson: String,
         fallbackId: String,
@@ -1767,7 +1670,5 @@ class NovelAgentCore(
         private const val SKIPPED_FALLBACK_JSON = """{"skipped":true}"""
         private const val LARGE_NOVEL_INLINE_THRESHOLD = 2_000
         private const val LARGE_NOVEL_PREVIEW_CHARS = 300
-        private const val RECENT_FULL_MESSAGES_WINDOW = 6
-        private const val MAX_OLD_TOOL_PAYLOAD_CHARS = 1_200
     }
 }

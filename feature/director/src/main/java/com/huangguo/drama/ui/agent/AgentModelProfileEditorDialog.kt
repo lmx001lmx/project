@@ -67,6 +67,7 @@ import com.huangguo.drama.agent.AgentProviderCatalog
 import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.agent.AgentThinkingEffort
+import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -110,6 +111,9 @@ internal fun AgentModelProfileEditorDialog(
     var maxTokensText by remember {
         mutableStateOf((seed?.maxTokens ?: 8192).takeIf { it > 0 }?.toString().orEmpty())
     }
+    var manualCompactionMaxCharsText by remember {
+        mutableStateOf((seed?.manualCompactionMaxChars ?: CompactionConfig().maxTotalChars).toString())
+    }
     var showAdvanced by remember { mutableStateOf(false) }
     var providerMenuExpanded by remember { mutableStateOf(false) }
 
@@ -148,6 +152,8 @@ internal fun AgentModelProfileEditorDialog(
     val parsedMaxTokens = maxTokensText.trim().toIntOrNull()
     val isMaxTokensOutOfRange = maxTokensText.isNotBlank() &&
         (parsedMaxTokens == null || parsedMaxTokens <= 0)
+    val parsedManualCompactionMaxChars = manualCompactionMaxCharsText.trim().toIntOrNull()
+    val isManualCompactionInvalid = parsedManualCompactionMaxChars == null || parsedManualCompactionMaxChars <= 0
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -157,7 +163,8 @@ internal fun AgentModelProfileEditorDialog(
         !isRpmOutOfRange &&
         !isTimeoutOutOfRange &&
         !isTempOutOfRange &&
-        !isMaxTokensOutOfRange
+        !isMaxTokensOutOfRange &&
+        !isManualCompactionInvalid
 
     val effectiveAlias = remember(seed, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
@@ -594,6 +601,22 @@ internal fun AgentModelProfileEditorDialog(
                                     .fillMaxWidth()
                                     .testTag("agentMaxTokensInput")
                             )
+                            OutlinedTextField(
+                                value = manualCompactionMaxCharsText,
+                                onValueChange = { manualCompactionMaxCharsText = it },
+                                label = { Text("手动压缩目标（字符）") },
+                                singleLine = true,
+                                isError = isManualCompactionInvalid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                colors = fieldColors,
+                                supportingText = {
+                                    Text(
+                                        if (isManualCompactionInvalid) "请输入正整数"
+                                        else "使用总控模型的目标，仅点击对话中的压缩按钮后生效；不自动压缩，完整历史保留"
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("agentManualCompactionMaxCharsInput")
+                            )
                         }
                     }
                 }
@@ -630,7 +653,8 @@ internal fun AgentModelProfileEditorDialog(
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
                                 maxTokens = parsedMaxTokens?.takeIf { it > 0 } ?: 0,
                                 thinkingEnabled = thinkingEnabled,
-                                thinkingEffort = thinkingEffort
+                                thinkingEffort = thinkingEffort,
+                                manualCompactionMaxChars = parsedManualCompactionMaxChars ?: CompactionConfig().maxTotalChars
                             )
                             val keyToSave = when {
                                 !requiresApiKey -> null

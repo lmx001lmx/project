@@ -556,7 +556,7 @@ class NovelAgentCoreStateMachineTest {
     }
 
     @Test
-    fun contextCompactor_compactsRequestsAndPreservesPersistedHistory() = runTest {
+    fun contextCompactor_runsOnlyOnManualRequestAndPreservesPersistedHistory() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("context_compactor")
         val slotStore = setupSlotStore(filesDir)
@@ -610,26 +610,76 @@ class NovelAgentCoreStateMachineTest {
             contextCompactor = customCompactor
         )
 
-        // 1. 发送消息时自动调用 contextCompactor 压缩发给 LLM 的上下文
         core.sendUserMessage("请继续第 2 章")
-        assertTrue(compactorInvocations.get() >= 1)
-        assertTrue(observedContextHints.contains("雪夜孤城"))
-        val sentToLlm = llm.recordedMessages.last()
-        // system + summary_msg + recent full window = 8 条
-        assertEquals(8, sentToLlm.size)
-        assertTrue(sentToLlm[1].content.orEmpty().contains("压缩摘要"))
+        assertEquals(0, compactorInvocations.get())
+        val sentToLlm = llm.recordedMessages.single()
+        assertEquals(10, sentToLlm.size)
+        assertEquals(seedMessages.map { it.content }, sentToLlm.drop(1).dropLast(1).map { it.content })
+        assertEquals("请继续第 2 章", sentToLlm.last().content)
 
         val fullHistory = core.sessionState.value.messages
         assertTrue(core.compactContextNow())
+        assertEquals(1, compactorInvocations.get())
+        assertEquals(listOf("雪夜孤城"), observedContextHints)
         assertEquals(fullHistory, core.sessionState.value.messages)
         assertEquals(fullHistory, sessionStore.loadSession("sess_compact_test")?.messages)
-        assertTrue(core.buildLlmConversation(core.sessionState.value)[1].content.orEmpty().contains("压缩摘要"))
+        val compactedRequest = core.buildLlmConversation(core.sessionState.value)
+        assertEquals(4, compactedRequest.size)
+        assertTrue(compactedRequest[1].content.orEmpty().contains("压缩摘要"))
 
-        core.compactContextNow()
+        assertFalse(core.compactContextNow())
+        assertEquals(2, compactorInvocations.get())
         assertEquals(fullHistory, core.sessionState.value.messages)
         core.sendUserMessage("继续下一章")
+        assertEquals(2, compactorInvocations.get())
+        assertEquals(compactedRequest.drop(1) + AgentLlmMessage(role = "user", content = "继续下一章"),
+            llm.recordedMessages.last().drop(1))
         assertEquals(fullHistory, core.sessionState.value.messages.take(fullHistory.size))
         assertEquals(core.sessionState.value.messages, sessionStore.loadSession("sess_compact_test")?.messages)
+        val differentSession = core.sessionState.value.copy(sessionId = "other_session")
+        assertEquals(differentSession.messages.size + 1, core.buildLlmConversation(differentSession).size)
+    }
+
+    @Test
+    fun directorManualTargetIsConfigurableAndNeverLimitsNormalRequests() = runTest {
+        val dir = tempFolder.newFolder()
+        val slots = setupSlotStore(dir)
+        val director = checkNotNull(slots.resolveProfile(AgentModelSlot.DIRECTOR))
+        slots.upsertProfile(director.copy(manualCompactionMaxChars = 240_000))
+        val store = AgentSessionStore(dir)
+        val history = (1..24).map { index ->
+            AgentChatMessage("history_$index",
+                if (index % 2 == 1) AgentMessageRole.USER else AgentMessageRole.ASSISTANT,
+                "历史第${index}条：" + "原文".repeat(1_500))
+        }
+        val llm = LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("收到") }
+        val core = NovelAgentCore(slots, store, llm,
+            LambdaToolExecutor { _, _, _ -> error("Unexpected tool") },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            initialSession = AgentSessionState("manual_target", messages = history))
+
+        assertTrue(AgentContextCompactor.estimateChars(history) > 48_000)
+        core.sendUserMessage("继续")
+        assertEquals(history.map { it.content }, llm.recordedMessages.single().drop(1).dropLast(1).map { it.content })
+        val fullHistory = core.sessionState.value.messages
+        assertFalse(core.compactContextNow())
+        assertEquals(fullHistory.size + 1, core.buildLlmConversation(core.sessionState.value).size)
+
+        slots.upsertProfile(director.copy(manualCompactionMaxChars = 40_000))
+        assertTrue(core.compactContextNow())
+        val compacted = core.buildLlmConversation(core.sessionState.value)
+        assertTrue(compacted[1].content.orEmpty().startsWith(AgentContextCompactor.SUMMARY_HEADER))
+        assertTrue(compacted.drop(1).sumOf { it.content.orEmpty().length } <= 40_000)
+        assertEquals(fullHistory, core.sessionState.value.messages)
+        assertEquals(fullHistory, store.loadSession("manual_target")?.messages)
+
+        core.sendUserMessage("压缩后新增内容" + "新".repeat(45_000))
+        val nextRequest = llm.recordedMessages.last()
+        assertEquals(compacted.drop(1), nextRequest.drop(1).dropLast(1))
+        assertTrue(nextRequest.last().content.orEmpty().endsWith("新".repeat(45_000)))
+        assertTrue(nextRequest.drop(1).sumOf { it.content.orEmpty().length } > 40_000)
+        assertEquals(fullHistory, core.sessionState.value.messages.take(fullHistory.size))
+        assertEquals(core.sessionState.value.messages, store.loadSession("manual_target")?.messages)
     }
 
     @Test
@@ -662,25 +712,41 @@ class NovelAgentCoreStateMachineTest {
         assertEquals(history, reloaded.messages)
         assertEquals(replay, reloaded.messages[1].nativeReplay)
         assertEquals(args, reloaded.messages[1].toolInvocations.single().argumentsJson)
+        assertEquals(history.takeLast(2).map { it.content }, core.buildLlmConversation(core.sessionState.value).drop(1).map { it.content })
     }
 
     @Test
-    fun oversizedNewTurnAndOldBudgetRequestNeverDispatch() = runTest {
+    fun oversizedNewToolCallExecutesWithFullArguments() = runTest {
         val dir = tempFolder.newFolder()
         val slots = setupSlotStore(dir)
         val store = AgentSessionStore(dir)
         val args = """{"custom_text":"${"原文".repeat(26_000)}"}"""
         val tool = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
-        val llm = LambdaLlmBackend { _, _, _, _ ->
-            AgentLlmTurnResult("", toolCalls = listOf(AgentLlmToolCall("new", tool, args)))
+        val llm = LambdaLlmBackend { _, _, messages, _ ->
+            if (messages.none { it.role == "tool" }) {
+                AgentLlmTurnResult("", toolCalls = listOf(AgentLlmToolCall("new", tool, args)))
+            } else AgentLlmTurnResult("已完成")
         }
         val executor = LambdaToolExecutor { _, _, _ -> AgentToolExecutionResult(true, "已改编第一话", "{}") }
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val core = NovelAgentCore(slots, store, llm, executor, ioDispatcher = dispatcher)
+        val core = NovelAgentCore(slots, store, llm, executor, ioDispatcher = StandardTestDispatcher(testScheduler))
         core.sendUserMessage("改编第一话")
-        assertTrue(executor.executedTools.isEmpty())
-        assertTrue(core.sessionState.value.messages.last().content.contains("尚未执行工具"))
+        assertEquals(args, executor.executedTools.single().second)
+        assertEquals(2, llm.recordedMessages.size)
+        val request = llm.recordedMessages.last()
+        assertEquals(args, request.flatMap { it.toolCalls }.single().argumentsJson)
+        assertEquals("new", request.single { it.role == "tool" }.toolCallId)
+        assertEquals("已完成", core.sessionState.value.messages.last().content)
+    }
 
+    @Test
+    fun legacyBudgetApprovalCannotDispatchSavedTools() = runTest {
+        val dir = tempFolder.newFolder()
+        val slots = setupSlotStore(dir)
+        val store = AgentSessionStore(dir)
+        val args = """{"custom_text":"${"原文".repeat(26_000)}"}"""
+        val tool = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
+        val executor = LambdaToolExecutor { _, _, _ -> error("Legacy budget approvals must not execute tools") }
+        val dispatcher = StandardTestDispatcher(testScheduler)
         val saved = AgentToolInvocation("old", tool, "改编", args, ToolCallStatus.WAITING_APPROVAL)
         val pending = AgentApprovalRequest("confirm", ApprovalKind.BUDGET_LIMIT, "额度", "继续", saved.id)
         val session = AgentSessionState("legacy", pendingApproval = pending, messages = listOf(

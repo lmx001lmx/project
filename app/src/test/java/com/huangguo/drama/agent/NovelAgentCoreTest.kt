@@ -268,7 +268,9 @@ class NovelAgentCoreTest {
         val request = core.buildLlmConversation(AgentSessionState("long", messages = history))
         assertEquals(tools.map { it.payloadJson }, request.takeLast(2).map { it.content })
         assertEquals(request.flatMap { it.toolCalls }.map { it.id }, request.filter { it.role == "tool" }.map { it.toolCallId })
-        assertTrue(request.count { it.nativeReplay != null } < old.size)
+        assertEquals(old.size, request.count { it.nativeReplay != null })
+        assertEquals(old.map { it.nativeReplay }, request.filter { it.nativeReplay != null }.map { it.nativeReplay })
+        assertEquals(old.flatMap { it.toolInvocations }.map { it.id }, request.flatMap { it.toolCalls }.take(old.size).map { it.id })
         assertTrue(request.filter { it.nativeReplay != null }.all { it.toolCalls.size == 1 })
     }
 

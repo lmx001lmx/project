@@ -115,7 +115,8 @@ data class AgentModelProfile(
     val temperature: Double = 0.2,
     val maxTokens: Int = 8192,
     val thinkingEnabled: Boolean = false,
-    val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.MEDIUM
+    val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.MEDIUM,
+    val manualCompactionMaxChars: Int = CompactionConfig().maxTotalChars
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN

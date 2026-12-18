@@ -500,7 +500,7 @@ fun AgentDirectorScreen(
                             ) {
                                 showPipelineSheet = true
                             }
-                            if (onCompactContext != null && sessionState.messages.size >= 4) {
+                            if (onCompactContext != null && sessionState.messages.isNotEmpty()) {
                                 WarmPaperSandChip(label = "压缩") { onCompactContext() }
                             }
                             if (sessionState.spentCny > 0.0) {
