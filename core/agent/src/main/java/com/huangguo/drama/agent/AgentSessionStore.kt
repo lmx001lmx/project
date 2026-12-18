@@ -57,7 +57,7 @@ class AgentSessionStore(
     private data class MessagePreview(val content: String)
 
     @Serializable
-    private data class ApprovalPreview(val id: String)
+    private data class ApprovalPreview(val id: String, val kind: String? = null)
 
     @Serializable
     private data class SessionPreview(
@@ -464,7 +464,7 @@ class AgentSessionStore(
             projectTitle = projectTitle,
             messageCount = messages.size,
             lastMessagePreview = AgentContextCompactor.safeHeadSlice(lastVisible, 120),
-            hasPendingApproval = pendingApproval != null,
+            hasPendingApproval = pendingApproval != null && pendingApproval.kind != ApprovalKind.BUDGET_LIMIT.name,
             updatedAtMs = updatedAtMs.takeIf { it > 0 } ?: file.lastModified()
         )
     }

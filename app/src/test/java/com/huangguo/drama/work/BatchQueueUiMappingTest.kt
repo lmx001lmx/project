@@ -1,24 +1,15 @@
 package com.huangguo.drama.work
 
-import com.huangguo.drama.ui.queue.BatchCheckpointSummary
-import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
-import com.huangguo.drama.ui.queue.computeCheckpointProgressFraction
 import com.huangguo.drama.ui.queue.formatWorkModeLabel
 import com.huangguo.drama.ui.queue.isResumableCheckpoint
 import com.huangguo.drama.ui.queue.resolveQueueTaskModeLabel
 import com.huangguo.drama.ui.queue.toBatchCheckpointUiItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatchQueueUiMappingTest {
-
-
-
-
-
 
     @Test
     fun legacyPausedComicResumesWithoutRefillAndShowsSubepisodeProgress() {
@@ -27,13 +18,25 @@ class BatchQueueUiMappingTest {
             lastStage = "已触达漫画批次预算上限")
         val item = cp.toBatchCheckpointUiItem()
         assertFalse(item.canTopUpBudget)
+        assertTrue(isResumableCheckpoint(item))
         assertEquals(2, item.completedCount)
         assertEquals(6, item.totalCount)
+        assertEquals(2.0, item.accumulatedCostCny, 0.0)
+        assertEquals("任务已暂停，可从断点继续，费用仅作统计", item.lastStage)
+        val batch = cp.copy(lastStage = "", pauseReason = WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET)
+        assertFalse(batch.requiresBudgetRefill())
+        assertEquals(item.lastStage, batch.toBatchCheckpointUiItem().lastStage)
+        val hard = cp.copy(pauseReason = WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET)
+        assertEquals(item.lastStage, hard.toBatchCheckpointUiItem().lastStage)
+        assertEquals("账本异常", hard.copy(lastStage = "账本异常").toBatchCheckpointUiItem().lastStage)
+        assertFalse(isResumableCheckpoint(batch.copy(lastStage = BatchGenerationWorker.STAGE_COMPLETED).toBatchCheckpointUiItem()))
+        assertEquals(cp.lastStage, cp.copy(paused = false).toBatchCheckpointUiItem().lastStage)
         for (reason in listOf(WorkerCheckpoint.PAUSE_REASON_MANUAL, WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
-            WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET)) {
-            assertFalse(cp.copy(pauseReason = reason).toBatchCheckpointUiItem().canTopUpBudget)
+            WorkerCheckpoint.PAUSE_REASON_PRODUCTION_GUARD, WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT)) {
+            val otherPause = cp.copy(pauseReason = reason).toBatchCheckpointUiItem()
+            assertFalse(otherPause.canTopUpBudget)
+            assertEquals(cp.lastStage, otherPause.lastStage)
         }
-        assertFalse(cp.copy(lastStage = "", pauseReason = WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET).requiresBudgetRefill())
     }
 
     @Test

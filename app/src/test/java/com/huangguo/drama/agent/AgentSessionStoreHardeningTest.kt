@@ -365,6 +365,35 @@ class AgentSessionStoreHardeningTest {
     }
 
     @Test
+    fun legacyBudgetDoesNotTakePriorityOverPendingComicConfirmation() = runTest {
+        val filesDir = tempFolder.newFolder("legacy_approval_preview")
+        val dir = File(filesDir, AgentSessionStore.SESSIONS_DIR_NAME).apply { mkdirs() }
+        val store = AgentSessionStore(filesDir)
+        val legacy = AgentSessionState(
+            sessionId = "old_budget",
+            pendingApproval = AgentApprovalRequest("budget", ApprovalKind.BUDGET_LIMIT, "预算", "旧版"),
+            spentCny = 12.0,
+            updatedAtMs = 2_000L
+        )
+        File(dir, "old_budget.json").writeText(rawJson.encodeToString(AgentSessionState.serializer(), legacy))
+        store.saveSession(
+            AgentSessionState(
+                sessionId = "comic_confirmation",
+                pendingApproval = AgentApprovalRequest("replace", ApprovalKind.COMIC_MUTATION, "覆盖漫画", "确认覆盖"),
+                updatedAtMs = 1_000L
+            )
+        )
+
+        val summaries = store.listSessionSummaries()
+        assertEquals("old_budget", summaries.first().sessionId)
+        assertFalse(summaries.first().hasPendingApproval)
+        assertEquals("comic_confirmation", summaries.single { it.hasPendingApproval }.sessionId)
+        val restored = requireNotNull(store.loadSession("old_budget"))
+        assertNull(restored.pendingApproval)
+        assertEquals(12.0, restored.spentCny, 0.0)
+    }
+
+    @Test
     fun listSessionSummaries_sortsByUpdatedAtDescAndPopulatesMetadata() = runTest {
         val filesDir = tempFolder.newFolder("summary_sorting")
         val store = AgentSessionStore(filesDir)

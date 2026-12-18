@@ -43,6 +43,19 @@ data class BatchCheckpointUiItem(
 
 typealias BatchCheckpointSummary = BatchCheckpointUiItem
 
+private fun WorkerCheckpoint.displayStage(): String {
+    if (!paused) return lastStage
+    val legacyBudgetPause = when (pauseReason) {
+        WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET, WorkerCheckpoint.PAUSE_REASON_HARD_BUDGET, "" ->
+            (pauseReason == WorkerCheckpoint.PAUSE_REASON_BATCH_BUDGET && lastStage.isBlank()) ||
+                lastStage.contains("预算熔断") || lastStage.contains("批次预算上限") ||
+                lastStage.contains("已触达预算上限") || lastStage.contains("批次预算不足") ||
+                lastStage.contains("请检查项目或月度预算及费用记录后恢复")
+        else -> false
+    }
+    return if (legacyBudgetPause) "任务已暂停，可从断点继续，费用仅作统计" else lastStage
+}
+
 fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpointUiItem {
     val comic = mode == BatchGenerationWorker.MODE_BATCH_COMIC
     val total = if (comic) comicChapterCount.coerceAtLeast(0) else episodeIds.size.coerceAtLeast(if (episodeId.isNotBlank()) 1 else 0)
@@ -60,7 +73,7 @@ fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpoin
         completedCount = completed,
         totalCount = total,
         progressPercent = progressPercent.coerceIn(0, 100),
-        lastStage = lastStage,
+        lastStage = displayStage(),
         paused = paused,
         updatedAtMs = updatedAtMs,
         accumulatedCostCny = accumulatedCostCny,
