@@ -48,7 +48,6 @@ import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
-import java.util.Locale
 
 @Composable
 internal fun ComicCreationFormatSection(
@@ -337,7 +336,6 @@ private fun CharacterLockControls(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ComicCreationQualityAndAdvancedSection(
-    qualityGateStep: String,
     enableQualityGate: Boolean,
     onEnableQualityGateChange: (Boolean) -> Unit,
     onConfirmRequestPresent: Boolean,
@@ -347,28 +345,16 @@ internal fun ComicCreationQualityAndAdvancedSection(
     seedInput: String,
     onSeedInputChange: (String) -> Unit,
     onOpenComicBible: (() -> Unit)?,
-    missingText: Boolean,
-    draftOnly: Boolean,
-    onDraftOnlyChange: (Boolean) -> Unit,
-    estimatedCreationCostCny: Double,
-    estimatedImageCostPerPanelCny: Double,
     runInBackground: Boolean,
     onRunInBackgroundChange: (Boolean) -> Unit,
     characterOptions: List<String> = emptyList(),
     selectedCharacterSet: Set<String> = emptySet(),
     onSelectedCharacterSetChange: (Set<String>) -> Unit = {},
     splitUltraLongChapters: Boolean = true,
-    onSplitUltraLongChaptersChange: ((Boolean) -> Unit)? = null,
-    showGenerationControls: Boolean = true
+    onSplitUltraLongChaptersChange: ((Boolean) -> Unit)? = null
 ) {
     if (!onConfirmRequestPresent) return
 
-    val estimatedCostText = when {
-        missingText -> "正文不全，暂不估价"
-        draftOnly -> "0 生图费（仅文字分镜）"
-        estimatedImageCostPerPanelCny <= 0.0 -> "绘图单价待核价"
-        else -> "约 ¥${String.format(Locale.US, "%.2f", estimatedCreationCostCny)}"
-    }
     val adjustedCount = listOf(
         enableQualityGate,
         runInBackground,
@@ -380,74 +366,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
     val splitToggle = onSplitUltraLongChaptersChange
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (showGenerationControls) {
-        SectionHeading(
-            step = qualityGateStep,
-            title = "生成方式",
-            hint = if (draftOnly) "先审分镜 · 暂不出图" else "直接生成漫画"
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            GenerationModeOption(
-                title = "先审分镜",
-                badge = "0 生图费",
-                description = "只编排文字分镜与对白，不调用绘图模型",
-                selected = draftOnly,
-                onClick = { onDraftOnlyChange(true) },
-                modifier = Modifier.weight(1f)
-            )
-            GenerationModeOption(
-                title = "直接出图",
-                badge = "立即生图",
-                description = "按分镜直接调用绘图模型生成画面",
-                selected = !draftOnly,
-                onClick = { onDraftOnlyChange(false) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(HuangguoColors.InsetSurface)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "预计绘图成本",
-                    color = HuangguoColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = estimatedCostText,
-                    color = if (missingText) HuangguoColors.WarningInk else HuangguoColors.MangoGold,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Text(
-                text = if (draftOnly) {
-                    "先审分镜不调用绘图模型，0 生图费；AI 改编/编剧模型费用另计。下一步：审阅分镜后按需选格出图。"
-                } else {
-                    "确认后直接生图，以上仅为绘图预估；AI 改编/编剧模型费用另计。下一步：完成后阅读与导出。"
-                },
-                color = HuangguoColors.TextMuted,
-                fontSize = 11.sp,
-                lineHeight = 15.sp
-            )
-        }
-        }
-
         DirectorDisclosureCard(
             title = "高级设置",
             summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 执行位置",
@@ -602,68 +520,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GenerationModeOption(
-    title: String,
-    badge: String,
-    description: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = title,
-                color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "已选中",
-                    tint = HuangguoColors.MangoGold,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-        Text(
-            text = badge,
-            color = if (selected) HuangguoColors.MangoGold else HuangguoColors.MangoAmber,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = description,
-            color = HuangguoColors.TextMuted,
-            fontSize = 11.sp,
-            lineHeight = 14.5.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

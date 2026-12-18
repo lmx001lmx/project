@@ -222,8 +222,6 @@ fun ComicCreationDialog(
     val missingText = onConfirmRequest != null && previewTexts.any { (_, raw) -> raw.isBlank() }
     // 旧 onConfirm 回调无法承载 draftOnly 草稿语义，旧入口始终按直接生成处理。
     val effectiveDraftOnly = draftOnly && onConfirmRequest != null
-    val estimatedCreationCostCny = if (effectiveDraftOnly) 0.0 else
-        estimatedCreationPanels.coerceAtLeast(0) * estimatedImageCostPerPanelCny.coerceAtLeast(0.0)
     val legacyMultiSelection = onConfirmRequest == null && sortedSelectedChapters.size > 1
     val invalidSeed = currentStep == CREATION_STEP_CONFIRM && seedInput.isNotEmpty() && seedInput.toLongOrNull() == null
     val isConfirmEnabled = when (sourceMode) {
@@ -237,13 +235,13 @@ fun ComicCreationDialog(
         customText.trim().isNotEmpty() -> 1
         else -> 0
     }
-    val imageCostConfigured = estimatedImageCostPerPanelCny > 0.0
-    val formattedCost = String.format(Locale.US, "%.2f", estimatedCreationCostCny)
-    val formattedDirectCost = String.format(
-        Locale.US,
-        "%.2f",
-        estimatedCreationPanels.coerceAtLeast(0) * estimatedImageCostPerPanelCny.coerceAtLeast(0.0)
-    )
+    val directCost = (estimatedCreationPanels * estimatedImageCostPerPanelCny)
+        .takeIf { estimatedCreationPanels > 0 && it.isFinite() && it > 0.0 }
+    val directCostSummary = when {
+        missingText -> "正文待补全"
+        directCost == null -> "暂无生图估算"
+        else -> "生图约 ¥${String.format(Locale.US, "%.2f", directCost)}"
+    }
 
     val validationMessage = when {
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请至少选择 1 章"
@@ -287,14 +285,13 @@ fun ComicCreationDialog(
     val costSummary = when {
         missingText -> "正文待补全"
         effectiveDraftOnly -> "生图 ¥0"
-        !imageCostConfigured -> "生图价格待核价"
-        else -> "生图约 ¥$formattedCost"
+        else -> directCostSummary
     }
     val costDetail = when {
         missingText -> "正文不全，暂不估价"
         effectiveDraftOnly -> "¥0 生图费（仅生成文字分镜，不调用绘图模型；AI 改编费用另计）"
-        !imageCostConfigured -> "暂未取得绘图单价，费用统计可能不完整"
-        else -> "预计生图约 ¥$formattedCost（AI 改编/编剧模型费用另计）"
+        directCost == null -> "本地演练不收生图费。云端单价或格数未知时暂不估算，AI 改编费用另计。"
+        else -> "$directCostSummary（AI 改编费用另计）"
     }
     val panelSummary = if (estimatedCreationPanels <= 0) "格数待定" else "约 $estimatedCreationPanels 格"
 
@@ -313,12 +310,8 @@ fun ComicCreationDialog(
     }
     val confirmMetaText = when {
         validationMessage != null -> if (invalidSeed) "Seed 需为 0–${Long.MAX_VALUE}，或留空随机" else "请在「1 选择剧情」完成剧情选择"
-        effectiveDraftOnly -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 0 生图费"
-        !imageCostConfigured -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 生图价格待核价"
-        else -> "$selectedChapterCount 章 · 约 $estimatedCreationPanels 格 · 预计 ¥$formattedCost"
+        else -> "$selectedChapterCount 章 · $panelSummary · $costSummary"
     }
-
-    val qualityGateStep = if (characterOptions.isNotEmpty()) "6" else "5"
 
     val recoveryBadgeCount = incompleteBatches.size + trash.size
     val hasRecoveryContent = onImportEditableBundle != null ||
@@ -597,7 +590,7 @@ fun ComicCreationDialog(
                                 )
                                 ComicCreationModeCard(
                                     title = "直接生成漫画",
-                                    badge = if (imageCostConfigured) "生图约 ¥$formattedDirectCost" else "提交时核价",
+                                    badge = directCostSummary,
                                     subtitle = if (runInBackground) {
                                         "按当前样式直接生成全部分格图片，并交由后台队列继续执行（支持断点续跑）。"
                                     } else {
@@ -668,7 +661,6 @@ fun ComicCreationDialog(
                                 }
 
                                 ComicCreationQualityAndAdvancedSection(
-                                    qualityGateStep = qualityGateStep,
                                     enableQualityGate = enableQualityGate,
                                     onEnableQualityGateChange = { enableQualityGate = it },
                                     onConfirmRequestPresent = onConfirmRequest != null,
@@ -678,19 +670,13 @@ fun ComicCreationDialog(
                                     seedInput = seedInput,
                                     onSeedInputChange = { seedInput = it },
                                     onOpenComicBible = onOpenComicBible,
-                                    missingText = missingText,
-                                    draftOnly = effectiveDraftOnly,
-                                    onDraftOnlyChange = { draftOnly = it },
-                                    estimatedCreationCostCny = estimatedCreationCostCny,
-                                    estimatedImageCostPerPanelCny = estimatedImageCostPerPanelCny,
                                     runInBackground = runInBackground,
                                     onRunInBackgroundChange = { runInBackground = it },
                                     characterOptions = characterOptions,
                                     selectedCharacterSet = selectedCharacterSet,
                                     onSelectedCharacterSetChange = { selectedCharacterSet = it },
                                     splitUltraLongChapters = splitUltraLongChapters,
-                                    onSplitUltraLongChaptersChange = { splitUltraLongChapters = it },
-                                    showGenerationControls = false
+                                    onSplitUltraLongChaptersChange = { splitUltraLongChapters = it }
                                 )
                             }
                         }
