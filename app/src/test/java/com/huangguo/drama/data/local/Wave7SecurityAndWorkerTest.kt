@@ -150,7 +150,10 @@ class Wave7SecurityAndWorkerTest {
                 val health = store.getConfigHealthState()
                 assertFalse(health.isHealthy)
                 assertFalse(health.message.contains("暂停付费调用"))
-                assertTrue(runCatching { store.exportSanitizedConfigJson() }.isFailure)
+                val summary = store.exportSanitizedConfigJson()
+                assertTrue(summary.contains("costGovernanceConfig_error"))
+                assertTrue(summary.contains("llmConfig"))
+                assertTrue(runCatching { store.exportSanitizedConfigJson(includeSecrets = true) }.isFailure)
             }
             assertEquals(1, store.resetCorruptedEncryptedConfigs())
             cipher.overrideText = null

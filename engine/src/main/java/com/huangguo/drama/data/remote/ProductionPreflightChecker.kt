@@ -210,7 +210,7 @@ class ProductionPreflightChecker(
             providerName = profile?.name.orEmpty().ifBlank { slot.label },
             status = when {
                 issue == null -> PreflightStatus.READY
-                slot.isRequired -> PreflightStatus.ERROR
+                slot.isRequired || slot == AgentModelSlot.IMAGE -> PreflightStatus.ERROR
                 else -> PreflightStatus.WARN
             },
             detail = issue ?: "配置完整，未验证远端鉴权",

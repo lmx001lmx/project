@@ -54,3 +54,5 @@
 CI #264：engine、comic、director、settings 编译完成，studio 因三视图路径提升时误替换命名参数失败。已将参数名恢复为 turnaroundFilePaths，保留右侧 session 状态；后续新运行继续验收。
 
 CI #265：全模块源码编译与 app:assembleDebug 已完成；新增网络测试错误放在 app 而跨模块访问 engine internal，已迁到 engine/src/test 并添加 JUnit/MockWebServer/协程测试依赖，生产 internal 保持原可见性。
+
+CI #266：全模块编译和 Debug 完成，app 812 项测试中 2 项失败。已将 IMAGE 在生产体检中显式设为必需（保留纯对话槽位原定义），并更新预算损坏回归：脱敏诊断保留其他摘要，含密钥备份继续失败。
