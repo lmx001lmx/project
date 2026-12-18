@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.agent.AgentApprovalPolicy
+import com.huangguo.drama.agent.AgentChatMessage
 import com.huangguo.drama.agent.AgentMessageRole
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
