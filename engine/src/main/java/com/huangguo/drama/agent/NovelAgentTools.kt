@@ -80,6 +80,8 @@ data class ToolExecutionContext(
     val attachedNovelTitle: String? = null,
     val onConsumePortraitApproval: () -> Unit = {},
     val approvedComicScope: String? = null,
+    val approvedSkillScope: String? = null,
+    val onConsumeSkillApproval: () -> Unit = {},
     val onConsumeComicApproval: () -> Unit = {},
     val onOperationSettled: suspend (String, Double) -> Unit = { _, _ -> },
     val claimComicTarget: (String) -> Boolean = { true },
@@ -289,7 +291,8 @@ class RepositoryNovelToolExecutor(
                             toolName = toolName,
                             arguments = args,
                             projectId = resolveProjectId(args, context),
-                            pageBudgetChars = context.pageBudgetChars
+                            pageBudgetChars = context.pageBudgetChars,
+                            context = context
                         ).toAgentToolExecutionResult()
                     } else AgentToolExecutionResult(
                         ok = false,

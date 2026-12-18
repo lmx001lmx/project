@@ -105,17 +105,25 @@ fun Wave8StudioModalHost(
     onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit,
     onDismissModelRouting: () -> Unit,
     reviewNotesByShotId: Map<String, List<ShotReviewNote>> = emptyMap(),
+    onRewriteApplied: () -> Unit = {},
     onMessage: (String) -> Unit = {}
 ) {
     if (showGlobalSearch) {
         val comicPanels = remember(project.id) { mutableStateOf(emptyList<ComicSearchPanel>()) }
-        LaunchedEffect(project.id) {
+        val loading = remember(project.id) { mutableStateOf(true) }
+        val error = remember(project.id) { mutableStateOf<String?>(null) }
+        val retry = remember(project.id) { mutableStateOf(0) }
+        LaunchedEffect(project.id, retry.value) {
+            loading.value = true
+            error.value = null
             try {
                 comicPanels.value = repo.loadComicSearchPanels(project.id)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
-                onMessage("漫画检索数据读取失败：${error.message.orEmpty()}")
+            } catch (failure: Exception) {
+                error.value = "漫画检索数据读取失败：${failure.message.orEmpty()}"
+            } finally {
+                loading.value = false
             }
         }
         val shotsByEp = allShots.groupBy { it.episodeId }
@@ -131,6 +139,9 @@ fun Wave8StudioModalHost(
             .filterValues { it.isNotEmpty() }
         ProjectGlobalSearchDialog(
             comicPanels = comicPanels.value,
+            isLoading = loading.value,
+            loadError = error.value,
+            onRetry = { retry.value++ },
             onSelectComic = { chapterId, panelId ->
                 onDismissGlobalSearch()
                 onJumpToComic(chapterId, panelId)
@@ -186,6 +197,7 @@ fun Wave8StudioModalHost(
                             )
                         }
                         result.onSuccess {
+                            onRewriteApplied()
                             onDismissSingleShotRewrite()
                             onMessage("已应用第 ${targetShot.shotIndex} 镜 AI 改写")
                         }.onFailure { error ->

@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ComicFidelityDialog(
     isBusy: Boolean,
+    statusMessage: String = "",
     chapter: ComicChapter,
     novelFallbackText: String = "",
     onDismiss: () -> Unit,
@@ -125,6 +126,11 @@ fun ComicFidelityDialog(
                     }
                 }
 
+                if (isBusy) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("正在复检或修复…", modifier = Modifier.padding(horizontal = 16.dp))
+                }
+                if (statusMessage.isNotBlank()) Text(statusMessage, modifier = Modifier.padding(16.dp), color = HuangguoColors.TextSecondary)
                 // 覆盖率概览卡片
                 Column(
                     modifier = Modifier

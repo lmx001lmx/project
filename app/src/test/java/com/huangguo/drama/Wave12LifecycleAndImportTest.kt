@@ -29,6 +29,23 @@ class Wave12LifecycleAndImportTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun multipleShareDeduplicatesAuthorizedContentUrisAndRejectsPrivateFiles() {
+        val first = Uri.parse("content://com.example.provider/books/one.txt")
+        val second = Uri.parse("content://com.example.provider/books/two.epub")
+        val share = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/plain"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(first, second, first,
+                Uri.parse("file:///data/data/com.huangguo.drama/private.txt"),
+                Uri.parse("content://com.huangguo.drama.fileprovider/internal/private.txt")))
+        }
+        assertTrue(shouldProcessExternalImportIntent(share, false))
+        assertEquals(listOf(first, second), extractExternalImportUris(share))
+        markExternalImportIntentConsumed(share)
+        assertFalse(shouldProcessExternalImportIntent(share, false))
+        assertEquals(emptyList<Uri>(), extractExternalImportUris(share))
+    }
+
+    @Test
     fun sharedTextSurvivesIntentConsumptionAndStoreRecreation() {
         val cacheDir = temporaryFolder.newFolder()
         val text = "第一章\n" + "角色与对白。".repeat(100_000)

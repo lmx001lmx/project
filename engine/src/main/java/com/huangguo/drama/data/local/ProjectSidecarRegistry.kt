@@ -107,10 +107,14 @@ data class OrphanedSidecarEntry(
 /**
  * Outcome report for [ProjectSidecarRegistry.auditOrphanedSidecars].
  */
+data class SharedSidecarOrphan(val storeId: String, val projectId: String, val recordId: String)
+
 data class SidecarAuditReport(
     val scannedFileCount: Int,
     val orphanedEntries: List<OrphanedSidecarEntry>,
-    val totalOrphanedBytes: Long
+    val totalOrphanedBytes: Long,
+    val sharedOrphanedRecords: List<SharedSidecarOrphan> = emptyList(),
+    val auditErrors: List<String> = emptyList()
 ) {
     val orphanedCount: Int
         get() = orphanedEntries.size
@@ -761,11 +765,40 @@ object ProjectSidecarRegistry {
             }
         }
 
+        val sharedOrphans = mutableListOf<SharedSidecarOrphan>()
+        val auditErrors = mutableListOf<String>()
+        for (descriptor in descriptors.filter { it.storageLayout == SidecarStorageLayout.SHARED_MULTI_PROJECT_FILE }) {
+            val file = File(File(baseDir, descriptor.subdirectory), descriptor.filePattern)
+            if (!file.isFile) continue
+            scannedCount++
+            try {
+                withCanonicalPathLock(file) {
+                    check(file.length() <= 16L * 1024 * 1024) { "共享侧车文件超过审计上限" }
+                    val root = Json.parseToJsonElement(file.readText())
+                    when (descriptor.id) {
+                        ID_PROJECT_LIFECYCLE -> (root as? kotlinx.serialization.json.JsonObject
+                            ?: error("生命周期文件不是对象")).keys.filter { it !in normalizedActiveIds }.forEach {
+                            sharedOrphans.add(SharedSidecarOrphan(descriptor.id, it, it))
+                        }
+                        ID_SHOT_REVIEW_NOTES -> (root as? kotlinx.serialization.json.JsonArray
+                            ?: error("批注文件不是数组")).forEach { element ->
+                            val record = element as? kotlinx.serialization.json.JsonObject ?: error("批注记录无效")
+                            val pid = (record["projectId"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                            if (pid.isNotBlank() && pid !in normalizedActiveIds) sharedOrphans.add(
+                                SharedSidecarOrphan(descriptor.id, pid,
+                                    (record["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()))
+                        }
+                    }
+                }
+            } catch (error: Exception) { auditErrors.add("${descriptor.id}: ${error.message}") }
+        }
         val totalBytes = orphaned.sumOf { it.sizeBytes }
         return SidecarAuditReport(
             scannedFileCount = scannedCount,
             orphanedEntries = orphaned,
-            totalOrphanedBytes = totalBytes
+            totalOrphanedBytes = totalBytes,
+            sharedOrphanedRecords = sharedOrphans,
+            auditErrors = auditErrors
         )
     }
 

@@ -2330,12 +2330,13 @@ class DramaRepository(
             ?: return@withContext null
         store.awaitBootstrap()
         fun resolve(slot: AgentModelSlot) = store.resolveProfile(slot)?.let { profile ->
-            PreflightProfile(profile, store.hasApiKey(profile.apiKeyAlias))
+            PreflightProfile(profile, store.hasApiKey(profile.apiKeyAlias), store.resolveProfileWithApiKey(slot)?.second.orEmpty())
         }
         PreflightAgentSlots(
             director = resolve(AgentModelSlot.DIRECTOR),
             vision = resolve(AgentModelSlot.VISION),
-            script = resolve(AgentModelSlot.SCRIPT)
+            script = resolve(AgentModelSlot.SCRIPT),
+            image = resolve(AgentModelSlot.IMAGE)
         )
     }
 

@@ -30,6 +30,7 @@ import com.huangguo.drama.agent.SkillCatalogEntry
 import com.huangguo.drama.agent.SkillDocument
 import com.huangguo.drama.agent.SkillSaveInput
 import kotlinx.coroutines.flow.first
+import com.huangguo.drama.data.DiagnosticBundleExporter
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
@@ -218,7 +219,15 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     description = input.description,
                     body = input.markdownContent,
                     enabled = input.enabled,
-                    tags = input.tags
+                    tags = input.tags,
+                    enforceExpected = true,
+                    expectedExisting = input.expectedExisting?.let { expected ->
+                        agentSkillStore.getSkill(input.name)?.takeIf {
+                            it.name == expected.name && it.title == expected.displayName &&
+                                it.description == expected.description && it.body == expected.markdownContent &&
+                                it.enabled == expected.enabled && it.tags == expected.tags && it.builtIn == expected.builtIn
+                        } ?: error("技能已变更，请重新确认覆盖")
+                    }
                 ).getOrThrow()
                 return SkillDocument(
                     name = saved.name,
@@ -513,10 +522,11 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         }
 
         fun clearLastCrashLog(context: Context): Boolean {
-            return runCatching {
-                val file = File(context.filesDir, CRASH_LOG_FILE_NAME)
-                !file.exists() || file.delete()
-            }.getOrDefault(false)
+            val filesDir = (context.applicationContext ?: context).filesDir
+            val files = listOf(File(filesDir, CRASH_LOG_FILE_NAME)) +
+                File(filesDir, DiagnosticBundleExporter.CRASH_LOGS_DIR_NAME)
+                    .listFiles { f -> f.isFile && f.name.startsWith("crash_") && f.name.endsWith(".log") }.orEmpty()
+            return files.map { runCatching { !it.exists() || it.delete() }.getOrDefault(false) }.all { it }
         }
     }
 }

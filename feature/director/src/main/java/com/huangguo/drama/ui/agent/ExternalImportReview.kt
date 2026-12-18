@@ -71,6 +71,7 @@ internal class ExternalImportReviewMemory : ViewModel() {
 
     fun preview(state: ExternalImportReviewState, preview: suspend (ExternalDocument) -> ReviewedNovel) {
         val document = state.document ?: return
+        state.failure = null
         read(state) {
             runCatchingCancellable { preview(document) }
                 .onSuccess { state.reviewed = it }
@@ -154,6 +155,13 @@ fun ExternalImportReview(
             }) { Text("取消") }
         },
         confirmButton = {
+            if (review.failure != null) {
+                TextButton(enabled = !review.busy, onClick = {
+                    review.failure = null
+                    if (review.document == null) memory.describe(review, describe)
+                    else memory.preview(review, preview)
+                }) { Text("重试") }
+            }
             if (source != null && review.failure == null) {
                 TextButton(enabled = !review.busy, onClick = {
                     if (review.busy) return@TextButton

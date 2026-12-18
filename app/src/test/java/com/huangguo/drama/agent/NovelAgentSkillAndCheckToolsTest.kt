@@ -84,6 +84,36 @@ class NovelAgentSkillAndCheckToolsTest {
     }
 
     @Test
+    fun overwritingCustomSkillRequiresMatchingConfirmationAndPreservesOriginalUntilApproved() = runTest {
+        val backend = InMemorySkillBackend()
+        val tools = NovelAgentSkillAndCheckTools(skillBackend = backend)
+        val args = buildJsonObject {
+            put("name", "legacy_vertical_style")
+            put("description", "更新说明")
+            put("markdown_content", "新正文")
+        }
+        val original = backend.loadSkill("legacy_vertical_style")
+        val paused = tools.executeTool("save_skill", args, "p")
+        assertEquals(ApprovalKind.SKILL_OVERWRITE, paused.approvalRequest?.kind)
+        assertEquals(original, backend.loadSkill("legacy_vertical_style"))
+        val scope = json.parseToJsonElement(paused.payloadJson).jsonObject.str("skill_scope")
+        var consumed = false
+        val saved = tools.executeTool("save_skill", args, "p", context = ToolExecutionContext(
+            sessionId = "s", projectId = "p", approvalPolicy = AgentApprovalPolicy(), spentCny = 0.0,
+            approvedSkillScope = scope, onConsumeSkillApproval = { consumed = true }
+        ))
+        assertTrue(saved.succeeded)
+        assertNull(saved.approvalRequest)
+        assertTrue(consumed)
+        assertEquals("新正文", backend.loadSkill("legacy_vertical_style")?.markdownContent)
+        val stale = tools.executeTool("save_skill", args, "p", context = ToolExecutionContext(
+            sessionId = "s", projectId = "p", approvalPolicy = AgentApprovalPolicy(), spentCny = 0.0,
+            approvedSkillScope = scope
+        ))
+        assertNotNull(stale.approvalRequest)
+    }
+
+    @Test
     fun toolDeclarations_exposeSixValidOpenAiSchemas() {
         val tools = NovelAgentSkillAndCheckTools()
         val declarations = tools.toolDeclarations()

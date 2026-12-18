@@ -190,7 +190,8 @@ enum class ToolCallStatus {
 enum class ApprovalKind {
     CHARACTER_PORTRAITS,
     BUDGET_LIMIT,
-    COMIC_MUTATION
+    COMIC_MUTATION,
+    SKILL_OVERWRITE
 }
 
 @Serializable
@@ -250,6 +251,13 @@ data class AgentChatMessage(
 )
 
 @Serializable
+data class AgentContextView(
+    val sessionId: String,
+    val source: List<AgentChatMessage>,
+    val messages: List<AgentChatMessage>
+)
+
+@Serializable
 data class AgentSessionState(
     val sessionId: String,
     val projectId: String = "",
@@ -264,7 +272,8 @@ data class AgentSessionState(
     val projectAspectRatio: String = "3:4",
     val approvedStoryboards: Map<String, String> = emptyMap(),
     val updatedAtMs: Long = System.currentTimeMillis(),
-    val settledOperationIds: Set<String> = emptySet()
+    val settledOperationIds: Set<String> = emptySet(),
+    val compactedContext: AgentContextView? = null
 ) {
     fun sanitizedCosts() = copy(
         approvalPolicy = approvalPolicy.sanitized(),

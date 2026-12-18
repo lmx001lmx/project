@@ -581,6 +581,7 @@ internal fun StudioRouteContent(
             onJumpToEpisodeShot = { epId, shotId -> wave8JumpTarget = epId to shotId },
             rewriteTargetShotId = wave8RewriteShotId,
             onDismissSingleShotRewrite = { wave8RewriteShotId = null },
+            onRewriteApplied = { episodeState.undoVersion++ },
             showModelRouting = showWave8ModelRouting,
             projectRoutingConfig = wave8ProjectRouting,
             routingCorruptionNotice = routingHealthError,

@@ -84,7 +84,9 @@ class AgentSkillStore(
         description: String,
         body: String,
         enabled: Boolean = true,
-        tags: List<String>? = null
+        tags: List<String>? = null,
+        expectedExisting: AgentSkill? = null,
+        enforceExpected: Boolean = false
     ): Result<AgentSkill> = synchronized(lock) {
         runCatching {
             validateSkillNameOrThrow(name)
@@ -98,6 +100,10 @@ class AgentSkillStore(
             val skillFile = resolveSkillFileLocked(name)
                 ?: throw IllegalArgumentException("非法的技能路径：$name")
 
+            if (enforceExpected) {
+                val actual = if (skillFile.exists()) readSkillFileLocked(name, skillFile) else null
+                check(actual == expectedExisting) { "技能已变更，请重新确认覆盖" }
+            }
             val resolvedTags = tags?.let { sanitizeTags(it) }
                 ?: runCatching { readSkillFileLocked(name, skillFile).tags }.getOrDefault(emptyList())
 

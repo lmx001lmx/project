@@ -93,6 +93,22 @@ private fun requireExternalReadAccess(context: Context, uri: Uri) {
     }
 }
 
+fun extractExternalImportUris(intent: Intent?): List<Uri> {
+    if (intent?.action != Intent.ACTION_SEND_MULTIPLE) return listOfNotNull(extractExternalImportUri(intent))
+    return try {
+        val streams = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        }
+        val clipped = intent.clipData?.let { clip ->
+            (0 until minOf(clip.itemCount, 50)).mapNotNull { clip.getItemAt(it).uri }
+        }.orEmpty()
+        (streams.orEmpty().take(50) + clipped).filter { isExternalContentUri(it) }.distinct().take(50)
+    } catch (_: RuntimeException) { emptyList() }
+}
+
 fun extractExternalImportUri(intent: Intent?): Uri? {
     if (intent == null) return null
     return try {
@@ -139,7 +155,7 @@ fun shouldProcessExternalImportIntent(
 ): Boolean {
     if (isRestoredInstance || intent == null) return false
     if (runCatching { intent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false) }.getOrDefault(true)) return false
-    return intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND
+    return intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE
 }
 
 fun externalImportHint(intent: Intent): String =

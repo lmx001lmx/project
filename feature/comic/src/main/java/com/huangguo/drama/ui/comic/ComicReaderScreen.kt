@@ -522,6 +522,7 @@ fun ComicReaderScreen(
     if (showFidelityDialog) {
         ComicFidelityDialog(
             isBusy = isBusy,
+            statusMessage = statusMessage,
             chapter = chapter,
             novelFallbackText = studioCallbacks.chapterTextProvider(chapter.parentChapterNumber ?: chapter.chapterNumber),
             onDismiss = { showFidelityDialog = false },
@@ -646,6 +647,7 @@ fun ComicReaderScreen(
                 initialTab = initialTab,
                 isBusy = isBusy,
                 onDismiss = { inpaintTarget = null },
+                onCancel = onCancelBusy,
                 onSubmitRegionInpaint = studioCallbacks.onSubmitRegionInpaint,
                 onGenerateCandidates = studioCallbacks.onGeneratePanelCandidates,
                 onSelectCandidate = studioCallbacks.onSelectPanelCandidate

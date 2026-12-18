@@ -1,5 +1,7 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.data.remote.BoundedSseReader
+import com.huangguo.drama.data.remote.StreamSizeLimitException
 import com.huangguo.drama.data.remote.boundedText
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -26,6 +28,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,11 +37,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.ByteString.Companion.encodeUtf8
-import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStreamReader
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -85,7 +86,8 @@ class NovelAgentClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
     private val json: Json = defaultJson(),
     private val maxRetries: Int = 3,
-    private val baseRetryDelayMs: Long = 800L
+    private val baseRetryDelayMs: Long = 800L,
+    private val circuitBreaker: com.huangguo.drama.data.remote.ProviderCircuitBreaker? = com.huangguo.drama.data.remote.ProviderCircuitBreaker.shared
 ) : AgentLlmBackend {
     private val submissionClient = httpClient.forModelSubmissions()
 
@@ -130,13 +132,13 @@ class NovelAgentClient(
         tools: List<AgentToolSpec>,
         onTextDelta: (String) -> Unit
     ): AgentLlmTurnResult {
-        if (profile.providerKind != AgentProviderKind.OPENAI_COMPATIBLE &&
-            profile.providerKind != AgentProviderKind.ANTHROPIC
-        ) {
-            return completeWithTools(profile, apiKey, messages, tools)
-        }
-        val endpoint = resolveEndpointForProvider(profile)
-        val payload = JsonObject(buildChatPayload(profile, messages, tools) + ("stream" to JsonPrimitive(true)))
+        val gemini = profile.providerKind == AgentProviderKind.GEMINI
+        val endpoint = if (gemini) {
+            val url = resolveEndpointForProvider(profile).replace(":generateContent", ":streamGenerateContent")
+            url + if ('?' in url) "&alt=sse" else "?alt=sse"
+        } else resolveEndpointForProvider(profile)
+        val payload = if (gemini) buildChatPayload(profile, messages, tools)
+            else JsonObject(buildChatPayload(profile, messages, tools) + ("stream" to JsonPrimitive(true)))
         val headers = buildAuthHeaders(profile.providerKind, apiKey)
         var emittedAnyDelta = false
         val submission = currentCoroutineContext()[ModelSubmission]
@@ -160,10 +162,10 @@ class NovelAgentClient(
         } catch (nonRetryable: NonRetryableHttpException) {
             throw nonRetryable
         } catch (ioe: IOException) {
-            if (!emittedAnyDelta && submission?.unresolved != true) {
-                completeWithTools(profile, apiKey, messages, tools)
-            } else if (ioe is AgentTransportExhaustedException) {
+            if (ioe is AgentTransportExhaustedException) {
                 throw ioe
+            } else if (ioe !is StreamSizeLimitException && !emittedAnyDelta && submission?.unresolved != true) {
+                completeWithTools(profile, apiKey, messages, tools)
             } else {
                 throw AgentTransportExhaustedException(ioe.message.orEmpty())
             }
@@ -818,11 +820,12 @@ class NovelAgentClient(
                 }
 
                 val call = client.newCall(requestBuilder.build())
-                submission?.begin(call.request())
-                val response = call.awaitResponse { res ->
+                val response = withAgentCircuit(endpoint) {
+                    submission?.begin(call.request())
+                    call.awaitResponse { res ->
                     if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
                     RawHttpResponse(res.code, res.isSuccessful, res.body?.boundedText().orEmpty(), res.header("Retry-After"))
-                }
+                } }
                 submission?.received(response.code)
                 if (response.isSuccessful) {
                     return@withContext response.body
@@ -844,7 +847,7 @@ class NovelAgentClient(
                     if (submission != null) {
                         submission.prepareRetry()
                     }
-                    val retryAfterSec = response.retryAfterHeader?.trim()?.toLongOrNull()
+                    val retryAfterSec = com.huangguo.drama.data.remote.HttpAdapterSupport.parseRetryAfterMs(response.retryAfterHeader)?.let { (it + 999L) / 1000L }
                     val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
                     delay(delayMs)
                 } else {
@@ -859,11 +862,49 @@ class NovelAgentClient(
             } catch (_: IllegalArgumentException) {
                 throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
+                if (ioe is StreamSizeLimitException) throw ioe
                 currentCoroutineContext().ensureActive()
+                if (attempt < maxRetries && ioe.isPreConnectFailure()) {
+                    submission?.connectionFailedBeforeSend()
+                    submission?.prepareRetry()
+                    delay(computeBackoffDelayMs(attempt, null))
+                    continue
+                }
                 throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
+    }
+
+    private fun IOException.isPreConnectFailure(): Boolean =
+        this is java.net.ConnectException || this is java.net.UnknownHostException ||
+            this is java.net.NoRouteToHostException
+
+    private suspend fun <T> withAgentCircuit(endpoint: String, block: suspend () -> T): T {
+        val breaker = circuitBreaker ?: return block()
+        val provider = endpoint.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" } ?: "agent"
+        val permit = breaker.tryAcquireRequest(provider)
+            ?: throw AgentTransportExhaustedException("模型服务熔断中，请稍后重试")
+        var success = false
+        var fatalReason: String? = null
+        try {
+            val result = block()
+            val code = when (result) {
+                is RawHttpResponse -> result.code
+                is StreamHttpOutcome.Error -> result.code
+                else -> 200
+            }
+            success = code in 200..299
+            if (!success && breaker.isFatalCircuitFailure(code, null)) fatalReason = "HTTP $code"
+            return result
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (breaker.isFatalCircuitFailure(null, error.message)) fatalReason = SecretRedactor.redact(error.message.orEmpty())
+            throw error
+        } finally {
+            breaker.finishRequest(permit, success, fatalReason)
+        }
     }
 
     private sealed interface StreamHttpOutcome {
@@ -925,8 +966,9 @@ class NovelAgentClient(
                 }
 
                 val call = client.newCall(requestBuilder.build())
-                submission?.begin(call.request())
-                val outcome = call.awaitResponse { res ->
+                val outcome = withAgentCircuit(endpoint) {
+                    submission?.begin(call.request())
+                    call.awaitResponse { res ->
                     if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
                     submission?.received(res.code)
                     if (!res.isSuccessful) {
@@ -944,6 +986,7 @@ class NovelAgentClient(
                             val stream = res.body?.byteStream() ?: throw IOException("SSE 响应体为空")
                             val turn = when (providerKind) {
                                 AgentProviderKind.ANTHROPIC -> readAnthropicSseTurn(stream, call, onTextDelta)
+                                AgentProviderKind.GEMINI -> readGeminiSseTurn(stream, call, onTextDelta)
                                 else -> readOpenAiSseTurn(stream, call, onTextDelta)
                             }
                             StreamHttpOutcome.Completed(turn)
@@ -951,6 +994,7 @@ class NovelAgentClient(
                     }
                 }
 
+                }
                 when (outcome) {
                     is StreamHttpOutcome.Completed -> return@withContext outcome.turn
                     is StreamHttpOutcome.Error -> {
@@ -970,7 +1014,7 @@ class NovelAgentClient(
                             if (submission != null) {
                                 submission.prepareRetry()
                             }
-                            val retryAfterSec = outcome.retryAfterHeader?.trim()?.toLongOrNull()
+                            val retryAfterSec = com.huangguo.drama.data.remote.HttpAdapterSupport.parseRetryAfterMs(outcome.retryAfterHeader)?.let { (it + 999L) / 1000L }
                             val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
                             delay(delayMs)
                         } else {
@@ -987,8 +1031,15 @@ class NovelAgentClient(
             } catch (_: IllegalArgumentException) {
                 throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
+                if (ioe is StreamSizeLimitException) throw ioe
                 currentCoroutineContext().ensureActive()
-                throw IOException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                if (attempt < maxRetries && ioe.isPreConnectFailure()) {
+                    submission?.connectionFailedBeforeSend()
+                    submission?.prepareRetry()
+                    delay(computeBackoffDelayMs(attempt, null))
+                    continue
+                }
+                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
@@ -1028,7 +1079,7 @@ class NovelAgentClient(
         var sawAnyEvent = false
         var currentEvent = ""
 
-        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+        BoundedSseReader(stream).use { reader ->
             while (true) {
                 if (call.isCanceled()) throw IOException("流式请求已取消")
                 val line = reader.readLine() ?: break
@@ -1129,7 +1180,7 @@ class NovelAgentClient(
         var sawAnyEvent = false
         var currentEvent = ""
 
-        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+        BoundedSseReader(stream).use { reader ->
             while (true) {
                 if (call.isCanceled()) throw IOException("流式请求已取消")
                 val line = reader.readLine() ?: break
@@ -1281,6 +1332,49 @@ class NovelAgentClient(
             nativeReplay = AgentNativeReplay(AgentProviderKind.ANTHROPIC, contentBlocks),
             finishReason = finishReason
         )
+    }
+
+    private fun readGeminiSseTurn(
+        stream: java.io.InputStream, call: Call, onTextDelta: (String) -> Unit
+    ): AgentLlmTurnResult {
+        val parts = mutableListOf<JsonObject>()
+        var finishReason = ""
+        var currentEvent = ""
+        val text = StringBuilder()
+        val thinking = StringBuilder()
+        BoundedSseReader(stream).use { reader ->
+            while (true) {
+                if (call.isCanceled()) throw IOException("流式请求已取消")
+                val line = reader.readLine() ?: break
+                if (line.isBlank()) { currentEvent = ""; continue }
+                if (line.startsWith("event:")) { currentEvent = line.substringAfter(':').trim(); continue }
+                if (!line.startsWith("data:")) continue
+                val data = line.substringAfter(':').trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val root = json.parseToJsonElement(data) as? JsonObject
+                    ?: throw IOException("Gemini SSE 数据帧无效")
+                extractSseErrorDetail(currentEvent, data, root)?.let { throw IOException(it) }
+                val candidate = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: continue
+                (candidate["finishReason"] as? JsonPrimitive)?.contentOrNull?.let { finishReason = it }
+                val content = candidate["content"] as? JsonObject
+                (content?.get("parts") as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { part ->
+                    parts.add(part)
+                    (part["text"] as? JsonPrimitive)?.contentOrNull?.let { delta ->
+                        if ((part["thought"] as? JsonPrimitive)?.booleanOrNull == true) thinking.append(delta)
+                        else { text.append(delta); onTextDelta(delta) }
+                    }
+                }
+            }
+        }
+        if (parts.isEmpty()) throw IOException("Gemini SSE 流未返回有效内容")
+        return parseGeminiTurnResult(buildJsonObject {
+            put("candidates", buildJsonArray {
+                add(buildJsonObject {
+                    put("content", buildJsonObject { put("parts", JsonArray(parts)) })
+                    put("finishReason", finishReason)
+                })
+            })
+        }.toString()).copy(content = text.toString(), reasoningContent = thinking.toString())
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.

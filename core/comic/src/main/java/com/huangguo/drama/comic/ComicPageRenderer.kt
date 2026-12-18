@@ -1032,7 +1032,7 @@ class ComicPageRenderer {
                     )
                 }
 
-                val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%02d.%s", chunkIdx + 1, ext))
+                val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%0${maxOf(2, chunks.size.toString().length)}d.%s", chunkIdx + 1, ext))
                 writeBitmapAtomically(stripBitmap, outFile, compressionFormat, compressionQuality)
                 outputFiles += outFile
             } finally {

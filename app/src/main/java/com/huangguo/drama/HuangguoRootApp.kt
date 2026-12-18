@@ -354,7 +354,7 @@ fun HuangguoRootApp(
                                 }
                             }
                         },
-                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                        onGoToModelHub = { navController.navigate(enginesRoute) { launchSingleTop = true } },
                         onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     )
                 }
@@ -450,6 +450,7 @@ fun HuangguoRootApp(
                         preflightProject = projects.firstOrNull {
                             it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
                         },
+                        onOpenModelRoles = if (agentEnabled) ({ navController.navigate(ROUTE_ROLES) { launchSingleTop = true } }) else null,
                         onBack = if (agentEnabled) ({ navController.popBackStack(); Unit }) else null
                     )
                 }

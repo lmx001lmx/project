@@ -165,6 +165,23 @@ object DiagnosticBundleExporter {
                     writeZipTextEntry(zos, "manifest.json", manifestJson, includedEntries)
                     writeZipTextEntry(zos, "config_summary_sanitized.json", sanitizedConfigJson, includedEntries)
                     writeZipTextEntry(zos, "failed_task_logs.json", failedTasksJson, includedEntries)
+                    val slots = (context.applicationContext as? HuangguoApp)?.agentModelSlotStore
+                    if (slots != null) {
+                        val summary = kotlinx.serialization.json.buildJsonObject {
+                            com.huangguo.drama.agent.AgentModelSlot.entries.forEach { slot ->
+                                val profile = slots.registryState.value.profileFor(slot)
+                                put(slot.name, kotlinx.serialization.json.buildJsonObject {
+                                    put("configured", kotlinx.serialization.json.JsonPrimitive(profile != null))
+                                    put("provider", kotlinx.serialization.json.JsonPrimitive(profile?.providerKind?.name.orEmpty()))
+                                    put("model", kotlinx.serialization.json.JsonPrimitive(sanitizeText(profile?.modelName.orEmpty())))
+                                    put("has_api_key", kotlinx.serialization.json.JsonPrimitive(profile?.let { slots.hasApiKey(it.apiKeyAlias) } == true))
+                                    put("thinking_enabled", kotlinx.serialization.json.JsonPrimitive(profile?.thinkingEnabled == true))
+                                    put("thinking_effort", kotlinx.serialization.json.JsonPrimitive(profile?.thinkingEffort?.name.orEmpty()))
+                                })
+                            }
+                        }
+                        writeZipTextEntry(zos, "agent_slots_sanitized.json", summary.toString(), includedEntries)
+                    }
 
                     if (crashFiles.isEmpty()) {
                         writeZipTextEntry(zos, "crash_logs/README.txt", "暂无本地崩溃日志。\n", includedEntries)

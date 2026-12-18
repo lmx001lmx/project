@@ -68,7 +68,8 @@ internal fun ModelHubRoute(
     inputs: ModelHubInputs,
     taskLogs: List<TaskLogEntry>,
     preflightProject: DramaProject?,
-    onBack: (() -> Unit)?
+    onBack: (() -> Unit)?,
+    onOpenModelRoles: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var lastCrashLog by remember(context) { mutableStateOf("") }
@@ -190,6 +191,7 @@ internal fun ModelHubRoute(
     ModelHubAndProfileScreen(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,
+        onOpenModelRoles = onOpenModelRoles,
         ledgerRepository = repository,
         activeDefaultProviderId = activeDefaultProviderId,
         llmConfig = inputs.llmConfig,

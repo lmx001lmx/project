@@ -396,6 +396,12 @@ fun rememberAgentDirectorRoute(
             },
             characters = characters,
             scenes = scenes,
+            onThinkingChanged = { enabled, effort ->
+                scope.launch {
+                    runCatchingCancellable { modelSlotStore.updateDirectorThinking(enabled, effort) }
+                        .onFailure { Toast.makeText(context, it.message ?: "保存思考设置失败", Toast.LENGTH_LONG).show() }
+                }
+            },
             registryState = registryState,
             configuredKeyAliases = configuredKeyAliases,
             queuedMessageCount = queuedMessageCount,

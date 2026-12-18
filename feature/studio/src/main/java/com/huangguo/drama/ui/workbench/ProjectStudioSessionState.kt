@@ -90,6 +90,7 @@ internal class ProjectStudioSessionState {
     var isCleaningUnusedAssets by mutableStateOf(false)
     var compiledPromptsByShot by mutableStateOf<Map<String, CompiledPromptPreview>>(emptyMap())
     var turnaroundCharacterIds by mutableStateOf<Set<String>>(emptySet())
+    var turnaroundFilePaths by mutableStateOf<Map<String, String>>(emptyMap())
     var styleControls by mutableStateOf(ProjectStyleControls())
     var isSavingSnapshot by mutableStateOf(false)
     var isRestoringSnapshot by mutableStateOf(false)

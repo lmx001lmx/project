@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
+    private val pendingExternalQueue = java.util.ArrayDeque<Uri>()
     private var pendingSharedTextKey: String? = null
     private var receivingExternalUri: Uri? = null
     private var receiveImportJob: Job? = null
@@ -69,6 +70,9 @@ class MainActivity : ComponentActivity() {
         if (restoredPendingUri != null) {
             pendingExternalUri = restoredPendingUri
         }
+        savedInstanceState?.getStringArrayList("pending_external_queue")?.mapNotNull {
+            runCatching { Uri.parse(it) }.getOrNull()
+        }?.let { pendingExternalQueue.addAll(it) }
         pendingSharedTextKey = savedInstanceState?.getString(STATE_PENDING_SHARED_TEXT_KEY)
         pendingSharedText = sharedTextStore.restore(pendingSharedTextKey)
             ?: if (savedInstanceState?.getBoolean("pending_shared_text") == true) sharedText(intent) else null
@@ -97,10 +101,12 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onExternalUriConsumed = { consumedUri ->
+                        val wasCurrent = pendingExternalUri == consumedUri
                         pendingExternalUri = resolvePendingExternalUriAfterConsumed(
                             currentPendingUri = pendingExternalUri,
                             consumedUri = consumedUri
                         )
+                        if (wasCurrent) pendingExternalUri = pendingExternalQueue.pollFirst()
                     },
                     onRenderingActiveChanged = { rendering ->
                         if (rendering) {
@@ -116,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putStringArrayList("pending_external_queue", ArrayList(pendingExternalQueue.map { it.toString() }))
         receivingExternalUri?.let { outState.putString(STATE_RECEIVING_EXTERNAL_URI, it.toString()) }
         outState.putBoolean("pending_shared_text", pendingSharedText != null)
         pendingSharedTextKey?.let { outState.putString(STATE_PENDING_SHARED_TEXT_KEY, it) }
@@ -139,7 +146,12 @@ class MainActivity : ComponentActivity() {
         receiveImportJob = lifecycleScope.launch {
             try {
                 runCatchingCancellable { retainExternalImportUri(this@MainActivity, uri) }
-                    .onSuccess { if (receiveImportGeneration == generation) pendingExternalUri = it }
+                    .onSuccess {
+                        if (receiveImportGeneration == generation) {
+                            if (pendingExternalUri == null) pendingExternalUri = it else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(it)
+                            else { discardPendingExternalDocument(this@MainActivity, it); Toast.makeText(this@MainActivity, "待审阅文件已达 50 个上限", Toast.LENGTH_LONG).show() }
+                        } else discardPendingExternalDocument(this@MainActivity, it)
+                    }
                     .onFailure {
                         if (receiveImportGeneration == generation) {
                             Toast.makeText(this@MainActivity, it.message ?: "分享文件暂存失败，请重新选择文件", Toast.LENGTH_LONG).show()
@@ -153,6 +165,31 @@ class MainActivity : ComponentActivity() {
 
     private fun receiveExternalImport(intent: Intent?, restored: Boolean) {
         if (intent == null || !shouldProcessExternalImportIntent(intent, restored)) return
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val uris = extractExternalImportUris(intent)
+            if (uris.isEmpty()) {
+                Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
+                return
+            }
+            val generation = ++receiveImportGeneration
+            receiveImportJob?.cancel()
+            receiveImportJob = lifecycleScope.launch {
+                for (uri in uris) {
+                    try {
+                        val retained = retainExternalImportUri(this@MainActivity, uri)
+                        if (generation != receiveImportGeneration) { discardPendingExternalDocument(this@MainActivity, retained); break }
+                        if (pendingExternalUri == null) pendingExternalUri = retained else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(retained)
+                        else { discardPendingExternalDocument(this@MainActivity, retained); Toast.makeText(this@MainActivity, "待审阅文件已达 50 个上限", Toast.LENGTH_LONG).show(); break }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+                    } catch (error: Exception) {
+                        Toast.makeText(this@MainActivity, error.message ?: "分享文件暂存失败", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            markExternalImportIntentConsumed(intent)
+            setIntent(intent)
+            return
+        }
         val uri = extractExternalImportUri(intent)
         val text = if (uri == null) sharedText(intent) else null
         if (text != null) {
@@ -171,7 +208,6 @@ class MainActivity : ComponentActivity() {
             sharedTextStore.remove(pendingSharedTextKey)
             pendingSharedTextKey = null
             pendingSharedText = null
-            pendingExternalUri = null
             retainExternalUri(uri)
         } else {
             Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()

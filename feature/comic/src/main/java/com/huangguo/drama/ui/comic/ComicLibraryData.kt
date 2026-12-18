@@ -24,7 +24,9 @@ fun <T : Any> ComicLibraryData(
     content: @Composable (T) -> Unit
 ) {
     var result by remember(*keys) { mutableStateOf<Result<T>?>(null) }
-    LaunchedEffect(*keys) {
+    var retry by remember(*keys) { mutableStateOf(0) }
+    LaunchedEffect(*keys, retry) {
+        result = null
         result = try {
             Result.success(withContext(Dispatchers.IO) { load() })
         } catch (e: CancellationException) {
@@ -42,6 +44,9 @@ fun <T : Any> ComicLibraryData(
             if (result == null) CircularProgressIndicator(color = HuangguoColors.MangoGold)
             else Text(result?.exceptionOrNull()?.message ?: "请关闭后重新打开")
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        confirmButton = {
+            if (result?.isFailure == true) TextButton(onClick = { retry++ }) { Text("重试") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
     )
 }

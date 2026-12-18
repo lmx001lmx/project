@@ -76,6 +76,9 @@ fun ProjectGlobalSearchDialog(
     initialQuery: String = "",
     initialFilter: SearchScopeFilter = SearchScopeFilter.ALL,
     maxResults: Int = 100,
+    isLoading: Boolean = false,
+    loadError: String? = null,
+    onRetry: () -> Unit = {},
     onDismiss: () -> Unit,
     comicPanels: List<ComicSearchPanel>,
     onSelectComic: (String, String) -> Unit,
@@ -136,6 +139,14 @@ fun ProjectGlobalSearchDialog(
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
                     .padding(16.dp)
             ) {
+                if (isLoading) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("正在读取漫画分格…")
+                }
+                loadError?.let { message ->
+                    Text(message, color = HuangguoColors.TextMuted)
+                    TextButton(onClick = onRetry) { Text("重试读取漫画") }
+                }
                 // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -282,7 +293,7 @@ fun ProjectGlobalSearchDialog(
                             )
                         }
 
-                        hits.isEmpty() -> {
+                        hits.isEmpty() && !isLoading && loadError == null -> {
                             SearchNoMatchState(
                                 query = query,
                                 filterLabel = selectedFilter.label,

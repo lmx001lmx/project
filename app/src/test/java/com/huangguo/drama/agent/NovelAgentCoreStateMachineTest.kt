@@ -636,6 +636,9 @@ class NovelAgentCoreStateMachineTest {
             llm.recordedMessages.last().drop(1))
         assertEquals(fullHistory, core.sessionState.value.messages.take(fullHistory.size))
         assertEquals(core.sessionState.value.messages, sessionStore.loadSession("sess_compact_test")?.messages)
+        val persisted = requireNotNull(sessionStore.loadSession("sess_compact_test"))
+        assertNotNull(persisted.compactedContext)
+        assertEquals(core.buildLlmConversation(core.sessionState.value), core.buildLlmConversation(persisted))
         val differentSession = core.sessionState.value.copy(sessionId = "other_session")
         assertEquals(differentSession.messages.size + 1, core.buildLlmConversation(differentSession).size)
     }

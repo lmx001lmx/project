@@ -61,11 +61,20 @@ class Wave6PreflightAndReviewNoteTest {
     )
 
     @Test
+    fun missingImageSlotBlocksProductionEvenWhenLegacyImageConfigIsReady() = runTest {
+        val profile = AgentModelProfile("test", "导演", AgentProviderKind.OPENAI_COMPATIBLE, "https://example.org", "model", "alias")
+        val report = checker.runPreflightCheck(readyImageConfig(), readyImageHostConfig(), readyLlmConfig(),
+            probeRemote = false, agentSlots = PreflightAgentSlots(director = PreflightProfile(profile, true)))
+        assertFalse(report.readyForCloudProduction)
+        assertEquals(PreflightStatus.ERROR, report.items.single { it.stage == AgentModelSlot.IMAGE.label }.status)
+    }
+
+    @Test
     fun `missing director blocks cloud generation while vision remains optional`() = runTest {
         val profile = AgentModelProfile("test", "主编", AgentProviderKind.GEMINI, "https://example.org", "model", "alias")
         suspend fun report(director: PreflightProfile?) = checker.runPreflightCheck(
             readyImageConfig(), readyImageHostConfig(), readyLlmConfig(), probeRemote = false,
-            agentSlots = PreflightAgentSlots(director = director)
+            agentSlots = PreflightAgentSlots(director = director, image = PreflightProfile(profile.copy(providerKind = AgentProviderKind.OPENAI_COMPATIBLE), true))
         )
         assertFalse(report(null).readyForCloudProduction)
         assertFalse(report(PreflightProfile(profile, false)).readyForCloudProduction)

@@ -458,7 +458,12 @@ class SecureConfigStore(
                     )
                 }
             }
-        val costCfg = readBudget(prefs)
+        var budgetExportError: String? = null
+        val costCfg = try { readBudget(prefs) } catch (error: Exception) {
+            if (includeSecrets || error is kotlinx.coroutines.CancellationException) throw error
+            budgetExportError = "费用配置损坏，未导出预算"
+            null
+        }
         val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
         val activeId = activeProvider(prefs)
 
@@ -473,7 +478,12 @@ class SecureConfigStore(
             backgroundWorkPolicy = bgPolicy
         )
         val prettyJson = Json(json) { prettyPrint = true }
-        return prettyJson.encodeToString(bundle)
+        val encoded = prettyJson.encodeToString(bundle)
+        return if (budgetExportError == null) encoded else {
+            val fields = prettyJson.parseToJsonElement(encoded) as kotlinx.serialization.json.JsonObject
+            kotlinx.serialization.json.JsonObject(fields + ("costGovernanceConfig_error" to
+                kotlinx.serialization.json.JsonPrimitive(budgetExportError))).toString()
+        }
     }
 
     private fun redactSensitiveUrlQueryParams(rawUrl: String): String {

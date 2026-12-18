@@ -47,7 +47,6 @@ internal fun ProjectStudioAssetsTabHost(
     onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
-    var turnaroundFilePaths by remember(project.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var confirmBatchTurnarounds by remember(project.id) { mutableStateOf(false) }
     if (confirmBatchTurnarounds) {
         androidx.compose.material3.AlertDialog(
@@ -70,7 +69,7 @@ internal fun ProjectStudioAssetsTabHost(
                                     session.statusBanner = "正在补齐三视图：${character.name}（${completed + 1}/${pending.size}）"
                                     val file = generator(project.id, character.id).getOrThrow()
                                     session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
-                                    turnaroundFilePaths = turnaroundFilePaths + (character.id to file.absolutePath)
+                                    session.turnaroundFilePaths = session.turnaroundFilePaths + (character.id to file.absolutePath)
                                     completed++
                                 }
                                 session.statusBanner = "已补齐 $completed 个角色三视图"
@@ -379,7 +378,7 @@ internal fun ProjectStudioAssetsTabHost(
                             session.statusBanner = res.fold(
                                 onSuccess = { file ->
                                     session.turnaroundCharacterIds = session.turnaroundCharacterIds + charId
-                                    turnaroundFilePaths = turnaroundFilePaths + (charId to file.absolutePath)
+                                    session.turnaroundFilePaths = session.turnaroundFilePaths + (charId to file.absolutePath)
                                     "三视图设定表已生成：${file.name}"
                                 },
                                 onFailure = { err -> "生成三视图设定表失败：${err.message ?: "未知错误"}" }
@@ -397,7 +396,7 @@ internal fun ProjectStudioAssetsTabHost(
         },
         characterAnalyticsSummary = wave3Actions.characterAnalyticsSummary,
         onStatusMessage = { msg -> session.statusBanner = msg },
-        turnaroundFilePaths = turnaroundFilePaths,
+        session.turnaroundFilePaths = session.turnaroundFilePaths,
         onBatchGenerateTurnarounds = onBatchGenerateTurnarounds ?: wave2Actions.onGenerateCharacterTurnaround?.let {
             { confirmBatchTurnarounds = true }
         },

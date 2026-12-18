@@ -261,6 +261,19 @@ class AgentModelSlotStore(
         }
     }
 
+    suspend fun updateDirectorThinking(enabled: Boolean, effort: AgentThinkingEffort) {
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = readPersistedStoreBlocking()
+                val profile = current.registry.profileFor(AgentModelSlot.DIRECTOR) ?: error("尚未绑定导演模型")
+                val registry = current.registry.copy(profiles = current.registry.profiles.map {
+                    if (it.id == profile.id) it.copy(thinkingEnabled = enabled, thinkingEffort = effort) else it
+                })
+                persistProfilesLocked(current, registry, profile.apiKeyAlias.trim(), null)
+            }
+        }
+    }
+
     suspend fun upsertProfile(
         profile: AgentModelProfile,
         apiKey: String? = null

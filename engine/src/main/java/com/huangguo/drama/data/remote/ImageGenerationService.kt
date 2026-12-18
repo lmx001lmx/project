@@ -446,7 +446,8 @@ class ImageGenerationService(
                 shotLabel = shotLabel,
                 accentColor = accentColor,
                 secondaryColor = secondaryColor,
-                isLandscape = isLandscape
+                isLandscape = isLandscape,
+                isSquare = aspectRatio?.trim() == "1:1"
             )
             return GeneratedKeyframeResult(
                 localFile = outputFile,
@@ -479,7 +480,8 @@ class ImageGenerationService(
                         shotLabel = shotLabel,
                         accentColor = accentColor,
                         secondaryColor = secondaryColor,
-                        isLandscape = isLandscape
+                        isLandscape = isLandscape,
+                isSquare = aspectRatio?.trim() == "1:1"
                     )
                     GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
                 }
@@ -1175,7 +1177,21 @@ class ImageGenerationService(
                 "webp" -> "image/webp"
                 else -> "image/png"
             }
-            val encoded = Base64.getEncoder().encodeToString(file.readBytes())
+            require(file.isFile && file.length() in 1..IMAGE_LIMIT) { "局绘图片为空或超过 32 MB 上限" }
+            val bytes = file.inputStream().use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= IMAGE_LIMIT) { "局绘图片超过 32 MB 上限" }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+            val encoded = Base64.getEncoder().encodeToString(bytes)
             return "data:$mime;base64,$encoded"
         }
 
@@ -1271,7 +1287,9 @@ class ImageGenerationService(
         var transientPollFailures = 0
         repeat(MAX_DASH_POLL_ATTEMPTS) { attempt ->
             val pollResp = try {
-                getDashScopePollWithRateLimitRetry(pollUrl, pollHeaders)
+                circuitBreaker.withProviderRequest(ImageProviderType.DASHSCOPE_WANX_IMG.id, support) {
+                    getDashScopePollWithRateLimitRetry(pollUrl, pollHeaders)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (io: IOException) {
@@ -1456,10 +1474,11 @@ class ImageGenerationService(
         shotLabel: String,
         accentColor: Long,
         secondaryColor: Long,
-        isLandscape: Boolean = false
+        isLandscape: Boolean = false,
+        isSquare: Boolean = false
     ) = withContext(Dispatchers.Default) {
         val width = if (isLandscape) LOCAL_LANDSCAPE_WIDTH else LOCAL_WIDTH
-        val height = if (isLandscape) LOCAL_LANDSCAPE_HEIGHT else LOCAL_HEIGHT
+        val height = if (isSquare) width else if (isLandscape) LOCAL_LANDSCAPE_HEIGHT else LOCAL_HEIGHT
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)

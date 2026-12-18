@@ -108,7 +108,8 @@ import kotlinx.coroutines.withContext
 private data class InpaintStroke(
     val points: List<Offset>,
     val widthPx: Float,
-    val isEraser: Boolean
+    val isEraser: Boolean,
+    val shape: String = "brush"
 )
 
 private val INPAINT_PRESETS = listOf(
@@ -128,6 +129,7 @@ fun ComicInpaintAndCandidatesDialog(
     initialTab: Int = 0, // 0: 局部涂抹重绘, 1: 多候选抽卡对照
     isBusy: Boolean = false,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit = {},
     onSubmitRegionInpaint: (panelId: String, maskPngFile: File, instruction: String, regionSummary: String) -> Unit,
     onGenerateCandidates: (panelId: String, count: Int) -> Unit,
     onSelectCandidate: (panelId: String, candidateId: String) -> Unit
@@ -135,6 +137,8 @@ fun ComicInpaintAndCandidatesDialog(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    var maskJob by remember(panel.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var shape by remember(panel.id) { mutableStateOf("brush") }
     var submittingMask by remember(panel.id) { mutableStateOf(false) }
     // 提交蒙版或抽卡/选用进行中时禁止关闭，避免任务半途丢失结果或状态错乱。
     val closeLocked = isBusy || submittingMask
@@ -299,14 +303,16 @@ fun ComicInpaintAndCandidatesDialog(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .pointerInput(panel.id, strokePx, isErasing) {
+                                    .pointerInput(panel.id, strokePx, isErasing, shape, closeLocked) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown()
+                                            if (closeLocked) return@awaitEachGesture
                                             down.consume()
                                             activeStroke = InpaintStroke(
                                                 points = listOf(down.position),
                                                 widthPx = strokePx,
-                                                isEraser = isErasing
+                                                isEraser = isErasing,
+                                                shape = shape
                                             )
                                             try {
                                                 var finished = false
@@ -315,10 +321,10 @@ fun ComicInpaintAndCandidatesDialog(
                                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                                     val current = activeStroke
                                                     if (current != null) {
-                                                        val points = if (current.points.lastOrNull() == change.position) {
+                                                        val points = if (current.points.lastOrNull() == change.position || (current.shape != "rectangle" && current.points.size >= 4096)) {
                                                             current.points
                                                         } else {
-                                                            current.points + change.position
+                                                            if (current.shape == "rectangle") listOf(current.points.first(), change.position) else current.points + change.position
                                                         }
                                                         activeStroke = current.copy(points = points)
                                                     }
@@ -345,6 +351,12 @@ fun ComicInpaintAndCandidatesDialog(
                                     if (points.isEmpty()) return
                                     val color = if (stroke.isEraser) Color.Black else Color(0x99F59E0B)
                                     val blendMode = if (stroke.isEraser) BlendMode.Clear else BlendMode.SrcOver
+                                    if (stroke.shape == "rectangle" && points.size > 1) {
+                                        val first = points.first(); val last = points.last()
+                                        drawRect(color, Offset(minOf(first.x, last.x), minOf(first.y, last.y)),
+                                            androidx.compose.ui.geometry.Size(kotlin.math.abs(last.x-first.x), kotlin.math.abs(last.y-first.y)), blendMode = blendMode)
+                                        return
+                                    }
                                     if (points.size == 1) {
                                         drawCircle(
                                             color = color,
@@ -357,11 +369,12 @@ fun ComicInpaintAndCandidatesDialog(
                                     val path = Path().apply {
                                         moveTo(points.first().x, points.first().y)
                                         for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
+                                        if (stroke.shape == "lasso") close()
                                     }
                                     drawPath(
                                         path = path,
                                         color = color,
-                                        style = Stroke(width = stroke.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                        style = if (stroke.shape == "lasso") androidx.compose.ui.graphics.drawscope.Fill else Stroke(width = stroke.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
                                         blendMode = blendMode
                                     )
                                 }
@@ -370,6 +383,11 @@ fun ComicInpaintAndCandidatesDialog(
                             }
                         }
 
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf("brush" to "画笔", "rectangle" to "矩形", "lasso" to "套索").forEach { (value, label) ->
+                                TextButton(enabled = !closeLocked, onClick = { shape = value }) { Text(if (shape == value) "✓$label" else label) }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -583,8 +601,10 @@ fun ComicInpaintAndCandidatesDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { if (!closeLocked) onDismiss() }, enabled = !closeLocked) {
-                        Text("关闭", color = HuangguoColors.TextSecondary)
+                    TextButton(onClick = {
+                        if (closeLocked) { maskJob?.cancel(); onCancel() } else onDismiss()
+                    }) {
+                        Text(if (closeLocked) "取消请求" else "关闭", color = HuangguoColors.TextSecondary)
                     }
                     if (tab == 0) {
                         Button(
@@ -600,7 +620,7 @@ fun ComicInpaintAndCandidatesDialog(
                                 val aspectRatio = imageAspectRatio
                                 val panelId = panel.id
                                 val cacheDir = context.cacheDir
-                                scope.launch {
+                                maskJob = scope.launch {
                                     var generatedMask: File? = null
                                     var maskHandedOff = false
                                     try {
@@ -709,7 +729,20 @@ private fun writeInpaintMask(
             if (points.isEmpty()) return@forEach
             paint.color = if (stroke.isEraser) android.graphics.Color.BLACK else android.graphics.Color.WHITE
             paint.strokeWidth = (stroke.widthPx * (scaleX + scaleY) * 0.5f).coerceAtLeast(8f)
-            if (points.size == 1) {
+            if (stroke.shape == "rectangle" && points.size > 1) {
+                paint.style = AndroidPaint.Style.FILL
+                val first = points.first(); val last = points.last()
+                canvas.drawRect(minOf(first.x, last.x) * scaleX, minOf(first.y, last.y) * scaleY,
+                    maxOf(first.x, last.x) * scaleX, maxOf(first.y, last.y) * scaleY, paint)
+            } else if (stroke.shape == "lasso" && points.size > 2) {
+                paint.style = AndroidPaint.Style.FILL
+                val path = android.graphics.Path().apply {
+                    moveTo(points.first().x * scaleX, points.first().y * scaleY)
+                    points.drop(1).forEach { lineTo(it.x * scaleX, it.y * scaleY) }
+                    close()
+                }
+                canvas.drawPath(path, paint)
+            } else if (points.size == 1) {
                 paint.style = AndroidPaint.Style.FILL
                 canvas.drawCircle(
                     points.first().x * scaleX,

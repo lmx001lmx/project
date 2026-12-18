@@ -56,6 +56,7 @@ fun ModelHubAndProfileScreen(
     onSetDefaultProvider: suspend (String) -> Unit,
     onSaveLlmConfig: suspend (LlmModelConfig) -> Unit,
     onClearLogs: () -> Unit,
+    onOpenModelRoles: (() -> Unit)? = null,
     imageConfig: ImageModelConfig = ImageModelConfig(),
     imageHostConfig: ImageHostConfig = ImageHostConfig(),
     onSaveImageConfig: suspend (ImageModelConfig) -> Unit = {},
@@ -157,6 +158,9 @@ fun ModelHubAndProfileScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (onOpenModelRoles != null) item(key = "model_roles_link") {
+                        androidx.compose.material3.TextButton(onClick = onOpenModelRoles) { Text("编辑导演 / 编剧 / 绘图 / 视觉四槽位") }
+                    }
                     item(key = "production_preflight_card") {
                         val target = activeProject?.let { "工作台项目「${it.title}」的模型路由和全局默认配置" } ?: "工作台全局默认配置"
                         Text("体检范围为$target。总导演的模型分工请在导演设置中检查。",

@@ -87,12 +87,6 @@ class NovelAgentCore(
     private var queueOwner: Any? = null
     private var pendingSessionChanges = 0
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
-    private data class ManualContextView(
-        val sessionId: String,
-        val source: List<AgentChatMessage>,
-        val messages: List<AgentChatMessage>
-    )
-    @Volatile private var manualContextView: ManualContextView? = null
     private val pausePersistScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     val currentSessionEpoch: Long get() = sessionEpoch.value
@@ -129,6 +123,7 @@ class NovelAgentCore(
         var portraitProject: String? = null,
         var portraitVersion: String? = null,
         var comicScope: String? = null,
+        var skillScope: String? = null,
     )
 
     private val _sessionState = MutableStateFlow(
@@ -475,12 +470,12 @@ class NovelAgentCore(
             )
         }
 
-        if (!approved && pending.kind == ApprovalKind.COMIC_MUTATION) {
+        if (!approved && pending.kind in setOf(ApprovalKind.COMIC_MUTATION, ApprovalKind.SKILL_OVERWRITE)) {
             clearQueuedMessages()
             updateAndPersistForGeneration(runGen) { state ->
                 state.copy(
                     isRunning = false,
-                    activeStatusText = "已取消漫画操作",
+                    activeStatusText = "已取消操作",
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -563,7 +558,6 @@ class NovelAgentCore(
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
             _streamingAssistantText.value = ""
-            manualContextView = null
             _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
         }
     }
@@ -613,9 +607,9 @@ class NovelAgentCore(
                 return@withLock false
             }
 
-            manualContextView = ManualContextView(current.sessionId, current.messages.toList(), compacted)
             updateAndPersist { state ->
                 state.copy(
+                    compactedContext = AgentContextView(current.sessionId, current.messages.toList(), compacted),
                     activeStatusText = "已压缩请求上下文（${requestMessages.size} → ${compacted.size} 条），完整历史已保留",
                     updatedAtMs = System.currentTimeMillis()
                 )
@@ -951,6 +945,8 @@ class NovelAgentCore(
                                             approvedPortraitProjectId = grant.portraitProject,
                                             approvedPortraitVersion = grant.portraitVersion,
                                             approvedComicScope = grant.comicScope,
+                                            approvedSkillScope = grant.skillScope,
+                                            onConsumeSkillApproval = { grant.skillScope = null },
                                             onConsumeComicApproval = { grant.comicScope = null },
                                             onOperationSettled = { operation, delta ->
                                                 recordOperationCost(currentState.sessionId, operation, delta, call.id)
@@ -1272,7 +1268,7 @@ class NovelAgentCore(
         (nativeReplay?.blocks?.sumOf { it.toString().length } ?: 0)
 
     private fun requestContextMessages(state: AgentSessionState): List<AgentChatMessage> {
-        val manualView = manualContextView
+        val manualView = state.compactedContext
         return if (manualView != null && manualView.sessionId == state.sessionId &&
             state.messages.take(manualView.source.size) == manualView.source) {
             manualView.messages + state.messages.drop(manualView.source.size)
@@ -1396,6 +1392,7 @@ class NovelAgentCore(
             }
         }
         ApprovalKind.BUDGET_LIMIT -> error("旧费用确认已失效")
+        ApprovalKind.SKILL_OVERWRITE -> if (approved) "已确认此技能版本的覆盖，请继续。" else "已拒绝覆盖技能，请停止。"
         ApprovalKind.COMIC_MUTATION -> if (approved) {
             "已确认此漫画版本的操作，请核对结果，禁止重复提交。"
         } else "已拒绝漫画操作，请停止。"
@@ -1414,6 +1411,7 @@ class NovelAgentCore(
             )
             ApprovalKind.BUDGET_LIMIT -> ApprovalGrant()
             ApprovalKind.COMIC_MUTATION -> ApprovalGrant(comicScope = scope("comic_scope"))
+            ApprovalKind.SKILL_OVERWRITE -> ApprovalGrant(skillScope = scope("skill_scope"))
         }
     }
 

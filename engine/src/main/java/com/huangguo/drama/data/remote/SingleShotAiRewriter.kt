@@ -84,7 +84,8 @@ data class ShotRewriteProposal(
  * 复用项目现有 [HttpAdapterSupport] / OkHttp / kotlinx.serialization.json 管线。
  */
 class SingleShotAiRewriter(
-    private val support: HttpAdapterSupport = HttpAdapterSupport(defaultHttpClient())
+    private val support: HttpAdapterSupport = HttpAdapterSupport(defaultHttpClient()),
+    private val circuitBreaker: ProviderCircuitBreaker? = ProviderCircuitBreaker.shared
 ) {
     var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
 
@@ -165,10 +166,12 @@ class SingleShotAiRewriter(
             (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单镜AI改写($model)")
             val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
             val doPost: suspend () -> HttpCallResult = {
+                circuitBreaker.withProviderRequest(config.providerLabel.ifBlank { model }, support) {
                 if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
                     support.postJsonSseAssembled(endpoint, body, headers, protocol)
                 } else {
                     support.postJson(endpoint, body, headers)
+                }
                 }
             }
             val send: suspend () -> HttpCallResult = {
@@ -269,6 +272,7 @@ class SingleShotAiRewriter(
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(210, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 

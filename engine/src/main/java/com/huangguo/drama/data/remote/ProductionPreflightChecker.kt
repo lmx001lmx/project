@@ -40,12 +40,15 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
-data class PreflightProfile(val profile: AgentModelProfile, val hasApiKey: Boolean)
+data class PreflightProfile(val profile: AgentModelProfile, val hasApiKey: Boolean, internal val apiKey: String = "") {
+    override fun toString(): String = "PreflightProfile(profile=${profile.id}, hasApiKey=$hasApiKey)"
+}
 
 data class PreflightAgentSlots(
     val director: PreflightProfile? = null,
     val vision: PreflightProfile? = null,
-    val script: PreflightProfile? = null
+    val script: PreflightProfile? = null,
+    val image: PreflightProfile? = null
 )
 
 enum class PreflightStatus {
@@ -109,11 +112,12 @@ class ProductionPreflightChecker(
 
         val slotItems = agentSlots?.let { slots ->
             buildList {
-                add(checkSlot(AgentModelSlot.DIRECTOR, slots.director))
+                add(checkSlot(AgentModelSlot.DIRECTOR, slots.director, probeRemote))
                 if (slots.script != null) {
-                    add(checkSlot(AgentModelSlot.SCRIPT, slots.script))
+                    add(checkSlot(AgentModelSlot.SCRIPT, slots.script, probeRemote))
                 }
-                add(checkSlot(AgentModelSlot.VISION, slots.vision))
+                add(checkSlot(AgentModelSlot.IMAGE, slots.image, probeRemote))
+                add(checkSlot(AgentModelSlot.VISION, slots.vision, probeRemote))
             }
         }.orEmpty()
         val baseItems = listOf(
@@ -191,7 +195,7 @@ class ProductionPreflightChecker(
         )
     }
 
-    private fun checkSlot(slot: AgentModelSlot, configured: PreflightProfile?): PreflightCheckItem {
+    private suspend fun checkSlot(slot: AgentModelSlot, configured: PreflightProfile?, probeRemote: Boolean): PreflightCheckItem {
         val profile = configured?.profile
         val issue = when {
             configured == null || profile == null -> "尚未绑定模型"
@@ -212,7 +216,13 @@ class ProductionPreflightChecker(
             detail = issue ?: "配置完整，未验证远端鉴权",
             actionHint = if (issue == null) "" else "请前往模型中心检查${slot.label}配置"
         )
-        return applyPublicCleartextWarningIfNeeded(item, profile?.baseUrl.orEmpty())
+        val checked = if (issue == null && probeRemote && profile != null &&
+            profile.providerKind !in setOf(AgentProviderKind.LOCAL_BUILTIN, AgentProviderKind.DASHSCOPE_WANX) &&
+            (!profile.requiresApiKey || configured?.apiKey?.isNotBlank() == true)) {
+            probeModelsEndpoint(slot.label, profile.name, profile.baseUrl, configured?.apiKey.orEmpty(), slot.label,
+                scriptChatProtocol(profile.providerKind))
+        } else item
+        return applyPublicCleartextWarningIfNeeded(checked, profile?.baseUrl.orEmpty())
     }
 
     fun checkLongFormReadiness(
@@ -417,8 +427,10 @@ class ProductionPreflightChecker(
         listOfNotNull(
             agentSlots?.director?.profile,
             agentSlots?.script?.profile,
-            agentSlots?.vision?.profile
+            agentSlots?.vision?.profile,
+            agentSlots?.image?.profile
         ).forEach { profile ->
+            profile.baseUrl.toHttpUrlOrNull()?.let { add("${it.host}:${it.port}") }
             profile.name.trim().takeIf { it.isNotEmpty() }?.let(::add)
             profile.modelName.trim().takeIf { it.isNotEmpty() }?.let(::add)
         }
@@ -741,10 +753,11 @@ class ProductionPreflightChecker(
         providerName: String,
         baseUrl: String,
         apiKey: String,
-        keyHintTarget: String
+        keyHintTarget: String,
+        protocolOverride: ScriptChatProtocol? = null
     ): PreflightCheckItem = withContext(Dispatchers.IO) {
         val inferredKind = confidentProviderKindFromUrl(baseUrl)
-        val protocol = scriptChatProtocol(inferredKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
+        val protocol = protocolOverride ?: scriptChatProtocol(inferredKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
         val probeUrl = modelsProbeUrl(baseUrl, protocol)
         val startMs = System.currentTimeMillis()
         if (!coroutineContext.isActive) {

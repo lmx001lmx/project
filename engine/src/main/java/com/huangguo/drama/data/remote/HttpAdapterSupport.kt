@@ -28,9 +28,7 @@ import okhttp3.Response
 import okio.HashingSink
 import okio.blackholeSink
 import okio.buffer
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -70,6 +68,7 @@ internal inline fun <T> withRedactedErrors(vararg credentials: String, block: ()
     val message = SecretRedactor.redactKnown(e.message ?: e.javaClass.simpleName, *credentials)
     // Do not attach the original exception. Its cause, suppressed exceptions or body can contain the key.
     throw when (e) {
+        is StreamSizeLimitException -> StreamSizeLimitException(message)
         is BudgetExceededException -> BudgetExceededException(message)
         is AdapterException -> AdapterException(e.httpCode, message, SecretRedactor.redactKnown(e.rawBody, *credentials), e.retryAfterMs, e.resultFileLookup)
         is IllegalArgumentException -> IllegalArgumentException(message)
@@ -189,6 +188,8 @@ class ModelSubmission(
 
     fun received(code: Int) { responseCode = code }
 
+    internal fun connectionFailedBeforeSend() { responseCode = 503 }
+
     suspend fun prepareRetry() {
         check(rejected) { "模型请求尚未明确拒绝" }
         beforeBackoff()
@@ -275,7 +276,7 @@ class HttpAdapterSupport(
                     val assembled = StringBuilder()
                     var currentEvent = ""
                     var sseErrorResult: HttpCallResult? = null
-                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    BoundedSseReader(stream).use { reader ->
                         while (true) {
                             if (job?.isActive == false) throw CancellationException("SSE stream cancelled")
                             val line = reader.readLine() ?: break
@@ -392,7 +393,7 @@ class HttpAdapterSupport(
         } catch (ce: CancellationException) {
             throw ce
         } catch (ioe: IOException) {
-            if (!receivedDelta && submission?.unresolved != true) {
+            if (ioe !is StreamSizeLimitException && !receivedDelta && submission?.unresolved != true) {
                 postJson(url, bodyJson, headers, sameOriginOnly)
             } else {
                 throw ioe
@@ -548,7 +549,7 @@ class HttpAdapterSupport(
         const val MIN_RETRY_AFTER_MS = 500L
         const val MAX_RETRY_AFTER_MS = 60_000L
 
-        internal fun parseRetryAfterMs(headerValue: String?): Long? {
+        internal fun parseRetryAfterMs(headerValue: String?, nowMs: Long = System.currentTimeMillis()): Long? {
             val trimmed = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val rawMs = trimmed.toLongOrNull()?.let { seconds ->
                 if (seconds < 0L) return null
@@ -565,7 +566,10 @@ class HttpAdapterSupport(
                 } else {
                     millis.toLong()
                 }
-            } ?: return null
+            } ?: runCatching {
+                (java.time.ZonedDateTime.parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant().toEpochMilli() - nowMs).coerceAtLeast(0L)
+            }.getOrNull() ?: return null
             return rawMs.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
         }
     }

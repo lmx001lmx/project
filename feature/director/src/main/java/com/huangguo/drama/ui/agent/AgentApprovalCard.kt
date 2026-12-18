@@ -311,7 +311,7 @@ internal fun AgentApprovalCard(
                     }
                 }
 
-                ApprovalKind.COMIC_MUTATION -> {
+                ApprovalKind.COMIC_MUTATION, ApprovalKind.SKILL_OVERWRITE -> {
                     val detailRows = remember(approval.id, approval.metadataJson) {
                         buildApprovalDetailRows(approval)
                     }

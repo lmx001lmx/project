@@ -104,10 +104,15 @@ suspend fun DramaRepository.applySingleShotRewrite(
         dialogue = resolvedDialogue,
         updatedAt = System.currentTimeMillis()
     )
-    runInRoomTransaction {
+    val (saved, edit) = runInRoomTransaction {
         check(dao.getShot(existing.id)?.toDomain() == existing && !isShotLocked(existing.id)) { "分镜已修改，请刷新后重试" }
-        checkNotNull(saveShotEditableFields(updated))
+        val before = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        val saved = checkNotNull(saveShotEditableFields(updated))
+        val after = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
     }
+    undoRedoManager.recordEdit(edit)
+    saved
 }
 
 /** 复制选中章节的有效漫画导出文件，全部成功后才打包为 ZIP。 */

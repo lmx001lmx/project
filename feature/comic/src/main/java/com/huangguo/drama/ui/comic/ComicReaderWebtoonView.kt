@@ -128,7 +128,13 @@ internal fun WebtoonStripReaderView(
             ?: orderedPanels.indexOfLast { it.panelIndex <= target }.coerceAtLeast(0)
     }
     val initialListIndex = firstIndex + bannerOffset
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
+    var savedIndex by androidx.compose.runtime.saveable.rememberSaveable(chapterId) {
+        androidx.compose.runtime.mutableIntStateOf(initialListIndex)
+    }
+    var savedOffset by androidx.compose.runtime.saveable.rememberSaveable(chapterId) {
+        androidx.compose.runtime.mutableIntStateOf(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedIndex, initialFirstVisibleItemScrollOffset = savedOffset)
     val zoom = remember(chapterId) { ComicZoomState() }
     val scope = rememberCoroutineScope()
 
@@ -141,7 +147,7 @@ internal fun WebtoonStripReaderView(
                 ?: initialPanelIndex.coerceIn(0, orderedPanels.lastIndex)
             listState.scrollToItem(matchedIdx + bannerOffset)
         } else {
-            listState.scrollToItem(firstIndex + bannerOffset)
+            listState.scrollToItem(savedIndex, savedOffset)
         }
     }
 
@@ -160,9 +166,12 @@ internal fun WebtoonStripReaderView(
     }
 
     LaunchedEffect(chapterId, orderedPanels, bannerOffset) {
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
-            .collect { firstVisible ->
+            .collect { (firstVisible, offset) ->
+                savedIndex = firstVisible
+                savedOffset = offset
+                if (orderedPanels.isEmpty()) return@collect
                 val panelIdx = (firstVisible - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
                 onActivePageChanged(orderedPanels[panelIdx].panelIndex)
             }

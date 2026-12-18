@@ -66,6 +66,7 @@ import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentChatMessage
 import com.huangguo.drama.agent.AgentMessageRole
 import com.huangguo.drama.agent.AgentModelRegistryState
+import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSessionSummary
@@ -158,6 +159,7 @@ fun AgentDirectorScreen(
     onResetBuiltInSkill: (String) -> Unit = {},
     onResetAllBuiltIns: (() -> Unit)? = null,
     onCompactContext: (() -> Unit)? = null,
+    onThinkingChanged: ((Boolean, AgentThinkingEffort) -> Unit)? = null,
     comicChapters: List<ComicChapterSummary> = emptyList(),
     activeComicChapter: ComicChapter? = null,
     isComicBusy: Boolean = false,
@@ -201,6 +203,7 @@ fun AgentDirectorScreen(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
+    var showThinkingControls by rememberSaveable { mutableStateOf(false) }
     var showBibleSheet by rememberSaveable { mutableStateOf(false) }
     var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
     var inspectedToolInvocationId by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf<String?>(null) }
@@ -458,6 +461,18 @@ fun AgentDirectorScreen(
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         )
 
+                        val directorProfile = registryState.profileFor(AgentModelSlot.DIRECTOR)
+                        if (directorProfile != null && directorProfile.supportsThinkingConfig && onThinkingChanged != null) {
+                            TextButton(onClick = { showThinkingControls = !showThinkingControls }, enabled = !sessionState.isRunning) {
+                                Text("思考：" + if (directorProfile.thinkingEnabled) directorProfile.thinkingEffort.shortLabel else "关闭")
+                            }
+                            if (showThinkingControls) ThinkingModeControlPanel(
+                                enabled = directorProfile.thinkingEnabled,
+                                effort = directorProfile.thinkingEffort,
+                                onToggleEnabled = { onThinkingChanged(it, directorProfile.thinkingEffort) },
+                                onSelectEffort = { onThinkingChanged(directorProfile.thinkingEnabled, it) }
+                            )
+                        }
                         // 3. 漫画主入口：独立卡片，不与审批/技能等普通工具胶囊混同
                         AgentComicEntryCard(
                             hasWorks = hasComicWorks,
@@ -682,7 +697,7 @@ fun AgentDirectorScreen(
                                     AgentMessageRole.USER -> {
                                         UserMessageBubble(
                                             message = message,
-                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)) },
+                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)); android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show() },
                                             onReuse = {
                                                 val draft = drafts[draftKey]
                                                 drafts[draftKey] = if (draft.isBlank()) message.content else "$draft\n${message.content}"
@@ -700,7 +715,7 @@ fun AgentDirectorScreen(
                                     AgentMessageRole.ASSISTANT -> {
                                         DirectorMessageCard(
                                             message = message,
-                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)) },
+                                            onCopy = { clipboardManager.setText(AnnotatedString(message.content)); android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show() },
                                             onRegenerate = if (!busy && lastPrompt != null && sessionState.messages.lastOrNull()?.id == message.id) {
                                                 { sendPrompt(lastPrompt.content) }
                                             } else null,
@@ -748,7 +763,7 @@ fun AgentDirectorScreen(
                                             role = AgentMessageRole.ASSISTANT,
                                             content = streamingAssistantText
                                         ),
-                                        onCopy = { clipboardManager.setText(AnnotatedString(streamingAssistantText)) },
+                                        onCopy = { clipboardManager.setText(AnnotatedString(streamingAssistantText)); android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show() },
                                         onRegenerate = null,
                                         onInspectTool = {},
                                         onJumpToApproval = null,

@@ -131,6 +131,14 @@ fun ComicPanelEditorDialog(
     val editableBubbles = remember(panel.id) {
         mutableStateListOf<ComicSpeechBubble>().apply { addAll(panel.bubbles) }
     }
+    val bubbleUndo = remember(panel.id) { mutableStateListOf<List<ComicSpeechBubble>>() }
+    val bubbleRedo = remember(panel.id) { mutableStateListOf<List<ComicSpeechBubble>>() }
+    fun checkpointBubbles() {
+        val snapshot = editableBubbles.toList()
+        if (bubbleUndo.lastOrNull() != snapshot) bubbleUndo.add(snapshot)
+        while (bubbleUndo.size > 50) bubbleUndo.removeAt(0)
+        bubbleRedo.clear()
+    }
     var showPromptSection by remember(panel.id) { mutableStateOf(false) }
     var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
     var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
@@ -170,6 +178,7 @@ fun ComicPanelEditorDialog(
             aspectDraft = panel.aspect
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
+            bubbleUndo.clear(); bubbleRedo.clear()
         }
     }
 
@@ -297,6 +306,20 @@ fun ComicPanelEditorDialog(
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle, thickness = 1.dp)
 
+                Row(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    TextButton(enabled = !saving && bubbleUndo.isNotEmpty(), onClick = {
+                        bubbleRedo.add(editableBubbles.toList())
+                        val previous = bubbleUndo.removeAt(bubbleUndo.lastIndex)
+                        editableBubbles.clear(); editableBubbles.addAll(previous)
+                        selectedBubbleIdx = selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0))
+                    }) { Text("撤销气泡修改") }
+                    TextButton(enabled = !saving && bubbleRedo.isNotEmpty(), onClick = {
+                        bubbleUndo.add(editableBubbles.toList())
+                        val next = bubbleRedo.removeAt(bubbleRedo.lastIndex)
+                        editableBubbles.clear(); editableBubbles.addAll(next)
+                        selectedBubbleIdx = selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0))
+                    }) { Text("重做") }
+                }
                 // 分格快捷动作条：上移 / 下移 / 删格 / 从相册换图 / 分享此格
                 FlowRow(
                     modifier = Modifier
@@ -507,6 +530,7 @@ fun ComicPanelEditorDialog(
                             onSelectBubble = { selectedBubbleIdx = it },
                             onUpdateBubble = { idx, updated ->
                                 if (idx in editableBubbles.indices) {
+                                    checkpointBubbles()
                                     editableBubbles[idx] = updated
                                 }
                             }
@@ -554,9 +578,11 @@ fun ComicPanelEditorDialog(
                                 onSelect = { selectedBubbleIdx = idx },
                                 onUpdate = { updated ->
                                     selectedBubbleIdx = idx
+                                    checkpointBubbles()
                                     editableBubbles[idx] = updated
                                 },
                                 onDelete = {
+                                    checkpointBubbles()
                                     editableBubbles.removeAt(idx)
                                     selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
                                 },
@@ -575,6 +601,7 @@ fun ComicPanelEditorDialog(
                             } else {
                                 ComicBubbleAnchor.BOTTOM_RIGHT
                             }
+                            checkpointBubbles()
                             editableBubbles.add(
                                 ComicSpeechBubble(
                                     id = "bubble_${UUID.randomUUID().toString().take(8)}",

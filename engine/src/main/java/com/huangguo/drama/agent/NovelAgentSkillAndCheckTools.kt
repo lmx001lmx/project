@@ -26,12 +26,14 @@ data class ExtendedToolResult(
     val summary: String,
     val payloadJson: String,
     val artifactPaths: List<String> = emptyList(),
+    val approvalRequest: AgentApprovalRequest? = null,
 ) {
     fun toAgentToolExecutionResult(): AgentToolExecutionResult = AgentToolExecutionResult(
         ok = succeeded,
         summary = summary,
         payloadJson = payloadJson,
         artifactPaths = artifactPaths,
+        approvalRequest = approvalRequest,
     )
 }
 
@@ -60,7 +62,8 @@ data class SkillSaveInput(
     val description: String,
     val markdownContent: String,
     val enabled: Boolean = true,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val expectedExisting: SkillDocument? = null
 )
 
 data class PreflightCheckEntry(
@@ -283,13 +286,14 @@ class NovelAgentSkillAndCheckTools(
         toolName: String,
         arguments: JsonObject,
         projectId: String,
-        pageBudgetChars: Int = 32_000
+        pageBudgetChars: Int = 32_000,
+        context: ToolExecutionContext? = null
     ): ExtendedToolResult {
         return try {
             when (toolName) {
                 TOOL_LIST_SKILLS -> handleListSkills(arguments)
                 TOOL_LOAD_SKILL -> handleLoadSkill(arguments, pageBudgetChars)
-                TOOL_SAVE_SKILL -> handleSaveSkill(arguments)
+                TOOL_SAVE_SKILL -> handleSaveSkill(arguments, context)
                 TOOL_PREFLIGHT_CHECK_PRODUCTION -> handlePreflightCheck(arguments, projectId)
                 TOOL_INSPECT_EPISODE_QUALITY -> handleInspectEpisodeQuality(arguments, projectId)
                 TOOL_REGENERATE_SHOT_MEDIA -> handleRegenerateShotMedia(arguments, projectId)
@@ -378,7 +382,7 @@ class NovelAgentSkillAndCheckTools(
         )
     }
 
-    private suspend fun handleSaveSkill(arguments: JsonObject): ExtendedToolResult {
+    private suspend fun handleSaveSkill(arguments: JsonObject, context: ToolExecutionContext?): ExtendedToolResult {
         val backend = skillBackend ?: return errorResult("技能存储后端未配置，无法保存技能")
         val name = arguments.str("name").trim()
         val description = arguments.str("description").trim()
@@ -397,17 +401,26 @@ class NovelAgentSkillAndCheckTools(
             return errorResult("参数校验失败：save_skill 需要非空的 markdown_content")
         }
 
-        val existing = try {
-            backend.loadSkill(name)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
-        }
+        val existing = backend.loadSkill(name)
         val isBuiltIn = existing?.builtIn == true ||
             AgentSkillStore.defaultBuiltInSkills().any { it.name == name }
         if (isBuiltIn) {
             return errorResult("内置技能「$name」受保护，save_skill 不能覆盖；请改用新的技能名保存自定义流程")
+        }
+        if (existing != null) {
+            val scope = java.util.UUID.nameUUIDFromBytes(
+                (existing.toString() + "\n" + arguments.toString()).toByteArray(Charsets.UTF_8)
+            ).toString()
+            if (context?.approvedSkillScope != scope) {
+                val metadata = buildJsonObject { put("skill_scope", scope); put("skill_name", name) }.toString()
+                return ExtendedToolResult(true, "等待确认覆盖自定义技能「$name」", metadata,
+                    approvalRequest = AgentApprovalRequest(
+                        id = "skill_${java.util.UUID.randomUUID()}", kind = ApprovalKind.SKILL_OVERWRITE,
+                        title = "覆盖自定义技能「$name」", description = "确认后将替换现有技能正文与设置。",
+                        metadataJson = metadata
+                    ))
+            }
+            context.onConsumeSkillApproval()
         }
         // 未显式传 tags 时保留磁盘上已有标签，避免一次正文更新把技能标签清空。
         val tags = if (arguments["tags"] is JsonArray) arguments.strList("tags") else existing?.tags.orEmpty()
@@ -415,6 +428,7 @@ class NovelAgentSkillAndCheckTools(
         val saved = backend.saveSkill(
             SkillSaveInput(
                 name = name,
+                expectedExisting = existing,
                 displayName = displayName,
                 description = description,
                 markdownContent = markdownContent,
@@ -717,7 +731,7 @@ class NovelAgentSkillAndCheckTools(
                         listSkills?.invoke(includeDisabled) ?: error("listSkills 回调未配置")
 
                     override suspend fun loadSkill(name: String): SkillDocument? =
-                        loadSkill?.invoke(name) ?: error("loadSkill 回调未配置")
+                        (loadSkill ?: error("loadSkill 回调未配置"))(name)
 
                     override suspend fun saveSkill(input: SkillSaveInput): SkillDocument =
                         saveSkill?.invoke(input) ?: error("saveSkill 回调未配置")
