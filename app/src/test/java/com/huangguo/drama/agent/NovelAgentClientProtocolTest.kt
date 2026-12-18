@@ -779,7 +779,7 @@ class NovelAgentClientProtocolTest {
                     }
                     val expected = when {
                         limit > 0 -> limit
-                        kind == AgentProviderKind.ANTHROPIC -> maxOf(4096, profile.thinkingEffort.budgetTokens + 1)
+                        kind == AgentProviderKind.ANTHROPIC -> profile.thinkingEffort.budgetTokens + 4096
                         else -> null
                     }
                     assertEquals(expected, options.int(tokenField))

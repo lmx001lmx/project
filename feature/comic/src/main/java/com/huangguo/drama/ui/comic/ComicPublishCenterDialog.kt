@@ -149,7 +149,7 @@ fun ComicPublishCenterDialog(
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
     val busy = isBusy || importInProgress || exportState.running
-    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!busy) onDismiss() }, load = {
+    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!isBusy && !importInProgress) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
             allowOldImages = allowOldImages,
@@ -228,7 +228,7 @@ private fun ComicPublicationOptions(
     val hasBlockingErrors = findings.any { it.severity == ComicPreflightSeverity.ERROR }
     val publishConfig = formState.publishConfig()
 
-    StudioBottomSheet(onDismiss = { if (!busy) onDismiss() }) {
+    StudioBottomSheet(onDismiss = { if (!isBusy && !importInProgress) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -259,7 +259,7 @@ private fun ComicPublicationOptions(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(enabled = !busy, onClick = onDismiss) {
+                    IconButton(enabled = !isBusy && !importInProgress, onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -635,7 +635,7 @@ private fun ComicPublicationOptions(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !isBusy && !importInProgress, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
                 }
             }
         }
