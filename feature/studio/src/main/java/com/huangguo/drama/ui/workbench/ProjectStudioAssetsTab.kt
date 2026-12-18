@@ -396,7 +396,7 @@ internal fun ProjectStudioAssetsTabHost(
         },
         characterAnalyticsSummary = wave3Actions.characterAnalyticsSummary,
         onStatusMessage = { msg -> session.statusBanner = msg },
-        session.turnaroundFilePaths = session.turnaroundFilePaths,
+        turnaroundFilePaths = session.turnaroundFilePaths,
         onBatchGenerateTurnarounds = onBatchGenerateTurnarounds ?: wave2Actions.onGenerateCharacterTurnaround?.let {
             { confirmBatchTurnarounds = true }
         },
