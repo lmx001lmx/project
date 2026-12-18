@@ -65,7 +65,7 @@ suspend fun DramaRepository.splitStoryboardShot(
     val episodeShots = observeEpisodeShots(targetShot.episodeId).first()
         .sortedBy { it.shotIndex }
     val pos = episodeShots.indexOfFirst { it.id == targetShot.id }
-    require(pos >= 0) { "指定分镜不在对应剧集列表中" }
+    require(pos >= 0) { "指定分镜不在对应章节列表中" }
     check(episodeShots[pos] == targetShot) { "分镜已修改，请刷新后重试" }
 
     val (firstDialogue, secondDialogue) = splitTextByPunctuationOrMidpoint(targetShot.dialogue)
@@ -118,7 +118,7 @@ suspend fun DramaRepository.splitStoryboardShot(
 }
 
 /**
- * 合并同一剧集内相邻的两个未锁定分镜：
+ * 合并同一章节内相邻的两个未锁定分镜：
  * - 校验同集、相邻且均未锁定
  * - 拼接台词、旁白、画面提示词与角色列表
  * - 将后一分镜的审片批注迁移至保留分镜
@@ -136,7 +136,7 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     val shotA = findShotByIdWave7(cleanFirstId) ?: error("未找到分镜: $cleanFirstId")
     val shotB = findShotByIdWave7(cleanSecondId) ?: error("未找到分镜: $cleanSecondId")
     require(shotA.episodeId == shotB.episodeId && shotA.projectId == shotB.projectId) {
-        "仅支持合并同一剧集内的分镜"
+        "仅支持合并同一章节内的分镜"
     }
     episodeShotMutationLock(shotA.episodeId).withLock {
 
@@ -237,7 +237,7 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
     val cleanEpisodeId = episodeId.trim()
     val cleanProviderId = providerId.trim()
     val cleanModelName = modelName.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
     require(cleanProviderId.isNotEmpty()) { "供应商 ID 不能为空" }
 
     val targetIds = shotIds.asSequence()
@@ -262,14 +262,14 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
 }
 
 /**
- * 批量删除指定剧集内的未锁定分镜，并在删除后重新连续编排剩余分镜的 `shotIndex`（1..N）。
+ * 批量删除指定章节内的未锁定分镜，并在删除后重新连续编排剩余分镜的 `shotIndex`（1..N）。
  */
 suspend fun DramaRepository.batchDeleteShots(
     episodeId: String,
     shotIds: Collection<String>
 ): Int {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val targetIds = shotIds.asSequence()
         .map { it.trim() }

@@ -271,8 +271,8 @@ private suspend fun DramaRepository.mergeHistory(
 internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
     episodeId: String, confirmedCut: Int? = null, expected: Pair<Episode, List<StoryboardShot>>? = null
 ): Result<Pair<Episode, Episode>> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
+    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
     val rawText = episode.sourceNovelText.ifBlank { episode.synopsis }
     require(rawText.isNotBlank()) { "章节正文与梗概均为空，无法拆分" }
 
@@ -357,8 +357,8 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
     episodeId: String, expectedMusic: Pair<String, String>? = null, useNextMusic: Boolean = false,
     expectedEpisodes: Pair<Episode, Episode>? = null
 ): Result<Episode> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val current = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
+    val current = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
     val episodeSummaries = dao.getEpisodeSummaries(current.projectId)
         .sortedBy { it.episodeNumber }
     val nextSummary = episodeSummaries.firstOrNull { it.episodeNumber == current.episodeNumber + 1 }
@@ -608,7 +608,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
     }
     val maxExistingNumber = episodeSummaries.maxOfOrNull { it.episodeNumber } ?: 0
     val rawEpisodes = listOf(continuation.episode)
-    require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新剧集" }
+    require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新章节" }
     val normalizedEpisodes = rawEpisodes.mapIndexed { idx, ep ->
         val epNumber = if (ep.episodeNumber <= maxExistingNumber) {
             maxExistingNumber + idx + 1
@@ -723,7 +723,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
             budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
         ) }
     }
-    require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何剧集" }
+    require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何章节" }
 
     val charNameToId = mutableMapOf<String, String>()
     existingChars.forEach { existing ->
@@ -870,7 +870,7 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     onlyIfEmpty: Boolean = false,
     expectedProjectId: String? = null
 ): Result<List<StoryboardShot>> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
     val claim = this to episodeId
     check(adaptingChapters.add(claim)) { "本章正在拆解，请勿重复提交" }
     try {
@@ -890,7 +890,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     episodeId: String, targetShotCount: Int, revisionFeedback: String,
     onlyIfEmpty: Boolean, expectedProjectId: String?
 ): List<StoryboardShot> {
-    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
     require(expectedProjectId == null || episode.projectId == expectedProjectId) { "章节归属已变化" }
     val shotsAtStart = dao.getEpisodeShots(episode.id)
     if (onlyIfEmpty && shotsAtStart.isNotEmpty()) return emptyList()
@@ -1195,7 +1195,7 @@ suspend fun runFaithfulBatch(
     var paused: BudgetExceededException? = null
     targetEpisodes.forEachIndexed { index, ep ->
         currentCoroutineContext().ensureActive()
-        val label = "第${ep.episodeNumber}章 ${ep.title.trim()}".trimEnd()
+        val label = chapterDisplayLabel(ep.episodeNumber, ep.title)
         if (paused != null) {
             pending += label
             return@forEachIndexed
@@ -1915,7 +1915,7 @@ internal suspend fun DramaRepository.saveEpisodeSnapshotImpl(
     label: String
 ): Result<EpisodeSnapshot> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
     requireRoomTransaction {
         require(dao.getEpisode(episodeId)?.projectId == projectId) { "章节不存在或不属于指定项目" }
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
@@ -1935,7 +1935,7 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
     episodeId: String,
     snapshotId: String
 ): Result<List<StoryboardShot>> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
     require(snapshotId.isNotBlank()) { "快照 ID 不能为空" }
     val snapshot = episodeSnapshotStore.getSnapshot(episodeId, snapshotId)
         ?: error("未找到指定的分镜快照")

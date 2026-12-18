@@ -104,6 +104,13 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 
+private val chapterPrefix = Regex("""^第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章集]\s*[:：·]?\s*""")
+
+internal fun chapterDisplayLabel(number: Int, title: String): String {
+    val name = title.trim().replaceFirst(chapterPrefix, "")
+    return "第${number}章 $name".trimEnd()
+}
+
 data class StorageUsageReport(
     val exportedVideosBytes: Long,
     val shotClipsBytes: Long,
@@ -321,7 +328,7 @@ class DramaRepository(
         dao.observeEpisodeShots(episodeId).map { list -> list.map { it.toDomain() } }
 
     val queueEpisodeTitles = dao.observeQueueEpisodeTitles().map { rows ->
-        rows.associate { it.id to "第${it.episodeNumber}集 ${it.title}" }
+        rows.associate { it.id to chapterDisplayLabel(it.episodeNumber, it.title) }
     }
 
     fun observeProjectEpisodeProgress(projectId: String): Flow<Map<String, EpisodeShotProgressRow>> =
@@ -357,7 +364,7 @@ class DramaRepository(
             if (snapshotBeforeReplace) {
                 requireNotNull(expectedShots) { "覆盖前必须确认原分镜" }
                 requireRoomTransaction {
-                    val episode = checkNotNull(dao.getEpisode(cleanEpisodeId)) { "分集已删除" }
+                    val episode = checkNotNull(dao.getEpisode(cleanEpisodeId)) { "章节已删除" }
                     check(dao.getEpisodeShots(cleanEpisodeId).map { it.toDomain() } == expectedShots) { "分镜已变更" }
                     saveSnapshotWithTakes(episode.projectId, cleanEpisodeId, "替换分镜前", expectedShots)
                     replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, targetShots, expectedShots)
@@ -958,10 +965,8 @@ class DramaRepository(
      * 编辑类提交（编辑弹窗、预设套用、Agent 改写）专用：按字段合并，不再整行覆盖。
      *
      * 提交对象通常是打开界面时的旧快照；整行 `upsert` 会把期间后台任务写入的
-     * 媒体路径、任务状态与分镜顺序全部回退。这里：
-     * - 创作字段（提示词、对白、时长、景别等）始终采用提交值；
-     * - 生成状态与成片始终以数据库为准；数据库行未变化时接受弹窗中的首帧修改；
-     * - 归属字段（章节、项目、序号）始终以数据库为准；分镜已不存在时不做任何写入。
+     * 媒体路径、任务状态与分镜顺序全部回退。仅当版本一致时接受关键帧修改，
+     * 画面内容变化时清除过期关键帧并重置生成状态。分镜已删除或归属变化时跳过写入。
      *
      * @return 合并后的分镜；分镜不存在时返回 `null`。
      */
@@ -1182,11 +1187,11 @@ class DramaRepository(
         visualPrompt: String = ""
     ): Result<StoryboardShot> = runSuspendCatching {
         val cleanEpisodeId = episodeId.trim()
-        require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+        require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
         var insertedShot: StoryboardShot? = null
         episodeShotMutationLock(cleanEpisodeId).withLock {
             runInRoomTransaction {
-                val episode = dao.getEpisode(cleanEpisodeId)?.toDomain() ?: error("剧集不存在")
+                val episode = dao.getEpisode(cleanEpisodeId)?.toDomain() ?: error("章节不存在")
                 val project = dao.getProject(episode.projectId)?.toDomain()
                 val existingShots = dao.getEpisodeShots(cleanEpisodeId)
                     .map { it.toDomain() }
@@ -1762,10 +1767,10 @@ class DramaRepository(
         episodeId: String,
         storyMemorySummary: String
     ): Result<Episode> = runSuspendCatching {
-        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+        require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
         runInRoomTransaction {
-            check(dao.updateEpisodeMemory(episodeId, storyMemorySummary.trim()) == 1) { "剧集不存在" }
-            dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            check(dao.updateEpisodeMemory(episodeId, storyMemorySummary.trim()) == 1) { "章节不存在" }
+            dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
         }
     }
 
@@ -1809,8 +1814,8 @@ class DramaRepository(
 
     suspend fun analyzeEpisodeNovelFidelity(episodeId: String): Result<NovelFidelityReport> =
         runSuspendCatching {
-            require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
             val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
             val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
             NovelFidelityChecker.analyze(episode, shots, characters)

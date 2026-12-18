@@ -78,7 +78,7 @@ fun DramaRepository.exportActualCostLedgerCsv(
 }
 
 /**
- * 将剧集风格模板 [template] 一键复刻应用到指定项目：
+ * 将漫画风格模板 [template] 一键复刻应用到指定项目：
  * 1. 更新项目 `visualStyle`（若模板 `visualStyleTag` 非空）；
  * 2. 同步全局随机种子至项目风格控制（`updateProjectStyleControls`）；
  * 3. 若模板包含自定义导演预设 JSON，则导入至 [baseDir] 对应的 [PromptPresetStore]。

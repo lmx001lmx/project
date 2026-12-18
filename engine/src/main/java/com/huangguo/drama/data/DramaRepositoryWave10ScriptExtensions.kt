@@ -39,10 +39,10 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     episodeId: String
 ): Result<Int> = runWave10Catching {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-        ?: error("剧集不存在: $cleanEpisodeId")
+        ?: error("章节不存在: $cleanEpisodeId")
     val fidelity = analyzeEpisodeNovelFidelity(cleanEpisodeId).getOrThrow()
     val missingIds = fidelity.missingCharacterIds.toSet()
     if (missingIds.isEmpty()) return@runWave10Catching 0
@@ -100,10 +100,10 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     episodeId: String
 ): Result<Int> = runWave10Catching {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-        ?: error("剧集不存在: $cleanEpisodeId")
+        ?: error("章节不存在: $cleanEpisodeId")
     val project = dao.getProject(episode.projectId)?.toDomain()
         ?: error("项目不存在: ${episode.projectId}")
     val fidelity = analyzeEpisodeNovelFidelity(cleanEpisodeId).getOrThrow()
@@ -263,13 +263,13 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
     require(markdown.isNotBlank()) { "Markdown 分镜脚本内容不能为空" }
 
     val project = dao.getProject(cleanProjectId)?.toDomain()
         ?: error("项目不存在: $cleanProjectId")
     val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-        ?: error("剧集不存在: $cleanEpisodeId")
+        ?: error("章节不存在: $cleanEpisodeId")
     require(episode.projectId == cleanProjectId) { "章节不属于指定项目" }
 
     val characters = dao.getCharacters(cleanProjectId).map { it.toDomain() }
@@ -329,8 +329,8 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
 
 /**
  * 按给定完整章节 ID 顺序重排项目章节，校验 ID 集合完全一致后重新连续编号 `episodeNumber = 1..N`
- * 仅更新序号变动的章节，编号变化时由 DAO 使旧成片失效。
- * 按章节 ID 同步已发布剧集；服化道设定跟随原剧情，跨越插入章节时拆为多个有效区间。
+ * 仅更新序号变动的章节，编号变化时由 DAO 清除旧漫画的导出记录。
+ * 服化道设定跟随原剧情，跨越插入章节时拆为多个有效区间。
  */
 suspend fun DramaRepository.reorderEpisodes(
     projectId: String,

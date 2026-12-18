@@ -283,7 +283,7 @@ private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries:
     for (project in projects) {
         val projectLabel = project.title.ifBlank { "未命名项目" }
         val episodes = try {
-            dao.getProjectEpisodes(project.id)
+            dao.getEpisodeSummaries(project.id)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -291,10 +291,10 @@ private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries:
             emptyList()
         }
         val episodeLabels = episodes.associate { ep ->
-            ep.id to "第${ep.episodeNumber}集 ${ep.title}".trim()
+            ep.id to chapterDisplayLabel(ep.episodeNumber, ep.title)
         }
         val shots = try {
-            dao.getProjectShots(project.id)
+            dao.getShotProjectRefsByProject(project.id)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -319,7 +319,7 @@ private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries:
         }
         for (chapter in chapters) {
             if (chapter.id in ids) chapterLabels += LedgerShotContext(
-                chapter.id, "第${chapter.chapterNumber}章 ${chapter.title}".trim(), project.id, projectLabel
+                chapter.id, chapterDisplayLabel(chapter.chapterNumber, chapter.title), project.id, projectLabel
             )
         }
     }

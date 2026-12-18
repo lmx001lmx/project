@@ -73,7 +73,18 @@ class ChapterFidelityAuditTest {
     }
 
     @Test
-    fun partialFailureAndBudgetPauseReportEveryOutcomeAndStopRequests() = runTest {
+    fun progressUsesCurrentChapterNumberWithoutDuplicatingImportedHeadings() = runTest {
+        val titles = listOf(" 第一章：雨夜 ", "第12集 归途", "第3章", "终章", " ")
+        val rows = titles.mapIndexed { i, title -> EpisodeSummaryRow("e$i", "p", i + 1, title, "") }
+        val labels = mutableListOf<String>()
+        runFaithfulBatch(rows, emptyList(), { _, _, text -> labels += text.substringAfter("：") }) {
+            Result.success(listOf(shot))
+        }
+        assertEquals(listOf("第1章 雨夜", "第2章 归途", "第3章", "第4章 终章", "第5章"), labels)
+    }
+
+    @Test
+    fun partialFailureAndRequestInterruptionReportEveryOutcomeAndStopRequests() = runTest {
         val rows = (1..4).map { EpisodeSummaryRow("e$it", "p", it, "章节$it", "") }
         val requested = mutableListOf<String>()
         val err = runCatching {
@@ -82,12 +93,12 @@ class ChapterFidelityAuditTest {
                 when (id) {
                     "e1" -> Result.success(listOf(shot))
                     "e2" -> Result.failure(IllegalStateException("缺正文"))
-                    else -> Result.failure(BudgetExceededException("超额"))
+                    else -> Result.failure(BudgetExceededException("改编断点无法读取"))
                 }
             }
         }.exceptionOrNull()
         assertTrue(err is BudgetExceededException)
         assertEquals(listOf("e1", "e2", "e3"), requested)
-        for (text in listOf("成功 1", "已拆章", "缺正文", "超额", "章节4")) assertTrue(text in err?.message.orEmpty())
+        for (text in listOf("成功 1", "已拆章", "缺正文", "改编断点无法读取", "章节4")) assertTrue(text in err?.message.orEmpty())
     }
 }

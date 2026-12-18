@@ -55,13 +55,13 @@ internal suspend fun DramaRepository.commitAutomaticShotEdits(
 }
 
 /**
- * 对指定剧集的所有分镜执行提示词云端过审自检（按 [shotIndex] 排序）。
+ * 对指定章节的所有分镜执行提示词云端过审自检（按 [shotIndex] 排序）。
  */
 suspend fun DramaRepository.lintEpisodePrompts(
     episodeId: String
 ): EpisodePromptLintSummary {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
@@ -79,7 +79,7 @@ suspend fun DramaRepository.lintEpisodePrompts(
 }
 
 /**
- * 对指定剧集的未锁定分镜执行提示词一键安全改写并落库。
+ * 对指定章节的未锁定分镜执行提示词一键安全改写并落库。
  *
  * - 严格跳过已锁定镜头（通过 [DramaRepository.getLockedShotIds] 校验）。
  * - 存在实际待改写镜头时，在写回前自动调用 [DramaRepository.saveEpisodeSnapshot] 创建回滚快照。
@@ -93,7 +93,7 @@ suspend fun DramaRepository.autoSanitizeEpisodePrompts(
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
@@ -121,13 +121,13 @@ suspend fun DramaRepository.autoSanitizeEpisodePrompts(
 }
 
 /**
- * 对指定剧集的分镜序列执行节奏、景别与运镜多样性分析（按 [shotIndex] 排序）。
+ * 对指定章节的分镜序列执行节奏、景别与运镜多样性分析（按 [shotIndex] 排序）。
  */
 suspend fun DramaRepository.analyzeEpisodePacing(
     episodeId: String
 ): EpisodePacingReport {
     val cleanEpisodeId = episodeId.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
@@ -135,7 +135,7 @@ suspend fun DramaRepository.analyzeEpisodePacing(
 }
 
 /**
- * 对指定剧集的单调连续镜头执行一键节奏与景别/运镜优化并落库。
+ * 对指定章节的单调连续镜头执行一键节奏与景别/运镜优化并落库。
  *
  * - 严格跳过已锁定镜头（通过 [DramaRepository.getLockedShotIds] 传入优化器并做二次校验）。
  * - 存在实际待修改镜头时，在写回前自动调用 [DramaRepository.saveEpisodeSnapshot] 创建回滚快照。
@@ -149,7 +149,7 @@ suspend fun DramaRepository.autoOptimizeEpisodePacing(
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
