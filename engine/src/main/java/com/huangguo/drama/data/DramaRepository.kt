@@ -348,8 +348,6 @@ class DramaRepository(
     fun episodeShotMutationLock(episodeId: String): Mutex =
         episodeShotMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
 
-    internal fun isVideoGenerating(shotId: String): Boolean = false
-
     suspend fun comicDeletionProtectedPaths(): Set<String> = collectAllReferencedCanonicalPathsWave7(includeComics = false)
 
     suspend fun replaceEpisodeShotsAtomically(
@@ -916,7 +914,7 @@ class DramaRepository(
             require(current.projectId == shot.projectId && current.episodeId == shot.episodeId) { "分镜归属冲突" }
             requireShotEditable(current)
         } else {
-            check(!isShotLocked(shot.id) && !isVideoGenerating(shot.id)) { "分镜已锁定或生成中" }
+            check(!isShotLocked(shot.id)) { "分镜已锁定" }
         }
         val updated = shot.copy(updatedAt = System.currentTimeMillis())
         val saved = if (current == null) updated else updated.invalidateChangedMedia(current)
@@ -1162,7 +1160,7 @@ class DramaRepository(
         require(cleanId.isNotEmpty()) { "分镜 ID 不能为空" }
         return changeShotLocks { current ->
             if (current.remove(cleanId)) return@changeShotLocks false
-            dao.getShot(cleanId)?.let { requireNoVideoWork(it.toDomain()) }
+            dao.getShot(cleanId)?.let { requireNoActiveShotWork(it.toDomain()) }
             current.add(cleanId)
         }
     }
@@ -1300,7 +1298,7 @@ class DramaRepository(
                 val removed = rows.filter { row ->
                     if (row.id !in ids) return@filter false
                     if (!renumber) requireShotEditable(row.toDomain())
-                    row.id !in locked && !isVideoGenerating(row.id) && !row.toDomain().hasActiveVideoWork()
+                    row.id !in locked && !row.toDomain().hasActiveShotWork()
                 }
                 val deleted = removed.mapTo(hashSetOf()) { it.id }
                 if (deleted.isEmpty()) return@runInRoomTransaction deleted
@@ -1313,7 +1311,7 @@ class DramaRepository(
                     var nextIndex = 1
                     val changed = rows.filterNot { it.id in deleted }.mapNotNull { row ->
                         // Leave gaps before a running task rather than changing its persisted input.
-                        if (row.toDomain().hasActiveVideoWork() || isVideoGenerating(row.id)) nextIndex = row.shotIndex
+                        if (row.toDomain().hasActiveShotWork()) nextIndex = row.shotIndex
                         val index = nextIndex++
                         if (row.shotIndex == index) null else row.copy(shotIndex = index, updatedAt = now)
                     }

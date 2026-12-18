@@ -59,7 +59,7 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     val now = System.currentTimeMillis()
     val updatedShots = mutableListOf<StoryboardShot>()
     for (shot in shots) {
-        if (isShotLocked(shot.id) || scriptShotBusy(shot)) continue
+        if (isShotLocked(shot.id) || shot.hasActiveShotWork()) continue
         val corpus = "${shot.visualPrompt}\n${shot.dialogue}\n${shot.narration}"
         val matchedIds = missingCharacters
             .asSequence()
@@ -83,7 +83,7 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
             check(dao.getEpisode(cleanEpisodeId)?.toDomain() == episode &&
                 dao.getCharacters(episode.projectId).map { it.toDomain() } == characters &&
                 dao.getEpisodeShots(cleanEpisodeId).map { it.toDomain() } == shots &&
-                updatedShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "补绑期间分镜已变更，请重试" }
+                updatedShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "补绑期间分镜已变更，请重试" }
             updatedShots.forEach { checkNotNull(saveShotEditableFields(it)) }
         }
     }
@@ -115,7 +115,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
     val scenes = dao.getScenes(episode.projectId).map { it.toDomain() }
     val lockedShotIds = existingShots
-        .filter { isShotLocked(it.id) || scriptShotBusy(it) }
+        .filter { isShotLocked(it.id) || it.hasActiveShotWork() }
         .map { it.id }
         .toSet()
 
@@ -145,7 +145,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                 "修复期间分镜已变更，请重新分析"
             }
             val latestLockedShotIds = latestShots
-                .filter { isShotLocked(it.id) || scriptShotBusy(it) }
+                .filter { isShotLocked(it.id) || it.hasActiveShotWork() }
                 .map { it.id }
                 .toSet()
 
@@ -293,7 +293,7 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
             val existingShots = dao.getEpisodeShots(cleanEpisodeId)
                 .map { it.toDomain() }
                 .sortedBy { it.shotIndex }
-            val lockedShotIds = getLockedShotIds() + existingShots.filter { scriptShotBusy(it) }.map { it.id }
+            val lockedShotIds = getLockedShotIds() + existingShots.filter { it.hasActiveShotWork() }.map { it.id }
             val foreignShotIds = dao.getAllShotProjectRefs()
                 .filter { it.episodeId != cleanEpisodeId }
                 .mapTo(hashSetOf()) { it.id }

@@ -326,7 +326,7 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
         check(dao.getEpisode(episode.id)?.toDomain() == episode &&
             dao.getEpisodeSummaries(episode.projectId) == episodeSummaries &&
             dao.getEpisodeShots(episode.id).map { it.toDomain() } == existingShots) { "拆章期间内容已修改，请重试" }
-        check(existingShots.none { it.projectId != project.id || isShotLocked(it.id) || scriptShotBusy(it) }) {
+        check(existingShots.none { it.projectId != project.id || isShotLocked(it.id) || it.hasActiveShotWork() }) {
             "章节中有锁定、生成中或归属异常的分镜，无法拆章"
         }
         check(dao.getEpisode(secondEpisode.id) == null) { "新章节 ID 冲突，请重试" }
@@ -391,7 +391,7 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
             .map { it.toDomain() }
             .sortedBy { it.shotIndex }
         val now = System.currentTimeMillis()
-        check((currentShots + nextShots).none { it.projectId != current.projectId || isShotLocked(it.id) || scriptShotBusy(it) }) {
+        check((currentShots + nextShots).none { it.projectId != current.projectId || isShotLocked(it.id) || it.hasActiveShotWork() }) {
             "章节中有锁定、生成中或归属异常的分镜，无法合章"
         }
         val leftMusic = getEpisodeBgmPath(current.id)
@@ -895,7 +895,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     val shotsAtStart = dao.getEpisodeShots(episode.id)
     if (onlyIfEmpty && shotsAtStart.isNotEmpty()) return emptyList()
     val originalShots = shotsAtStart.map { it.toDomain() }
-    require(originalShots.none { it.projectId != episode.projectId || isShotLocked(it.id) || scriptShotBusy(it) }) {
+    require(originalShots.none { it.projectId != episode.projectId || isShotLocked(it.id) || it.hasActiveShotWork() }) {
         "章节包含已锁定、生成中或归属异常的分镜，请先检查后重试"
     }
     val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
@@ -950,7 +950,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     val beforeRequest = dao.getEpisodeShots(episode.id)
     if (onlyIfEmpty && beforeRequest.isNotEmpty()) return emptyList()
     check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
-        originalShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "章节或分镜已变更，已取消拆解" }
+        originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "章节或分镜已变更，已取消拆解" }
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val bundle = withContext(checkpointCommit) {
         withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
@@ -1068,7 +1068,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             checkScriptInputs(project, existingChars, existingScenes, summaries, listOf(episode))
             val latestProject = dao.getProject(project.id) ?: error("项目已删除，取消提交改编结果")
             check(previousMemory() == previousSummary && latestShots == shotsAtStart &&
-                originalShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "改编期间分镜或章节已变更，已取消提交" }
+                originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "改编期间分镜或章节已变更，已取消提交" }
             checkGeneratedShots(project.id, listOf(episode), normalizedShots, allCharactersAfterAdapt,
                 existingScenes + newScenesToInsert)
             if (originalShots.isNotEmpty()) {
@@ -1793,7 +1793,7 @@ internal suspend fun DramaRepository.applyBatchReplaceShotsImpl(
         val affectedEpisodeIds = modifiedShots.map { it.episodeId }.distinct()
         lockedShotsMutex.withLock {
             requireRoomTransaction {
-                check(modifiedShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "批量替换期间分镜已锁定或生成中，请重试" }
+                check(modifiedShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "批量替换期间分镜已锁定或生成中，请重试" }
                 for (epId in affectedEpisodeIds) {
                     val before = originals.getValue(epId).sortedBy { it.shotIndex }
                     check(dao.getEpisode(epId)?.projectId == projectId &&
@@ -1955,7 +1955,7 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 val validKeyframe = validateExistingMediaPath(shot.keyframeLocalPath)
                 val missingVideo = validKeyframe.isBlank()
                 // A historical queue state is not a live remote job and must never start polling.
-                val staleJob = shot.hasActiveVideoWork()
+                val staleJob = shot.hasActiveShotWork()
                 val nextStatus = if (staleJob || (shot.status == ShotStatus.COMPLETED && missingVideo)) {
                     ShotStatus.DRAFT
                 } else {
@@ -1982,7 +1982,7 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
     requireRoomTransaction {
         val ownerProjectId = dao.getEpisode(episodeId)?.projectId ?: error("章节已删除")
         check(dao.getEpisodeShots(episodeId).map { it.toDomain() } == currentShots &&
-            (currentShots + normalized).none { isShotLocked(it.id) || scriptShotBusy(it) }) { "分镜已修改、锁定或生成中，请重试" }
+            (currentShots + normalized).none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "分镜已修改、锁定或生成中，请重试" }
         require(dao.getProject(ownerProjectId) != null && snapshot.projectId == ownerProjectId && restoredIds.size == normalized.size &&
             normalized.all { it.projectId == ownerProjectId }) { "快照分镜归属异常" }
         // 全局归属校验必须在事务内完成：快照里的分镜 ID 若已被其他章节（或其他项目）占用，

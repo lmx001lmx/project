@@ -4,7 +4,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.applyRegenerationPrompt
 import com.huangguo.drama.data.generateShotKeyframeImpl
-import com.huangguo.drama.data.hasActiveVideoWork
 import com.huangguo.drama.data.withCommittedShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext

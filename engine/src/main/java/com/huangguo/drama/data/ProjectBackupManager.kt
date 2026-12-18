@@ -1723,7 +1723,7 @@ object ProjectBackupManager {
 
     /** 任务归原工程所有；包括快照在内的副本不得恢复轮询或下载原任务。 */
     private fun StoryboardShot.detachSourceTask(): StoryboardShot {
-        val pending = hasActiveVideoWork()
+        val pending = hasActiveShotWork()
         return copy(
             status = if (pending) ShotStatus.DRAFT else status,
             progressPercent = if (pending) 0 else progressPercent,

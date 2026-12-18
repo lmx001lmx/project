@@ -5,20 +5,20 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.sync.withLock
 
-internal fun StoryboardShot.hasActiveVideoWork() = when (status) {
+internal fun StoryboardShot.hasActiveShotWork() = when (status) {
     ShotStatus.QUEUED, ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING -> true
     else -> false
 }
 
-internal fun DramaRepository.requireNoVideoWork(shot: StoryboardShot) {
-    check(!shot.hasActiveVideoWork() && !isVideoGenerating(shot.id)) {
+internal fun requireNoActiveShotWork(shot: StoryboardShot) {
+    check(!shot.hasActiveShotWork()) {
         "分镜 #${shot.shotIndex} 有在途任务，请等待任务结束"
     }
 }
 
 internal fun DramaRepository.requireShotEditable(shot: StoryboardShot) {
     check(!isShotLocked(shot.id)) { "分镜 #${shot.shotIndex} 已锁定，请先解锁" }
-    requireNoVideoWork(shot)
+    requireNoActiveShotWork(shot)
 }
 
 internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: StoryboardShot): StoryboardShot {
@@ -58,7 +58,7 @@ internal fun StoryboardShot.invalidateChangedMedia(previous: StoryboardShot): St
         sceneId != previous.sceneId || scale != previous.scale || emotionMood != previous.emotionMood
     val textChanged = dialogue != previous.dialogue || narration != previous.narration
     if (!artworkChanged && !textChanged && keyframeLocalPath == previous.keyframeLocalPath) return this
-    check(!previous.hasActiveVideoWork()) { "分镜有在途任务，请等待任务结束" }
+    check(!previous.hasActiveShotWork()) { "分镜有在途任务，请等待任务结束" }
     return copy(
         keyframeLocalPath = if (artworkChanged && previous.keyframeLocalPath == keyframeLocalPath) "" else keyframeLocalPath,
         status = if (artworkChanged) ShotStatus.DRAFT else status,

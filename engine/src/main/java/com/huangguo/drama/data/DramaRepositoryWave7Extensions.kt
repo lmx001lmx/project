@@ -220,7 +220,7 @@ suspend fun DramaRepository.batchSetShotsLocked(
     return changeShotLocks { current ->
         cleanIds.count { id ->
             if (!locked) current.remove(id)
-            else id !in current && !isVideoGenerating(id) && dao.getShot(id)?.toDomain()?.hasActiveVideoWork() != true && current.add(id)
+            else id !in current && dao.getShot(id)?.toDomain()?.hasActiveShotWork() != true && current.add(id)
         }
     }
 }
@@ -251,7 +251,7 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
         val now = System.currentTimeMillis()
         val updates = dao.getEpisodeShots(cleanEpisodeId).mapNotNull { entity ->
             val shot = entity.toDomain()
-            if (shot.id !in targetIds || shot.id in lockedIds || shot.hasActiveVideoWork() || isVideoGenerating(shot.id) ||
+            if (shot.id !in targetIds || shot.id in lockedIds || shot.hasActiveShotWork() ||
                 (shot.providerId == cleanProviderId && shot.modelName == cleanModelName)
             ) return@mapNotNull null
             shot.copy(providerId = cleanProviderId, modelName = cleanModelName, updatedAt = now).toEntity()

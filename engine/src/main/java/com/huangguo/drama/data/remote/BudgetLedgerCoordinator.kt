@@ -239,8 +239,6 @@ object BudgetLedgerCoordinator {
     internal fun canReconcileVideo(item: BudgetReservation): Boolean = item.dispatchStarted &&
         item.videoShotId.isNotBlank() && (item.processId != processId || item.awaitingReconciliation)
 
-    internal fun notifyVideoFinished() { changes.update { it + 1L } }
-
     internal suspend fun markRejected(reservation: BudgetReservation) {
         // Keep the amount reserved during backoff, but a process restart can safely discard it.
         if (reservation.amountCny <= 0.0) return

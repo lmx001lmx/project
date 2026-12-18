@@ -83,8 +83,7 @@ internal fun List<BudgetReservation>.outstandingAfter(entries: List<ActualCostLe
 /** A durable receipt wins over a stranded journal file after an interrupted cleanup. */
 suspend fun DramaRepository.pendingModelCharges(): List<BudgetReservation> = BudgetLedgerCoordinator.withLedgerLock {
     val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
-        .filter { BudgetLedgerCoordinator.canReconcileModel(it) ||
-            (BudgetLedgerCoordinator.canReconcileVideo(it) && !isVideoGenerating(it.videoShotId)) }
+        .filter { BudgetLedgerCoordinator.canReconcileModel(it) || BudgetLedgerCoordinator.canReconcileVideo(it) }
     if (pending.isEmpty()) return@withLedgerLock emptyList()
     pending.outstandingAfter(readActualCostLedgerEntriesImpl(strict = true)).filter { item ->
         if (item.amountCny <= 1e-9) BudgetLedgerCoordinator.releaseReservation(item)
@@ -92,7 +91,7 @@ suspend fun DramaRepository.pendingModelCharges(): List<BudgetReservation> = Bud
     }.sortedByDescending { it.createdAtMs }
 }
 
-/** A supplied ID binds the existing task for polling. This path never submits a new job. */
+/** The original task ID is kept on the receipt for historical video charges. */
 suspend fun DramaRepository.reconcileModelCharge(
     reservationId: String, charged: Boolean, originalTaskId: String = ""
 ): Result<Unit> = runSuspendCatching {
@@ -109,7 +108,7 @@ suspend fun DramaRepository.reconcileModelCharge(
             }
             val taskId = item.acceptedTaskId.ifBlank { supplied }
             if (video) {
-                check(charged || taskId.isBlank()) { "服务商已接单，请续接原任务，不能按未接单释放" }
+                check(charged || taskId.isBlank()) { "服务商已接单，请核实原任务扣费情况，不能按未接单释放" }
                 check(supplied.isBlank() || supplied == taskId) { "原任务 ID 已变化，请刷新核对" }
             }
             val stage = when {

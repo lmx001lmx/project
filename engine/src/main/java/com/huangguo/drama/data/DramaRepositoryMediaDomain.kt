@@ -149,7 +149,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
         beforeDispatch = {
             verifyMediaPlanImage(imgCfg)
-            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId) && !isVideoGenerating(shotId)) {
+            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
                 "分镜已变化或锁定，已取消关键帧生成"
             }
         }
@@ -201,7 +201,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
     saveProducedMedia(generated.localFile, "分镜 $shotId 已删除或变更，已放弃写入关键帧结果") {
         val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
             ?: return@saveProducedMedia null
-        if (latest != shot || isShotLocked(shotId) || latest.hasActiveVideoWork() || isVideoGenerating(shotId)) return@saveProducedMedia null
+        if (latest != shot || isShotLocked(shotId) || latest.hasActiveShotWork()) return@saveProducedMedia null
         val updated = latest.copy(
             keyframeLocalPath = generated.localFile.absolutePath,
             updatedAt = System.currentTimeMillis()

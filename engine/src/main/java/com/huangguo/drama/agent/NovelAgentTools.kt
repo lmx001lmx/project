@@ -8,7 +8,6 @@ import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.generateCharacterPortraitImpl
 import com.huangguo.drama.data.generateSceneConceptArtImpl
 import com.huangguo.drama.data.generateShotKeyframeImpl
-import com.huangguo.drama.data.hasActiveVideoWork
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.autoBindMissingCharactersFromFidelity

@@ -10,9 +10,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.sync.withLock
 
-internal fun DramaRepository.scriptShotBusy(shot: StoryboardShot): Boolean =
-    isVideoGenerating(shot.id) || shot.hasActiveVideoWork()
-
 internal suspend fun <T> DramaRepository.withScriptEditTransaction(block: suspend () -> T): T =
     lockedShotsMutex.withLock { requireRoomTransaction(block) }
 
