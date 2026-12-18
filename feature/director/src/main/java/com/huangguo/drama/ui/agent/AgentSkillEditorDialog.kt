@@ -285,6 +285,7 @@ internal fun AgentSkillEditorDialog(
                     }
                 }
 
+                saveError?.let { Text(it, color = HuangguoColors.ErrorInk) }
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row(

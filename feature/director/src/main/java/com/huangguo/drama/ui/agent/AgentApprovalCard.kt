@@ -68,6 +68,8 @@ internal fun AgentApprovalCard(
     isSubmittingApproval: Boolean,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
 ) {
+    if (approval.kind == ApprovalKind.BUDGET_LIMIT) return
+
     var feedbackText by rememberSaveable(approval.id) { mutableStateOf("") }
 
     Column(

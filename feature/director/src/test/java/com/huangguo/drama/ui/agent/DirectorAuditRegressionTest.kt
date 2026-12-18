@@ -35,7 +35,7 @@ class DirectorAuditRegressionTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun budgetLimitApprovalSupportsContinueCancelAndSubmitLock() {
+    fun retiredBudgetApprovalDoesNotOfferActions() {
         val events = mutableListOf<Triple<String, Boolean, String>>()
         val approval = AgentApprovalRequest(
             id = "apr-budget-1",
@@ -56,16 +56,13 @@ class DirectorAuditRegressionTest {
             }
         }
 
-        composeRule.onNodeWithText("继续执行").performClick()
-        composeRule.onNodeWithText("取消本次任务").performClick()
-
-        assertEquals(2, events.size)
-        assertEquals(Triple("apr-budget-1", true, ""), events[0])
-        assertEquals(Triple("apr-budget-1", false, "取消旧费用确认"), events[1])
+        composeRule.onNodeWithText("继续执行").assertDoesNotExist()
+        composeRule.onNodeWithText("取消本次任务").assertDoesNotExist()
+        assertTrue(events.isEmpty())
     }
 
     @Test
-    fun budgetLimitApprovalDisablesActionsWhileSubmitting() {
+    fun retiredBudgetApprovalStaysHiddenWhileSubmitting() {
         val approval = AgentApprovalRequest(
             id = "apr-budget-lock",
             kind = ApprovalKind.BUDGET_LIMIT,
@@ -83,8 +80,8 @@ class DirectorAuditRegressionTest {
             }
         }
 
-        composeRule.onNodeWithText("正在提交…").assertIsNotEnabled()
-        composeRule.onNodeWithText("取消本次任务").assertIsNotEnabled()
+        composeRule.onNodeWithText("正在提交…").assertDoesNotExist()
+        composeRule.onNodeWithText("取消本次任务").assertDoesNotExist()
     }
 
     @Test

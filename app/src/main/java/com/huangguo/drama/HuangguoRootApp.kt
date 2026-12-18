@@ -354,7 +354,9 @@ fun HuangguoRootApp(
                                 }
                             }
                         },
-                        onGoToModelHub = { modelProjectId = activeProjectId.orEmpty(); navController.navigate(enginesRoute) { launchSingleTop = true } },
+                        onGoToModelHub = { modelProjectId = navController.previousBackStackEntry?.arguments?.getString("projectId")
+                            ?: activeTasks.map { it.projectId }.filter { it.isNotBlank() }.distinct().singleOrNull()
+                            ?: agentCore?.sessionState?.value?.projectId.orEmpty(); navController.navigate(enginesRoute) { launchSingleTop = true } },
                         onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     )
                 }
