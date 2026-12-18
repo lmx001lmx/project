@@ -89,6 +89,23 @@ class LargeProjectDaoProjectionTest {
     }
 
     @Test
+    fun adaptationRequiresAShotBelongingToTheCurrentChapterAndProject() = runTest {
+        dao.upsertProject(makeProject("p", "漫画", 1L))
+        dao.upsertProject(makeProject("other", "其他漫画", 2L))
+        dao.upsertEpisode(makeEpisode("ep", "p", 1, "第一章").copy(exportedComicPath = "/tmp/old.png"))
+        assertFalse(dao.hasAdaptedEpisode("p", "ep"))
+        assertTrue(dao.getAdaptedEpisodeIds("p").isEmpty())
+        dao.upsertShot(makeShot("s", "p", "ep", 1, ShotStatus.DRAFT))
+        assertTrue(dao.hasAdaptedEpisode("p", "ep"))
+        assertEquals(listOf("ep"), dao.getAdaptedEpisodeIds("p"))
+        dao.upsertEpisode(makeEpisode("ep", "other", 1, "第一章"))
+        for (projectId in listOf("p", "other")) {
+            assertFalse(dao.hasAdaptedEpisode(projectId, "ep"))
+            assertTrue(dao.getAdaptedEpisodeIds(projectId).isEmpty())
+        }
+    }
+
+    @Test
     fun multiProjectAndEpisodeProgressAggregation_andEpisodeShotOrdering_areExact() = runTest {
         // Insert 3 projects: proj-1 (multi-episode mixed states), proj-2 (single episode), proj-3 (no shots)
         dao.upsertProject(makeProject("proj-1", "霓虹暗涌", 3000L))

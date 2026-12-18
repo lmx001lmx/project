@@ -343,6 +343,16 @@ interface DramaDao {
     @Query("SELECT id FROM episodes WHERE projectId = :projectId AND episodeNumber = :number LIMIT 2")
     suspend fun episodeIdsAtNumber(projectId: String, number: Int): List<String>
 
+    @Query("""SELECT DISTINCT s.episodeId FROM storyboard_shots s
+        JOIN episodes e ON e.id = s.episodeId AND e.projectId = s.projectId
+        WHERE e.projectId = :projectId""")
+    suspend fun getAdaptedEpisodeIds(projectId: String): List<String>
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM storyboard_shots s
+        JOIN episodes e ON e.id = s.episodeId AND e.projectId = s.projectId
+        WHERE e.projectId = :projectId AND e.id = :episodeId)""")
+    suspend fun hasAdaptedEpisode(projectId: String, episodeId: String): Boolean
+
     @Query("SELECT COUNT(*) FROM storyboard_shots WHERE episodeId = :episodeId")
     suspend fun episodeShotCount(episodeId: String): Int
 

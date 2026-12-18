@@ -925,9 +925,7 @@ class BatchGenerationWorker(
             )
         }
 
-        val validateCompletion: suspend (String) -> Boolean = { epId ->
-            isCurrentEpisodeDelivery(repository, rawProjectId, epId, mode, burnSubtitles)
-        }
+        val loadAdapted: suspend () -> Set<String> = { repository.dao.getAdaptedEpisodeIds(rawProjectId).toHashSet() }
         val resolvedEpisodeIds = if (mode == MODE_BATCH_ADAPT_CHAPTERS) {
             val requested = try {
                 val available = repository.dao.getEpisodeSummaries(rawProjectId).sortedBy { it.episodeNumber }.map { it.id }
@@ -939,7 +937,7 @@ class BatchGenerationWorker(
                 val scope = resolveProjectScope(rawProjectId, mode, targetEpisodeIds, existingCheckpoint) { available }
                 if (scope == null && existingCheckpoint?.projectId == rawProjectId && existingCheckpoint.mode == mode) {
                     // Deleted or moved chapters also invalidate the saved progress when the scope is rejected.
-                    revalidateCompleted(checkpointStore, workName, validateCompletion)
+                    revalidateCompleted(checkpointStore, workName, loadAdapted())
                 }
                 scope
             } catch (ce: CancellationException) {
@@ -999,10 +997,6 @@ class BatchGenerationWorker(
         if (mode == MODE_BATCH_ADAPT_CHAPTERS) {
             val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
             tryPromoteForeground("后台批量拆解章节中", 0, mode)
-            // Keep the persisted scope intact, but avoid reloading the entire book for each skipped chapter.
-            val populated = repository.dao.getProjectEpisodeProgress(rawProjectId)
-                .filter { it.totalShots > 0 }.mapTo(hashSetOf()) { it.episodeId }
-            populated.removeAll(existingCheckpoint?.completedEpisodeIds.orEmpty().toSet())
             val result = executeBatchAdaptChaptersWork(
                 projectId = cleanProjectId,
                 episodeIds = resolvedEpisodeIds,
@@ -1011,8 +1005,8 @@ class BatchGenerationWorker(
                 checkpointStore = checkpointStore,
                 workName = workName,
                 targetShotCount = targetShotCount,
-                validateCompletion = validateCompletion,
-                alreadyPopulated = populated,
+                validateCompletion = { repository.dao.hasAdaptedEpisode(rawProjectId, it) },
+                loadAdapted = loadAdapted,
                 onProgress = { progress ->
                     setProgress(progress)
                     val stage = progress.getString(KEY_STAGE)?.takeIf { it.isNotBlank() } ?: "后台批量拆解章节中"
@@ -1269,32 +1263,22 @@ class BatchGenerationWorker(
                 .distinct()
         }
 
-        suspend fun isCurrentEpisodeDelivery(
-            repository: DramaRepository,
-            projectId: String,
-            episodeId: String,
-            mode: String,
-            burnSubtitles: Boolean
+        private fun revalidateCompleted(
+            store: WorkerCheckpointStore, name: String, adapted: Set<String>, finalScope: List<String>? = null
         ): Boolean {
-            val episode = repository.dao.getEpisode(episodeId)?.takeIf { it.projectId == projectId } ?: return false
-            return repository.dao.getEpisodeShots(episodeId).isNotEmpty() || episode.exportedComicPath.isNotBlank()
-        }
-
-        internal suspend fun revalidateCompleted(
-            store: WorkerCheckpointStore, name: String, valid: suspend (String) -> Boolean
-        ): Boolean {
-            val saved = store.load(name) ?: return true
+            val allPresent = finalScope == null || adapted.containsAll(finalScope)
+            val saved = store.load(name) ?: return allPresent
+            if (finalScope != null && saved.episodeIds != finalScope) return false
             val scope = saved.episodeIds.toHashSet()
-            val done = saved.completedEpisodeIds.distinct().filter { it in scope && valid(it) }
-            if (done == saved.completedEpisodeIds) return true
-            val verified = done.toHashSet()
+            val done = saved.completedEpisodeIds.distinct().filter { it in scope && it in adapted }
+            if (done == saved.completedEpisodeIds && allPresent) return true
             checkNotNull(store.update(name) { current ->
                 if (current == null || current.completedEpisodeIds != saved.completedEpisodeIds ||
                     current.episodeIds != saved.episodeIds) return@update null
-                val firstPending = current.episodeIds.indexOfFirst { it !in verified }
+                val firstPending = current.episodeIds.indexOfFirst { it !in adapted }
                 current.copy(completedEpisodeIds = done,
                     currentIndex = if (firstPending < 0) current.episodeIds.size else firstPending,
-                    progressPercent = done.size * 100 / current.episodeIds.size.coerceAtLeast(1),
+                    progressPercent = current.episodeIds.count { it in adapted } * 100 / current.episodeIds.size.coerceAtLeast(1),
                     lastStage = if (current.paused) current.lastStage else "部分章节的改编结果已失效，需重新处理")
             }) { "重新核对期间断点已变更，请重新恢复" }
             return false
@@ -1383,7 +1367,7 @@ class BatchGenerationWorker(
             workName: String = "",
             targetShotCount: Int = 8,
             validateCompletion: (suspend (String) -> Boolean)? = null,
-            alreadyPopulated: Set<String> = emptySet(),
+            loadAdapted: (suspend () -> Set<String>)? = null,
             onProgress: suspend (Data) -> Unit = {},
             adapter: suspend (
                 projectId: String,
@@ -1401,9 +1385,9 @@ class BatchGenerationWorker(
             val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
             val safeTargetShotCount = targetShotCount.coerceAtLeast(1)
             val resolvedWorkName = workName.ifBlank { "batch_adapt_$cleanProjectId" }
-            if (checkpointStore != null && validateCompletion != null) {
-                revalidateCompleted(checkpointStore, resolvedWorkName, validateCompletion)
-            }
+            val alreadyPopulated = if (checkpointStore != null && loadAdapted != null) {
+                loadAdapted().also { revalidateCompleted(checkpointStore, resolvedWorkName, it) }
+            } else emptySet()
             val existingCheckpoint = checkpointStore?.load(resolvedWorkName)
             val allEpisodeIds = existingCheckpoint?.episodeIds?.takeIf { it.isNotEmpty() } ?: episodeIds
             val doneIds = existingCheckpoint?.completedEpisodeIds?.toMutableList() ?: mutableListOf()
@@ -1420,12 +1404,12 @@ class BatchGenerationWorker(
                 )
             }
 
+            val completed = doneIds.toHashSet()
+            val pendingIndices = allEpisodeIds.indices.filter { allEpisodeIds[it] !in completed && allEpisodeIds[it] !in alreadyPopulated }
+            val total = allEpisodeIds.size
+            val checkedAtStart = total - pendingIndices.size
+            val initialPercent = if (total > 0) checkedAtStart * 100 / total else existingCheckpoint?.progressPercent ?: 0
             if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
-                val pct = if (allEpisodeIds.isNotEmpty()) {
-                    ((doneIds.size.toFloat() / allEpisodeIds.size.toFloat()) * 100f).toInt().coerceIn(0, 100)
-                } else {
-                    existingCheckpoint?.progressPercent ?: 0
-                }
                 checkpointStore?.update(resolvedWorkName) { current ->
                     val base = current ?: WorkerCheckpoint(
                         workName = resolvedWorkName,
@@ -1437,8 +1421,8 @@ class BatchGenerationWorker(
                         projectId = cleanProjectId,
                         episodeIds = allEpisodeIds,
                         completedEpisodeIds = doneIds.toList(),
-                        currentIndex = doneIds.size,
-                        progressPercent = pct,
+                        currentIndex = pendingIndices.firstOrNull() ?: total,
+                        progressPercent = initialPercent,
                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                         paused = current?.paused == true,
                         targetShotCount = safeTargetShotCount,
@@ -1461,11 +1445,6 @@ class BatchGenerationWorker(
                     }
                 }
                 try {
-                    val initialPercent = if (allEpisodeIds.isNotEmpty()) {
-                        ((doneIds.size.toFloat() / allEpisodeIds.size.toFloat()) * 100f).toInt().coerceIn(0, 100)
-                    } else {
-                        existingCheckpoint?.progressPercent ?: 0
-                    }
                     progressChannel.trySend(
                         workDataOf(
                             KEY_PROJECT_ID to cleanProjectId,
@@ -1476,17 +1455,14 @@ class BatchGenerationWorker(
                     )
 
                     if (checkpointStore != null && allEpisodeIds.isNotEmpty()) {
-                        val completed = doneIds.toHashSet()
-                        val pendingIds = allEpisodeIds.filterNot { it in completed || it in alreadyPopulated }
-                        val total = allEpisodeIds.size
                         var adaptedTotal = doneIds.size
 
-                        for ((pendingIndex, epId) in pendingIds.withIndex()) {
+                        for ((pendingIndex, episodeIndex) in pendingIndices.withIndex()) {
                             currentCoroutineContext().ensureActive()
+                            val epId = allEpisodeIds[episodeIndex]
+                            val checked = checkedAtStart + pendingIndex
+                            val checkedPercent = checked * 100 / total
                             if (checkpointStore.load(resolvedWorkName)?.paused == true) {
-                                val pausedPct = ((doneIds.size.toFloat() / total.toFloat()) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 100)
                                 progressChannel.close()
                                 progressJob.join()
                                 return@coroutineScope Result.success(
@@ -1494,15 +1470,12 @@ class BatchGenerationWorker(
                                         KEY_PROJECT_ID to cleanProjectId,
                                         KEY_WORK_NAME to resolvedWorkName,
                                         KEY_STAGE to STAGE_PAUSED,
-                                        KEY_PROGRESS_PERCENT to pausedPct,
+                                        KEY_PROGRESS_PERCENT to checkedPercent,
                                         KEY_OK_COUNT to adaptedTotal
                                     )
                                 )
                             }
                             if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
-                                val timeoutPct = ((doneIds.size.toFloat() / total.toFloat()) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 100)
                                 checkpointStore.update(resolvedWorkName) { current ->
                                     val base = current ?: WorkerCheckpoint(
                                         workName = resolvedWorkName,
@@ -1514,8 +1487,8 @@ class BatchGenerationWorker(
                                         projectId = cleanProjectId,
                                         episodeIds = allEpisodeIds,
                                         completedEpisodeIds = doneIds.toList(),
-                                        currentIndex = doneIds.size,
-                                        progressPercent = timeoutPct,
+                                        currentIndex = episodeIndex,
+                                        progressPercent = checkedPercent,
                                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                                         paused = current?.paused == true,
                                         targetShotCount = safeTargetShotCount,
@@ -1527,7 +1500,7 @@ class BatchGenerationWorker(
                                 return@coroutineScope Result.retry()
                             }
 
-                            val chapterOrdinal = total - pendingIds.size + pendingIndex + 1
+                            val chapterOrdinal = checked + 1
                             val stepRes = adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
                                 val pct = (((chapterOrdinal - 0.5f) / total.toFloat()) * 100f)
                                     .toInt()
@@ -1587,7 +1560,7 @@ class BatchGenerationWorker(
                                     projectId = cleanProjectId,
                                     episodeIds = allEpisodeIds,
                                     completedEpisodeIds = doneIds.toList(),
-                                    currentIndex = doneIds.size,
+                                    currentIndex = pendingIndices.getOrNull(pendingIndex + 1) ?: total,
                                     progressPercent = completedPct,
                                     lastStage = if (current?.paused == true) current.lastStage else stageText,
                                     paused = current?.paused == true,
@@ -1606,7 +1579,7 @@ class BatchGenerationWorker(
                             )
                         }
 
-                        require(validateCompletion == null || revalidateCompleted(checkpointStore, resolvedWorkName, validateCompletion)) {
+                        require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted(), allEpisodeIds)) {
                             "执行期间已有章节失效，请从断点恢复"
                         }
                         progressChannel.close()
