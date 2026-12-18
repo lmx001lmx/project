@@ -50,7 +50,6 @@ fun Wave8StorageAndDiagnosticsCard(
     onExportDiagnosticBundle: () -> Unit,
     modifier: Modifier = Modifier,
     onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
-    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     onNotice: (String) -> Unit = {}
 ) {
     val report = state.storageReport
@@ -182,11 +181,11 @@ fun Wave8StorageAndDiagnosticsCard(
             }
         }
 
-        if (onInspectStorageUsage != null || onCleanupOrphanedTempFiles != null) {
+        if (onInspectStorageUsage != null) {
             HorizontalDivider(color = Wave8CardBorder)
             LocalStorageUsageSection(
                 onInspectStorageUsage = onInspectStorageUsage,
-                onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
+                refreshKey = state.storageReport to state.lastCleanupResult,
                 onNotice = onNotice
             )
         }

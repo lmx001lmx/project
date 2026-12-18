@@ -64,8 +64,6 @@ internal fun StoryboardPipelineTab(
     productionCostEstimate: ProductionCostEstimate? = null,
     onRetryFailed: (episodeId: String) -> Unit = {},
     onEstimateEpisodeCost: (episodeId: String) -> Unit = {},
-    isInsertingShot: Boolean = false,
-    onInsertStoryboardShot: (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Unit = { _, _, _, _, _ -> },
     lockedShotIds: Set<String> = emptySet(),
     onToggleShotLocked: (shotId: String) -> Unit = {},
     onDuplicateShot: (shotId: String) -> Unit = {},
@@ -132,10 +130,6 @@ internal fun StoryboardPipelineTab(
     var dialogError by remember(editingShot) { mutableStateOf<String?>(null) }
     var newShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var creatingShot by remember(selectedEpisodeId) { mutableStateOf(false) }
-    var showInsertShotPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
-    var newShotVisualPrompt by remember(selectedEpisodeId) { mutableStateOf("") }
-    var newShotNarration by remember(selectedEpisodeId) { mutableStateOf("") }
-    var newShotDialogue by remember(selectedEpisodeId) { mutableStateOf("") }
     var shotStatusFilter by remember(selectedEpisodeId) { mutableStateOf("ALL") }
     var wave8MultiSelectMode by remember(selectedEpisodeId) { mutableStateOf(false) }
     var wave8Selection by remember(selectedEpisodeId) { mutableStateOf(Wave8StoryboardSelectionState()) }
@@ -282,16 +276,7 @@ internal fun StoryboardPipelineTab(
                             editingShot = newShot
                             newShotId = newShot.id
                         },
-                        showInsertShotPanel = showInsertShotPanel,
-                        onShowInsertShotPanelChange = { showInsertShotPanel = it },
-                        newShotVisualPrompt = newShotVisualPrompt,
-                        onNewShotVisualPromptChange = { newShotVisualPrompt = it },
-                        newShotNarration = newShotNarration,
-                        onNewShotNarrationChange = { newShotNarration = it },
-                        newShotDialogue = newShotDialogue,
-                        onNewShotDialogueChange = { newShotDialogue = it },
-                        isInsertingShot = isInsertingShot,
-                        onInsertStoryboardShot = onInsertStoryboardShot,
+                        isInsertingShot = creatingShot,
                         onRetryFailed = onRetryFailed,
                         productionCostEstimate = productionCostEstimate,
                         isEstimatingCost = isEstimatingCost,

@@ -65,7 +65,6 @@ internal class ProjectStudioSessionState {
     var isBatchAdaptingFaithfully by mutableStateOf(false)
     var isExtractingStoryBible by mutableStateOf(false)
     var isUpdatingNovelSource by mutableStateOf(false)
-    var isInsertingShot by mutableStateOf(false)
     var isExportingMarkdown by mutableStateOf(false)
     var isCleaningCache by mutableStateOf(false)
     var isContinuingNextEpisode by mutableStateOf(false)

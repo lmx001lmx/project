@@ -12,7 +12,6 @@ import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
-import com.huangguo.drama.data.remote.GeneratedKeyframeResult
 import com.huangguo.drama.data.remote.ModelSubmission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +23,6 @@ import java.io.IOException
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -1459,9 +1457,9 @@ class ComicGenerationPipeline(
 
         val wholeBook = if (allPrimaries) ComicPublicationSelection(requireNotNull(expectedChapters), allPrimaries = true) else null
         val selected = if (wholeBook != null) {
-            wholeBook.reload(comicStore, projectId).also {
-                check(it.map { chapter -> chapter.id } == chapterIds) { "主稿顺序已变化，请重新选择" }
-            }
+            val current = wholeBook.reload(comicStore, projectId).associateBy { it.id }
+            check(current.keys == chapterIds.toSet()) { "全书主稿已变化，请重新选择" }
+            chapterIds.map { current.getValue(it) }
         } else chapterIds.map { chapterId ->
             currentCoroutineContext().ensureActive()
             comicStore.loadChapter(projectId, chapterId)

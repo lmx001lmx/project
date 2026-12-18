@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
-
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -55,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+
 
 @Composable
 fun WorkbenchProjectsScreen(
@@ -424,8 +424,6 @@ fun WorkbenchProjectsScreen(
                         activeTags = activeTags,
                         effectiveSelectedTag = effectiveSelectedTag,
                         hasSearchQuery = trimmedSearchQuery.isNotEmpty(),
-                        isImportingBackup = isImportingBackup,
-                        isImportingPortableZip = isImportingPortableZip,
                         onSelectLifecycleTab = { tab ->
                             activeLifecycleTab = tab
                             if (tab == ProjectLifecycleFilterTab.TRASH) {
@@ -437,19 +435,6 @@ fun WorkbenchProjectsScreen(
                             activeLifecycleTab = ProjectLifecycleFilterTab.ACTIVE
                             selectedTag = null
                             searchQuery = ""
-                        },
-                        onTriggerImportBackup = {
-                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        },
-                        onTriggerImportPortableZip = {
-                            importPortableZipLauncher.launch(
-                                arrayOf(
-                                    "application/zip",
-                                    "application/x-zip-compressed",
-                                    "application/octet-stream",
-                                    "*/*"
-                                )
-                            )
                         }
                     )
                 }
@@ -678,15 +663,16 @@ fun WorkbenchProjectsScreen(
         }
 
         pendingPurgeProject?.let { target ->
-            ProjectPurgeTrashDialog(
+            ProjectPermanentDeleteDialog(
                 target = target,
                 onDismiss = { pendingPurgeProject = null },
-                onConfirmPurge = { purged ->
+                fromTrash = true,
+                onConfirmDelete = { purged ->
                     pendingPurgeProject = null
-                    if (editingProjectId == purged.id) {
+                    if (editingProjectId == purged) {
                         editingProjectId = null
                     }
-                    onPurgeTrashedProject(purged.id)
+                    onPurgeTrashedProject(purged)
                 }
             )
         }

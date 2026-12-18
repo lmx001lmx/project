@@ -69,7 +69,6 @@ import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSessionSummary
-import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicChapter
@@ -88,7 +87,6 @@ import com.huangguo.drama.ui.comic.ComicBibleSheet
 import com.huangguo.drama.ui.comic.ComicCreationDialog
 import com.huangguo.drama.ui.comic.ComicCreationRequest
 import com.huangguo.drama.ui.comic.ComicLibraryData
-import com.huangguo.drama.ui.comic.ComicOmnibusDialog
 import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
 import com.huangguo.drama.ui.comic.ComicThumbnail
@@ -188,7 +186,6 @@ fun AgentDirectorScreen(
     onComicPublicationSettings: (ComicChapter, String, Boolean) -> Unit = { _, _, _ -> },
     onInsertComicPanel: (ComicChapter, ComicPanel, Int) -> Unit = { _, _, _ -> },
     onRestoreComicPanelImage: (ComicChapter, String, String) -> Unit = { _, _, _ -> },
-    onExportComicOmnibus: (List<String>, String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onReplaceComicPanelImage: ((panelId: String) -> Unit)? = null,
     onToggleComicReadingDirection: (ComicReadingDirection) -> Unit = {},
     onInspectComicQuality: (autoHeal: Boolean, panelId: String?) -> Unit = { _, _ -> },
@@ -300,22 +297,12 @@ fun AgentDirectorScreen(
     }
     val panelProgress = if (currentChapters.isEmpty()) null else
         "${currentChapters.sumOf { it.readyPanelCount }}/${currentChapters.sumOf { it.panelCount }} 格"
-    var showOmnibus by rememberSaveable(sessionState.projectId) { mutableStateOf(false) }
-    val openOmnibus: (() -> Unit)? = if (busy || currentChapters.isEmpty()) null else ({ showOmnibus = true })
-    if (showOmnibus && currentChapters.isNotEmpty()) {
-        ComicOmnibusDialog(
-            chapters = currentChapters,
-            initialTitle = activeProject?.title.orEmpty(),
-            isBusy = busy,
-            onDismiss = { showOmnibus = false },
-            onConfirm = { ids, title, pdf, cbz, cover ->
-                if (!busy) {
-                    showOmnibus = false
-                    onExportComicOmnibus(ids, title, pdf, cbz, cover)
-                }
-            }
-        )
-    }
+    var openComicWorksHub by rememberSaveable(sessionState.projectId) { mutableStateOf(false) }
+    val openOmnibus: (() -> Unit)? = if (busy || currentChapters.isEmpty()) null else ({
+        openComicWorksHub = true
+        if (activeComic == null) onSelectComicChapter(currentChapters.first().id)
+        activeSubPage = AgentSubPage.COMIC_READER
+    })
     val hasComicSourceText = activeProject != null && availableComicChapterNumbers.isNotEmpty()
     val comicWorkCount = maxOf(currentChapters.size, if (activeComic != null) 1 else 0)
     val hasComicWorks = comicWorkCount > 0
@@ -876,7 +863,11 @@ fun AgentDirectorScreen(
                     projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle } ?: sessionState.projectTitle,
                     openPublication = openComicExport && !isComicBusy,
                     openPanelId = openComicPanel.takeUnless { isComicBusy },
-                    onReaderTargetOpened = onComicProjectOpened,
+                    openWorksHub = openComicWorksHub,
+                    onReaderTargetOpened = {
+                        openComicWorksHub = false
+                        onComicProjectOpened()
+                    },
                     chapters = currentChapters,
                     isBusy = isComicBusy,
                     statusMessage = comicStatusMessage,
@@ -913,7 +904,6 @@ fun AgentDirectorScreen(
                     onPublicationSettings = onComicPublicationSettings,
                     onInsertPanel = onInsertComicPanel,
                     onRestorePanelImage = onRestoreComicPanelImage,
-                    onExportOmnibus = onExportComicOmnibus,
                     onReplacePanelImage = onReplaceComicPanelImage,
                     onToggleReadingDirection = onToggleComicReadingDirection,
                     onInspectChapterQuality = onInspectComicQuality,
@@ -977,13 +967,6 @@ fun AgentDirectorScreen(
             },
             onDiscardIncompleteBatch = onDiscardIncompleteComicBatch,
             onDismiss = { showComicCreationDialog = false },
-            onConfirm = { chapterNumber, format, artStyle ->
-                showComicCreationDialog = false
-                scope.launch {
-                    onCreateComicRequest(ComicCreationRequest(chapterNumbers = listOf(chapterNumber), format = format, artStyle = artStyle))
-                }
-                activeSubPage = AgentSubPage.COMIC_READER
-            },
             onConfirmRequest = { request ->
                 onCreateComicRequest(request)
                 showComicCreationDialog = false

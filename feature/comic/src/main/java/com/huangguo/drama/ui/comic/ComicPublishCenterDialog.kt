@@ -60,6 +60,7 @@ import com.huangguo.drama.comic.ComicPreflightFinding
 import com.huangguo.drama.comic.ComicPublishPreflightChecker
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
+import androidx.compose.material3.Checkbox
 
 enum class ComicPublishBundleAction(val label: String, val subtitle: String) {
     STANDARD_PDF_CBZ("标准成品合集 (PDF / CBZ)", "带封面与完整气泡排版，兼容阅读器与发行平台"),
@@ -89,6 +90,16 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
     var compressionQuality by mutableIntStateOf(95)
     var exportFormat by mutableStateOf(ComicExportFormat.PNG)
     var allowOldImages by mutableStateOf(false)
+    var exportPdf by mutableStateOf(true)
+    var exportCbz by mutableStateOf(true)
+    var includeCoverAndToc by mutableStateOf(true)
+    var orderedChapterIds by mutableStateOf(chapters.map { it.id })
+    fun moveChapter(index: Int, offset: Int) {
+        val destination = index + offset
+        if (destination in orderedChapterIds.indices) {
+            orderedChapterIds = orderedChapterIds.toMutableList().apply { add(destination, removeAt(index)) }
+        }
+    }
 
     fun publishConfig(): ComicBookPublishConfig = ComicBookPublishConfig(
         seriesTitle = seriesTitle.trim(),
@@ -102,7 +113,11 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
         maxStripHeightPx = maxStripHeightPx,
         compressionQuality = compressionQuality.coerceIn(50, 100),
         exportFormat = exportFormat,
-        allowOldImages = allowOldImages
+        allowOldImages = allowOldImages,
+        exportPdf = exportPdf,
+        exportCbz = exportCbz,
+        includeCoverAndToc = includeCoverAndToc,
+        orderedChapterIds = orderedChapterIds
     )
 }
 
@@ -288,6 +303,38 @@ private fun ComicPublicationOptions(
                             }
                         }
                     }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("标准合集格式与装订顺序", fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(modifier = Modifier.testTag("comic_publish_pdf"), checked = formState.exportPdf, enabled = !busy,
+                                    onCheckedChange = { formState.exportPdf = it })
+                                Text("PDF")
+                                Checkbox(modifier = Modifier.testTag("comic_publish_cbz"), checked = formState.exportCbz, enabled = !busy,
+                                    onCheckedChange = { formState.exportCbz = it })
+                                Text("CBZ")
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(modifier = Modifier.testTag("comic_publish_cover_toc"), checked = formState.includeCoverAndToc, enabled = !busy,
+                                    onCheckedChange = { formState.includeCoverAndToc = it })
+                                Text("附带单行本封面与目录页")
+                            }
+                            if (!formState.exportPdf && !formState.exportCbz) {
+                                Text("请至少选择 PDF 或 CBZ", color = HuangguoColors.ErrorInk)
+                            }
+                            formState.orderedChapterIds.forEachIndexed { index, id ->
+                                val selectedChapter = chapters.first { it.id == id }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("第 ${selectedChapter.chapterNumber} 话 · ${selectedChapter.title}",
+                                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    TextButton(modifier = Modifier.testTag("comic_publish_up_$id"), enabled = !busy && index > 0,
+                                        onClick = { formState.moveChapter(index, -1) }) { Text("上移") }
+                                    TextButton(modifier = Modifier.testTag("comic_publish_down_$id"), enabled = !busy && index < formState.orderedChapterIds.lastIndex,
+                                        onClick = { formState.moveChapter(index, 1) }) { Text("下移") }
+                                }
+                            }
+                        }
+                    }
                     // 1. 发布前质检结果
                     item {
                         if (findings.isEmpty()) {
@@ -469,7 +516,8 @@ private fun ComicPublicationOptions(
                     items(ComicPublishBundleAction.entries) { action ->
                         val allowAction = !busy &&
                             (action == ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE ||
-                                (!hasBlockingErrors && !(action == ComicPublishBundleAction.STANDARD_PDF_CBZ && hasMixedDirections)))
+                                (!hasBlockingErrors && !(action == ComicPublishBundleAction.STANDARD_PDF_CBZ && hasMixedDirections) &&
+                                    (action != ComicPublishBundleAction.STANDARD_PDF_CBZ || formState.exportPdf || formState.exportCbz)))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

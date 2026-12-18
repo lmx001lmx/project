@@ -7,11 +7,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
 import kotlin.concurrent.withLock
@@ -306,26 +303,7 @@ class ComicBibleStore(private val rootFilesDir: File) {
     }
 
     private fun writeAtomically(target: File, content: String) {
-        val parent = target.parentFile ?: throw IOException("No parent directory for ${target.path}")
-        if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
-            throw IOException("Failed to create directory: ${parent.path}")
-        }
-        val tmp = File.createTempFile(".${target.name}.", ".tmp", parent)
-        try {
-            FileOutputStream(tmp).use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
-                out.flush()
-                out.fd.sync()
-            }
-            try {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!tmp.renameTo(target)) throw IOException("无法保存角色圣经文件")
-            }
-        } catch (err: Throwable) {
-            runCatching { if (tmp.exists()) tmp.delete() }
-            throw err
-        }
+        com.huangguo.drama.media.writeTextAtomically(target, content)
     }
 
     companion object {

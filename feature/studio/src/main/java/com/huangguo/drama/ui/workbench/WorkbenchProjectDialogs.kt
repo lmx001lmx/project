@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +42,7 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
+
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -195,82 +195,18 @@ internal fun CreateDramaProjectDialog(
 internal fun ProjectPermanentDeleteDialog(
     target: DramaProject,
     onDismiss: () -> Unit,
-    onConfirmDelete: (String) -> Unit
+    onConfirmDelete: (String) -> Unit,
+    fromTrash: Boolean = false
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        titleContentColor = HuangguoColors.TextPrimary,
-        textContentColor = HuangguoColors.TextSecondary,
-        title = {
-            Text(
-                text = "确认删除项目「${target.title}」？",
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(text = "将永久删除该项目及其本地漫画素材，此操作不可恢复。")
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirmDelete(target.id) }) {
-                Text(
-                    text = "确认删除",
-                    color = HuangguoColors.CrimsonHot,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(
-                    text = "取消",
-                    color = HuangguoColors.TextSecondary
-                )
-            }
-        }
+    DestructiveActionDialog(
+        title = "确认删除项目「${target.title}」？",
+        message = if (fromTrash) "将永久清除该项目、项目本地素材及回收站记录，此操作不可恢复。"
+            else "将永久删除该项目及其本地漫画素材，此操作不可恢复。",
+        onDismiss = onDismiss,
+        onConfirm = { onConfirmDelete(target.id) },
+        confirmLabel = if (fromTrash) "彻底删除" else "确认删除"
     )
 }
-
-@Composable
-internal fun ProjectPurgeTrashDialog(
-    target: DramaProject,
-    onDismiss: () -> Unit,
-    onConfirmPurge: (DramaProject) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        titleContentColor = HuangguoColors.TextPrimary,
-        textContentColor = HuangguoColors.TextSecondary,
-        title = {
-            Text(
-                text = "确认彻底删除「${target.title}」？",
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(text = "将永久清除该项目、项目本地素材及回收站记录，此操作不可恢复。")
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirmPurge(target) }) {
-                Text(
-                    text = "彻底删除",
-                    color = HuangguoColors.CrimsonHot,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(
-                    text = "取消",
-                    color = HuangguoColors.TextSecondary
-                )
-            }
-        }
-    )
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProjectTagsEditorDialog(

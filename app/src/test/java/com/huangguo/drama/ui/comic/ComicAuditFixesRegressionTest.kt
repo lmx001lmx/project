@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -79,6 +80,41 @@ class ComicAuditFixesRegressionTest {
         composeRule.runOnIdle {
             assertEquals(action, exportedAction)
             assertEquals(80, exportedConfig?.compressionQuality)
+        }
+    }
+
+    @Test
+    fun centralPublicationRetainsFormatsCoverAndCustomOrder() {
+        val first = readyChapter(ComicFormat.WEBTOON_STRIP)
+        val second = first.copy(id = "ch-2", chapterNumber = 2, title = "第二话")
+        var exported: ComicBookPublishConfig? = null
+        val exportTag = "comic_publish_export_${ComicPublishBundleAction.STANDARD_PDF_CBZ.name}"
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicPublishCenterDialog("选集", listOf(first, second), onDismiss = {},
+                    onExportBundle = { _, config -> exported = config })
+            }
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("发布预检与多平台导出中心").fetchSemanticsNodes().isNotEmpty()
+        }
+        fun clickTag(tag: String) {
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(tag))
+            composeRule.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+        }
+        clickTag("comic_publish_pdf")
+        clickTag("comic_publish_cbz")
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
+        composeRule.onNodeWithTag(exportTag).assertIsNotEnabled()
+        clickTag("comic_publish_cbz")
+        clickTag("comic_publish_cover_toc")
+        clickTag("comic_publish_up_ch-2")
+        clickTag(exportTag)
+        composeRule.runOnIdle {
+            assertEquals(false, exported?.exportPdf)
+            assertEquals(true, exported?.exportCbz)
+            assertEquals(false, exported?.includeCoverAndToc)
+            assertEquals(listOf("ch-2", "ch-1"), exported?.orderedChapterIds)
         }
     }
 

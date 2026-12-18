@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
-
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
 
 @Composable
 internal fun ScriptAndAiSplitTab(
@@ -283,6 +283,7 @@ internal fun ScriptAndAiSplitTab(
                 project = project,
                 episodes = episodes,
                 unadaptedEpisodeIds = unadaptedEpisodeIds,
+                selectedEpisodeIds = selectedDeleteEpIds,
                 currentEp = currentEp,
                 activeAspectRatio = activeAspectRatio,
                 isGenerating = isGenerating,
@@ -471,7 +472,6 @@ internal fun ScriptAndAiSplitTab(
         scriptEpisodesSection(
             episodes = episodes,
             filteredEpisodes = filteredEpisodes,
-            unadaptedEpisodeIds = unadaptedEpisodeIds,
             chapterFidelityFilter = chapterFidelityFilter,
             fidelityReportsByEpisode = fidelityReportsByEpisode,
             episodeProgressById = episodeProgressById,
@@ -490,8 +490,6 @@ internal fun ScriptAndAiSplitTab(
             },
             onClearSelection = { selectedDeleteEpIds = emptySet() },
             isBatchDeletingEpisodes = isBatchDeletingEpisodes,
-            faithfulTargetShots = faithfulTargetShots,
-            onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,
             onBatchDeleteEpisodes = onBatchDeleteEpisodes,
             isContinuingNext = isContinuingNext,
             isGenerating = isGenerating,

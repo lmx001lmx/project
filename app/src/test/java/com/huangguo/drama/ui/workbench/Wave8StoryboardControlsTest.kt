@@ -3,7 +3,6 @@ package com.huangguo.drama.ui.workbench
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -204,20 +203,14 @@ class Wave8StoryboardControlsTest {
     fun shotCardActionRowInvokesComicActionsAndRespectsDisabledState() {
         val events = mutableListOf<String>()
         var canMerge by mutableStateOf(true)
-        var canUp by mutableStateOf(true)
-        var canDown by mutableStateOf(false)
 
         composeRule.setContent {
             HuangguoTheme {
                 Wave8ShotCardActionRow(
                     shotId = "shot_8",
                     canMergeNext = canMerge,
-                    canMoveUp = canUp,
-                    canMoveDown = canDown,
                     onSplitShot = { events += "split:$it" },
                     onMergeWithNext = { events += "merge:$it" },
-                    onMoveUp = { events += "up" },
-                    onMoveDown = { events += "down" },
                     onOpenAiRewrite = { events += "rewrite:$it" },
                 )
             }
@@ -225,30 +218,24 @@ class Wave8StoryboardControlsTest {
 
         composeRule.onNodeWithText("导入音频").assertDoesNotExist()
         composeRule.onNodeWithText("口型回滚").assertDoesNotExist()
+        composeRule.onNodeWithText("上移").assertDoesNotExist()
+        composeRule.onNodeWithText("下移").assertDoesNotExist()
         composeRule.onNodeWithTag(WAVE8_ACTION_SPLIT_TAG).performScrollTo().performClick()
         composeRule.onNodeWithTag(WAVE8_ACTION_MERGE_NEXT_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_UP_TAG).performScrollTo().performClick()
-        composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsNotEnabled()
         composeRule.onNodeWithTag(WAVE8_ACTION_AI_REWRITE_TAG).performScrollTo().performClick()
 
         assertEquals(
             listOf(
                 "split:shot_8",
                 "merge:shot_8",
-                "up",
                 "rewrite:shot_8",
             ),
             events
         )
 
         canMerge = false
-        canUp = false
-        canDown = true
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag(WAVE8_ACTION_MERGE_NEXT_TAG).assertIsNotEnabled()
-        composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_UP_TAG).assertIsNotEnabled()
-        composeRule.onNodeWithTag(WAVE8_ACTION_MOVE_DOWN_TAG).assertIsEnabled().performScrollTo().performClick()
-        assertEquals("down", events.last())
     }
 }

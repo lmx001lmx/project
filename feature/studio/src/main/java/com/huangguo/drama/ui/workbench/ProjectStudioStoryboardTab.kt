@@ -37,7 +37,6 @@ internal fun ProjectStudioStoryboardTabHost(
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
-    onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)? = null,
     lockedShotIds: Set<String>,
     onToggleShotLocked: (suspend (shotId: String) -> Boolean)? = null,
     onDuplicateShot: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
@@ -131,15 +130,6 @@ internal fun ProjectStudioStoryboardTabHost(
                 estimating = true
             }
         },
-        isInsertingShot = session.isInsertingShot,
-        onInsertStoryboardShot = storyboardWiringOnInsertStoryboardShot(
-            project,
-            allShots,
-            onSaveShot,
-            onInsertStoryboardShot,
-            scope,
-            session,
-        ),
         lockedShotIds = lockedShotIds,
         onToggleShotLocked = storyboardWiringOnToggleShotLocked(
             onToggleShotLocked,

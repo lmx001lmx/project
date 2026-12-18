@@ -2221,22 +2221,14 @@ class ComicBookStore(
     }
 
     private fun writeFileAtomically(target: File, content: String, task: Task?) {
-        val parent = target.parentFile
-            ?: throw IOException("Target file has no parent directory: ${target.path}")
-        ensureDirectory(parent)
-        val tmp = File.createTempFile(".${target.name}.", ".tmp", parent)
-        try {
-            FileOutputStream(tmp).use { fos ->
-                fos.write(content.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                fos.fd.sync()
+        com.huangguo.drama.media.writeFileAtomically(
+            target,
+            replace = replaceRecord,
+            withCommit = { commit ->
+                if (task != null) checkOwner(task)
+                commit()
             }
-            if (task != null) checkOwner(task)
-            replaceRecord(tmp, target)
-        } catch (error: Throwable) {
-            runCatching { if (tmp.exists()) tmp.delete() }
-            throw error
-        }
+        ) { it.write(content.toByteArray(Charsets.UTF_8)) }
     }
 
     private fun ensureDirectory(dir: File) {
@@ -2434,7 +2426,7 @@ class ComicBookStore(
     }
 
     private fun normalizeFidelityText(text: String): String =
-        text.lowercase(Locale.ROOT).replace(FIDELITY_STRIP_REGEX, "")
+        ComicDialogueRules.normalize(text)
 
     private fun fidelityRawNorm(raw: String): FidelityRawNorm {
         val normalized = normalizeFidelityText(raw)
@@ -2465,8 +2457,7 @@ class ComicBookStore(
             if (dialogue.isEmpty()) return@mapNotNull null
             val end = match.range.first
             val prefix = sourceText.substring((end - 40).coerceAtLeast(0), end)
-            val speaker = FIDELITY_EXPLICIT_SPEAKER.find(prefix)?.groupValues?.get(1)
-                ?.takeUnless { it in FIDELITY_SPEAKER_EXCLUDES }.orEmpty()
+            val speaker = ComicDialogueRules.namedSpeaker(prefix)
             val line = normalizeFidelityText(dialogue).ifBlank { dialogue }
             FidelityExpectedDialogue(dialogue = dialogue, speaker = speaker, line = line)
         }.toList()
@@ -3711,18 +3702,8 @@ class ComicBookStore(
         private const val MEDIA_DIR_NAME = "media"
         private const val EXPORTS_DIR_NAME = "exports"
         internal const val TRASH_DIR_NAME = ".trash"
-        private const val FIDELITY_SPEECH_CUE =
-            "(?:也|又|抬起头|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?" +
-                "(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)"
-        private val FIDELITY_DIALOGUE_REGEX = Regex("""([“「『"])([^”」』"]+)([”」』"])""")
-        private val FIDELITY_STRIP_REGEX = Regex("""[\s\p{P}，。！？、；：“”‘’「」『』（）【】《》…—·~～]""")
-        private val FIDELITY_EXPLICIT_SPEAKER = Regex(
-            "(?:^|[\\s，。！？、；”」』\"])([\\u4e00-\\u9fa5A-Za-z0-9]{0,8}?)(?:" +
-                FIDELITY_SPEECH_CUE + "|\\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))" +
-                "\\s*[：:,，]?\\s*$",
-            RegexOption.IGNORE_CASE
-        )
-        private val FIDELITY_SPEAKER_EXCLUDES = setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然")
+        private val FIDELITY_DIALOGUE_REGEX = ComicDialogueRules.dialogueRegex
+        private val FIDELITY_STRIP_REGEX = ComicDialogueRules.stripRegex
         private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.(png|jpg|jpeg|webp)$")
         private val CANDIDATE_FILE_REGEX = Regex("^(.+)_cand_[A-Za-z0-9-]+\\.(png|jpg|jpeg|webp)$")

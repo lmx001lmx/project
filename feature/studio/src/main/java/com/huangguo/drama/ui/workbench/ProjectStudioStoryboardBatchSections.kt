@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,19 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
-import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.MangoGradientButton
-import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.UUID
 
@@ -51,16 +47,7 @@ internal fun StoryboardBatchAndDirectorSection(
     isBatchGenerating: Boolean,
     onBatchGenerate: (String) -> Unit,
     onStartCreateShot: (StoryboardShot) -> Unit,
-    showInsertShotPanel: Boolean,
-    onShowInsertShotPanelChange: (Boolean) -> Unit,
-    newShotVisualPrompt: String,
-    onNewShotVisualPromptChange: (String) -> Unit,
-    newShotNarration: String,
-    onNewShotNarrationChange: (String) -> Unit,
-    newShotDialogue: String,
-    onNewShotDialogueChange: (String) -> Unit,
     isInsertingShot: Boolean,
-    onInsertStoryboardShot: (String, Int?, String, String, String) -> Unit,
     onRetryFailed: (String) -> Unit,
     productionCostEstimate: ProductionCostEstimate?,
     isEstimatingCost: Boolean,
@@ -92,7 +79,7 @@ internal fun StoryboardBatchAndDirectorSection(
                 .clip(RoundedCornerShape(14.dp))
                 .background(HuangguoColors.SurfaceCard)
                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                .clickable {
+                .clickable(enabled = !isInsertingShot) {
                     val nextIndex = (shots.maxOfOrNull { it.shotIndex } ?: 0) + 1
                     onStartCreateShot(
                         StoryboardShot(
@@ -120,13 +107,6 @@ internal fun StoryboardBatchAndDirectorSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ChipButton(
-            label = if (showInsertShotPanel) "收起新增分镜" else "+ 新增分镜",
-            selected = showInsertShotPanel,
-            enabled = !isInsertingShot
-        ) {
-            onShowInsertShotPanelChange(!showInsertShotPanel)
-        }
         val failedShotCountInline = episodeProgressById[selectedEpisodeId]?.failedShots
             ?: shots.count { it.status == ShotStatus.FAILED }
         if (failedShotCountInline > 0) {
@@ -137,38 +117,7 @@ internal fun StoryboardBatchAndDirectorSection(
             ) { onRetryFailed(selectedEpisodeId) }
         }
     }
-    if (showInsertShotPanel) {
-        Spacer(modifier = Modifier.height(8.dp))
-        QuickInsertShotPanel(
-            visualPrompt = newShotVisualPrompt,
-            onVisualPromptChange = { onNewShotVisualPromptChange(it) },
-            narration = newShotNarration,
-            onNarrationChange = { onNewShotNarrationChange(it) },
-            dialogue = newShotDialogue,
-            onDialogueChange = { onNewShotDialogueChange(it) },
-            isInsertingShot = isInsertingShot,
-            onCancel = { onShowInsertShotPanelChange(false) },
-            onConfirm = {
-                val afterShot = shots.maxOfOrNull { it.shotIndex }
-                val promptText = newShotVisualPrompt.trim().ifBlank {
-                    "${ComicAspectRatio.fromRatio(project.aspectRatio).displayName}，漫画中景，主体清晰，光影自然"
-                }
-                val narrationText = newShotNarration.trim()
-                val dialogueText = newShotDialogue.trim()
-                onNewShotVisualPromptChange("")
-                onNewShotNarrationChange("")
-                onNewShotDialogueChange("")
-                onShowInsertShotPanelChange(false)
-                onInsertStoryboardShot(
-                    selectedEpisodeId,
-                    afterShot,
-                    narrationText,
-                    dialogueText,
-                    promptText
-                )
-            }
-        )
-    }
+
 
     Spacer(modifier = Modifier.height(8.dp))
     if (currentEp != null && (shots.isNotEmpty() || productionCostEstimate != null)) {

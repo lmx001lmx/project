@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -97,7 +96,6 @@ fun ProjectStudioScreen(
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onBindCharacterRefImage: (suspend (characterId: String, imageFile: File) -> Result<CharacterAsset>)? = null,
     onBindSceneRefImage: (suspend (sceneId: String, imageFile: File) -> Result<SceneAsset>)? = null,
-    onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)? = null,
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)? = null,
     bookRemainingCost: ProductionCostEstimate? = null,
     projectActualCostCny: Double? = null,
@@ -317,7 +315,6 @@ fun ProjectStudioScreen(
                 onReorderShot = onReorderShot,
                 onEstimateEpisodeCost = onEstimateEpisodeCost,
                 onRetryFailedShots = onRetryFailedShots,
-                onInsertStoryboardShot = onInsertStoryboardShot,
                 lockedShotIds = lockedShotIds,
                 onToggleShotLocked = onToggleShotLocked,
                 onDuplicateShot = onDuplicateShot,

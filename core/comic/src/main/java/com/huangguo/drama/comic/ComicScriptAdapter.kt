@@ -89,28 +89,14 @@ object ComicScriptAdapter {
         coerceInputValues = true
     }
 
-    // 匹配中文双引号 “...” / 「...」 / 『...』 以及英文双引号 "..."
-    private val dialogueRegex = Regex(
-        pattern = """([“「『"])([^”」』"]+)([”」』"])"""
-    )
-
+    private val dialogueRegex = ComicDialogueRules.dialogueRegex
     private fun String.safePrefix(length: Int) = take(length).dropLastWhile { it.isHighSurrogate() }
 
     private fun paragraphsOutsideDialogue(text: String): List<String> = dialogueRegex.replace(text) {
         it.value.replace('\n', ' ')
     }.split(Regex("""\n+""")).map { it.trim() }.filter { it.isNotEmpty() }
 
-    // 提取引号前的说话人线索，如：沈砚冷声道：“……” / 林晚：“……” / Alex shouted: "..."
-    private const val SPEECH_CUE = "(?:也|又|抬起头|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)"
-    private val explicitSpeaker = Regex(
-        """(?:^|[\s，。！？、；”」』"])([\u4e00-\u9fa5A-Za-z0-9]{0,8}?)(?:$SPEECH_CUE|\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))\s*[：:,，]?\s*$""",
-        RegexOption.IGNORE_CASE
-    )
-
-    // “沈砚走上天台，冷声道：”的末句只有动作，不能把“冷声”当作人名。
-    private fun namedSpeaker(prefix: String) = explicitSpeaker.find(prefix)?.groupValues?.get(1)
-        ?.takeUnless { it in setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然") }.orEmpty()
-
+    private fun namedSpeaker(prefix: String) = ComicDialogueRules.namedSpeaker(prefix)
     private val shoutCueRegex = Regex("""(喊|吼|咆哮|尖叫|喝道|怒喝|shout|yell|scream|roar)""", RegexOption.IGNORE_CASE)
     private val thoughtCueRegex = Regex("""(心想|暗想|默念|心道|思索|心里|内心|thought|wondered|muttered internally)""", RegexOption.IGNORE_CASE)
     private val whisperCueRegex = Regex("""(低声|轻声|低语|耳语|悄声|呢喃|whisper|murmur)""", RegexOption.IGNORE_CASE)
@@ -836,9 +822,7 @@ object ComicScriptAdapter {
     }
 
     private fun normalizeDialogueForMatch(text: String): String {
-        return text
-            .lowercase(Locale.ROOT)
-            .replace(Regex("""[\s\p{P}，。！？、；：“”‘’「」『』（）【】《》…—·~～]"""), "")
+        return ComicDialogueRules.normalize(text)
     }
 
     /**

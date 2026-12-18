@@ -45,7 +45,7 @@ import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 internal enum class ReaderDialog {
-    Cover, Draft, Proof, Fidelity, Works, Bible, Publication, Snapshots, Aspect, Layout, Insert, Omnibus, Rename, Delete, Continuity, CleanupRevisions
+    Cover, Draft, Proof, Fidelity, Works, Bible, Publication, Snapshots, Aspect, Layout, Insert, Rename, Delete, Continuity, CleanupRevisions
 }
 
 /**
@@ -286,12 +286,7 @@ internal fun ComicReaderChapterMenu(
                                 onExportCbz()
                             }
                         )
-                        ReaderMenuOption(
-                            title = "导出多话合集…",
-                            subtitle = "合并多话为 PDF / CBZ，可附封面与目录",
-                            enabled = !isBusy && hasChapters,
-                            onClick = { onOpen(ReaderDialog.Omnibus) }
-                        )
+
                     }
 
                     // 分镜与编辑

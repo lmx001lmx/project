@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -142,7 +141,6 @@ fun ComicCreationDialog(
     projectTitle: String,
     availableChapterNumbers: List<Int>,
     onDismiss: () -> Unit,
-    onConfirm: (chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit,
     availableCharacterNames: List<String> = emptyList(),
     incompleteBatches: List<ComicIncompleteBatch> = emptyList(),
     loadTrash: () -> List<ComicTrashBatchInfo> = { emptyList() },
@@ -151,7 +149,7 @@ fun ComicCreationDialog(
     onBackupEditableBundle: (() -> Unit)? = null,
     onResumeIncompleteBatch: ((ComicIncompleteBatch, Boolean) -> Unit)? = null,
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)? = null,
-    onConfirmRequest: (suspend (ComicCreationRequest) -> Unit)? = null,
+    onConfirmRequest: suspend (ComicCreationRequest) -> Unit,
     chapterTextPreviewProvider: (Int) -> String = { "" },
     estimatedImageCostPerPanelCny: Double = 0.15,
     onOpenComicBible: (() -> Unit)? = null
@@ -231,20 +229,16 @@ fun ComicCreationDialog(
     }
     val splitPreviewParts = remember(creationParts) { creationParts.filter { it.subEpisodeTotal > 1 } }
     val estimatedCreationPanels = remember(creationParts) { creationParts.sumOf { it.estimatedPanels } }
-    // The legacy single-chapter callback has no preview provider. For batch submission never
-    // invent a fallback price or silently omit a selected chapter whose text is unavailable.
-    val missingText = onConfirmRequest != null && previewTexts.any { (_, raw) -> raw.isBlank() }
-    // 旧 onConfirm 回调无法承载 draftOnly 草稿语义，旧入口始终按直接生成处理。
-    val effectiveDraftOnly = draftOnly && onConfirmRequest != null
-    val legacyMultiSelection = onConfirmRequest == null && sortedSelectedChapters.size > 1
+    val missingText = previewTexts.any { (_, raw) -> raw.isBlank() }
+    val effectiveDraftOnly = draftOnly
     val invalidSeed = currentStep == CREATION_STEP_CONFIRM && seedInput.isNotEmpty() && seedInput.toLongOrNull() == null
     val budgetValue = budgetInput.trim().toDoubleOrNull()
     val invalidBudget = budgetInput.isNotBlank() &&
         (budgetValue == null || !budgetValue.isFinite() || budgetValue < 0.0)
     val effectiveBudgetCny = if (invalidBudget) 0.0 else budgetValue ?: 0.0
     val isConfirmEnabled = when (sourceMode) {
-        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText && !legacyMultiSelection
-        ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty() && onConfirmRequest != null
+        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText
+        ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty()
     } && !invalidSeed && !invalidBudget
     val isSubmitting = submission.busy || submissionLocked
 
@@ -263,9 +257,7 @@ fun ComicCreationDialog(
 
     val validationMessage = when {
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请至少选择 1 章"
-        sourceMode == ComicSourceMode.EXISTING_CHAPTERS && legacyMultiSelection -> "当前入口仅支持单章生成，请只选择 1 章"
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && missingText -> "所选章节缺少正文或摘要，请返回「1 选择剧情」重新选择"
-        sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口未接入新版生成接口，暂不支持自定义剧情；请改用已有章节"
         sourceMode == ComicSourceMode.CUSTOM_STORY && customText.trim().isEmpty() -> "请在「1 选择剧情」粘贴自定义剧情正文"
         invalidSeed -> "Seed 超出有效范围，请在高级设置中修改或清空"
         invalidBudget -> "预算上限需为不小于 0 的数字；留空或填 0 表示不限"
@@ -318,8 +310,6 @@ fun ComicCreationDialog(
         isSubmitting -> "正在准备漫画…"
         validationMessage != null -> when {
             sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请选择章节"
-            sourceMode == ComicSourceMode.EXISTING_CHAPTERS && legacyMultiSelection -> "请只选择 1 章"
-            sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口不支持自定义剧情"
             missingText -> "所选章节缺少正文或摘要"
             invalidSeed -> "请修正 Seed"
             invalidBudget -> "请修正预算上限"
@@ -378,20 +368,10 @@ fun ComicCreationDialog(
             aspectOverride = aspectOverride,
             splitUltraLongChapters = splitUltraLongChapters
         )
-        if (onConfirmRequest != null) {
-            submissionLocked = true
-            scope.launch {
-                try {
-                    submission.submit("无法准备漫画任务", { onConfirmRequest(request) }, {})
-                } finally {
-                    submissionLocked = false
-                }
-            }
-        } else {
-            val chapterNumber = request.chapterNumbers.firstOrNull() ?: return@submit
-            submissionLocked = true
+        submissionLocked = true
+        scope.launch {
             try {
-                onConfirm(chapterNumber, request.format, request.artStyle)
+                submission.submit("无法准备漫画任务", { onConfirmRequest(request) }, {})
             } finally {
                 submissionLocked = false
             }
@@ -603,14 +583,10 @@ fun ComicCreationDialog(
                                 )
                                 ComicCreationModeCard(
                                     title = "先生成分镜（不生图）",
-                                    badge = if (onConfirmRequest != null) "默认 · 0 生图费" else "当前不可用",
-                                    subtitle = if (onConfirmRequest != null) {
-                                        "只编排文字分镜与对白供审阅，确认后再挑选分格出图，不调用绘图模型。"
-                                    } else {
-                                        "当前入口仅支持直接生成；使用新版生成入口可先审分镜再出图。"
-                                    },
+                                    badge = "默认 · 0 生图费",
+                                    subtitle = "只编排文字分镜与对白供审阅，确认后再挑选分格出图，不调用绘图模型。",
                                     selected = effectiveDraftOnly,
-                                    enabled = onConfirmRequest != null,
+                                    enabled = true,
                                     onClick = { draftOnly = true }
                                 )
                                 ComicCreationModeCard(
@@ -625,15 +601,6 @@ fun ComicCreationDialog(
                                     enabled = true,
                                     onClick = { draftOnly = false }
                                 )
-                                if (onConfirmRequest == null) {
-                                    Text(
-                                        text = "当前入口使用旧版章节接口，无法保存「先审分镜」草稿；确认后会直接生成。",
-                                        color = HuangguoColors.TextMuted,
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp
-                                    )
-                                }
-
                                 // 确认摘要：所选剧情、样式、格数、成本与执行方式一屏核对
                                 Column(
                                     modifier = Modifier
@@ -666,7 +633,7 @@ fun ComicCreationDialog(
                                             "直接生图 · 约 $estimatedCreationPanels 格"
                                         }
                                     )
-                                    if (onConfirmRequest != null && splitPreviewParts.isNotEmpty()) {
+                                    if (splitPreviewParts.isNotEmpty()) {
                                         ComicCreationSummaryRow(
                                             label = "超长拆分",
                                             value = "检测到超长章节，自动无损拆分为 ${splitPreviewParts.size} 个分段（零截断）"
@@ -688,7 +655,6 @@ fun ComicCreationDialog(
                                 ComicCreationQualityAndAdvancedSection(
                                     enableQualityGate = enableQualityGate,
                                     onEnableQualityGateChange = { enableQualityGate = it },
-                                    onConfirmRequestPresent = onConfirmRequest != null,
                                     splitPreviewParts = splitPreviewParts,
                                     aspectOverride = aspectOverride,
                                     onAspectOverrideChange = { aspectOverride = it },

@@ -232,29 +232,6 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        onBatchGenerateCharactersAndScenes = {
-            if (!session.isBatchGeneratingAssets) {
-                session.isBatchGeneratingAssets = true
-                scope.launch {
-                    session.statusBanner = "正在批量生成全员定妆照与场景概念图..."
-                    try {
-                        val res = onBatchGenerateCharactersAndScenes(project.id)
-                        session.statusBanner = res.fold(
-                            onSuccess = { (charCount, sceneCount) ->
-                                "已完成批量生图：角色定妆照 $charCount 张、场景概念图 $sceneCount 张"
-                            },
-                            onFailure = { "批量定妆/场景生图失败：${it.message}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "批量定妆/场景生图失败：${e.message}"
-                    } finally {
-                        session.isBatchGeneratingAssets = false
-                    }
-                }
-            }
-        },
         onBatchGenerateVisualAssets = {
             if (!session.isBatchGeneratingAssets) {
                 session.isBatchGeneratingAssets = true

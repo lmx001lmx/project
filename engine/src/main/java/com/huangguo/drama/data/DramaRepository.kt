@@ -1,9 +1,6 @@
 package com.huangguo.drama.data
 import com.huangguo.drama.domain.model.ComicAspectRatio
-
 import com.huangguo.drama.comic.ComicBookStore
-import com.huangguo.drama.comic.ComicChapter
-
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
@@ -15,7 +12,6 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import android.content.Context
 import com.huangguo.drama.HuangguoApp
-import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
@@ -25,20 +21,13 @@ import com.huangguo.drama.data.remote.PreflightAgentSlots
 import com.huangguo.drama.data.remote.PreflightProfile
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
-import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.ProviderCircuitBreaker
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
-import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
-import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.ParsedNovelBook
-import com.huangguo.drama.domain.ProductionCostEstimate
-import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DramaGenre
@@ -53,16 +42,12 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
-import androidx.annotation.OptIn
-import android.media.MediaMetadataRetriever
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
-import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,32 +59,23 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-import kotlin.math.PI
-import kotlin.math.min
-import kotlin.math.sin
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import android.os.StatFs
-import android.util.Base64
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.serialization.Serializable
 import java.io.InputStream
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.ceil
+
+
 
 private val chapterPrefix = Regex("""^第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章集]\s*[:：·]?\s*""")
 
@@ -614,7 +590,6 @@ class DramaRepository(
     }
 
     private suspend fun deleteChaptersAtomically(block: suspend () -> Unit) {
-        collectAllReferencedCanonicalPathsWave7()
         try {
             runInRoomTransaction(block)
         } catch (failure: Throwable) {
@@ -746,7 +721,6 @@ class DramaRepository(
         }
 
         // Physical removal is journalled. Verify surviving references after commit, excluding self-references.
-        collectAllReferencedCanonicalPathsWave7(includeComics = false, excludedProjectId = projectId)
         runInRoomTransaction {
             check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
                 dao.getCharacters(projectId) == projectCharacters &&

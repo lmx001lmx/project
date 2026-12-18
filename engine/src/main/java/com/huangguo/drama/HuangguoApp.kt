@@ -456,19 +456,6 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         const val CRASH_LOGS_DIR_NAME = "crash_logs"
         internal const val MAX_ROLLING_CRASH_LOGS = 5
         internal const val COIL_MEMORY_CACHE_PERCENT = 0.18
-        private const val REDACTED_PLACEHOLDER = "***REDACTED***"
-
-        private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}""")
-        private val BASIC_TOKEN_REGEX = Regex("""(?i)\b(Basic\s+)[A-Za-z0-9._~+/=-]{4,}""")
-        private val AUTH_KEY_HEADER_REGEX = Regex("""(?i)\b(Authorization\s*:\s*Key\s+)\S+""")
-        private val SK_KEY_REGEX = Regex("""\bsk-[A-Za-z0-9_-]{6,}""")
-        private val QUERY_KEY_REGEX = Regex("""(?i)([?&]key=)([^\s&;'"\r\n#]+)""")
-        private val JSON_SECRET_REGEX = Regex(
-            """(?i)("(?:x-api-key|x-goog-api-key|x-amz-signature|x-amz-credential|ossaccesskeyid|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
-        )
-        private val KV_SECRET_REGEX = Regex(
-            """(?i)\b(x-api-key|x-goog-api-key|x-amz-signature|x-amz-credential|ossaccesskeyid|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature)(\s*[:=]\s*)([^\s,&;'"\r\n#]+)"""
-        )
         private val CRASH_LOG_NAME_REGEX = Regex("""^crash_(\d+)\.log$""")
 
         @Volatile
@@ -476,15 +463,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             private set
 
         fun sanitizeCrashLog(raw: String): String {
-            if (raw.isEmpty()) return raw
-            return raw
-                .let { BEARER_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
-                .let { BASIC_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
-                .let { AUTH_KEY_HEADER_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
-                .let { SK_KEY_REGEX.replace(it, "sk-$REDACTED_PLACEHOLDER") }
-                .let { QUERY_KEY_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
-                .let { JSON_SECRET_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER$3") }
-                .let { KV_SECRET_REGEX.replace(it, "$1$2$REDACTED_PLACEHOLDER") }
+            return com.huangguo.drama.security.SecretRedactor.redact(raw)
         }
 
         fun writeSanitizedCrashLog(

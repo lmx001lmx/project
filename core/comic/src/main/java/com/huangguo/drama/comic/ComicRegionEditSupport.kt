@@ -5,10 +5,6 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
@@ -464,17 +460,8 @@ object ComicRegionMaskCompositor {
     }
 
     private fun writeBitmapPngAtomically(outputFile: File, bitmap: Bitmap) {
-        val parent = outputFile.parentFile ?: File(".")
-        if (!parent.exists()) parent.mkdirs()
-        val temp = File.createTempFile(".region-composite-", ".tmp", parent)
-        try {
-            FileOutputStream(temp).buffered().use { out ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG 压缩失败" }
-                out.flush()
-            }
-            moveAtomically(temp, outputFile)
-        } finally {
-            runCatching { if (temp.exists()) temp.delete() }
+        com.huangguo.drama.media.writeFileAtomically(outputFile) { out ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG 压缩失败" }
         }
     }
 
@@ -484,76 +471,54 @@ object ComicRegionMaskCompositor {
         height: Int,
         fillRow: (y: Int, rowBytes: ByteArray) -> Unit
     ): Boolean {
-        val parent = outputFile.parentFile ?: File(".")
-        if (!parent.exists()) parent.mkdirs()
-        val temp = File.createTempFile(".region-composite-", ".tmp", parent)
-        try {
-            FileOutputStream(temp).buffered().use { out ->
-                out.write(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
-                fun writeChunk(type: String, data: ByteArray, length: Int = data.size) {
-                    writeIntBigEndian(out, length)
-                    val typeBytes = type.toByteArray(Charsets.US_ASCII)
-                    out.write(typeBytes)
-                    out.write(data, 0, length)
-                    val crc = CRC32().apply {
-                        update(typeBytes)
-                        update(data, 0, length)
-                    }.value
-                    writeIntBigEndian(out, crc.toInt())
-                }
-                val ihdr = ByteArray(13)
-                putIntBigEndian(ihdr, 0, width)
-                putIntBigEndian(ihdr, 4, height)
-                ihdr[8] = 8
-                ihdr[9] = 6
-                ihdr[10] = 0
-                ihdr[11] = 0
-                ihdr[12] = 0
-                writeChunk("IHDR", ihdr)
+        com.huangguo.drama.media.writeFileAtomically(outputFile) { out ->
+            out.write(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
+            fun writeChunk(type: String, data: ByteArray, length: Int = data.size) {
+                writeIntBigEndian(out, length)
+                val typeBytes = type.toByteArray(Charsets.US_ASCII)
+                out.write(typeBytes)
+                out.write(data, 0, length)
+                val crc = CRC32().apply {
+                    update(typeBytes)
+                    update(data, 0, length)
+                }.value
+                writeIntBigEndian(out, crc.toInt())
+            }
+            val ihdr = ByteArray(13)
+            putIntBigEndian(ihdr, 0, width)
+            putIntBigEndian(ihdr, 4, height)
+            ihdr[8] = 8
+            ihdr[9] = 6
+            ihdr[10] = 0
+            ihdr[11] = 0
+            ihdr[12] = 0
+            writeChunk("IHDR", ihdr)
 
-                val rowBytes = ByteArray(width * 4 + 1)
-                val deflater = Deflater(Deflater.BEST_SPEED)
-                val buffer = ByteArray(16 * 1024)
-                try {
-                    for (y in 0 until height) {
-                        fillRow(y, rowBytes)
-                        deflater.setInput(rowBytes)
-                        while (!deflater.needsInput()) {
-                            val count = deflater.deflate(buffer)
-                            if (count > 0) writeChunk("IDAT", buffer, count)
-                        }
-                    }
-                    deflater.finish()
-                    while (!deflater.finished()) {
+            val rowBytes = ByteArray(width * 4 + 1)
+            val deflater = Deflater(Deflater.BEST_SPEED)
+            val buffer = ByteArray(16 * 1024)
+            try {
+                for (y in 0 until height) {
+                    fillRow(y, rowBytes)
+                    deflater.setInput(rowBytes)
+                    while (!deflater.needsInput()) {
                         val count = deflater.deflate(buffer)
                         if (count > 0) writeChunk("IDAT", buffer, count)
                     }
-                } finally {
-                    deflater.end()
                 }
-                writeChunk("IEND", ByteArray(0))
-                out.flush()
+                deflater.finish()
+                while (!deflater.finished()) {
+                    val count = deflater.deflate(buffer)
+                    if (count > 0) writeChunk("IDAT", buffer, count)
+                }
+            } finally {
+                deflater.end()
             }
-            moveAtomically(temp, outputFile)
-            return true
-        } finally {
-            runCatching { if (temp.exists()) temp.delete() }
+            writeChunk("IEND", ByteArray(0))
+            out.flush()
         }
+        return true
     }
-
-    private fun moveAtomically(temp: File, outputFile: File) {
-        try {
-            Files.move(
-                temp.toPath(),
-                outputFile.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(temp.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
-
     private fun writeIntBigEndian(out: java.io.OutputStream, value: Int) {
         out.write((value ushr 24) and 0xFF)
         out.write((value ushr 16) and 0xFF)

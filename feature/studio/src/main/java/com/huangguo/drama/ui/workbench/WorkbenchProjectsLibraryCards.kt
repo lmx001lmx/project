@@ -42,13 +42,9 @@ internal fun LibraryMaintenanceDisclosureCard(
     activeTags: List<String>,
     effectiveSelectedTag: String?,
     hasSearchQuery: Boolean,
-    isImportingBackup: Boolean,
-    isImportingPortableZip: Boolean,
     onSelectLifecycleTab: (ProjectLifecycleFilterTab) -> Unit,
     onSelectTag: (String?) -> Unit,
-    onResetFilters: () -> Unit,
-    onTriggerImportBackup: () -> Unit,
-    onTriggerImportPortableZip: () -> Unit
+    onResetFilters: () -> Unit
 ) {
     val hasNonDefaultView = activeLifecycleTab != ProjectLifecycleFilterTab.ACTIVE || effectiveSelectedTag != null
     val summaryText = buildString {
@@ -235,30 +231,6 @@ internal fun LibraryMaintenanceDisclosureCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = if (isImportingBackup) "备份导入中..." else "导入 JSON 备份",
-                        color = HuangguoColors.SkyProcessing,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(HuangguoColors.InfoSoftBg)
-                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isImportingBackup) { onTriggerImportBackup() }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    )
-                    Text(
-                        text = if (isImportingPortableZip) "工程包解包中..." else "导入便携工程包",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(HuangguoColors.AccentSoftBg)
-                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isImportingPortableZip) { onTriggerImportPortableZip() }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    )
                     if (hasNonDefaultView || hasSearchQuery) {
                         Text(
                             text = "重置视图筛选",

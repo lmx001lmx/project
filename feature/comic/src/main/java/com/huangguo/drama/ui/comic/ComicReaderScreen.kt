@@ -108,12 +108,12 @@ fun ComicReaderScreen(
     onPublicationSettings: (ComicChapter, String, Boolean) -> Unit = { _, _, _ -> },
     onInsertPanel: (ComicChapter, ComicPanel, Int) -> Unit = { _, _, _ -> },
     onRestorePanelImage: (ComicChapter, String, String) -> Unit = { _, _, _ -> },
-    onExportOmnibus: (List<String>, String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onToggleReadingDirection: (ComicReadingDirection) -> Unit = {},
     onInspectChapterQuality: (autoHeal: Boolean, panelId: String?) -> Unit = { _, _ -> },
     studioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
     projectTitle: String = "",
     openPublication: Boolean = false,
+    openWorksHub: Boolean = false,
     openPanelId: String? = null,
     onReaderTargetOpened: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -132,7 +132,6 @@ fun ComicReaderScreen(
     }
     var publicationChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
     var insertTarget by remember(chapter.projectId, chapter.id) { mutableStateOf<Pair<ComicChapter, Int>?>(null) }
-    var showOmnibus by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showReaderMenu by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
@@ -149,6 +148,13 @@ fun ComicReaderScreen(
     var showBibleSheet by remember(chapter.projectId) { mutableStateOf(false) }
     var showWorksHub by remember(chapter.projectId) { mutableStateOf(false) }
     var publicationSelection by remember(chapter.projectId) { mutableStateOf<ComicPublicationSelection?>(null) }
+    LaunchedEffect(openWorksHub, chapter.projectId) {
+        if (openWorksHub) {
+            showWorksHub = true
+            onReaderTargetOpened()
+        }
+    }
+
     var handledOpenPanelId by remember(chapter.projectId, chapter.id) { mutableStateOf<String?>(null) }
     var missingPanelNotice by remember(chapter.projectId, chapter.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(openPanelId, chapter.id, chapter.panels) {
@@ -390,7 +396,6 @@ fun ComicReaderScreen(
                     ReaderDialog.Aspect -> showAspectDialog = true
                     ReaderDialog.Layout -> showAdvancedLayoutDialog = true
                     ReaderDialog.Insert -> insertTarget = chapter to chapter.panels.size
-                    ReaderDialog.Omnibus -> showOmnibus = true
                     ReaderDialog.Rename -> showRenameDialog = true
                     ReaderDialog.Delete -> showDeleteChapterConfirm = true
                     ReaderDialog.Continuity -> showContinuityDialog = true
@@ -923,14 +928,6 @@ fun ComicReaderScreen(
                 insertTarget = null
             })
     }
-    if (showOmnibus) {
-        ComicOmnibusDialog(chapters, isBusy, initialTitle = projectTitle, onDismiss = { showOmnibus = false },
-            onConfirm = { ids, title, pdf, cbz, includeCoverAndToc ->
-                onExportOmnibus(ids, title, pdf, cbz, includeCoverAndToc)
-                showOmnibus = false
-            })
-    }
-
     // 重命名章节弹窗
     if (showRenameDialog) {
         RenameChapterDialog(

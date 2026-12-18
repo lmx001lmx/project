@@ -1,7 +1,6 @@
 package com.huangguo.drama
 
 import com.huangguo.drama.data.estimateRemainingProduction
-
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -54,6 +53,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
 
 @Composable
 internal fun StudioRouteContent(
@@ -371,15 +371,7 @@ internal fun StudioRouteContent(
                     localImageFile = localImageFile
                 )
             },
-            onInsertStoryboardShot = { epId, afterShotNumber, narration, dialogue, visualPrompt ->
-                repository.insertStoryboardShot(
-                    episodeId = epId,
-                    afterShotNumber = afterShotNumber,
-                    narration = narration,
-                    dialogue = dialogue,
-                    visualPrompt = visualPrompt
-                )
-            },
+
             onExportStoryboardMarkdown = { projId, epId ->
                 repository.exportStoryboardScriptMarkdown(
                     projectId = projId,

@@ -72,7 +72,6 @@ internal fun CharacterAssetsTab(
     isBatchGeneratingAssets: Boolean = false,
     isMergingCharacters: Boolean = false,
     onMergeCharacters: (sourceCharacterId: String, targetCharacterId: String) -> Unit = { _, _ -> },
-    onBatchGenerateCharactersAndScenes: () -> Unit = {},
     onBatchGenerateVisualAssets: () -> Unit = {},
     onBindCharacterRefImage: suspend (characterId: String, imageFile: File) -> Unit = { _, _ -> },
     onBindSceneRefImage: suspend (sceneId: String, imageFile: File) -> Unit = { _, _ -> },
@@ -272,13 +271,6 @@ internal fun CharacterAssetsTab(
                 summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与场景参考"
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChipButton(
-                        label = if (isBatchGeneratingAssets) "全员定妆+场景生图中..." else "一键全员定妆+场景图",
-                        selected = false,
-                        enabled = !isBatchGeneratingAssets && (characters.isNotEmpty() || scenes.isNotEmpty())
-                    ) {
-                        onBatchGenerateCharactersAndScenes()
-                    }
                     if (onBatchGenerateTurnarounds != null) {
                         ChipButton(
                             label = "一键补齐三视图",

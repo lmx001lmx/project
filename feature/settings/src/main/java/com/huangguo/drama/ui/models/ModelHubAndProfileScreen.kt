@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +32,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.OrphanedStorageReport
 import com.huangguo.drama.data.StorageUsageReport
-import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.PreflightReport
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
 import com.huangguo.drama.data.remote.ProviderHealthStatus
@@ -47,9 +45,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -69,7 +65,6 @@ fun ModelHubAndProfileScreen(
     onClearModelLogs: (suspend () -> Int)? = null,
     onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null,
     onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
-    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
     modelCallStats: ModelCallStats? = null,
@@ -314,7 +309,6 @@ fun ModelHubAndProfileScreen(
                             onCleanupOrphanedStorage = onCleanupOrphanedStorage,
                             onExportDiagnosticBundle = onExportDiagnosticBundle,
                             onInspectStorageUsage = onInspectStorageUsage,
-                            onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
                             onNotice = { testNotice = it }
                         )
                     }

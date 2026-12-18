@@ -77,62 +77,7 @@ object DiagnosticBundleExporter {
         ignoreUnknownKeys = true
     }
 
-    private val AUTH_HEADER_REGEX = Regex(
-        pattern = """(?i)(Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)[^\s"',;\}\]]+"""
-    )
-    private val BEARER_TOKEN_REGEX = Regex(
-        pattern = """(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"""
-    )
-    private val JWT_REGEX = Regex(
-        pattern = """\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"""
-    )
-    private val PREFIX_SECRET_KEY_REGEX = Regex(
-        pattern = """\b(?:sk|ak|rk|pk|ghp|gho|xoxb|xoxp)[-_][A-Za-z0-9_-]{8,}\b"""
-    )
-    private val GOOGLE_API_KEY_REGEX = Regex(
-        pattern = """\bAIza[0-9A-Za-z_-]{20,}\b"""
-    )
-    private val JSON_SECRET_FIELD_REGEX = Regex(
-        pattern = """(?i)("?(?:api[_-]?key|secondary[_-]?key|secret[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key|token)"?\s*[:=]\s*")([^"]+)(")"""
-    )
-    private val QUERY_SECRET_PARAM_REGEX = Regex(
-        pattern = """(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|X-Cos-Signature|api_key|apikey|token|access_token|secret|key|password|sig|signature)=)([^&\s"']+)"""
-    )
-    private val KV_SECRET_REGEX = Regex(
-        pattern = """(?i)\b(api[_-]?key|secondary[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key|token|secret)\s*[:=]\s*([^\s"',;\}\]]+)"""
-    )
-
-    /**
-     * 对任意诊断文本执行统一敏感凭证脱敏。
-     */
-    fun sanitizeText(raw: String): String {
-        if (raw.isEmpty()) return raw
-        var out = raw
-        out = AUTH_HEADER_REGEX.replace(out, "$1[REDACTED]")
-        out = BEARER_TOKEN_REGEX.replace(out, "$1[REDACTED]")
-        out = JWT_REGEX.replace(out, "[REDACTED_JWT]")
-        out = PREFIX_SECRET_KEY_REGEX.replace(out, "[REDACTED_KEY]")
-        out = GOOGLE_API_KEY_REGEX.replace(out, "[REDACTED_KEY]")
-        out = JSON_SECRET_FIELD_REGEX.replace(out) { match ->
-            val value = match.groupValues[2]
-            if (value.isBlank() || value.startsWith("[REDACTED")) {
-                match.value
-            } else {
-                "${match.groupValues[1]}[REDACTED]${match.groupValues[3]}"
-            }
-        }
-        out = QUERY_SECRET_PARAM_REGEX.replace(out, "$1[REDACTED]")
-        out = KV_SECRET_REGEX.replace(out) { match ->
-            val value = match.groupValues[2]
-            if (value.startsWith("[REDACTED")) {
-                match.value
-            } else {
-                "${match.groupValues[1]}=[REDACTED]"
-            }
-        }
-        return out
-    }
-
+    fun sanitizeText(raw: String): String = com.huangguo.drama.security.SecretRedactor.redact(raw)
     /**
      * 写入一份滚动崩溃日志并自动按最新时间裁剪保留数量。
      */

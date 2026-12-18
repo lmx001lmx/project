@@ -3,7 +3,6 @@ package com.huangguo.drama.ui.agent
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,7 +57,6 @@ import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BackgroundJobSpec
 import java.io.File
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
@@ -646,9 +644,6 @@ fun rememberAgentDirectorRoute(
             },
             onInsertComicPanel = { expected, panel, index -> runtime.insertComicPanel(expected, panel, index) },
             onRestoreComicPanelImage = { expected, panelId, path -> runtime.restoreComicPanelImage(expected, panelId, path) },
-            onExportComicOmnibus = { ids, title, pdf, cbz, includeCoverAndToc ->
-                runtime.exportComicOmnibus(ids, title, pdf, cbz, includeCoverAndToc)
-            },
             onExportComic = { requestedChapterId, exportPdf, exportCbz ->
                 runtime.exportComic(requestedChapterId, exportPdf, exportCbz)
             },

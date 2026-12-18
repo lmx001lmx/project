@@ -30,10 +30,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -338,7 +335,6 @@ private fun CharacterLockControls(
 internal fun ComicCreationQualityAndAdvancedSection(
     enableQualityGate: Boolean,
     onEnableQualityGateChange: (Boolean) -> Unit,
-    onConfirmRequestPresent: Boolean,
     splitPreviewParts: List<ComicEpisodeSplitPart>,
     aspectOverride: ComicPanelAspect?,
     onAspectOverrideChange: (ComicPanelAspect?) -> Unit,
@@ -355,7 +351,6 @@ internal fun ComicCreationQualityAndAdvancedSection(
     splitUltraLongChapters: Boolean = true,
     onSplitUltraLongChaptersChange: ((Boolean) -> Unit)? = null
 ) {
-    if (!onConfirmRequestPresent) return
 
     val adjustedCount = listOf(
         enableQualityGate,

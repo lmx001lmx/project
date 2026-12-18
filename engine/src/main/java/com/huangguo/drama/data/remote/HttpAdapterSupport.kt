@@ -25,7 +25,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okio.ByteString.Companion.encodeUtf8
 import okio.HashingSink
 import okio.blackholeSink
 import okio.buffer
@@ -38,39 +37,7 @@ import kotlin.coroutines.coroutineContext
 
 object SecretRedactor {
     private const val REDACTED = "[REDACTED]"
-
-    private val BEARER_REGEX = Regex(
-        """(?i)\b(Bearer)\s+([A-Za-z0-9._~+/=-]{6,})"""
-    )
-
-    private val JSON_SECRET_FIELD_REGEX = Regex(
-        """(?i)("([^"]*(?:api[_-]?key|secret|token|authorization)[^"]*)"\s*:\s*")([^"\\]+(?:\\.[^"\\]*)*)(")"""
-    )
-
-    private val URL_QUERY_SECRET_REGEX = Regex(
-        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth|secret|credential)[^=&\s]*|sig|X-Amz-Credential|X-Amz-Signature|X-Amz-Security-Token|OSSAccessKeyId|X-Cos-Signature)=)([^&#\s]+)"""
-    )
-
-    private val STANDALONE_TOKEN_REGEX = Regex(
-        """(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9._-]{8,}|ak-[A-Za-z0-9._-]{8,}|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*)"""
-    )
-
-    fun redact(raw: String): String {
-        if (raw.isEmpty()) return raw
-        var result = raw
-        result = BEARER_REGEX.replace(result) { match ->
-            "${match.groupValues[1]} $REDACTED"
-        }
-        result = JSON_SECRET_FIELD_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}$REDACTED${match.groupValues[4]}"
-        }
-        result = URL_QUERY_SECRET_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}$REDACTED"
-        }
-        result = STANDALONE_TOKEN_REGEX.replace(result, REDACTED)
-        return result
-    }
-
+    fun redact(raw: String): String = com.huangguo.drama.security.SecretRedactor.redact(raw)
     // A provider may echo a bare credential with no recognizable prefix or field name.
     // Replace it before truncation or pattern matching can leave fragments behind.
     internal fun redactKnown(raw: String, vararg credentials: String): String {

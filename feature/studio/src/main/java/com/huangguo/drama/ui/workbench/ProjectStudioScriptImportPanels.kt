@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,12 +37,14 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NovelImportAndSettingsCard(
     project: DramaProject,
     episodes: List<Episode>,
     unadaptedEpisodeIds: List<String>,
+    selectedEpisodeIds: Set<String> = emptySet(),
     currentEp: Episode?,
     activeAspectRatio: ComicAspectRatio,
     isGenerating: Boolean,
@@ -191,13 +192,14 @@ internal fun NovelImportAndSettingsCard(
                 )
             }
             if (onEnqueueBackgroundBatchAdapt != null) {
+                val ids = unadaptedEpisodeIds.filter { selectedEpisodeIds.isEmpty() || it in selectedEpisodeIds }
                 ChipButton(
-                    label = "后台拆解未拆章节（${unadaptedEpisodeIds.size}）",
+                    label = if (selectedEpisodeIds.isEmpty()) "后台拆解未拆章节（${ids.size}）" else "后台拆解所选未拆章节（${ids.size}）",
                     selected = false,
-                    enabled = unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
+                    enabled = ids.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
                         !isGenerating && !isImportingNovel && !isImportingNovelFile
                 ) {
-                    if (unadaptedEpisodeIds.isNotEmpty()) onEnqueueBackgroundBatchAdapt(unadaptedEpisodeIds, faithfulTargetShots)
+                    if (ids.isNotEmpty()) onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
                 }
             }
             if (onImportStoryboardMarkdown != null) {

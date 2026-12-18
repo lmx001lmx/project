@@ -550,45 +550,4 @@ class ProviderCircuitBreaker(
     }
 }
 
-private const val REDACTED_PLACEHOLDER = "[REDACTED]"
-
-private val OKHTTP_HEADER_VALUE_REGEX = Regex(
-    """(?i)\b(in\s+(?:Authorization|Proxy-Authorization|X-Api-Key|Api-Key|X-Auth-Token|[^\s]*key[^\s]*|[^\s]*token[^\s]*|[^\s]*auth[^\s]*)\s+value\s*:\s*)(.+)""",
-    RegexOption.DOT_MATCHES_ALL
-)
-
-private val AUTH_HEADER_REGEX = Regex(
-    """(?i)\b(Authorization|Proxy-Authorization|X-Api-Key|Api-Key|X-Auth-Token)\s*[:=]\s*(?:(Bearer|Key|Basic|Token)\s+)?([^\r\n,;]+)"""
-)
-
-private val KEY_SCHEME_REGEX = Regex(
-    """(?i)\b(Key)\s+((?=[A-Za-z0-9._~+/=:-]*[0-9_:/+=.-])[A-Za-z0-9._~+/=:-]{6,})"""
-)
-
-private val KV_SECRET_REGEX = Regex(
-    """(?i)\b((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|token)\s*=\s*)([^\s&;,'"]+)"""
-)
-
-internal fun redactSensitiveText(raw: String): String {
-    if (raw.isEmpty()) return raw
-    var result = SecretRedactor.redact(raw)
-    result = OKHTTP_HEADER_VALUE_REGEX.replace(result) { match ->
-        "${match.groupValues[1]}$REDACTED_PLACEHOLDER"
-    }
-    result = AUTH_HEADER_REGEX.replace(result) { match ->
-        val headerName = match.groupValues[1]
-        val scheme = match.groupValues[2]
-        if (scheme.isNotEmpty()) {
-            "$headerName: $scheme $REDACTED_PLACEHOLDER"
-        } else {
-            "$headerName: $REDACTED_PLACEHOLDER"
-        }
-    }
-    result = KEY_SCHEME_REGEX.replace(result) { match ->
-        "${match.groupValues[1]} $REDACTED_PLACEHOLDER"
-    }
-    result = KV_SECRET_REGEX.replace(result) { match ->
-        "${match.groupValues[1]}$REDACTED_PLACEHOLDER"
-    }
-    return result
-}
+internal fun redactSensitiveText(raw: String): String = SecretRedactor.redact(raw)

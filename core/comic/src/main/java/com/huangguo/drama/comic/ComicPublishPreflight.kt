@@ -636,7 +636,11 @@ data class ComicBookPublishConfig(
     val maxStripHeightPx: Int = 8192,
     val exportFormat: ComicExportFormat = ComicExportFormat.PNG,
     val compressionQuality: Int = 95,
-    val allowOldImages: Boolean = false
+    val allowOldImages: Boolean = false,
+    val exportPdf: Boolean = true,
+    val exportCbz: Boolean = true,
+    val includeCoverAndToc: Boolean = true,
+    val orderedChapterIds: List<String> = emptyList()
 )
 
 object ComicPublishPreflightChecker {

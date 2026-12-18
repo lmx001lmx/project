@@ -24,8 +24,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,8 +54,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     providerBadge: String,
     isBusy: Boolean,
     hasKeyframe: Boolean = false,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
     wave8MultiSelectMode: Boolean,
     wave8Selection: Wave8StoryboardSelectionState,
     onToggleWave8SelectShot: (String) -> Unit,
@@ -113,8 +109,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             canMergeNext = fullIndex in 0 until shots.lastIndex &&
                 shot.id !in lockedShotIds &&
                 shots[fullIndex + 1].id !in lockedShotIds,
-            canMoveUp = canMoveUp,
-            canMoveDown = canMoveDown,
             onSplitShot = { id ->
                 scope.launch {
                     onWave8BusyChange(true)
@@ -139,22 +133,6 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                         } finally {
                             onWave8BusyChange(false)
                         }
-                    }
-                }
-            },
-            onMoveUp = {
-                if (canMoveUp) {
-                    scope.launch {
-                        wave8Actions.onMoveShot(selectedEpisodeId, shot.id, fullIndex - 1)
-                            .onFailure { onStatusMessage("上移失败：${it.message ?: "未知错误"}") }
-                    }
-                }
-            },
-            onMoveDown = {
-                if (canMoveDown) {
-                    scope.launch {
-                        wave8Actions.onMoveShot(selectedEpisodeId, shot.id, fullIndex + 1)
-                            .onFailure { onStatusMessage("下移失败：${it.message ?: "未知错误"}") }
                     }
                 }
             },

@@ -6,7 +6,6 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 internal fun storyboardWiringOnBatchGenerate(
     onBatchGenerateEpisode: suspend (String) -> Pair<Int, Int>,
@@ -64,8 +63,8 @@ internal fun storyboardWiringOnReorderShot(
     session: ProjectStudioSessionState,
 ): (episodeId: String, shotId: String, moveUp: Boolean) -> Unit = { epId, shotId, moveUp ->
             if (!session.isReorderingShots) {
+                session.isReorderingShots = true
                 scope.launch {
-                    session.isReorderingShots = true
                     try {
                         val moved = onReorderShot(epId, shotId, moveUp)
                         if (moved) {
@@ -77,51 +76,6 @@ internal fun storyboardWiringOnReorderShot(
                         session.statusBanner = "调整分镜顺序失败：${e.message}"
                     } finally {
                         session.isReorderingShots = false
-                    }
-                }
-            }
-        }
-
-internal fun storyboardWiringOnInsertStoryboardShot(
-    project: DramaProject,
-    allShots: List<StoryboardShot>,
-    onSaveShot: (StoryboardShot) -> Unit,
-    onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)?,
-    scope: CoroutineScope,
-    session: ProjectStudioSessionState,
-): (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Unit = { epId, afterShotNumber, narration, dialogue, visualPrompt ->
-            val inserter = onInsertStoryboardShot
-            if (inserter == null) {
-                val nextIndex = (afterShotNumber ?: allShots.filter { it.episodeId == epId }.maxOfOrNull { it.shotIndex } ?: 0) + 1
-                onSaveShot(
-                    StoryboardShot(
-                        id = "shot_${UUID.randomUUID().toString().take(8)}",
-                        episodeId = epId,
-                        projectId = project.id,
-                        shotIndex = nextIndex,
-                        visualPrompt = visualPrompt,
-                        dialogue = dialogue,
-                        narration = narration,
-                        providerId = project.defaultProviderId
-                    )
-                )
-                session.statusBanner = "已新增分镜 #$nextIndex"
-            } else if (!session.isInsertingShot) {
-                scope.launch {
-                    session.isInsertingShot = true
-                    session.statusBanner = "正在新增分镜..."
-                    try {
-                        val res = inserter(epId, afterShotNumber, narration, dialogue, visualPrompt)
-                        session.statusBanner = res.fold(
-                            onSuccess = { created -> "已新增分镜 #${created.shotIndex}" },
-                            onFailure = { err -> "新增分镜失败：${err.message ?: "未知错误"}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "新增分镜失败：${e.message ?: "未知错误"}"
-                    } finally {
-                        session.isInsertingShot = false
                     }
                 }
             }

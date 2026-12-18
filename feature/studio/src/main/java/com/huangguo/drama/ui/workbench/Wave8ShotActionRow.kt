@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,12 +34,8 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 fun Wave8ShotCardActionRow(
     shotId: String,
     canMergeNext: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
     onSplitShot: (String) -> Unit,
     onMergeWithNext: (String) -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
     onOpenAiRewrite: (String) -> Unit,
     modifier: Modifier = Modifier,
     canSplit: Boolean = true,
@@ -74,24 +67,6 @@ fun Wave8ShotCardActionRow(
             enabled = canMergeNext && !isBusy,
             modifier = Modifier.testTag(WAVE8_ACTION_MERGE_NEXT_TAG),
             onClick = { onMergeWithNext(shotId) }
-        )
-
-        Wave8CompactPillButton(
-            label = "上移",
-            icon = Icons.Rounded.KeyboardArrowUp,
-            selected = false,
-            enabled = canMoveUp && !isBusy,
-            modifier = Modifier.testTag(WAVE8_ACTION_MOVE_UP_TAG),
-            onClick = onMoveUp
-        )
-
-        Wave8CompactPillButton(
-            label = "下移",
-            icon = Icons.Rounded.KeyboardArrowDown,
-            selected = false,
-            enabled = canMoveDown && !isBusy,
-            modifier = Modifier.testTag(WAVE8_ACTION_MOVE_DOWN_TAG),
-            onClick = onMoveDown
         )
 
         Wave8CompactPillButton(

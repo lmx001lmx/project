@@ -2,6 +2,10 @@
 
 > 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」使用远端 GitHub Actions 验证单元测试、Debug 构建、Debug/Release Lint 与 Release 构建。源码提交 `f017bb7` 的 801 项单元测试、Debug 构建、Debug/Release Lint 与 Release 构建已通过远端验收；具体结果见下文。真实生成的 Room v8 Schema 已纳入仓库，v1–v7 历史 Schema 尚未取得，未手写补造。
 
+## 本地待验收：重复入口与底层实现合并
+
+基于 `90c36c0` 的本轮改动与验证范围见 [DEDUPLICATION.md](DEDUPLICATION.md)。共享文件/脱敏组件已独立编译并通过 7 项 JVM 测试，全仓 Kotlin PSI 语法检查通过；Android 编译、Compose/Robolectric 回归、Lint 与 APK 尚待远端验收。以下历史 CI 结果不覆盖这些本地改动。
+
 ## 1. 项目概览
 
 * **应用定位**：**对话式 Agent 总脑驱动的长篇小说 → 忠实原著 AI 漫画工作台**（`小说 AI 漫画工作台`）。用户以自然语言向总脑（`DIRECTOR`）下发任务，总脑自主编排工具、技能（`SKILL.md`）、预检与 `SCRIPT / IMAGE / VISION` 槽位模型，完成小说导入、角色/场景设定、忠实分镜改编、漫画分格绘制、视觉质检与 PDF / CBZ / 图片发行。

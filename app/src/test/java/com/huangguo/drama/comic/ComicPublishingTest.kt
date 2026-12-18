@@ -410,6 +410,24 @@ class ComicPublishingTest {
         assertTrue(reopened.currentOmnibusPageCount(manual) != null)
     }
 
+    @Test fun wholeBookPublicationPreservesCustomBindingOrderAndOnlyRequestedFormat() = runTest {
+        val store = ComicBookStore(temp.root)
+        val first = chapter(store, "one", 1)
+        val second = chapter(store, "two", 2)
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("Unexpected image request") })
+        val result = pipeline.composeOmnibusExport(
+            projectId = "project", chapterIds = listOf(second.id, first.id), omnibusTitle = "选集",
+            exportPdf = false, exportCbz = true, includeCoverAndToc = false,
+            expectedChapters = listOf(first, second), allPrimaries = true
+        )
+        assertTrue(result.exportedPdfPath.isBlank())
+        val cbz = File(result.exportedCbzPath)
+        assertTrue(ComicShareHelper.isSafeExportFile(cbz))
+        val manifest = File(cbz.parentFile, "${cbz.nameWithoutExtension}.json")
+        val saved = Json.decodeFromString(ComicOmnibusManifest.serializer(), manifest.readText())
+        assertEquals(listOf(second.id, first.id), saved.sources.map { it.chapterId })
+    }
+
     @Test fun omnibusToolExportsInRequestedOrderAndRefusesStaleOrUnlistedArtifacts() = runTest {
         val store = ComicBookStore(temp.root)
         val first = chapter(store, "one", 1)

@@ -6,15 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,79 +70,6 @@ internal fun SourceNovelPreviewCard(
                     .background(HuangguoColors.InsetSurface)
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
                     .padding(10.dp)
-            )
-        }
-    }
-}
-
-@Composable
-internal fun QuickInsertShotPanel(
-    visualPrompt: String,
-    onVisualPromptChange: (String) -> Unit,
-    narration: String,
-    onNarrationChange: (String) -> Unit,
-    dialogue: String,
-    onDialogueChange: (String) -> Unit,
-    isInsertingShot: Boolean,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "快速新增分镜（追加至本集末尾）",
-            color = HuangguoColors.TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-        )
-        OutlinedTextField(
-            value = visualPrompt,
-            onValueChange = onVisualPromptChange,
-            label = { Text("画面提示词 (Visual Prompt)") },
-            minLines = 2,
-            colors = studioFieldColors(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = narration,
-            onValueChange = onNarrationChange,
-            label = { Text("旁白 (选填)") },
-            singleLine = true,
-            colors = studioFieldColors(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = dialogue,
-            onValueChange = onDialogueChange,
-            label = { Text("角色对白 (选填)") },
-            singleLine = true,
-            colors = studioFieldColors(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                enabled = !isInsertingShot,
-                onClick = onCancel
-            ) {
-                Text("取消", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            ChipButton(
-                label = if (isInsertingShot) "新增中..." else "确认新增分镜",
-                selected = true,
-                enabled = !isInsertingShot,
-                onClick = onConfirm
             )
         }
     }

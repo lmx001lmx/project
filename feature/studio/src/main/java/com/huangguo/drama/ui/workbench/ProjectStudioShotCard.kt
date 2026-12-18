@@ -155,14 +155,14 @@ internal fun StoryboardShotCard(
                 ChipButton(
                     label = "上移",
                     selected = false,
-                    enabled = canMoveUp && !isReorderingShots
+                    enabled = canMoveUp && !isReorderingShots && !wave8Busy
                 ) {
                     onReorderShot(selectedEpisodeId, shot.id, true)
                 }
                 ChipButton(
                     label = "下移",
                     selected = false,
-                    enabled = canMoveDown && !isReorderingShots
+                    enabled = canMoveDown && !isReorderingShots && !wave8Busy
                 ) {
                     onReorderShot(selectedEpisodeId, shot.id, false)
                 }
@@ -304,12 +304,10 @@ internal fun StoryboardShotCard(
             providerBadge = providerBadge,
             isBusy = isBusy,
             hasKeyframe = hasKeyframe,
-            canMoveUp = canMoveUp,
-            canMoveDown = canMoveDown,
             wave8MultiSelectMode = wave8MultiSelectMode,
             wave8Selection = wave8Selection,
             onToggleWave8SelectShot = onToggleWave8SelectShot,
-            wave8Busy = wave8Busy,
+            wave8Busy = wave8Busy || isReorderingShots,
             onWave8BusyChange = onWave8BusyChange,
             wave8Actions = wave8Actions,
             expandedPromptShotId = expandedPromptShotId,

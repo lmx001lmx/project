@@ -88,7 +88,6 @@ class ComicCreationFlowRegressionTest {
                     projectTitle = "固定 Seed 测试",
                     availableChapterNumbers = listOf(1),
                     onDismiss = {},
-                    onConfirm = { _, _, _ -> error("新版入口不应调用旧接口") },
                     onConfirmRequest = { submitted = it },
                     chapterTextPreviewProvider = { "第一章正文" }
                 )

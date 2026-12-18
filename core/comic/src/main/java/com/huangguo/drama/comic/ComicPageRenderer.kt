@@ -27,11 +27,7 @@ import android.text.TextUtils
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -3293,40 +3289,19 @@ body.mode-page .pager{display:flex}
         withCommit: (() -> Unit) -> Unit,
         writer: (BufferedOutputStream) -> Unit
     ) {
-        val parent = outputFile.parentFile ?: File(".")
-        if (!parent.exists()) {
-            parent.mkdirs()
-        }
-        val tmpFile = File.createTempFile(".comic-", ".tmp", parent)
-        var succeeded = false
-        try {
-            FileOutputStream(tmpFile).use { file ->
-                BufferedOutputStream(file, 16_384).use { out ->
-                    writer(out)
-                    out.flush()
-                    file.fd.sync()
-                }
-            }
-            checkRenderActive()
-            if (tmpFile.length() == 0L) throw IOException("漫画导出为空")
-            withCommit {
+        com.huangguo.drama.media.writeFileAtomically(
+            outputFile,
+            validate = { temporary ->
                 checkRenderActive()
-                try {
-                    Files.move(
-                        tmpFile.toPath(),
-                        outputFile.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    if (!tmpFile.renameTo(outputFile)) throw IOException("无法替换漫画文件")
+                if (temporary.length() == 0L) throw IOException("漫画导出为空")
+            },
+            withCommit = { commit ->
+                withCommit {
+                    checkRenderActive()
+                    commit()
                 }
-                succeeded = true
-            }
-        } finally {
-            if (!succeeded && tmpFile.exists()) {
-                runCatching { tmpFile.delete() }
-            }
-        }
+            },
+            writer = writer
+        )
     }
 }

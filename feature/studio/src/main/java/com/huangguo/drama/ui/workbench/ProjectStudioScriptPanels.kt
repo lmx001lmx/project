@@ -226,12 +226,9 @@ internal fun BookBudgetAndReadinessCard(
 @Composable
 internal fun EpisodeBatchManagePanel(
     episodes: List<Episode>,
-    unadaptedEpisodeIds: List<String>,
     selectedDeleteEpIds: Set<String>,
     onToggleSelectEpisode: (String) -> Unit,
     isBatchDeletingEpisodes: Boolean,
-    faithfulTargetShots: Int,
-    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
     onBatchDeleteEpisodes: (List<String>) -> Unit,
     onClearSelection: () -> Unit
 ) {
@@ -286,19 +283,7 @@ internal fun EpisodeBatchManagePanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (onEnqueueBackgroundBatchAdapt != null) {
-                val ids = unadaptedEpisodeIds.filter { it in selectedDeleteEpIds }
-                ChipButton(
-                    label = "后台拆解未拆章节（${ids.size}）",
-                    selected = ids.isNotEmpty(),
-                    enabled = ids.isNotEmpty() && !isBatchDeletingEpisodes
-                ) {
-                    if (ids.isNotEmpty()) {
-                        onClearSelection()
-                        onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
-                    }
-                }
-            }
+
             ChipButton(
                 label = if (isBatchDeletingEpisodes) "删除中..." else "批量删除所选章节",
                 selected = selectedDeleteEpIds.isNotEmpty(),

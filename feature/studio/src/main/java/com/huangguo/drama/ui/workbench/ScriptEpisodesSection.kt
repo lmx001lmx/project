@@ -22,7 +22,6 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 internal fun LazyListScope.scriptEpisodesSection(
     episodes: List<Episode>,
     filteredEpisodes: List<Episode>,
-    unadaptedEpisodeIds: List<String>,
     chapterFidelityFilter: ChapterFidelityFilter,
     fidelityReportsByEpisode: Map<String, NovelFidelityReport>,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
@@ -32,8 +31,6 @@ internal fun LazyListScope.scriptEpisodesSection(
     onToggleSelectEpisode: (String) -> Unit,
     onClearSelection: () -> Unit,
     isBatchDeletingEpisodes: Boolean,
-    faithfulTargetShots: Int,
-    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
     onBatchDeleteEpisodes: (List<String>) -> Unit,
     isContinuingNext: Boolean,
     isGenerating: Boolean,
@@ -75,12 +72,9 @@ internal fun LazyListScope.scriptEpisodesSection(
             Spacer(modifier = Modifier.height(8.dp))
             EpisodeBatchManagePanel(
                 episodes = episodes,
-                unadaptedEpisodeIds = unadaptedEpisodeIds,
                 selectedDeleteEpIds = selectedDeleteEpIds,
                 onToggleSelectEpisode = onToggleSelectEpisode,
                 isBatchDeletingEpisodes = isBatchDeletingEpisodes,
-                faithfulTargetShots = faithfulTargetShots,
-                onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,
                 onBatchDeleteEpisodes = onBatchDeleteEpisodes,
                 onClearSelection = onClearSelection
             )

@@ -4,11 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -417,27 +413,6 @@ object ComicPublishManifest {
     }
 
     private fun writeTextAtomically(target: File, text: String) {
-        val parent = target.parentFile ?: File(".")
-        if (!parent.exists()) parent.mkdirs()
-        val tmp = File.createTempFile(".comic-manifest-", ".tmp", parent)
-        try {
-            FileOutputStream(tmp).use { output ->
-                output.write(text.toByteArray(StandardCharsets.UTF_8))
-                output.flush()
-                output.fd.sync()
-            }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            if (tmp.exists()) runCatching { tmp.delete() }
-        }
+        com.huangguo.drama.media.writeTextAtomically(target, text)
     }
 }

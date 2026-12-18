@@ -5,8 +5,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -35,62 +33,38 @@ class ComicUiAuditRegressionTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun omnibusExcludesDraftsAndResetsSelectionAfterRevision() {
-        val chapter = com.huangguo.drama.comic.ComicChapterSummary(
-            "ready", "p", 1, "春", ComicFormat.entries.first(), com.huangguo.drama.comic.ComicArtStyle.entries.first(), 2, 2, 1L
-        )
-        val chapters = androidx.compose.runtime.mutableStateOf(listOf(chapter, chapter.copy(id = "draft", readyPanelCount = 1)))
-        var submitted = emptyList<String>()
-        composeRule.setContent {
-            HuangguoTheme {
-                ComicOmnibusDialog(chapters.value, false, "四季", onDismiss = {}) { ids, title, _, _, _ ->
-                    assertEquals("四季", title)
-                    submitted = ids
-                }
-            }
-        }
-        val choices = composeRule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
-        choices[1].assertIsNotEnabled()
-        choices[0].assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.onNodeWithText("导出 1 话").assertIsEnabled()
-        composeRule.runOnIdle { chapters.value = listOf(chapter.copy(contentVersion = 2L)) }
-        composeRule.onNodeWithText("导出 0 话").assertIsNotEnabled()
-        choices[0].performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.onNodeWithText("导出 1 话").performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(listOf("ready"), submitted)
+    fun publicationPreflightBlocksDraftsAndKeepsCapturedEditions() {
+        val chapter = ComicChapter("ready", "p", 1, "春",
+            panels = listOf(ComicPanel(id = "panel", panelIndex = 0, visualPrompt = "雨夜街道")))
+        val selection = com.huangguo.drama.comic.ComicPublicationSelection(listOf(chapter))
+        val findings = com.huangguo.drama.comic.ComicPublishPreflightChecker.checkChapters(listOf(chapter))
+        assertTrue(findings.any { it.code == "MISSING_PANEL_IMAGE" })
+        assertEquals(listOf(chapter), selection.resolve(listOf(chapter)))
+        assertTrue(runCatching { selection.resolve(listOf(chapter.copy(contentVersion = 2L))) }.isFailure)
     }
 
     @Test
-    fun legacyCreationCannotSilentlyDropAdditionalSelectedChapters() {
-        val confirmed = mutableListOf<Int>()
+    fun singleChapterCreationUsesCompleteRequestAndDraftMode() {
+        var submitted: ComicCreationRequest? = null
         composeRule.setContent {
             HuangguoTheme {
                 ComicCreationDialog(
                     projectTitle = "审计小说",
-                    availableChapterNumbers = listOf(1, 2),
+                    availableChapterNumbers = listOf(1),
                     onDismiss = {},
-                    onConfirm = { chapter, _, _ -> confirmed += chapter }
+                    onConfirmRequest = { submitted = it },
+                    chapterTextPreviewProvider = { "第一章正文" }
                 )
             }
         }
-
-        composeRule.onNode(hasText("第 2 章") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("下一步：漫画样式").assertIsNotEnabled()
-        composeRule.onNodeWithText("当前入口仅支持单章生成，请只选择 1 章").assertIsDisplayed()
-        assertTrue(confirmed.isEmpty())
-
-        // The legacy path still works when the selection is reduced to its one supported chapter.
-        composeRule.onNode(hasText("第 2 章") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("下一步：漫画样式").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("下一步：生成方式与确认").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
+        composeRule.onNodeWithText("下一步：漫画样式").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("下一步：生成方式与确认").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.onNode(
-            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and hasText("直接生成漫画", substring = true)
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and hasText("先生成分镜（不生图）", substring = true)
         ).performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(listOf(1), confirmed)
+        composeRule.waitUntil { submitted != null }
+        assertEquals(listOf(1), submitted?.chapterNumbers)
+        assertEquals(true, submitted?.draftOnly)
     }
 
     @Test
@@ -102,7 +76,6 @@ class ComicUiAuditRegressionTest {
                     projectTitle = "审计小说",
                     availableChapterNumbers = listOf(1, 2),
                     onDismiss = {},
-                    onConfirm = { _, _, _ -> error("新版入口不应调用旧接口") },
                     onConfirmRequest = { submitted = it },
                     chapterTextPreviewProvider = { number -> "第 $number 章正文" }
                 )

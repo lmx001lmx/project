@@ -413,11 +413,15 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
                 val result = withContext(Dispatchers.IO) {
                     pipeline.composeOmnibusExport(
                         projectId = pid,
-                        chapterIds = chapters.map { it.id },
+                        chapterIds = config.orderedChapterIds.ifEmpty { chapters.map { it.id } }.also { ids ->
+                            require(ids.size == chapters.size && ids.toSet() == chapters.map { it.id }.toSet()) {
+                                "待发行话次已变化，请重新选择"
+                            }
+                        },
                         omnibusTitle = config.seriesTitle.ifBlank { activeProject?.title.orEmpty() },
-                        exportPdf = true,
-                        exportCbz = true,
-                        includeCoverAndToc = true,
+                        exportPdf = config.exportPdf,
+                        exportCbz = config.exportCbz,
+                        includeCoverAndToc = config.includeCoverAndToc,
                         authorWatermark = config.authorName,
                         publishConfig = config,
                         requireVision = requireVision,
