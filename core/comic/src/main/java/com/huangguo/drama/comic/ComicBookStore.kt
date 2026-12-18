@@ -478,7 +478,7 @@ class ComicBookStore(
                 versions.singleOrNull { it.isPrimaryEdition } ?: return@withLock null
             }
             if (ComicPublishManifest.sourceSnapshots(current) != manifest.primarySources ||
-                manifest.primarySources.map { it.chapterId } != manifest.sources.map { it.chapterId }) return@withLock null
+                manifest.primarySources.map { it.chapterId }.toSet() != manifest.sources.map { it.chapterId }.toSet()) return@withLock null
         }
         var pages = 0
         for (expected in manifest.sources) {

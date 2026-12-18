@@ -28,3 +28,7 @@
 - 已迁移创建弹窗与分镜操作栏旧接口测试，新增统一发行中心选项传递及全书自定义装订顺序回归。
 - `git diff --check` 通过。
 - 本机无 Android SDK；未执行 Gradle、Compose/Robolectric 回归、Lint 或 APK 构建。以上新增 Android 相关测试仍须远端 Actions 执行。
+
+## CI #262 后续修复
+
+提交 `5e88d8d` 的远端 Android 编译和 Debug 打包通过；809 项单测有 1 项失败，Lint/Release 步骤被跳过。新增全书自定义装订顺序测试发现 `currentOmnibusPageCount` 错把装订顺序与默认主稿顺序强制对齐。交付校验改为比较稿件 ID 集合；主稿完整版本快照、重复项、页数和逐话导出记录校验继续保留。该修复须由后续 CI 验证。
