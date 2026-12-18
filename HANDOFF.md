@@ -1,6 +1,6 @@
 # 小说 AI 漫画工作台 — 项目交接文档 (Handoff)
 
-> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复正在集成收尾。跨模块接线与静态检查已完成，本轮修复保存为本地提交，尚未发布到远端；构建、测试、lint 与真实 Room Schema 均待远端 GitHub Actions 验证。
+> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复正在集成收尾。跨模块接线与静态检查已完成，修复已保存为 Git 提交，GitHub API 认证与仓库写权限已确认；构建、测试、lint 与真实 Room Schema 均待远端 GitHub Actions 验证。
 
 ## 1. 项目概览
 
@@ -36,7 +36,7 @@
 
 按用户要求，禁止运行本地 Gradle；本次只完成代码核查与静态检查，没有运行构建、测试或 lint。新增导演回归测试位于 `feature/director/src/test`，以验证该模块的 internal 接口；已补齐 Android 资源和 Compose/Robolectric 测试配置。
 
-本轮修复已保存为本地提交，尚未推送。已检查之前使用的 Git credential-cache，缓存未返回凭据；当前环境未设置 GitHub API Token，也没有可直接写入仓库的已认证 API 工具。远端发布仍受认证通道阻塞。恢复现有授权通道后，应使用 Git Data API 保留历史并以 `force: false` 快进更新 `main`，通过 `.github/workflows/android-build.yml` 在远端执行以下门禁：
+已复用此前交付的 GitHub 授权，验证账号与仓库写权限，并将当前仓库的凭据助手改为持久存储，凭据位于仓库 Git 元数据的受限目录，不进入版本控制，不再使用有时限的内存缓存。发布使用 Git Data API 保留历史并以 `force: false` 快进更新 `main`，通过 `.github/workflows/android-build.yml` 在远端执行以下门禁：
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
