@@ -409,14 +409,7 @@ object PromptCompiler {
 
         sections += "【景别与画幅】${shot.scale.label}，画幅${ratio}"
 
-        val styleContent = project.visualStyle.trim().ifBlank {
-            when {
-                !isLiveAction -> "漫画单格，造型统一，层次清晰"
-                isSquare -> "电影级真人写实方画幅质感"
-                isLandscape -> "电影级真人写实宽屏长片质感"
-                else -> "电影级写实竖屏影视质感"
-            }
-        }
+        val styleContent = project.visualStyle.trim().ifBlank { "漫画单格，造型统一，层次清晰" }
         sections += "【风格】$styleContent"
 
         val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)

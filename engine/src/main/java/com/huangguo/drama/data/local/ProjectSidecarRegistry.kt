@@ -689,6 +689,10 @@ object ProjectSidecarRegistry {
         }.getOrDefault(emptySet())
     }
 
+    private fun isWithinDirectory(canonicalBase: File, canonicalTarget: File): Boolean {
+        val basePath = canonicalBase.path.trimEnd(File.separatorChar)
+        return canonicalTarget.path.startsWith(basePath + File.separator)
+    }
     private fun toRelativePosixPath(canonicalBase: File, canonicalTarget: File): String {
         val relative = canonicalBase.toPath().relativize(canonicalTarget.toPath()).toString()
         return relative.replace(File.separatorChar, '/')
