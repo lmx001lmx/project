@@ -112,7 +112,7 @@ private fun WorkInfo.toQueueTaskItem(
         ?: episodeTitleById[targetId]
         ?: "项目 #${targetId.removePrefix("proj_").take(8)}"
     val epLabel = episodeTitleById[targetId]
-        ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"
+        ?: "章节 #${targetId.removePrefix("ep_").take(8)}"
     val title = when (resolvedMode) {
         BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编 · $projLabel"
         BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画 · $projLabel"

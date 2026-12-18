@@ -47,9 +47,6 @@ private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = "")
             softBg = HuangguoColors.AccentSoftBg
         )
         else -> when (modeLabel) {
-            "全书后台多章连制" -> QueueModeBadgeStyle(HuangguoColors.MangoGold, HuangguoColors.AccentSoftBg)
-            "后台单集成片" -> QueueModeBadgeStyle(HuangguoColors.EmeraldDone, HuangguoColors.SuccessSoftBg)
-            "后台长片合集" -> QueueModeBadgeStyle(HuangguoColors.MangoAmber, HuangguoColors.AccentSoftBg)
             "后台批量改编" -> QueueModeBadgeStyle(HuangguoColors.FlameOrange, HuangguoColors.WarningSoftBg)
             "后台批量漫画" -> QueueModeBadgeStyle(HuangguoColors.MangoAmber, HuangguoColors.AccentSoftBg)
             else -> QueueModeBadgeStyle(HuangguoColors.SkyProcessing, HuangguoColors.InfoSoftBg)

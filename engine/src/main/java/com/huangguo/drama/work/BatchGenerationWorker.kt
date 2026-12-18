@@ -444,7 +444,7 @@ internal data class EpisodeListManifest(
 )
 
 /**
- * 大批量任务（如 500+ 章节/剧集 ID）的外置清单存储（`files/queue_manifests/<workName>_episodes.json`），
+ * 大批量任务（如 500+ 章节 ID）的外置清单存储（`files/queue_manifests/<workName>_episodes.json`），
  * 避免 WorkManager `Data` 超过 10 KB 序列化上限抛出 `IllegalStateException`。
  */
 class WorkerPayloadManifestStore(
@@ -690,10 +690,10 @@ class BatchGenerationWorker(
             if (notificationManager != null) {
                 val channel = NotificationChannel(
                     NOTIFICATION_CHANNEL_ID,
-                    "AI短剧后台制片",
+                    "漫画后台任务",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "后台多章自动成片与媒体处理进度保活通知"
+                    description = "显示章节改编和漫画批量生成进度"
                     setShowBadge(false)
                 }
                 notificationManager.createNotificationChannel(channel)
@@ -1295,7 +1295,7 @@ class BatchGenerationWorker(
                 current.copy(completedEpisodeIds = done,
                     currentIndex = if (firstPending < 0) current.episodeIds.size else firstPending,
                     progressPercent = done.size * 100 / current.episodeIds.size.coerceAtLeast(1),
-                    lastStage = if (current.paused) current.lastStage else "部分章节或成片已失效，需重新处理")
+                    lastStage = if (current.paused) current.lastStage else "部分章节的改编结果已失效，需重新处理")
             }) { "重新核对期间断点已变更，请重新恢复" }
             return false
         }
@@ -2068,7 +2068,7 @@ class BatchGenerationWorker(
 }
 
 /**
- * 后台制片任务的完整入队参数。
+ * 章节改编和漫画批量生成任务的完整入队参数。
  *
  * 参数同时以 tag 形式写入 WorkRequest，使进程重启后仍能无损重建任务
  * （WorkInfo 不暴露 inputData）。旧版本的充电旁路标签不参与恢复或调度。

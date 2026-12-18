@@ -148,16 +148,13 @@ fun isResumableCheckpoint(
 }
 
 fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
-    val normalized = workMode.trim().lowercase(Locale.ROOT)
-    return when {
-            title.contains("全书后台多章连制") -> "全书后台多章连制"
-            title.contains("后台单集成片") -> "后台单集成片"
-            title.contains("后台长片合集") -> "后台长片合集"
-        normalized == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
-            title.contains("后台批量改编") -> "后台批量改编"
-        normalized == BatchGenerationWorker.MODE_BATCH_COMIC ||
-            title.contains("后台批量漫画") -> "后台批量漫画"
-        else -> null
+    return when (workMode.trim().lowercase(Locale.ROOT)) {
+        BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编"
+        BatchGenerationWorker.MODE_BATCH_COMIC -> "后台批量漫画"
+        else -> when (val label = title.substringBefore('·').trim()) {
+            "后台批量改编", "后台批量漫画" -> label
+            else -> null
+        }
     }
 }
 

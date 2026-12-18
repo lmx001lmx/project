@@ -469,7 +469,7 @@ fun GenerationQueueScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "后台出片任务 (${filteredTasks.size})",
+                            text = "后台生成任务 (${filteredTasks.size})",
                             color = HuangguoColors.TextPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
@@ -530,13 +530,17 @@ fun GenerationQueueScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = if (activeTasks.isEmpty()) "暂无正在运行的后台出片任务" else "当前筛选下暂无后台出片任务",
+                        text = if (activeTasks.isEmpty()) "暂无正在运行的后台生成任务" else "当前筛选下暂无后台生成任务",
                         color = HuangguoColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "进入任意项目分镜导演台，点击「后台批量出片」或「全书后台多章连制」即可在此实时监控进度与取消任务。",
+                        text = if (activeTasks.isEmpty()) {
+                            "创建漫画时，在「执行位置」选择「后台队列」。提交后可在这里查看进度、暂停或取消任务。"
+                        } else {
+                            "切换到「全部」查看其他任务。"
+                        },
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp
                     )

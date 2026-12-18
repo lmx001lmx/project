@@ -6,6 +6,7 @@ import com.huangguo.drama.ui.queue.resolveQueueTaskModeLabel
 import com.huangguo.drama.ui.queue.toBatchCheckpointUiItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +44,9 @@ class BatchQueueUiMappingTest {
     fun batchComicMode_roundTripsThroughTagsAndMapsQueueLabels() {
         assertEquals("后台批量漫画", formatWorkModeLabel(BatchGenerationWorker.MODE_BATCH_COMIC))
         assertEquals("后台批量漫画", resolveQueueTaskModeLabel(BatchGenerationWorker.MODE_BATCH_COMIC))
+        assertEquals("后台批量漫画", resolveQueueTaskModeLabel("", "后台批量漫画 · 后台批量改编指南"))
+        assertEquals("后台批量改编", resolveQueueTaskModeLabel(BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS, "后台批量漫画"))
+        assertNull(resolveQueueTaskModeLabel("", "后台任务 · 后台批量漫画指南"))
 
         val spec = BackgroundJobSpec(
             mode = BatchGenerationWorker.MODE_BATCH_COMIC,
