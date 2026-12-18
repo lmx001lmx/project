@@ -95,7 +95,22 @@ data class ComicBookProductionPlan(
     val suggestedBatches: List<ComicSuggestedBatchChunk>,
     val productionSettings: ComicProductionSettings = ComicProductionSettings(),
     val maxBudgetCny: Double = 0.0
-)
+) {
+    fun matchesSelectedProduction(confirmed: ComicBookProductionPlan, chapterNumbers: List<Int>): Boolean {
+        val selected = chapterNumbers.toSet()
+        if (projectId != confirmed.projectId || selected.isEmpty() || items.map { it.episodeNumber }.toSet() != selected ||
+            productionSettings.copy(maxBudgetCny = 0.0) != confirmed.productionSettings.copy(maxBudgetCny = 0.0)) return false
+        val expected = confirmed.items.filter { it.episodeNumber in selected }
+        return items.size == expected.size && items.indices.all { index ->
+            items[index].withoutEstimates() == expected[index].withoutEstimates()
+        }
+    }
+
+    private fun ComicBookPlanItem.withoutEstimates() = copy(
+        estimatedCostCny = 0.0,
+        subEpisodes = subEpisodes.map { it.copy(estimatedCostCny = 0.0) }
+    )
+}
 
 @Serializable
 data class ComicQualityProblemItem(

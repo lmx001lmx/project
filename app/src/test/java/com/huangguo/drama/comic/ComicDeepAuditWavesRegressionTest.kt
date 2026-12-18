@@ -582,6 +582,24 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun selectedProductionIgnoresPriceAndLegacyCapsButChecksManuscriptAndSettings() {
+        val first = Episode("first", "p", 1, "初雪", "雪落无声。")
+        val second = Episode("second", "p", 2, "雨夜", "灯火未熄。")
+        val settings = ComicProductionSettings(targetPanelCount = 6)
+        val confirmed = ComicBookPlanner.buildBookProductionPlan("p", listOf(first, second), emptyList(),
+            costPerPanelCny = 0.5, productionSettings = settings.copy(maxBudgetCny = 1.0))
+        fun latest(episode: Episode = second, options: ComicProductionSettings = settings) =
+            ComicBookPlanner.buildBookProductionPlan("p", listOf(episode), emptyList(),
+                costPerPanelCny = 1.5, productionSettings = options)
+        val selected = listOf(2)
+        assertTrue(latest().matchesSelectedProduction(confirmed, selected))
+        assertFalse(latest(second.copy(synopsis = "灯火已熄。")).matchesSelectedProduction(confirmed, selected))
+        assertFalse(latest(options = settings.copy(enableQualityGate = true)).matchesSelectedProduction(confirmed, selected))
+        assertFalse(latest().matchesSelectedProduction(confirmed, listOf(1, 2)))
+        assertFalse(latest().matchesSelectedProduction(confirmed.copy(projectId = "other"), selected))
+    }
+
+    @Test
     fun recordedAutomaticAndMixedRequestsDoNotMatchFixedProduction() {
         val settings = ComicProductionSettings(targetPanelCount = 12)
         val legacy = ComicChapter("legacy", "p", 1, "初雪", artStyle = settings.artStyle,

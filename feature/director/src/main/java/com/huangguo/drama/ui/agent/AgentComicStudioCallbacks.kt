@@ -69,7 +69,7 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     onStartPlannedBatch = { chapterNumbers, runInBg, confirmed ->
         startPlannedBatch(chapterNumbers, runInBg, confirmed)
     },
-    onRetryAllBookFailedPanels = { confirmed, quoted -> retryAllBookFailedPanels(confirmed, quoted) },
+    onRetryAllBookFailedPanels = { confirmed -> retryAllBookFailedPanels(confirmed) },
     onBranchEdition = { original -> branchEdition(original) },
     estimateBookRetryCostCny = { plan -> estimateBookRetryCostCny(plan) },
     bookRetryReport = comicBookRetryReport,

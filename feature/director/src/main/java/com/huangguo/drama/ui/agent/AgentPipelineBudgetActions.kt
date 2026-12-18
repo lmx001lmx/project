@@ -91,7 +91,7 @@ internal fun BudgetCostCard(
                 )
             }
             Text(
-                text = "项目占用还包括其他会话和未结预留。项目、月度硬限额独立生效。",
+                text = "本会话的估算不包含其他会话和未结算请求，实际费用以服务商账单为准。",
                 fontSize = 11.5.sp,
                 color = HuangguoColors.TextMuted
             )

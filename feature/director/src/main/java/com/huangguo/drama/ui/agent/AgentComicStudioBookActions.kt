@@ -125,17 +125,15 @@ internal fun AgentComicRuntime.startPlannedBatch(chapterNumbers: List<Int>, runI
         val (settings, inputs) = runCatchingCancellable {
             withContext(Dispatchers.IO) {
                 val existing = store.archiveChapters(pid)
-                val options = store.loadProductionSettings(pid) ?: ComicBookPlanner.rememberedProductionSettings(pid)
-                    ?: ComicBookPlanner.buildBookProductionPlan(pid, episodes, existing, comicImagePrice).productionSettings
-                val price = repository.estimateImageCallCostCny(comicImageConfig())
+                val remembered = store.loadProductionSettings(pid) ?: ComicBookPlanner.rememberedProductionSettings(pid)
                 val selectedEpisodes = episodes.filter { it.episodeNumber in chapterNumbers }
                 val requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
-                val latest = ComicBookPlanner.buildBookProductionPlan(pid, selectedEpisodes, existing, price,
-                    productionSettings = options, requireVision = requireVision)
-                check(confirmed.projectId == pid && confirmed.productionSettings == options &&
-                    latest.items == confirmed.items.filter { it.episodeNumber in chapterNumbers }) {
-                    "制作设置、费用或稿件已变化，请重新打开制作计划核对"
+                val latest = ComicBookPlanner.buildBookProductionPlan(pid, selectedEpisodes, existing, costPerPanelCny = 0.0,
+                    productionSettings = remembered, requireVision = requireVision)
+                check(latest.matchesSelectedProduction(confirmed, chapterNumbers)) {
+                    "制作设置或稿件已变化，请重新打开制作计划核对"
                 }
+                val options = latest.productionSettings.copy(maxBudgetCny = 0.0)
                 options to ComicBookPlanner.buildPendingBatchInputs(pid, selectedEpisodes, existing, chapterNumbers,
                     options, requireVision = requireVision)
             }
@@ -156,7 +154,6 @@ internal fun AgentComicRuntime.startPlannedBatch(chapterNumbers: List<Int>, runI
             targetPanelCount = settings.targetPanelCount,
             enableQualityGate = settings.enableQualityGate,
             selectedCharacterNames = settings.selectedCharacterNames,
-            maxBudgetCny = settings.maxBudgetCny,
             draftOnly = settings.draftOnly,
             seed = settings.seed,
             aspectOverride = settings.aspectOverride,

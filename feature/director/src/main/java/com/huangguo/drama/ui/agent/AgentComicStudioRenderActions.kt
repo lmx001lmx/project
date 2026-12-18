@@ -222,7 +222,7 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
     }
 }
 
-internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetryPlan, quoted: Double) {
+internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetryPlan) {
     val pipeline = comicGenerationPipeline ?: return
     val store = comicBookStore ?: return
     launchComicTask("重试全书实际失败分格", paid = true) { progress ->
@@ -231,7 +231,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
             current to buildComicBookRetryPlan(current, comicRequiresVision)
         }
         check(plan.versions == confirmed.versions && plan.failedItems == confirmed.failedItems) {
-            "失败分格或稿件已变化，请重新核对费用"
+            "失败分格或稿件已变化，请重新核对重试范围"
         }
         val skippedByCategory = plan.items
             .filter { it.category != ComicRetryCategory.FAILED }
@@ -262,7 +262,6 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
         val config = repository.resolveImageConfigForProject(pid)
         val imageCost = repository.estimateImageCallCostCny(config)
         val estimates = retryEstimates(plan, all, imageCost)
-        check(estimates.values.sum() == quoted) { "模型计价已变化，请重新核对费用" }
         val succeededIds = mutableListOf<String>()
         val failedIds = mutableListOf<String>()
         val failureMessages = mutableListOf<String>()
@@ -284,7 +283,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
                     est,
                     ch
                 ) {
-                    check(repository.resolveImageConfigForProject(pid) == config) { "绘图模型已变化，请重新核对费用" }
+                    check(repository.resolveImageConfigForProject(pid) == config) { "绘图模型已变化，请重新核对模型设置" }
                     progress("正在重试第 ${ch.chapterNumber} 话 ${targetIds.size} 格实际失败分格…")
                     pipeline.renderChapterPanels(
                         projectId = pid,
@@ -342,7 +341,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
             }
         }
         val remainingFailed = withContext(Dispatchers.IO) {
-            buildComicBookRetryPlan(store.archiveChapters(pid)).count(ComicRetryCategory.FAILED)
+            buildComicBookRetryPlan(store.archiveChapters(pid), comicRequiresVision).count(ComicRetryCategory.FAILED)
         }
         val report = ComicBookRetryReport(
             attemptedPanels = failedItems.size,

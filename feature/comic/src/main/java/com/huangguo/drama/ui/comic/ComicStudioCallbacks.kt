@@ -93,7 +93,7 @@ data class ComicStudioCallbacks(
         { _, _, _ -> },
     val onNormalizePrimaryEditions: () -> Unit = {},
     val onStartPlannedBatch: (List<Int>, Boolean, ComicBookProductionPlan) -> Unit = { _, _, _ -> },
-    val onRetryAllBookFailedPanels: (ComicBookRetryPlan, Double) -> Unit = { _, _ -> },
+    val onRetryAllBookFailedPanels: (ComicBookRetryPlan) -> Unit = {},
     val onBranchEdition: (ComicChapter) -> Unit = {},
     val estimateBookRetryCostCny: suspend (ComicBookRetryPlan) -> Double? = { null },
     val bookRetryReport: ComicBookRetryReport? = null,

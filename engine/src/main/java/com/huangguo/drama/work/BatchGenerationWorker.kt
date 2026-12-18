@@ -208,7 +208,7 @@ internal fun atomicWriteUtf8(target: File, content: String) {
 fun Data.comicBudget(manifestCap: Double): Double {
     val key = BatchGenerationWorker.KEY_MAX_BUDGET_CNY
     val requested = if (key in keyValueMap) getDouble(key, Double.NaN) else manifestCap
-    require(manifestCap.isFinite() && manifestCap >= 0.0 && requested.isFinite() && requested >= manifestCap) {
+    require(manifestCap.isFinite() && manifestCap >= 0.0 && requested.isFinite() && requested >= 0.0) {
         "漫画批次预算无效"
     }
     return requested

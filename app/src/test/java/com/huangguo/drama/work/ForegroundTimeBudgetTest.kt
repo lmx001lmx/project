@@ -24,9 +24,10 @@ class ForegroundTimeBudgetTest {
         val key = BatchGenerationWorker.KEY_MAX_BUDGET_CNY
         fun payload(value: Double) = androidx.work.Data.Builder().putDouble(key, value).build()
         assertEquals(2.0, androidx.work.Data.EMPTY.comicBudget(2.0), 0.0)
-        assertEquals(0.0, payload(0.0).comicBudget(0.0), 0.0)
-        assertEquals(3.0, payload(3.0).comicBudget(2.0), 0.0)
-        for (value in listOf(0.0, 1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+        for (value in listOf(0.0, 1.0, 3.0)) {
+            assertEquals(value, payload(value).comicBudget(2.0), 0.0)
+        }
+        for (value in listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
             assertTrue(runCatching { payload(value).comicBudget(2.0) }.isFailure)
         }
         val malformed = androidx.work.Data.Builder().putString(key, "3").build()

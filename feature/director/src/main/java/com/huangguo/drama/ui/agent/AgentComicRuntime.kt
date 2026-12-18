@@ -378,7 +378,7 @@ internal class AgentComicRuntime(
             }
             val saved = checkNotNull(ComicBatchCoordinator.ensureBatchIdentity(file)) { "无法核实批次身份" }
             check(saved.copy(maxBudgetCny = meta.maxBudgetCny, updatedAtMs = meta.updatedAtMs, batchId = meta.batchId) == meta &&
-                (meta.batchId.isBlank() || meta.batchId == saved.batchId) && meta.maxBudgetCny >= saved.maxBudgetCny) {
+                (meta.batchId.isBlank() || meta.batchId == saved.batchId)) {
                 "漫画断点已变化，请重新确认"
             }
             file to saved

@@ -101,7 +101,7 @@ fun ComicWorksHubSheet(
     onCreateNew: () -> Unit,
     onOpenBible: () -> Unit,
     onStartPlannedBatch: (chapterNumbers: List<Int>, runInBackground: Boolean) -> Unit,
-    onRetryAllBookFailedPanels: (ComicBookRetryPlan, Double) -> Unit,
+    onRetryAllBookFailedPanels: (ComicBookRetryPlan) -> Unit,
     retryPlan: ComicBookRetryPlan,
     readyCounts: Map<String, Int>,
     onBranchEdition: (ComicChapter) -> Unit,
@@ -564,9 +564,8 @@ fun ComicWorksHubSheet(
                                             fontSize = 12.sp
                                         )
                                         val settings = plan.productionSettings
-                                        val cap = if (settings.maxBudgetCny > 0.0) "每批上限 ¥${settings.maxBudgetCny}" else "未设批次上限"
                                         Text(
-                                            text = "${settings.artStyle.label} · ${settings.format.label} · ${if (settings.enableQualityGate) "开启质检" else "关闭质检"} · $cap",
+                                            text = "${settings.artStyle.label} · ${settings.format.label} · ${if (settings.enableQualityGate) "开启质检" else "关闭质检"}",
                                             color = HuangguoColors.TextSecondary,
                                             fontSize = 12.sp
                                         )
@@ -1110,7 +1109,7 @@ fun ComicWorksHubSheet(
             retryCostLoading = retryCostLoading,
             isBusy = isBusy,
             onDismiss = { retryConfirmPlan = null },
-            onConfirm = { quoted -> onRetryAllBookFailedPanels(plan, quoted) }
+            onConfirm = { onRetryAllBookFailedPanels(plan) }
         )
     }
 

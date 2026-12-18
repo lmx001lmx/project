@@ -302,13 +302,9 @@ internal fun ComicWorksHubOverviewCard(
             )
         }
         productionPlan?.let { plan ->
-            val settings = plan.productionSettings
-            val cap = if (settings.maxBudgetCny > 0.0) {
-                " · 每批上限 ¥${formatComicCostCny(settings.maxBudgetCny)}"
-            } else ""
             Text(
                 text = "全书计划：待产 ${plan.pendingEpisodes} 话 · 预计基础绘图 " +
-                    "¥${formatComicCostCny(plan.totalEstimatedCostCny)}$cap",
+                    "¥${formatComicCostCny(plan.totalEstimatedCostCny)}",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )

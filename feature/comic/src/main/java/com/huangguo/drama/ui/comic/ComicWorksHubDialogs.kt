@@ -247,15 +247,14 @@ internal fun ComicWorksRetryConfirmDialog(
     retryCostLoading: Boolean,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (Double) -> Unit
+    onConfirm: () -> Unit
 ) {
     val failedCount = plan.failedItems.size
     val skippedTotal = plan.items.count { it.category != ComicRetryCategory.FAILED }
-    val quoted = retryCostCny
     val costText = when {
         retryCostLoading -> "正在估算费用…"
-        quoted == null -> "暂时无法核实费用，请刷新作品库后重试"
-        else -> "预计费用上限 ¥${String.format(Locale.US, "%.2f", quoted)}（含失败重试和已启用的质检）"
+        retryCostCny == null -> "暂时无法估算费用，仍可重试已确认的失败分格"
+        else -> "预计费用 ¥${String.format(Locale.US, "%.2f", retryCostCny)}（含失败重试和已启用的质检）"
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -292,9 +291,9 @@ internal fun ComicWorksRetryConfirmDialog(
             TextButton(
                 onClick = {
                     onDismiss()
-                    if (quoted != null) onConfirm(quoted)
+                    onConfirm()
                 },
-                enabled = !retryCostLoading && quoted != null && !isBusy
+                enabled = !isBusy && failedCount > 0
             ) {
                 Text("确认并开始重试", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
             }
