@@ -116,7 +116,7 @@ class PromptCompilerTest {
             aspectRatio = ComicAspectRatio.SQUARE_1_1.name
         )
         val frame = PromptCompiler.compileKeyframePrompt(project, sampleShot, sampleCharacters)
-        assertTrue(frame.contains("1:1方画幅"))
+        assertTrue(frame.contains("1:1 正方形"))
         assertFalse(frame.contains("widescreen"))
     }
 
@@ -159,7 +159,7 @@ class PromptCompilerTest {
             scene = sampleScene,
             customNegativePrompt = "现代汽车，霓虹广告牌"
         )
-        assertTrue(landscapePrompt.contains("16:9宽银幕电影感首帧构图"))
+        assertTrue(landscapePrompt.contains("16:9 横版跨页"))
         assertFalse(landscapePrompt.contains("竖屏微短剧"))
         assertTrue(landscapePrompt.contains("现代汽车"))
         assertTrue(landscapePrompt.contains("霓虹广告牌"))
@@ -171,7 +171,7 @@ class PromptCompilerTest {
             characters = sampleCharacters,
             scene = sampleScene
         )
-        assertTrue(squarePrompt.contains("1:1方画幅电影感首帧构图"))
+        assertTrue(squarePrompt.contains("1:1 正方形"))
         assertFalse(squarePrompt.contains("竖屏微短剧"))
     }
 
