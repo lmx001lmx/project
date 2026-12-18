@@ -1,21 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.data.ChapterCutRequired
-import com.huangguo.drama.domain.model.Episode
-
-internal fun buildNarratorPreviewSample(episode: Episode?, fallbackLogline: String): String =
-    episode?.sourceNovelText
-        ?.trim()
-        ?.split('。', '！', '？', '\n')
-        ?.firstOrNull { it.isNotBlank() }
-        ?.trim()
-        ?.take(60)
-        .orEmpty()
-        .ifBlank {
-            episode?.synopsis?.trim().orEmpty()
-                .ifBlank { fallbackLogline.trim() }
-                .ifBlank { "夜幕低垂，属于这段故事的序章就此拉开。" }
-        }
 
 internal fun parsePronunciationDraft(raw: String): LinkedHashMap<String, String> {
     val parsedMap = linkedMapOf<String, String>()

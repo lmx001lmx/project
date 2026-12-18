@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -268,6 +269,7 @@ class HttpAdapterSupport(
         val streamBody = JsonObject(parsedBody + ("stream" to JsonPrimitive(true))).toString()
         val credentials = SecretRedactor.credentials(headers)
         val submission = coroutineContext[ModelSubmission]
+        val job = coroutineContext[Job]
         var receivedDelta = false
         try {
             withRedactedErrors(*credentials) {
@@ -303,14 +305,52 @@ class HttpAdapterSupport(
                     }
                     val stream = resp.body?.byteStream() ?: throw IOException("SSE 响应体为空")
                     val assembled = StringBuilder()
+                    var currentEvent = ""
+                    var sseErrorResult: HttpCallResult? = null
                     BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                         while (true) {
+                            if (job?.isActive == false) throw CancellationException("SSE stream cancelled")
                             val line = reader.readLine() ?: break
                             val trimmed = line.trim()
+                            if (trimmed.isEmpty()) {
+                                currentEvent = ""
+                                continue
+                            }
+                            if (trimmed.startsWith("event:")) {
+                                currentEvent = trimmed.removePrefix("event:").trim()
+                                continue
+                            }
                             if (!trimmed.startsWith("data:")) continue
                             val data = trimmed.removePrefix("data:").trim()
                             if (data.isEmpty() || data == "[DONE]") continue
-                            val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject ?: continue
+                            val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject
+                            val isErrorEvent = currentEvent.equals("error", ignoreCase = true) ||
+                                (obj != null && (
+                                    (obj["type"] as? JsonPrimitive)?.contentOrNull.equals("error", ignoreCase = true) ||
+                                        when (val err = obj["error"]) {
+                                            null, is JsonNull -> false
+                                            is JsonPrimitive -> {
+                                                val c = err.contentOrNull.orEmpty()
+                                                c.isNotBlank() && !c.equals("false", ignoreCase = true)
+                                            }
+                                            is JsonObject -> err.isNotEmpty()
+                                            is JsonArray -> err.isNotEmpty()
+                                        }
+                                    ))
+                            if (isErrorEvent) {
+                                val redacted = SecretRedactor.redactKnown(data, *credentials)
+                                val errJson = JsonPathExtractor.parseOrNull(redacted)
+                                    ?: buildJsonObject { put("message", redacted.take(300)) }
+                                sseErrorResult = HttpCallResult(
+                                    code = resp.code,
+                                    isSuccessful = false,
+                                    body = redacted,
+                                    parsedJson = errJson,
+                                    retryAfterMs = null
+                                )
+                                break
+                            }
+                            if (obj == null) continue
                             val delta = when (protocol) {
                                 ScriptChatProtocol.ANTHROPIC -> {
                                     when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase()) {
@@ -340,6 +380,17 @@ class HttpAdapterSupport(
                                 assembled.append(delta)
                             }
                         }
+                    }
+                    sseErrorResult?.let { return@executeCancellable it }
+                    if (!receivedDelta) {
+                        val emptyMsg = "SSE 流未返回有效文本内容"
+                        return@executeCancellable HttpCallResult(
+                            code = resp.code,
+                            isSuccessful = false,
+                            body = emptyMsg,
+                            parsedJson = buildJsonObject { put("message", emptyMsg) },
+                            retryAfterMs = null
+                        )
                     }
                     val syntheticJson = when (protocol) {
                         ScriptChatProtocol.ANTHROPIC -> buildJsonObject {

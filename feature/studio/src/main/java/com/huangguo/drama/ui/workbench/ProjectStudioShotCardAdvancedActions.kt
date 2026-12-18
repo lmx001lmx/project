@@ -41,13 +41,6 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-internal val SFX_CUE_CYCLE = listOf(
-    "", "slap", "boom", "heartbeat", "shatter", "whoosh",
-    "rain", "thunder", "sword", "footsteps", "door", "wind", "none"
-)
-
-internal val TRANSITION_TYPE_CYCLE = listOf("cut", "flash_white", "fade_black")
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShotAdvancedActionsAndDrawersSection(

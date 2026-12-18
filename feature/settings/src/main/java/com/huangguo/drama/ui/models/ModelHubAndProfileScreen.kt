@@ -1,11 +1,15 @@
 package com.huangguo.drama.ui.models
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,7 +22,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ActualCostLedgerSummary
@@ -34,6 +41,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
@@ -109,7 +117,6 @@ fun ModelHubAndProfileScreen(
             }
         }
     }
-    var testingProviders by remember { mutableStateOf(emptySet<String>()) }
     val preflightChecker = remember { ProductionPreflightChecker() }
     var preflightReport by remember(activeProject, activeEpisodes, activeShots, activeContinuityWarnings) {
         mutableStateOf<PreflightReport?>(null)
@@ -196,6 +203,83 @@ fun ModelHubAndProfileScreen(
                                 }
                             }
                         )
+                    }
+
+                    item(key = "default_image_provider_card") {
+                        val matchedProvider = ImageProviderType.entries.firstOrNull { it.id == activeDefaultProviderId }
+                        Wave8StudioCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "默认生图引擎",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Wave8Badge(
+                                    text = matchedProvider?.displayName?.substringBefore(" (")
+                                        ?: activeDefaultProviderId.ifBlank { "未指定" },
+                                    background = HuangguoColors.AccentSoftBg,
+                                    contentColor = Wave8AccentBlue
+                                )
+                            }
+                            if (matchedProvider == null && activeDefaultProviderId.isNotBlank()) {
+                                Text(
+                                    text = "当前已保存自定义引擎 ID：$activeDefaultProviderId，点击下方选项可切换为内置默认引擎。",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ImageProviderType.entries.forEach { provider ->
+                                    val selected = provider.id == activeDefaultProviderId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(Wave8ControlShape)
+                                            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceDark)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) Wave8AccentBlue else Wave8CardBorder,
+                                                shape = Wave8ControlShape
+                                            )
+                                            .clickable {
+                                                if (!selected) {
+                                                    save("默认生图引擎") { onSetDefaultProvider(provider.id) }
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = provider.displayName,
+                                                color = HuangguoColors.TextPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                            Text(
+                                                text = provider.id,
+                                                color = HuangguoColors.TextMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = if (selected) "当前默认" else "设为默认",
+                                            color = if (selected) Wave8AccentBlue else HuangguoColors.TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(start = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     item(key = "wave8_circuit_breaker_card") {

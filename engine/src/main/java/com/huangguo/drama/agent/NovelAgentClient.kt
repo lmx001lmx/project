@@ -994,6 +994,25 @@ class NovelAgentClient(
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
     }
 
+    private fun extractSseErrorDetail(eventName: String, data: String, root: JsonObject?): String? {
+        val isErrorEvent = eventName.equals("error", ignoreCase = true) ||
+            root?.get("type").asStringOrNull().equals("error", ignoreCase = true) ||
+            hasNonEmptyJsonError(root?.get("error"))
+        if (!isErrorEvent) return null
+        val detail = extractApiErrorMessage(data).ifBlank { data }.ifBlank { "SSE 错误事件" }
+        return SecretRedactor.redact(detail).take(300)
+    }
+
+    private fun hasNonEmptyJsonError(element: JsonElement?): Boolean = when (element) {
+        null, is JsonNull -> false
+        is JsonPrimitive -> {
+            val content = element.contentOrNull.orEmpty()
+            content.isNotBlank() && !content.equals("false", ignoreCase = true)
+        }
+        is JsonObject -> element.isNotEmpty()
+        is JsonArray -> element.isNotEmpty()
+    }
+
     private fun readOpenAiSseTurn(
         stream: java.io.InputStream,
         call: Call,
@@ -1007,12 +1026,21 @@ class NovelAgentClient(
         var finishReason = ""
         val toolCallAcc = LinkedHashMap<Int, OpenAiToolCallAccumulator>()
         var sawAnyEvent = false
+        var currentEvent = ""
 
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
             while (true) {
                 if (call.isCanceled()) throw IOException("流式请求已取消")
                 val line = reader.readLine() ?: break
                 val trimmed = line.trim()
+                if (trimmed.isEmpty()) {
+                    currentEvent = ""
+                    continue
+                }
+                if (trimmed.startsWith("event:")) {
+                    currentEvent = trimmed.removePrefix("event:").trim()
+                    continue
+                }
                 if (!trimmed.startsWith("data:")) continue
                 val data = trimmed.removePrefix("data:").trim()
                 if (data.isEmpty() || data == "[DONE]") continue
@@ -1020,7 +1048,11 @@ class NovelAgentClient(
                     json.parseToJsonElement(data).asJsonObjectOrNull()
                 } catch (_: Exception) {
                     null
-                } ?: continue
+                }
+                extractSseErrorDetail(currentEvent, data, root)?.let { detail ->
+                    throw IOException("SSE 流式响应错误：$detail")
+                }
+                if (root == null) continue
                 sawAnyEvent = true
                 val firstChoice = root["choices"].asJsonArrayOrNull()?.firstOrNull()?.asJsonObjectOrNull() ?: continue
                 firstChoice["finish_reason"].asStringOrNull()?.takeIf { it.isNotBlank() }?.let {
@@ -1095,12 +1127,21 @@ class NovelAgentClient(
         val blocks = LinkedHashMap<Int, AnthropicBlockAccumulator>()
         var finishReason = ""
         var sawAnyEvent = false
+        var currentEvent = ""
 
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
             while (true) {
                 if (call.isCanceled()) throw IOException("流式请求已取消")
                 val line = reader.readLine() ?: break
                 val trimmed = line.trim()
+                if (trimmed.isEmpty()) {
+                    currentEvent = ""
+                    continue
+                }
+                if (trimmed.startsWith("event:")) {
+                    currentEvent = trimmed.removePrefix("event:").trim()
+                    continue
+                }
                 if (!trimmed.startsWith("data:")) continue
                 val data = trimmed.removePrefix("data:").trim()
                 if (data.isEmpty() || data == "[DONE]") continue
@@ -1108,7 +1149,11 @@ class NovelAgentClient(
                     json.parseToJsonElement(data).asJsonObjectOrNull()
                 } catch (_: Exception) {
                     null
-                } ?: continue
+                }
+                extractSseErrorDetail(currentEvent, data, root)?.let { detail ->
+                    throw IOException("Anthropic SSE 流式响应错误：$detail")
+                }
+                if (root == null) continue
                 sawAnyEvent = true
                 when (root["type"].asStringOrNull()?.lowercase(Locale.ROOT)) {
                     "content_block_start" -> {

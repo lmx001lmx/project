@@ -1,6 +1,6 @@
 # :core:design
 
-应用统一视觉主题与通用 Compose 组件模块，供各业务模块复用。包名保持不变，对外 API 位于 `com.huangguo.drama.ui.theme` 与 `com.huangguo.drama.ui.components`。
+应用统一视觉主题与通用 Compose 组件模块，供各业务模块复用。包名保持不变，对外 API 位于 `com.huangguo.drama.ui.theme`、`com.huangguo.drama.ui.components` 与 `com.huangguo.drama.ui.workbench`。
 
 ## 主题约定（`ui/theme`）
 
@@ -14,6 +14,7 @@
 - `CommonComponents.kt`
   - `MangoGradientButton`：陶土渐变主操作按钮，支持禁用态与可选图标。
   - `ShotStatusBadge`：镜头生成状态徽标（结合 `ShotStatus` 与进度百分比）。
+- `DramaPosterArtwork.kt`
   - `resolveValidCoverModel` / `resolveValidCoverModelOnIo`：封面 URI/本地文件校验工具，供跨模块与测试调用。
 - `ProgressiveDisclosureKit.kt`
   - `StudioTierHeader`：主创作流与进阶配置区分层标题。
@@ -24,6 +25,11 @@
 - `HuangguoIcons.kt`
   - `HuangguoIcons`：内置矢量图标集合（如 `Tune`、`AutoAwesome`、`Bookmark`、`History` 等）。
 
+## 工作台弹窗（`ui/workbench`）
+
+- `DestructiveActionDialog.kt`
+  - `DestructiveActionDialog`：统一暖纸风格的危险操作二次确认弹窗（支持自定义标题、说明与确认/取消文案）。
+
 ## 依赖边界
 
-仅依赖 `:core:model`（领域模型如 `ShotStatus`）及外部库（Compose、Coil、Kotlin Coroutines 等）；不得依赖业务功能模块。公开声明保持稳定，仅模块内部使用的辅助实现保持 `private`/`internal`。
+仅依赖 `:core:model`（领域模型如 `ShotStatus`）及外部库（Compose、Kotlin Coroutines 等）；不得依赖业务功能模块。公开声明保持稳定，仅模块内部使用的辅助实现保持 `private`/`internal`。

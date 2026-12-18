@@ -168,6 +168,3 @@ internal fun BeforeAfterFieldBlock(
         }
     }
 }
-
-private fun formatCameraDisplay(rawCamera: String): String =
-    rawCamera.trim().ifBlank { "未指定" }

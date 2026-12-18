@@ -68,6 +68,15 @@ internal fun ModelHubHeader(
             color = HuangguoColors.TextMuted,
             fontSize = 11.5.sp
         )
+        val defaultProviderLabel = ImageProviderType.entries
+            .firstOrNull { it.id == activeDefaultProviderId }
+            ?.displayName
+            ?: activeDefaultProviderId.ifBlank { "未指定" }
+        Text(
+            text = "默认生图引擎：$defaultProviderLabel",
+            color = HuangguoColors.TextSecondary,
+            fontSize = 11.5.sp
+        )
         Spacer(modifier = Modifier.height(10.dp))
         val readinessItems = listOf(
             Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isNotBlank(), 1),
