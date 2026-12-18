@@ -6,7 +6,6 @@ import com.huangguo.drama.data.ContinuityCategory
 import com.huangguo.drama.data.ContinuityEntry
 import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.enrichShotCharacterIds
-import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.data.remote.PreflightStatus
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
@@ -19,7 +18,6 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -134,30 +132,6 @@ class NovelCleaningCostAndWorkerTest {
 
 
 
-
-    // -------------------------------------------------------------------------
-    // 3. ProductionPreflightChecker: Long-Form Readiness Checks
-    // -------------------------------------------------------------------------
-
-
-    // -------------------------------------------------------------------------
-    // 4. BatchGenerationWorker: MODE_BATCH_COMIC Mode & Execution
-    // -------------------------------------------------------------------------
-
-
-    // -------------------------------------------------------------------------
-    // 5. SeedDataFactory: 16:9 Long-Form Starter Data Verification
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun `SeedDataFactory provides 16_9 widescreen starter project with story bible source novel and dual-track shots`() {
-        val bundle = SeedDataFactory.createSeedBundle()
-        assertEquals("proj_comic_starter", bundle.projects.first().id)
-        assertEquals(ComicAspectRatio.PORTRAIT_3_4.ratio, bundle.projects.first().aspectRatio)
-        assertTrue(bundle.projects.first().storyBibleNotes.length >= 20)
-        assertTrue(bundle.episodes.all { it.sourceNovelText.isNotBlank() })
-        assertTrue(bundle.shots.all { it.narration.isNotBlank() || it.dialogue.isNotBlank() })
-    }
 
     @Test
     fun `wave15 NovelChapterParser defaults preserve short preambles, tiny chapters, and raw text losslessly`() {

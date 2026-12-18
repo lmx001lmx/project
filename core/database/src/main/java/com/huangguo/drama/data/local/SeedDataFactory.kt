@@ -5,6 +5,7 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -12,6 +13,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 data class SeedDataBundle(
     val projects: List<DramaProject>,
     val characters: List<CharacterAsset>,
+    val scenes: List<SceneAsset>,
     val episodes: List<Episode>,
     val shots: List<StoryboardShot>
 )
@@ -24,6 +26,7 @@ object SeedDataFactory {
         dao.seedInitialDataAtomic(
             projects = bundle.projects.map { it.toEntity() },
             characters = bundle.characters.map { it.toEntity() },
+            scenes = bundle.scenes.map { it.toEntity() },
             episodes = bundle.episodes.map { it.toEntity() },
             shots = bundle.shots.map { it.toEntity() }
         )
@@ -64,6 +67,22 @@ object SeedDataFactory {
                 accentColor = 0xFF2E7D6B
             )
         )
+        val scenes = listOf(
+            SceneAsset(
+                id = "scene_rain_pavilion_exterior",
+                projectId = projectId,
+                name = "古城阁楼·雨夜外景",
+                environmentPrompt = "暴雨倾盆的古城木质阁楼外景，飞檐滴水，青石长街积水倒映灯火，阁楼木门半掩",
+                lightingStyle = "冷青雨夜环境光与门缝暖黄灯火对比"
+            ),
+            SceneAsset(
+                id = "scene_rain_pavilion_interior",
+                projectId = projectId,
+                name = "阁楼画室·烛火内景",
+                environmentPrompt = "古旧木质阁楼画室，案上长卷墨迹未干，窗外暴雨敲打窗棂，烛火摇曳",
+                lightingStyle = "暖黄烛火主光与窗外冷青雨夜轮廓光"
+            )
+        )
         val ep1Id = "ep_comic_starter_1"
         val episodes = listOf(
             Episode(
@@ -84,6 +103,7 @@ object SeedDataFactory {
                 shotIndex = 1,
                 scale = ShotScale.WS,
                 characterIds = listOf("char_shen_yan"),
+                sceneId = "scene_rain_pavilion_exterior",
                 visualPrompt = "暴雨倾盆的古城阁楼外景，玄衣剑客沈砚推开木门，暖黄灯火从门缝洒出，国漫厚涂",
                 dialogue = "",
                 narration = "暴雨如注，沈砚推开吱呀作响的阁楼木门。",
@@ -98,6 +118,7 @@ object SeedDataFactory {
                 shotIndex = 2,
                 scale = ShotScale.CU,
                 characterIds = listOf("char_lin_wei"),
+                sceneId = "scene_rain_pavilion_interior",
                 visualPrompt = "暖黄烛火映照下，月白长裙画师林微抬眸回望，手执朱砂画笔，国漫精致特写",
                 dialogue = "你终于来了。",
                 narration = "",
@@ -109,6 +130,7 @@ object SeedDataFactory {
         return SeedDataBundle(
             projects = listOf(project),
             characters = characters,
+            scenes = scenes,
             episodes = episodes,
             shots = shots
         )

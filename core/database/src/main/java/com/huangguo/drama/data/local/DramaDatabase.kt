@@ -583,12 +583,14 @@ interface DramaDao {
     suspend fun seedInitialDataAtomic(
         projects: List<DramaProjectEntity>,
         characters: List<CharacterAssetEntity>,
+        scenes: List<SceneAssetEntity>,
         episodes: List<EpisodeEntity>,
         shots: List<StoryboardShotEntity>
     ) {
         if (countProjects() > 0) return
         projects.forEach { upsertProject(it) }
         characters.forEach { upsertCharacter(it) }
+        scenes.forEach { upsertScene(it) }
         episodes.forEach { upsertEpisode(it) }
         if (shots.isNotEmpty()) upsertShots(shots)
     }
