@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.comic
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,7 +36,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.ImageBitmap
+import com.huangguo.drama.comic.withComicCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -350,34 +353,31 @@ internal fun InteractiveBubbleCanvas(
     val safeSelectedIdx = selectedIndex.coerceIn(0, (bubbles.size - 1).coerceAtLeast(0))
     val selectedBubble = bubbles.getOrNull(safeSelectedIdx)
     var showRenderedProof by remember(panel.id) { mutableStateOf(false) }
-    var proofBitmap by remember(panel.id) { mutableStateOf<Bitmap?>(null) }
+    var proofBitmap by remember(panel.id) { mutableStateOf<ImageBitmap?>(null) }
+    val renderMutex = remember { Mutex() }
+    val proofPanel = panel.copy(aspect = aspect, bubbles = bubbles.toList())
 
-    DisposableEffect(proofBitmap) {
-        val current = proofBitmap
-        onDispose {
-            if (current != null && !current.isRecycled) {
-                current.recycle()
-            }
-        }
-    }
-
-    LaunchedEffect(showRenderedProof, panel.id, panel.imagePath, aspect, bubbles.toList(), artStyle, verticalTextDefault) {
+    LaunchedEffect(showRenderedProof, proofPanel, artStyle, verticalTextDefault) {
         if (!showRenderedProof) {
             proofBitmap = null
             return@LaunchedEffect
         }
-        val rendered = withContext(Dispatchers.IO) {
-            runCatchingCancellable {
-                ComicPageRenderer().renderPanelWithBubbles(
-                    panel = panel.copy(aspect = aspect, bubbles = bubbles.toList()),
-                    targetWidth = 720,
-                    monochrome = artStyle.isMonochrome,
-                    artStyle = artStyle,
-                    verticalText = verticalTextDefault
-                )
-            }.getOrNull()
+        delay(250)
+        proofBitmap = renderMutex.withLock {
+            withContext(Dispatchers.Default) {
+                withComicCancellation {
+                    runCatchingCancellable {
+                        ComicPageRenderer().renderPanelWithBubbles(
+                            panel = proofPanel,
+                            targetWidth = 720,
+                            monochrome = artStyle.isMonochrome,
+                            artStyle = artStyle,
+                            verticalText = verticalTextDefault
+                        ).asImageBitmap()
+                    }.getOrNull()
+                }
+            }
         }
-        proofBitmap = rendered
     }
 
     Column(
@@ -466,7 +466,7 @@ internal fun InteractiveBubbleCanvas(
 
                 if (showRenderedProof && proofBitmap != null) {
                     Image(
-                        bitmap = proofBitmap!!.asImageBitmap(),
+                        bitmap = proofBitmap!!,
                         contentDescription = "真实渲染样张",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

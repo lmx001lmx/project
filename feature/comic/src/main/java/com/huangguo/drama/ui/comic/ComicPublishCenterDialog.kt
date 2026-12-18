@@ -28,6 +28,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -117,6 +118,10 @@ fun ComicPublishCenterDialog(
     onPickCustomCover: ((onPicked: (String) -> Unit) -> Unit)? = null,
     requireVision: () -> Boolean = { false },
     onImportEditableBundle: ((ComicImportConflictPolicy, (Result<Int>) -> Unit) -> Unit)? = null,
+    exportState: ComicPublicationExportState = ComicPublicationExportState(),
+    onCancelExport: () -> Unit = {},
+    onOpenExport: (String) -> Unit = {},
+    onShareExport: (String) -> Unit = {},
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
     val selectionKey = chapters.map { Triple(it.projectId, it.id, it.contentVersion) }
@@ -128,7 +133,7 @@ fun ComicPublishCenterDialog(
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
-    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!isBusy && !importInProgress) onDismiss() }, load = {
+    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!importInProgress) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
             allowOldImages = allowOldImages,
@@ -172,7 +177,11 @@ fun ComicPublishCenterDialog(
             importInProgress = importInProgress,
             importMessage = importMessage,
             importError = importError,
-            onImportEditableBundle = triggerImport
+            onImportEditableBundle = triggerImport,
+            exportState = exportState,
+            onCancelExport = onCancelExport,
+            onOpenExport = onOpenExport,
+            onShareExport = onShareExport
         )
     }
 }
@@ -192,14 +201,18 @@ private fun ComicPublicationOptions(
     importInProgress: Boolean,
     importMessage: String?,
     importError: String?,
-    onImportEditableBundle: (() -> Unit)?
+    onImportEditableBundle: (() -> Unit)?,
+    exportState: ComicPublicationExportState,
+    onCancelExport: () -> Unit,
+    onOpenExport: (String) -> Unit,
+    onShareExport: (String) -> Unit
 ) {
-    val busy = isBusy || importInProgress
+    val busy = isBusy || importInProgress || exportState.running
     val allowOldImages = formState.allowOldImages
     val hasBlockingErrors = findings.any { it.severity == ComicPreflightSeverity.ERROR }
     val publishConfig = formState.publishConfig()
 
-    StudioBottomSheet(onDismiss = { if (!busy) onDismiss() }) {
+    StudioBottomSheet(onDismiss = { if (!importInProgress) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -230,7 +243,7 @@ private fun ComicPublicationOptions(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(enabled = !busy, onClick = onDismiss) {
+                    IconButton(enabled = !importInProgress, onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -244,6 +257,37 @@ private fun ComicPublicationOptions(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (exportState.running || exportState.message.isNotBlank() || exportState.error != null || exportState.files.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().testTag("comic_publication_status")
+                                    .background(HuangguoColors.SurfaceCard, RoundedCornerShape(14.dp)).padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (exportState.running) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                if (exportState.message.isNotBlank()) {
+                                    Text(exportState.message, color = HuangguoColors.TextPrimary, fontSize = 12.sp)
+                                }
+                                exportState.error?.let { error ->
+                                    Text(error, color = HuangguoColors.ErrorInk, fontSize = 12.sp)
+                                }
+                                if (exportState.running) {
+                                    TextButton(onClick = onCancelExport, modifier = Modifier.testTag("comic_publication_cancel")) {
+                                        Text("取消导出")
+                                    }
+                                }
+                                exportState.files.forEach { path ->
+                                    Text(File(path).name, color = HuangguoColors.TextPrimary, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { onOpenExport(path) }) { Text("打开产物") }
+                                        OutlinedButton(onClick = { onShareExport(path) }) { Text("分享产物") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // 1. 发布前质检结果
                     item {
                         if (findings.isEmpty()) {
@@ -542,7 +586,7 @@ private fun ComicPublicationOptions(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !importInProgress, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
                 }
             }
         }

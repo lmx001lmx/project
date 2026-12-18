@@ -31,7 +31,7 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 /**
- * Wave-5 导演工具面板统一测试标签（Undo/Redo 历史条 + 提示词安全自检与节奏优化面板）。
+ * Wave-5 导演工具面板统一测试标签（Undo/Redo 历史条 + 提示词长度检查与节奏优化面板）。
  */
 object Wave5TestTags {
     // 方案 Q：分镜 Undo / Redo 历史操作条
@@ -40,7 +40,7 @@ object Wave5TestTags {
     const val REDO_BTN = "wave5_redo_btn"
     const val UNDO_LABEL = "wave5_undo_label"
 
-    // 方案 O / P：提示词安全自检与节奏优化可折叠面板
+    // 方案 O / P：提示词长度检查与节奏优化可折叠面板
     const val SAFETY_PACING_PANEL = "wave5_safety_pacing_panel"
     const val SAFETY_PACING_HEADER = "wave5_safety_pacing_header"
     const val SAFETY_PACING_CONTENT = "wave5_safety_pacing_content"

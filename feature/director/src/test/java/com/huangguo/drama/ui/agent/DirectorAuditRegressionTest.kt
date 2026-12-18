@@ -3,6 +3,7 @@ package com.huangguo.drama.ui.agent
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -200,14 +201,15 @@ class DirectorAuditRegressionTest {
     }
 
     @Test
-    fun bookshelfDrawerTriggersImportAndDeleteProjectCallbacks() {
+    fun bookshelfDrawerTriggersImportAndRestoresDeleteConfirmation() {
+        val restoration = StateRestorationTester(composeRule)
         var importClicked = false
         var deletedProjectId: String? = null
         val project = DramaProject(
             id = "proj-1", title = "测试作品", genre = DramaGenre.NOVEL_GENERAL, logline = "测试作品梗概"
         )
 
-        composeRule.setContent {
+        restoration.setContent {
             HuangguoTheme {
                 AgentBookshelfDrawerContent(
                     projects = listOf(project),
@@ -238,6 +240,7 @@ class DirectorAuditRegressionTest {
         assertTrue(importClicked)
 
         composeRule.onNodeWithContentDescription("删除作品").performClick()
+        restoration.emulateSavedInstanceStateRestore()
         composeRule.onNodeWithText("确认删除").assertIsDisplayed().performClick()
         assertEquals("proj-1", deletedProjectId)
     }

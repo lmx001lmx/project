@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,11 +77,11 @@ fun AgentSkillsScreen(
     val builtInSkills = remember(skills) { skills.filter { it.builtIn } }
     val customSkills = remember(skills) { skills.filter { !it.builtIn } }
 
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var editingSkill by remember { mutableStateOf<AgentSkillUiItem?>(null) }
-    var pendingDeleteSkill by remember { mutableStateOf<AgentSkillUiItem?>(null) }
-    var pendingResetSkill by remember { mutableStateOf<AgentSkillUiItem?>(null) }
-    var showResetAllConfirm by remember { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingSkill by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteSkill by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingResetSkill by rememberSaveable { mutableStateOf<String?>(null) }
+    var showResetAllConfirm by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -211,8 +212,8 @@ fun AgentSkillsScreen(
                     AgentSkillCard(
                         skill = skill,
                         onToggleEnabled = { checked -> onToggleEnabled(skill.name, checked) },
-                        onEdit = { editingSkill = skill },
-                        onResetBuiltIn = { pendingResetSkill = skill },
+                        onEdit = { editingSkill = skill.name },
+                        onResetBuiltIn = { pendingResetSkill = skill.name },
                         onDelete = null
                     )
                 }
@@ -237,9 +238,9 @@ fun AgentSkillsScreen(
                     AgentSkillCard(
                         skill = skill,
                         onToggleEnabled = { checked -> onToggleEnabled(skill.name, checked) },
-                        onEdit = { editingSkill = skill },
+                        onEdit = { editingSkill = skill.name },
                         onResetBuiltIn = null,
-                        onDelete = { pendingDeleteSkill = skill }
+                        onDelete = { pendingDeleteSkill = skill.name }
                     )
                 }
             }
@@ -264,7 +265,7 @@ fun AgentSkillsScreen(
         )
     }
 
-    val activeEdit = editingSkill
+    val activeEdit = skills.firstOrNull { it.name == editingSkill }
     if (activeEdit != null) {
         AgentSkillEditorDialog(
             initialSkill = activeEdit,
@@ -277,7 +278,7 @@ fun AgentSkillsScreen(
             onRequestDelete = if (!activeEdit.builtIn) {
                 {
                     editingSkill = null
-                    pendingDeleteSkill = activeEdit
+                    pendingDeleteSkill = activeEdit.name
                 }
             } else {
                 null
@@ -285,7 +286,7 @@ fun AgentSkillsScreen(
             onRequestResetBuiltIn = if (activeEdit.builtIn) {
                 {
                     editingSkill = null
-                    pendingResetSkill = activeEdit
+                    pendingResetSkill = activeEdit.name
                 }
             } else {
                 null
@@ -293,7 +294,7 @@ fun AgentSkillsScreen(
         )
     }
 
-    val toDelete = pendingDeleteSkill
+    val toDelete = skills.firstOrNull { it.name == pendingDeleteSkill }
     if (toDelete != null) {
         val displayTitle = toDelete.title.ifBlank { toDelete.name }
         AlertDialog(
@@ -333,7 +334,7 @@ fun AgentSkillsScreen(
         )
     }
 
-    val toReset = pendingResetSkill
+    val toReset = skills.firstOrNull { it.name == pendingResetSkill }
     if (toReset != null) {
         val displayTitle = toReset.title.ifBlank { toReset.name }
         AlertDialog(

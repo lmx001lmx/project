@@ -87,7 +87,7 @@ data class ProjectProducerDashboardReport(
 
 /**
  * 制片人项目总览分析器（纯 Kotlin 无副作用）：
- * 聚合 漫画生产进度、费用统计与完工估算（EAC）、过审/节奏/批注质量风险以及可一键跳转的阻断清单。
+ * 聚合 漫画生产进度、费用统计与完工估算（EAC）、长度/节奏/批注质量风险以及可一键跳转的阻断清单。
  */
 object ProjectProducerDashboardAnalyzer {
 
@@ -154,11 +154,8 @@ object ProjectProducerDashboardAnalyzer {
             rejectedCount = rejectedCount
         )
 
-        // 3. Quality & risk batch scan (Prompt Safety Lint + Pacing + Open Review Notes)
-        var highRiskPromptCount = 0
+        // 3. Quality batch scan (Prompt Length + Pacing + Open Review Notes)
         var mediumRiskPromptCount = 0
-        var firstHighRiskEpisodeId: String? = null
-        var firstHighRiskShotId: String? = null
         var firstMediumRiskEpisodeId: String? = null
         var firstMediumRiskShotId: String? = null
 
@@ -169,24 +166,8 @@ object ProjectProducerDashboardAnalyzer {
             val epShots = shotsByEpisode[episode.id].orEmpty()
             if (epShots.isEmpty()) continue
 
-            val lintSummary = PromptSafetyLintChecker.lintEpisodeShots(
-                epShots,
-                characters = projectCharacters,
-                scenes = projectScenes,
-                storyBibleNotes = project.storyBibleNotes
-            )
-            highRiskPromptCount += lintSummary.highRiskCount
+            val lintSummary = PromptSafetyLintChecker.lintEpisodeShots(epShots)
             mediumRiskPromptCount += lintSummary.mediumRiskCount
-
-            if (firstHighRiskShotId == null && lintSummary.highRiskCount > 0) {
-                val hitReport = lintSummary.reports.firstOrNull { report ->
-                    report.hits.any { it.severity == PromptRiskSeverity.HIGH }
-                }
-                if (hitReport != null) {
-                    firstHighRiskEpisodeId = episode.id
-                    firstHighRiskShotId = hitReport.shotId
-                }
-            }
             if (firstMediumRiskShotId == null && lintSummary.mediumRiskCount > 0) {
                 val hitReport = lintSummary.reports.firstOrNull { report ->
                     report.hits.any { it.severity == PromptRiskSeverity.MEDIUM }
@@ -224,7 +205,7 @@ object ProjectProducerDashboardAnalyzer {
         val openReviewNoteCount = allOpenNotes.size
 
         val qualityRisk = ProjectQualityRiskSummary(
-            highRiskPromptCount = highRiskPromptCount,
+            highRiskPromptCount = 0,
             mediumRiskPromptCount = mediumRiskPromptCount,
             averagePacingScore = averagePacingScore,
             lowPacingEpisodeIds = lowPacingEpisodeIds,
@@ -239,7 +220,7 @@ object ProjectProducerDashboardAnalyzer {
                 detail = "待处理 ${comics.panels - comics.ready} 格 · 失败 ${comics.failed} 格 · 已导出 ${comics.exported} 话",
                 actionLabel = "打开漫画工坊"
             ))
-            // 漫画项目仍保留过审、参考图、审片批注与节奏等质量诊断阻断项；
+            // 漫画项目仍保留提示词长度、参考图、审片批注与节奏等质量诊断项；
             // 章节拆镜/待导出由漫画工坊进度统一承接，不再按分镜镜头重复提示。
             addAll(buildBlockers(
                 episodes = projectEpisodes,
@@ -249,8 +230,6 @@ object ProjectProducerDashboardAnalyzer {
                 scenes = projectScenes,
                 funnel = funnel,
                 qualityRisk = qualityRisk,
-                firstHighRiskEpisodeId = firstHighRiskEpisodeId,
-                firstHighRiskShotId = firstHighRiskShotId,
                 firstMediumRiskEpisodeId = firstMediumRiskEpisodeId,
                 firstMediumRiskShotId = firstMediumRiskShotId,
                 openNotes = allOpenNotes,
@@ -264,8 +243,6 @@ object ProjectProducerDashboardAnalyzer {
             scenes = projectScenes,
             funnel = funnel,
             qualityRisk = qualityRisk,
-            firstHighRiskEpisodeId = firstHighRiskEpisodeId,
-            firstHighRiskShotId = firstHighRiskShotId,
             firstMediumRiskEpisodeId = firstMediumRiskEpisodeId,
             firstMediumRiskShotId = firstMediumRiskShotId,
             openNotes = allOpenNotes
@@ -290,8 +267,6 @@ object ProjectProducerDashboardAnalyzer {
         scenes: List<SceneAsset>,
         funnel: ProductionFunnelMetrics,
         qualityRisk: ProjectQualityRiskSummary,
-        firstHighRiskEpisodeId: String?,
-        firstHighRiskShotId: String?,
         firstMediumRiskEpisodeId: String?,
         firstMediumRiskShotId: String?,
         openNotes: List<Pair<String, ShotReviewNote>>,
@@ -312,21 +287,6 @@ object ProjectProducerDashboardAnalyzer {
                 title = "${funnel.failedPanels} 个漫画分格生成失败",
                 detail = "首个失败分格位于 $epLabel 第 ${firstFailedShot.shotIndex} 格${firstFailedShot.errorMessage.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}",
                 actionLabel = "重试分镜"
-            )
-        }
-
-        // High-risk prompts -> Tab 2 (Storyboard)
-        if (qualityRisk.highRiskPromptCount > 0) {
-            val epLabel = firstHighRiskEpisodeId?.let { episodeById[it] }?.let { "第${it.episodeNumber}集" } ?: "分镜表"
-            items += ProducerBlockerItem(
-                id = "high_risk_prompts",
-                severity = ProducerBlockerSeverity.BLOCKER,
-                targetTab = TAB_STORYBOARD,
-                episodeId = firstHighRiskEpisodeId,
-                shotId = firstHighRiskShotId,
-                title = "检测到 ${qualityRisk.highRiskPromptCount} 处高危过审提示词",
-                detail = "$epLabel 存在云端高危拦截词，建议先执行提示词安全改写再提交渲染",
-                actionLabel = "过审改写"
             )
         }
 
@@ -426,7 +386,6 @@ object ProjectProducerDashboardAnalyzer {
             )
         }
 
-        // Medium-risk prompts -> Tab 2 (Storyboard)
         if (qualityRisk.mediumRiskPromptCount > 0) {
             items += ProducerBlockerItem(
                 id = "medium_risk_prompts",
@@ -434,8 +393,8 @@ object ProjectProducerDashboardAnalyzer {
                 targetTab = TAB_STORYBOARD,
                 episodeId = firstMediumRiskEpisodeId,
                 shotId = firstMediumRiskShotId,
-                title = "${qualityRisk.mediumRiskPromptCount} 处中危提示词建议润色",
-                detail = "存在潜在敏感或超长提示词，建议在批量生成前顺手润色",
+                title = "${qualityRisk.mediumRiskPromptCount} 个超长提示词",
+                detail = "提示词超过建议长度，可按需手动缩短",
                 actionLabel = "检查提示词"
             )
         }

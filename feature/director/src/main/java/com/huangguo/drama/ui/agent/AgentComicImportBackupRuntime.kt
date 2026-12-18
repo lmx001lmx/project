@@ -12,6 +12,7 @@ import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicShareHelper
 import com.huangguo.drama.comic.canInspectDrawing
+import com.huangguo.drama.comic.withComicCancellation
 import com.huangguo.drama.describeExternalDocument
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.comic.comicBundleImportMessage
@@ -127,27 +128,40 @@ internal fun AgentComicRuntime.startBundleImport(
 }
 
 // Back up the stored project, not a publication selection or an unsaved creation form.
-internal fun AgentComicRuntime.backupComicProject(title: String) {
-    val store = comicBookStore ?: return
+internal fun AgentComicRuntime.backupComicProject(title: String, publication: Boolean = false) {
+    val store = comicBookStore
+    if (store == null) {
+        if (publication) state.publicationExport = com.huangguo.drama.ui.comic.ComicPublicationExportState(error = "漫画存储不可用")
+        return
+    }
     runWithLegacyStoragePermission {
-        launchComicTask("备份漫画工程包") { progress ->
-            progress("正在打包已保存的漫画稿件、视觉设定和制作偏好…")
-            val message = withContext(Dispatchers.IO) {
-                require(ComicPublishManifest.isSafeProjectId(pid)) { "工程 ID 无效，无法备份" }
-                val dir = File(context.filesDir, "agent_comics/$pid/exports_center")
-                val name = ComicPublishManifest.sanitizeZipFileName(title, "comic").take(60)
-                val file = File(dir, "${name}_${System.currentTimeMillis()}.hgcomic.zip")
-                ComicPublishExporter.exportEditableProjectBundle(pid, store, file)
-                if (!ComicShareHelper.isSafeExportFile(file)) {
+        launchComicTask("备份漫画工程包", publication = publication) { progress ->
+            require(ComicPublishManifest.isSafeProjectId(pid)) { "工程 ID 无效，无法备份" }
+            val dir = File(context.filesDir, "agent_comics/$pid/exports_center")
+            val name = ComicPublishManifest.sanitizeZipFileName(title, "comic").take(60)
+            val file = File(dir, "${name}_${System.currentTimeMillis()}.hgcomic.zip")
+            var completed = false
+            try {
+                progress("正在打包已保存的漫画稿件、视觉设定和制作偏好…")
+                withContext(Dispatchers.IO) {
+                    withComicCancellation { ComicPublishExporter.exportEditableProjectBundle(pid, store, file) }
+                }
+                progress("正在校验并保存到下载目录…")
+                val message = withContext(Dispatchers.IO) {
+                    check(ComicShareHelper.isSafeExportFile(file)) { "漫画工程已变化或备份校验失败，请重新导出" }
+                    val ctx = coroutineContext
+                    val saved = ComicShareHelper.saveDocumentToDownloads(context, file) { ctx.ensureActive() }
+                    formatComicDocumentDelivery("漫画工程包", file, saved)
+                }
+                if (publication) completePublicationExport(listOf(file), message)
+                else Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                completed = true
+            } finally {
+                if (!completed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     file.delete()
                     ComicPublishManifest.manifestFileFor(file).delete()
-                    error("漫画工程已变化或备份校验失败，请重新导出")
                 }
-                val ctx = coroutineContext
-                val saved = ComicShareHelper.saveDocumentToDownloads(context, file) { ctx.ensureActive() }
-                formatComicDocumentDelivery("漫画工程包", file, saved)
             }
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
 }

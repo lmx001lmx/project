@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +63,12 @@ internal fun AgentSkillEditorDialog(
     val isEditing = initialSkill != null
     val isBuiltIn = initialSkill?.builtIn == true
 
-    var nameInput by remember(initialSkill) { mutableStateOf(initialSkill?.name.orEmpty()) }
-    var titleInput by remember(initialSkill) { mutableStateOf(initialSkill?.title.orEmpty()) }
-    var descriptionInput by remember(initialSkill) { mutableStateOf(initialSkill?.description.orEmpty()) }
-    var bodyInput by remember(initialSkill) { mutableStateOf(initialSkill?.body.orEmpty()) }
-    var enabledInput by remember(initialSkill) { mutableStateOf(initialSkill?.enabled ?: true) }
-    var attemptedSave by remember { mutableStateOf(false) }
+    var nameInput by rememberSaveable(initialSkill?.name) { mutableStateOf(initialSkill?.name.orEmpty()) }
+    var titleInput by rememberSaveable(initialSkill?.name) { mutableStateOf(initialSkill?.title.orEmpty()) }
+    var descriptionInput by rememberSaveable(initialSkill?.name) { mutableStateOf(initialSkill?.description.orEmpty()) }
+    var bodyInput by rememberSaveable(initialSkill?.name) { mutableStateOf(initialSkill?.body.orEmpty()) }
+    var enabledInput by rememberSaveable(initialSkill?.name) { mutableStateOf(initialSkill?.enabled ?: true) }
+    var attemptedSave by rememberSaveable(initialSkill?.name) { mutableStateOf(false) }
 
     val trimmedName = nameInput.trim()
     val nameValidationError = remember(trimmedName, isEditing, existingNames) {

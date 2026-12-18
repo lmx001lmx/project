@@ -238,8 +238,8 @@ class Wave10ProducerDashboardTest {
                 id = "ep_risky",
                 projectId = project.id,
                 episodeNumber = 2,
-                title = "第二章 高危与失败",
-                synopsis = "存在高危提示词和失败镜"
+                title = "第二章 超长提示词与失败",
+                synopsis = "存在超长提示词和失败镜"
             ),
             Episode(
                 id = "ep_unadapted",
@@ -297,10 +297,10 @@ class Wave10ProducerDashboardTest {
                 projectId = project.id,
                 shotIndex = 1,
                 scale = ShotScale.CU,
-                visualPrompt = "战场特写，鲜血四溅，血肉模糊的恐怖画面",
+                visualPrompt = "战场特写，鲜血四溅，血肉模糊的恐怖画面".repeat(50),
                 dialogue = "快撤退！",
                 status = ShotStatus.FAILED,
-                errorMessage = "审核拦截"
+                errorMessage = "云端超时"
             )
         )
         val reviewNotesByEpisode = mapOf(
@@ -339,7 +339,8 @@ class Wave10ProducerDashboardTest {
             reviewNotesByEpisode = reviewNotesByEpisode
         )
 
-        assertTrue(report.qualityRisk.highRiskPromptCount >= 2)
+        assertEquals(0, report.qualityRisk.highRiskPromptCount)
+        assertEquals(1, report.qualityRisk.mediumRiskPromptCount)
         assertEquals(1, report.qualityRisk.openReviewNoteCount)
         assertTrue(report.blockers.isNotEmpty())
 
@@ -356,10 +357,62 @@ class Wave10ProducerDashboardTest {
         assertTrue(ProjectProducerDashboardAnalyzer.TAB_STORYBOARD in routedTabs)
         assertTrue(ProjectProducerDashboardAnalyzer.TAB_ASSEMBLE in routedTabs)
 
-        val highRiskBlocker = report.blockers.first { it.id == "high_risk_prompts" }
-        assertEquals("ep_risky", highRiskBlocker.episodeId)
-        assertEquals("shot_risky_1", highRiskBlocker.shotId)
-        assertEquals(ProjectProducerDashboardAnalyzer.TAB_STORYBOARD, highRiskBlocker.targetTab)
+        assertFalse(report.blockers.any { it.id == "high_risk_prompts" })
+        val lengthNotice = report.blockers.first { it.id == "medium_risk_prompts" }
+        assertEquals("ep_risky", lengthNotice.episodeId)
+        assertEquals("shot_risky_1", lengthNotice.shotId)
+        assertEquals(ProjectProducerDashboardAnalyzer.TAB_STORYBOARD, lengthNotice.targetTab)
+        assertEquals(ProducerBlockerSeverity.INFO, lengthNotice.severity)
+    }
+
+    @Test
+    fun promptContentDoesNotCreateQualityRisksOrBlockers() {
+        val prompt = "斩首、喷血、尸体，迪士尼风格的宫崎骏画面，全裸和钢铁侠元素。"
+        val project = sampleProject("proj_content").copy(storyBibleNotes = prompt)
+        val episode = Episode(
+            id = "ep_content",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "内容原样保留",
+            synopsis = prompt
+        )
+        val shot = StoryboardShot(
+            id = "shot_content",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = prompt,
+            dialogue = ""
+        )
+
+        val report = ProjectProducerDashboardAnalyzer.analyze(
+            project = project,
+            episodes = listOf(episode),
+            shots = listOf(shot),
+            characters = listOf(
+                CharacterAsset(
+                    id = "char_content",
+                    projectId = project.id,
+                    name = "角色",
+                    roleTag = "主角",
+                    appearancePrompt = prompt,
+                    wardrobePrompt = prompt
+                )
+            ),
+            scenes = listOf(
+                SceneAsset(
+                    id = "scene_content",
+                    projectId = project.id,
+                    name = "场景",
+                    environmentPrompt = prompt
+                )
+            )
+        )
+
+        assertEquals(0, report.qualityRisk.highRiskPromptCount)
+        assertEquals(0, report.qualityRisk.mediumRiskPromptCount)
+        assertFalse(report.blockers.any { it.id == "high_risk_prompts" || it.id == "medium_risk_prompts" })
+        assertEquals(prompt, shot.visualPrompt)
     }
 
     @Test

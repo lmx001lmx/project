@@ -68,20 +68,20 @@ internal fun storyboardWiringOnRunPromptLint(
 ): () -> Unit = {
             val linter = wave3Actions.onRunPromptLint
             if (linter == null) {
-                session.statusBanner = "当前环境暂未接入提示词风控自检服务"
+                session.statusBanner = "当前环境暂未接入提示词长度检查服务"
             } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
                 scope.launch {
                     session.isRunningPromptLint = true
-                    session.statusBanner = "正在扫描本集分镜提示词合规风险..."
+                    session.statusBanner = "正在检查本集分镜提示词长度..."
                     try {
                         linter(selectedEpisodeId).fold(
-                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "提示词风控自检完成" } },
-                            onFailure = { err -> session.statusBanner = "提示词自检失败：${err.message ?: "未知错误"}" }
+                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "提示词长度检查完成" } },
+                            onFailure = { err -> session.statusBanner = "提示词长度检查失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.statusBanner = "提示词自检失败：${e.message ?: "未知错误"}"
+                        session.statusBanner = "提示词长度检查失败：${e.message ?: "未知错误"}"
                     } finally {
                         session.isRunningPromptLint = false
                     }
@@ -97,20 +97,20 @@ internal fun storyboardWiringOnAutoSanitizePrompts(
 ): () -> Unit = {
             val sanitizer = wave3Actions.onAutoSanitizePrompts
             if (sanitizer == null) {
-                session.statusBanner = "当前环境暂未接入提示词自动脱敏服务"
+                session.statusBanner = "当前环境暂未接入提示词缩短服务"
             } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
                 scope.launch {
                     session.isRunningPromptLint = true
-                    session.statusBanner = "正在一键安全改写高风险提示词..."
+                    session.statusBanner = "正在缩短超长提示词..."
                     try {
                         sanitizer(selectedEpisodeId).fold(
-                            onSuccess = { count -> session.statusBanner = "已完成提示词安全改写（共处理 $count 镜）" },
-                            onFailure = { err -> session.statusBanner = "提示词安全改写失败：${err.message ?: "未知错误"}" }
+                            onSuccess = { count -> session.statusBanner = "已缩短超长提示词（共处理 $count 镜）" },
+                            onFailure = { err -> session.statusBanner = "提示词缩短失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.statusBanner = "提示词安全改写失败：${e.message ?: "未知错误"}"
+                        session.statusBanner = "提示词缩短失败：${e.message ?: "未知错误"}"
                     } finally {
                         session.isRunningPromptLint = false
                     }

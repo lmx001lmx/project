@@ -11,6 +11,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +20,7 @@ import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.ui.agent.ExternalImportReview
 import com.huangguo.drama.ui.agent.readNovelPreview
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,13 @@ import kotlinx.coroutines.withContext
 internal data class NovelImporterHandle(
     val openPicker: () -> Unit,
     val isImporting: Boolean
+)
+
+private val ImportTargetStateSaver = Saver<MutableState<Triple<String, String, Long>?>, List<Any>>(
+    save = { state -> state.value?.let { listOf(it.first, it.second, it.third) } ?: emptyList() },
+    restore = { values ->
+        mutableStateOf(if (values.isEmpty()) null else Triple(values[0] as String, values[1] as String, values[2] as Long))
+    }
 )
 
 // The picker and review stay mounted across tab changes, including pending external intents.
@@ -43,10 +52,10 @@ internal fun rememberNovelImporter(
     scope: CoroutineScope,
     banner: MutableState<String?>
 ): NovelImporterHandle {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     var externalImportBanner by banner
     var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+    var pickerOriginDirectorTarget by rememberSaveable(saver = ImportTargetStateSaver) { mutableStateOf<Triple<String, String, Long>?>(null) }
     var activeImportCount by remember { mutableIntStateOf(0) }
     fun directorTarget() = agentCore?.let { core ->
         core.captureMessageTarget().takeIf { core.isSessionReady(it.third) }
@@ -66,8 +75,8 @@ internal fun rememberNovelImporter(
     }
     val reviewUri = pendingExternalUri ?: pickedUri
     if (reviewUri != null) key(reviewUri, pendingExternalUri != null) {
-        val originalTarget = remember {
-            if (pendingExternalUri != null) directorTarget() else pickerOriginDirectorTarget
+        val originalTarget by rememberSaveable(saver = ImportTargetStateSaver) {
+            mutableStateOf(if (pendingExternalUri != null) directorTarget() else pickerOriginDirectorTarget)
         }
         fun consume() {
             if (pendingExternalUri != null) onExternalUriConsumed(reviewUri) else {
@@ -111,11 +120,11 @@ internal fun rememberNovelImporter(
                     }
                 }
             },
-            onSend = { novel, onFailure ->
+            onSend = { novel, onFinished ->
                 val reviewTarget = originalTarget ?: directorTarget()
                 val core = agentCore
                 if (reviewTarget == null || core == null) {
-                    onFailure("导演会话尚未就绪，请稍后重试，或选择导入本地项目")
+                    onFinished("导演会话尚未就绪，请稍后重试，或选择导入本地项目")
                 } else {
                     scope.launch {
                         activeImportCount++
@@ -132,6 +141,7 @@ internal fun rememberNovelImporter(
                                     expectedSessionEpoch = reviewTarget.third,
                                     onQueued = {
                                         queued = true
+                                        onFinished(null)
                                         consume()
                                         scope.launch(Dispatchers.IO) {
                                             discardPendingExternalDocument(context, reviewUri)
@@ -145,8 +155,11 @@ internal fun rememberNovelImporter(
                                 )
                             }.onFailure { err ->
                                 val message = err.message ?: "发送小说失败，请重试"
-                                if (queued) externalImportBanner = message else onFailure(message)
+                                if (queued) externalImportBanner = message else onFinished(message)
                             }
+                        } catch (ce: CancellationException) {
+                            if (!queued) onFinished("发送已中断，请重试")
+                            throw ce
                         } finally {
                             activeImportCount = (activeImportCount - 1).coerceAtLeast(0)
                         }

@@ -75,6 +75,10 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     bookRetryReport = comicBookRetryReport,
     onClearBookRetryReport = { comicBookRetryReport = null },
     requireVisionForPublication = { comicRequiresVision },
+    publicationExportState = state.publicationExport,
+    onCancelPublicationExport = { cancelComicBusy() },
+    onOpenPublicationExport = { path -> openPublicationExport(path, share = false) },
+    onSharePublicationExport = { path -> openPublicationExport(path, share = true) },
     onExportPublishBundle = { expected, action, config -> exportPublishBundle(expected, action, config) },
     onUpdateContinuity = { expected, notes -> updateContinuity(expected, notes) },
     onCleanupOldPanelRevisions = { chapterId, keepLatestCount -> cleanupOldPanelRevisions(chapterId, keepLatestCount) }

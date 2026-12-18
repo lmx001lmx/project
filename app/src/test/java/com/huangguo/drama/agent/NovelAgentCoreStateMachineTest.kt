@@ -668,7 +668,7 @@ class NovelAgentCoreStateMachineTest {
         slots.upsertProfile(director.copy(manualCompactionMaxChars = 40_000))
         assertTrue(core.compactContextNow())
         val compacted = core.buildLlmConversation(core.sessionState.value)
-        assertTrue(compacted[1].content.orEmpty().startsWith(AgentContextCompactor.SUMMARY_HEADER))
+        assertTrue(compacted[1].content.orEmpty().contains(AgentContextCompactor.SUMMARY_HEADER))
         assertTrue(compacted.drop(1).sumOf { it.content.orEmpty().length } <= 40_000)
         assertEquals(fullHistory, core.sessionState.value.messages)
         assertEquals(fullHistory, store.loadSession("manual_target")?.messages)

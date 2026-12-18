@@ -166,9 +166,6 @@ class ProductionPreflightChecker(
             circuitBreakerItems = circuitBreakerItems
         )
 
-        val hasPromptSafetyError = promptSafetyItems.any {
-            it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR
-        }
         val readyForCloudProduction =
             !allCloudKeysBlank &&
                 llmItem.status != PreflightStatus.ERROR &&
@@ -178,7 +175,6 @@ class ProductionPreflightChecker(
                 imageHostItem.status != PreflightStatus.ERROR &&
                 slotItems.none { it.status == PreflightStatus.ERROR } &&
                 circuitBreakerItems.none { it.status == PreflightStatus.ERROR } &&
-                !hasPromptSafetyError &&
                 longFormItems.none { it.status == PreflightStatus.ERROR }
 
         val summary = buildSummary(
@@ -354,7 +350,7 @@ class ProductionPreflightChecker(
     }
 
     /**
-     * 在本地检查章节分镜提示词中的风险内容与长度。
+     * 在本地检查章节分镜提示词长度。
      */
     fun checkPromptSafetyReadiness(
         shots: List<StoryboardShot>,
@@ -369,7 +365,7 @@ class ProductionPreflightChecker(
             return listOf(
                 PreflightCheckItem(
                     stage = STAGE_PROMPT_SAFETY,
-                    providerName = "提示词风控引擎",
+                    providerName = "提示词长度检查",
                     status = PreflightStatus.READY,
                     detail = summary.summaryText
                 )
@@ -383,14 +379,13 @@ class ProductionPreflightChecker(
                 val terms = report.hits.take(2).joinToString("、") { it.matchedTerm }
                 "格 #${report.shotIndex}（$terms）"
             }
-        val status = if (summary.highRiskCount > 0) PreflightStatus.ERROR else PreflightStatus.WARN
         return listOf(
             PreflightCheckItem(
                 stage = STAGE_PROMPT_SAFETY,
-                providerName = "提示词风控引擎",
-                status = status,
+                providerName = "提示词长度检查",
+                status = PreflightStatus.WARN,
                 detail = "${summary.summaryText} 需检查的分格：$sampleShots",
-                actionHint = "请核对这些分格的提示词，修改有风险的内容或缩短过长的描述，再提交云端绘图。"
+                actionHint = "可按需手动缩短这些分格的超长提示词。"
             )
         )
     }
@@ -891,8 +886,6 @@ class ProductionPreflightChecker(
         }
 
         val promptSafetyPenalty = when {
-            promptSafetyItems.any { it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR } ->
-                PROMPT_SAFETY_ERROR_PENALTY
             promptSafetyItems.any { it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.WARN } ->
                 PROMPT_SAFETY_WARN_PENALTY
             else -> 0
@@ -971,7 +964,6 @@ class ProductionPreflightChecker(
     companion object {
         private const val PROBE_TIMEOUT_SECONDS = 5L
         private const val MIN_STORY_BIBLE_CHARS = 20
-        private const val PROMPT_SAFETY_ERROR_PENALTY = 20
         private const val PROMPT_SAFETY_WARN_PENALTY = 5
         private const val CIRCUIT_BREAKER_WARN_PENALTY = 5
         private const val CIRCUIT_BREAKER_ERROR_PENALTY = 15
@@ -985,7 +977,7 @@ class ProductionPreflightChecker(
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
         const val STAGE_CONTINUITY = "跨章连续性预警"
-        const val STAGE_PROMPT_SAFETY = "提示词过审自检"
+        const val STAGE_PROMPT_SAFETY = "提示词长度检查"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

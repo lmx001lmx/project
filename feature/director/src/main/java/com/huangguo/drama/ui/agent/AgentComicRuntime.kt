@@ -33,6 +33,7 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.media.StorageSpaceGuard
 import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.ui.comic.ComicPublicationExportState
 import com.huangguo.drama.ui.comic.ComicReadingProgressWriter
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.WorkerCheckpointStore
@@ -265,12 +266,17 @@ internal class AgentComicRuntime(
     fun launchComicTask(
         type: String,
         paid: Boolean = false,
+        publication: Boolean = false,
         onFinally: () -> Unit = {},
         action: suspend (progress: (String) -> Unit) -> Unit
     ) {
         if (tasks[pid] != null || !isCurrent() || !agentCore.isSessionReady(sessionEpoch)) {
             runCatching { onFinally() }
-            Toast.makeText(context, "请等待当前漫画任务完成或取消", Toast.LENGTH_SHORT).show()
+            val message = "请等待当前漫画任务完成或取消"
+            if (publication && isCurrent() && !state.publicationExport.running) {
+                state.publicationExport = state.publicationExport.copy(error = message)
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             return
         }
         comicReloadJob?.cancel()
@@ -285,7 +291,16 @@ internal class AgentComicRuntime(
                 withContext(live) {
                     live.verify()
                     val execute: suspend () -> Unit = {
-                        action { text -> comicScope.launch { if (current()) comicStatusMessage = text } }
+                        action { text ->
+                            comicScope.launch {
+                                if (current()) {
+                                    comicStatusMessage = text
+                                    if (publication && state.publicationExport.running) {
+                                        state.publicationExport = state.publicationExport.copy(message = text)
+                                    }
+                                }
+                            }
+                        }
                         live.verify()
                     }
                     if (!paid) execute() else modelSlotStore.withExecutionConfig(repository.configStore) { execute() }
@@ -293,19 +308,33 @@ internal class AgentComicRuntime(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (oom: OutOfMemoryError) {
-                if (current()) Toast.makeText(context, "$type 失败：内存不足，请稍后重试", Toast.LENGTH_LONG).show()
+                if (current()) {
+                    val message = "$type 失败：内存不足，请稍后重试"
+                    if (publication) state.publicationExport = ComicPublicationExportState(error = message)
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
             } catch (err: Exception) {
-                if (current()) Toast.makeText(context, "$type 失败：${err.message.orEmpty()}", Toast.LENGTH_LONG).show()
+                if (current()) {
+                    val message = "$type 失败：${err.message.orEmpty()}"
+                    if (publication) state.publicationExport = ComicPublicationExportState(error = message)
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
             }
         }
         tasks[pid] = ComicUiTask(id, type, job)
         comicStatusMessage = type
-        job.invokeOnCompletion {
+        if (publication) state.publicationExport = ComicPublicationExportState(running = true, message = type)
+        job.invokeOnCompletion { cause ->
             runCatching { onFinally() }
             scope.launch {
                 if (tasks[pid]?.id == id) {
                     tasks.remove(pid)
                     if (isCurrent()) {
+                        if (publication) {
+                            state.publicationExport = if (cause is CancellationException) {
+                                ComicPublicationExportState(message = "已取消导出")
+                            } else state.publicationExport.copy(running = false)
+                        }
                         comicStatusMessage = ""
                         reloadComicChapters(activeComicChapter?.id)
                     }
@@ -313,6 +342,30 @@ internal class AgentComicRuntime(
             }
         }
         job.start()
+    }
+
+    fun completePublicationExport(files: List<File>, message: String) {
+        state.publicationExport = ComicPublicationExportState(message = message, files = files.map { it.absolutePath })
+    }
+
+    fun openPublicationExport(path: String, share: Boolean) {
+        if (!isCurrent() || path !in state.publicationExport.files) return
+        scope.launch {
+            try {
+                val intent = withContext(Dispatchers.IO) {
+                    val file = File(path)
+                    if (share) ComicShareHelper.buildShareIntent(context, listOf(file)).getOrThrow()
+                    else ComicShareHelper.buildViewIntent(context, file).getOrThrow()
+                }
+                if (isCurrent()) context.startActivity(intent)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                if (isCurrent()) state.publicationExport = state.publicationExport.copy(
+                    error = "无法${if (share) "分享" else "打开"}产物：${err.message.orEmpty()}"
+                )
+            }
+        }
     }
 
     suspend fun loadExact(chapterId: String): ComicChapter = withContext(Dispatchers.IO) {

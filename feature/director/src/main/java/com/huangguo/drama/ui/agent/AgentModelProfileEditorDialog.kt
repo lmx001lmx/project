@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,32 +91,34 @@ internal fun AgentModelProfileEditorDialog(
     val isEditing = initialProfile != null
     val scope = rememberCoroutineScope()
 
-    var name by remember { mutableStateOf(seed?.name ?: "") }
-    var providerKind by remember { mutableStateOf(seed?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE) }
-    var baseUrl by remember { mutableStateOf(seed?.baseUrl ?: "https://api.openai.com/v1") }
-    var modelName by remember { mutableStateOf(seed?.modelName ?: "") }
+    val editorId = rememberSaveable(seed?.id) { seed?.id ?: "profile_${java.util.UUID.randomUUID()}" }
+    val editorMemory: AgentModelEditorMemory = androidx.lifecycle.viewmodel.compose.viewModel()
+    var name by rememberSaveable(editorId) { mutableStateOf(seed?.name ?: "") }
+    var providerKind by rememberSaveable(editorId) { mutableStateOf(seed?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE) }
+    var baseUrl by rememberSaveable(editorId) { mutableStateOf(seed?.baseUrl ?: "https://api.openai.com/v1") }
+    var modelName by rememberSaveable(editorId) { mutableStateOf(seed?.modelName ?: "") }
     val connection = providerKind to AgentProviderCatalog.normalizeConnectionUrl(baseUrl)
     val sameConnection = seed?.sameConnection(providerKind, baseUrl) == true
     val hasStoredKey = sameConnection && seedHasKey
-    var apiKeyInput by remember(connection) { mutableStateOf("") }
-    var showApiKey by remember { mutableStateOf(false) }
-    var clearedExistingKey by remember(connection) { mutableStateOf(false) }
+    var apiKeyInput by editorMemory.keyFor(editorId, providerKind.name, connection.second)
+    var showApiKey by rememberSaveable(editorId) { mutableStateOf(false) }
+    var clearedExistingKey by rememberSaveable(editorId, connection) { mutableStateOf(false) }
 
-    var thinkingEnabled by remember { mutableStateOf(seed?.thinkingEnabled ?: false) }
-    var thinkingEffort by remember { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
+    var thinkingEnabled by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEnabled ?: false) }
+    var thinkingEffort by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
 
-    var maxConcurrencyText by remember { mutableStateOf((seed?.maxConcurrency ?: 2).toString()) }
-    var rpmLimitText by remember { mutableStateOf((seed?.rpmLimit ?: 30).toString()) }
-    var timeoutSecText by remember { mutableStateOf((seed?.timeoutSec ?: 120).toString()) }
-    var temperatureText by remember { mutableStateOf((seed?.temperature ?: 0.2).toString()) }
-    var maxTokensText by remember {
+    var maxConcurrencyText by rememberSaveable(editorId) { mutableStateOf((seed?.maxConcurrency ?: 2).toString()) }
+    var rpmLimitText by rememberSaveable(editorId) { mutableStateOf((seed?.rpmLimit ?: 30).toString()) }
+    var timeoutSecText by rememberSaveable(editorId) { mutableStateOf((seed?.timeoutSec ?: 120).toString()) }
+    var temperatureText by rememberSaveable(editorId) { mutableStateOf((seed?.temperature ?: 0.2).toString()) }
+    var maxTokensText by rememberSaveable(editorId) {
         mutableStateOf((seed?.maxTokens ?: 8192).takeIf { it > 0 }?.toString().orEmpty())
     }
-    var manualCompactionMaxCharsText by remember {
+    var manualCompactionMaxCharsText by rememberSaveable(editorId) {
         mutableStateOf((seed?.manualCompactionMaxChars ?: CompactionConfig().maxTotalChars).toString())
     }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var providerMenuExpanded by remember { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable(editorId) { mutableStateOf(false) }
+    var providerMenuExpanded by rememberSaveable(editorId) { mutableStateOf(false) }
 
     var isProbing by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf(false) }
     var probeResult by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf<AgentProviderProbeResult?>(null) }
@@ -166,7 +169,7 @@ internal fun AgentModelProfileEditorDialog(
         !isMaxTokensOutOfRange &&
         !isManualCompactionInvalid
 
-    val effectiveAlias = remember(seed, connection) {
+    val effectiveAlias = rememberSaveable(editorId, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
             ?: "key_custom_${java.util.UUID.randomUUID()}"
     }
@@ -636,9 +639,7 @@ internal fun AgentModelProfileEditorDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            val finalId = initialProfile?.id
-                                ?: templateProfile?.id
-                                ?: "profile_${java.util.UUID.randomUUID()}"
+                            val finalId = editorId
                             val finalAlias = if (requiresApiKey) effectiveAlias else ""
                             val updatedProfile = AgentModelProfile(
                                 id = finalId,

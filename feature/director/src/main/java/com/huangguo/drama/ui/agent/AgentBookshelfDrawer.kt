@@ -152,13 +152,15 @@ fun AgentBookshelfDrawerContent(
     onDeleteProject: ((String) -> Unit)? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf(setOf<String>()) }
-    var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pendingDeleteLabel by remember { mutableStateOf("") }
-    var pendingDeleteProjectId by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteProjectTitle by remember { mutableStateOf("") }
-    var showQuickCleanDialog by remember { mutableStateOf(false) }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(stateSaver = androidx.compose.runtime.saveable.listSaver<Set<String>, String>(
+        save = { it.toList() }, restore = { it.toSet() }
+    )) { mutableStateOf(setOf<String>()) }
+    var pendingDeleteIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var pendingDeleteLabel by rememberSaveable { mutableStateOf("") }
+    var pendingDeleteProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteProjectTitle by rememberSaveable { mutableStateOf("") }
+    var showQuickCleanDialog by rememberSaveable { mutableStateOf(false) }
 
     var history by remember { mutableStateOf<List<AgentSessionSummary>>(emptyList()) }
     var showBooks by rememberSaveable { mutableStateOf(false) }

@@ -52,7 +52,7 @@ private val renderJob = ThreadLocal<Job?>()
 suspend fun <T> withComicCancellation(work: suspend () -> T): T =
     withContext(renderJob.asContextElement(currentCoroutineContext()[Job])) { work() }
 
-private fun checkRenderActive() = renderJob.get()?.ensureActive() ?: Unit
+internal fun checkRenderActive() = renderJob.get()?.ensureActive() ?: Unit
 
 /**
  * 纯 Kotlin 漫画分格与气泡几何排版引擎（零 Android Framework 依赖，可直接运行于 JVM 单元测试）。

@@ -65,14 +65,15 @@ fun AgentModelSettingsScreen(
     onOpenWorkbenchEngines: (() -> Unit)? = null
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var editingProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
-    var isCreatingNewProfile by remember { mutableStateOf(false) }
-    var draftTemplateProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
-    var pendingDeleteProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
+    val editorMemory: AgentModelEditorMemory = androidx.lifecycle.viewmodel.compose.viewModel()
+    var editingProfile by rememberSaveable(saver = AgentModelProfileStateSaver) { mutableStateOf<AgentModelProfile?>(null) }
+    var isCreatingNewProfile by rememberSaveable { mutableStateOf(false) }
+    var draftTemplateProfile by rememberSaveable(saver = AgentModelProfileStateSaver) { mutableStateOf<AgentModelProfile?>(null) }
+    var pendingDeleteProfile by rememberSaveable(saver = AgentModelProfileStateSaver) { mutableStateOf<AgentModelProfile?>(null) }
 
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    var failure by rememberSaveable { mutableStateOf<String?>(null) }
     var savedRevision by remember { mutableIntStateOf(0) }
     fun submit(action: suspend () -> Result<Unit>, success: () -> Unit = {}) {
         if (saving) return
@@ -297,12 +298,14 @@ fun AgentModelSettingsScreen(
                 it.id != currentEditing?.id && it.apiKeyAlias.isNotBlank() && it.apiKeyAlias == seedProfile?.apiKeyAlias
             }.map { it.name },
             onDismiss = {
+                editorMemory.clear()
                 isCreatingNewProfile = false
                 editingProfile = null
                 draftTemplateProfile = null
             },
             onConfirm = { profile, newApiKey ->
                 submit({ onSaveProfile(profile, newApiKey) }) {
+                    editorMemory.clear()
                     isCreatingNewProfile = false
                     editingProfile = null
                     draftTemplateProfile = null

@@ -23,7 +23,7 @@ import java.util.UUID
  *
  * 通过同包 Kotlin 扩展函数组合 [DramaRepository] 已公开的响应式查询与持久化接口，
  * 在零修改 `DramaRepository.kt` 的前提下统一编排：
- * - 单集分镜提示词云端过审自检与一键安全改写（自动跳过锁定镜头并在写回前创建回滚快照）
+ * - 单集分镜提示词长度检查与一键缩短超长提示词（自动跳过锁定镜头并在写回前创建回滚快照）
  * - 单集分镜节奏与景别多样性评估与一键去单调优化（自动跳过锁定镜头并在写回前创建回滚快照）
  * - 基于漫画风格模板 [ProjectStyleTemplate] 一键创建新项目（自动套用画风/Moodboard/Seed/自定义预设）
  * - 将当前项目配置与自定义导演预设一键导出为可复用模板文件
@@ -55,7 +55,7 @@ internal suspend fun DramaRepository.commitAutomaticShotEdits(
 }
 
 /**
- * 对指定章节的所有分镜执行提示词云端过审自检（按 [shotIndex] 排序）。
+ * 对指定章节的所有分镜检查提示词长度（按 [shotIndex] 排序）。
  */
 suspend fun DramaRepository.lintEpisodePrompts(
     episodeId: String
@@ -65,25 +65,15 @@ suspend fun DramaRepository.lintEpisodePrompts(
 
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
-    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
-    val projectId = episode?.projectId ?: shots.firstOrNull()?.projectId.orEmpty()
-    val project = if (projectId.isNotBlank()) observeProject(projectId).first() else null
-    val characters = if (projectId.isNotBlank()) dao.getCharacters(projectId).map { it.toDomain() } else emptyList()
-    val scenes = if (projectId.isNotBlank()) dao.getScenes(projectId).map { it.toDomain() } else emptyList()
-    return PromptSafetyLintChecker.lintEpisodeShots(
-        shots = shots,
-        characters = characters,
-        scenes = scenes,
-        storyBibleNotes = project?.storyBibleNotes.orEmpty()
-    )
+    return PromptSafetyLintChecker.lintEpisodeShots(shots)
 }
 
 /**
- * 对指定章节的未锁定分镜执行提示词一键安全改写并落库。
+ * 对指定章节的未锁定分镜执行超长提示词缩短并落库。
  *
  * - 严格跳过已锁定镜头（通过 [DramaRepository.getLockedShotIds] 校验）。
- * - 存在实际待改写镜头时，在写回前自动调用 [DramaRepository.saveEpisodeSnapshot] 创建回滚快照。
- * - 返回实际被改写并落库的镜头数量。
+ * - 存在实际待缩短镜头时，在写回前自动调用 [DramaRepository.saveEpisodeSnapshot] 创建回滚快照。
+ * - 返回实际被缩短并落库的镜头数量。
  */
 suspend fun DramaRepository.autoSanitizeEpisodePrompts(
     projectId: String,
@@ -115,8 +105,8 @@ suspend fun DramaRepository.autoSanitizeEpisodePrompts(
 
     if (modifiedShots.isEmpty()) return 0
 
-    val saved = commitAutomaticShotEdits(cleanProjectId, cleanEpisodeId, shots, modifiedShots, "提示词安全改写前自动备份")
-    onCommitted(StoryboardEditStep("一键过审改写（${modifiedShots.size} 镜）", shots, saved))
+    val saved = commitAutomaticShotEdits(cleanProjectId, cleanEpisodeId, shots, modifiedShots, "提示词缩短前自动备份")
+    onCommitted(StoryboardEditStep("缩短超长提示词（${modifiedShots.size} 镜）", shots, saved))
     return modifiedShots.size
 }
 

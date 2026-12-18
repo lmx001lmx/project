@@ -1983,11 +1983,18 @@ object ComicPublishExporter {
         allNames.forEach { name ->
             require(ComicPublishManifest.isSafeZipEntryName(name)) { "非法 ZIP 条目路径：$name" }
         }
-        ComicExporter.writeFileAtomically(outputZip, withCommit) { rawOut ->
+        ComicExporter.writeFileAtomically(outputZip, withCommit = { commit ->
+            checkRenderActive()
+            withCommit {
+                checkRenderActive()
+                commit()
+            }
+        }) { rawOut ->
             // Count the actual ZIP stream (including its central directory) before atomic rename.
             ZipOutputStream(object : java.io.FilterOutputStream(rawOut) {
                 private var remaining = maxArchiveBytes
                 private fun count(bytes: Int) {
+                    checkRenderActive()
                     require(bytes <= remaining) { "工程包超过导入大小上限，请减少素材后重试" }
                     remaining -= bytes
                 }

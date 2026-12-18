@@ -107,8 +107,7 @@ class Wave5UiPanelsTest {
             HuangguoTheme {
                 PromptSafetyAndPacingPanel(
                     riskyShotCount = 3,
-                    highRiskCount = 1,
-                    lintSummary = "共发现 3 镜含敏感词风险，其中 1 镜为高危表达。",
+                    lintSummary = "发现 3 个超长提示词，可按需手动缩短。",
                     pacingScore = 72,
                     pacingSummary = "中段连续 4 镜均为中景，建议穿插特写与 2 秒快切提升张力。",
                     initiallyExpanded = false,
@@ -120,19 +119,21 @@ class Wave5UiPanelsTest {
             }
         }
 
-        // 默认折叠：内容不可见，但头部风险徽标与节奏评分徽标可见
+        // 默认折叠：内容不可见，但头部长度提醒与节奏评分徽标可见
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_PANEL).assertIsDisplayed()
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_CONTENT).assertDoesNotExist()
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_RISK_BADGE, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag(Wave5TestTags.PACING_SCORE_BADGE, useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("高危 1", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("超长 3", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("节奏 72分", useUnmergedTree = true).assertIsDisplayed()
 
         // 点击头部展开
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_HEADER).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_CONTENT).assertIsDisplayed()
-        composeRule.onNodeWithText("共发现 3 镜含敏感词风险，其中 1 镜为高危表达。").assertIsDisplayed()
+        composeRule.onNodeWithText("发现 3 个超长提示词，可按需手动缩短。").assertIsDisplayed()
+        composeRule.onNodeWithText("执行长度检查").assertIsDisplayed()
+        composeRule.onNodeWithText("一键缩短超长提示词").assertIsDisplayed()
         composeRule.onNodeWithText("中段连续 4 镜均为中景，建议穿插特写与 2 秒快切提升张力。").assertIsDisplayed()
 
         // 依次触发四个动作按钮回调

@@ -622,9 +622,12 @@ fun ComicReaderScreen(
             onDismiss = { publicationSelection = null },
             onPickCustomCover = studioCallbacks.onPickAssetImage,
             onImportEditableBundle = studioCallbacks.onImportEditableBundleWithPolicy,
+            exportState = studioCallbacks.publicationExportState,
+            onCancelExport = studioCallbacks.onCancelPublicationExport,
+            onOpenExport = studioCallbacks.onOpenPublicationExport,
+            onShareExport = studioCallbacks.onSharePublicationExport,
             onExportBundle = { action, config ->
                 studioCallbacks.onExportPublishBundle(selection, action, config)
-                publicationSelection = null
             }
         )
         }

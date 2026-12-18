@@ -1,6 +1,7 @@
 package com.huangguo.drama.ui.comic
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -78,6 +79,87 @@ class ComicAuditFixesRegressionTest {
         composeRule.runOnIdle {
             assertEquals(action, exportedAction)
             assertEquals(80, exportedConfig?.compressionQuality)
+        }
+    }
+
+    @Test
+    fun publishCenterShowsProgressCancelAndAllowsClosingWhileExporting() {
+        val chapter = readyChapter(ComicFormat.WEBTOON_STRIP)
+        val export = mutableStateOf(ComicPublicationExportState())
+        var cancelCount = 0
+        var dismissCount = 0
+        val exportTag = "comic_publish_export_${ComicPublishBundleAction.STANDARD_PDF_CBZ.name}"
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicPublishCenterDialog(
+                    projectTitle = "测试漫画",
+                    chapters = listOf(chapter),
+                    onDismiss = { dismissCount++ },
+                    exportState = export.value,
+                    onCancelExport = { cancelCount++ },
+                    onExportBundle = { _, _ ->
+                        export.value = ComicPublicationExportState(running = true, message = "正在合成第 1 话…")
+                    }
+                )
+            }
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("发布预检与多平台导出中心").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
+        composeRule.onNodeWithTag(exportTag).performClick()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("comic_publication_status"))
+        composeRule.onNodeWithText("发布预检与多平台导出中心").assertIsDisplayed()
+        composeRule.onNodeWithText("正在合成第 1 话…").assertIsDisplayed()
+        composeRule.onNodeWithTag("comic_publication_cancel").assertIsEnabled().performClick()
+        composeRule.onNodeWithContentDescription("关闭").assertIsEnabled().performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, cancelCount)
+            assertEquals(1, dismissCount)
+        }
+    }
+
+    @Test
+    fun publishCenterShowsFailureSupportsRetryAndOpensOrSharesResult() {
+        val chapter = readyChapter(ComicFormat.WEBTOON_STRIP)
+        val export = mutableStateOf(ComicPublicationExportState(error = "导出失败：空间不足"))
+        val output = "/exports_center/comic.pdf"
+        var opened: String? = null
+        var shared: String? = null
+        var attempts = 0
+        val exportTag = "comic_publish_export_${ComicPublishBundleAction.STANDARD_PDF_CBZ.name}"
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicPublishCenterDialog(
+                    projectTitle = "测试漫画",
+                    chapters = listOf(chapter),
+                    onDismiss = {},
+                    exportState = export.value,
+                    onOpenExport = { opened = it },
+                    onShareExport = { shared = it },
+                    onExportBundle = { _, _ ->
+                        attempts++
+                        export.value = ComicPublicationExportState(message = "导出完成", files = listOf(output))
+                    }
+                )
+            }
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("导出失败：空间不足").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("导出失败：空间不足").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(exportTag))
+        composeRule.onNodeWithTag(exportTag).assertIsEnabled().performClick()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("comic_publication_status"))
+        composeRule.onNodeWithText("导出完成").assertIsDisplayed()
+        composeRule.onNodeWithText("comic.pdf").assertIsDisplayed()
+        composeRule.onNodeWithText("打开产物").performClick()
+        composeRule.onNodeWithText("分享产物").performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, attempts)
+            assertEquals(output, opened)
+            assertEquals(output, shared)
+            assertTrue(export.value.error == null)
         }
     }
 

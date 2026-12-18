@@ -158,7 +158,7 @@ internal fun AdvancedDirectorToolsDisclosureCard(
 
         if (!expanded) {
             Text(
-                text = "撤销重做 · 批量多选 · 连贯性追踪 · 提示词预设 · 风控体检",
+                text = "撤销重做 · 批量多选 · 连贯性追踪 · 提示词预设 · 长度检查",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -290,7 +290,6 @@ internal fun AdvancedDirectorToolsDisclosureCard(
 
                 PromptSafetyAndPacingPanel(
                     riskyShotCount = promptRiskyShotCount,
-                    highRiskCount = promptHighRiskCount,
                     lintSummary = promptLintSummary,
                     pacingScore = pacingScore,
                     pacingSummary = pacingSummary,

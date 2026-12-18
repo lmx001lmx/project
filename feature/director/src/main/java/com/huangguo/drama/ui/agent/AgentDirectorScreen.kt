@@ -37,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -101,6 +103,20 @@ private enum class AgentSubPage {
     SKILLS,
     COMIC_READER
 }
+
+private val ComicThumbnailStateSaver = Saver<MutableState<ComicThumbnail?>, List<String>>(
+    save = { state ->
+        state.value?.let {
+            listOf(it.chapterId, it.path, it.panelId, it.panelIndex?.toString().orEmpty(), it.pageIndex?.toString().orEmpty(), it.kind)
+        } ?: emptyList()
+    },
+    restore = { values ->
+        mutableStateOf(if (values.isEmpty()) null else ComicThumbnail(
+            chapterId = values[0], path = values[1], panelId = values[2],
+            panelIndex = values[3].toIntOrNull(), pageIndex = values[4].toIntOrNull(), kind = values[5]
+        ))
+    }
+)
 
 @Composable
 fun AgentDirectorScreen(
@@ -190,17 +206,17 @@ fun AgentDirectorScreen(
     val clipboardManager = LocalClipboardManager.current
     var showBibleSheet by rememberSaveable { mutableStateOf(false) }
     var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
-    var inspectedToolInvocation by remember { mutableStateOf<AgentToolInvocation?>(null) }
+    var inspectedToolInvocationId by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf<String?>(null) }
     var activeSubPage by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(AgentSubPage.NONE) }
     var skillsOpenedFromHub by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val drafts = rememberSaveable(saver = DirectorDrafts.saver) { DirectorDrafts() }
     val draftKey = sessionState.projectId to sessionState.sessionId
     val composerText = drafts[draftKey]
-    var showPlusMenuDialog by remember { mutableStateOf(false) }
-    var showComicCreationDialog by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
-    var showComicBibleFromDirector by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
-    var initialComicTarget by remember(sessionState.projectId, sessionState.sessionId) { mutableStateOf<ComicThumbnail?>(null) }
+    var showPlusMenuDialog by rememberSaveable { mutableStateOf(false) }
+    var showComicCreationDialog by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
+    var showComicBibleFromDirector by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
+    var initialComicTarget by rememberSaveable(sessionState.projectId, sessionState.sessionId, saver = ComicThumbnailStateSaver) { mutableStateOf<ComicThumbnail?>(null) }
 
     val openModelSettings: () -> Unit = {
         focusManager.clearFocus()
@@ -284,7 +300,7 @@ fun AgentDirectorScreen(
     }
     val panelProgress = if (currentChapters.isEmpty()) null else
         "${currentChapters.sumOf { it.readyPanelCount }}/${currentChapters.sumOf { it.panelCount }} 格"
-    var showOmnibus by remember(sessionState.projectId) { mutableStateOf(false) }
+    var showOmnibus by rememberSaveable(sessionState.projectId) { mutableStateOf(false) }
     val openOmnibus: (() -> Unit)? = if (busy || currentChapters.isEmpty()) null else ({ showOmnibus = true })
     if (showOmnibus && currentChapters.isNotEmpty()) {
         ComicOmnibusDialog(
@@ -701,7 +717,7 @@ fun AgentDirectorScreen(
                                             onRegenerate = if (!busy && lastPrompt != null && sessionState.messages.lastOrNull()?.id == message.id) {
                                                 { sendPrompt(lastPrompt.content) }
                                             } else null,
-                                            onInspectTool = { inspectedToolInvocation = it },
+                                            onInspectTool = { inspectedToolInvocationId = it.id },
                                             onJumpToApproval = if (pendingApproval != null) {
                                                 {
                                                     scope.launch {
@@ -1026,7 +1042,7 @@ fun AgentDirectorScreen(
             },
             onInspectTool = {
                 showPipelineSheet = false
-                inspectedToolInvocation = it
+                inspectedToolInvocationId = it.id
             },
             onTriggerQualityCheck = {
                 showPipelineSheet = false
@@ -1035,17 +1051,20 @@ fun AgentDirectorScreen(
         )
     }
 
-    val detailTarget = inspectedToolInvocation
+    val detailTarget = remember(sessionState.messages, inspectedToolInvocationId) {
+        sessionState.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
+            .firstOrNull { it.id == inspectedToolInvocationId }
+    }
     if (detailTarget != null) {
         AgentToolDetailDialog(
             invocation = detailTarget,
-            onDismiss = { inspectedToolInvocation = null },
+            onDismiss = { inspectedToolInvocationId = null },
             onCopyText = { textToCopy ->
                 clipboardManager.setText(AnnotatedString(textToCopy))
                 Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
             },
             onOpenComicFile = { path ->
-                inspectedToolInvocation = null
+                inspectedToolInvocationId = null
                 onOpenComicFile(path)
             }
         )

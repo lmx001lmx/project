@@ -51,7 +51,7 @@ data class ProjectStudioWave3Actions(
     val nextUndoLabel: String = "",
     val onUndoShotEdit: (suspend (episodeId: String) -> Result<String>)? = null,
     val onRedoShotEdit: (suspend (episodeId: String) -> Result<String>)? = null,
-    // 提示词风控与节奏优化（方案 O/P）
+    // 提示词长度检查与节奏优化（方案 O/P）
     val promptLintSummary: String = "",
     val promptRiskyShotCount: Int = 0,
     val promptHighRiskCount: Int = 0,

@@ -92,7 +92,7 @@ class Wave6PreflightAndReviewNoteTest {
     }
 
     @Test
-    fun `runPreflightCheck blocks cloud production and deducts score on high risk prompt safety error`() = runTest {
+    fun `runPreflightCheck does not block or deduct score based on prompt content`() = runTest {
         val baseline = checker.runPreflightCheck(
             imageConfig = readyImageConfig(),
             imageHostConfig = readyImageHostConfig(),
@@ -119,12 +119,35 @@ class Wave6PreflightAndReviewNoteTest {
 
         val safetyItem = report.items.firstOrNull { it.stage == ProductionPreflightChecker.STAGE_PROMPT_SAFETY }
         assertTrue(safetyItem != null)
-        assertEquals(PreflightStatus.ERROR, safetyItem!!.status)
-        assertFalse(report.readyForCloudProduction)
-        assertTrue(
-            "Expected overallScore (${report.overallScore}) to be lower than baseline (${baseline.overallScore})",
-            report.overallScore < baseline.overallScore
+        assertEquals(PreflightStatus.READY, safetyItem!!.status)
+        assertTrue(report.readyForCloudProduction)
+        assertEquals(baseline.overallScore, report.overallScore)
+    }
+
+    @Test
+    fun `runPreflightCheck warns about length without blocking or modifying prompt`() = runTest {
+        val baseline = checker.runPreflightCheck(
+            imageConfig = readyImageConfig(),
+            imageHostConfig = readyImageHostConfig(),
+            llmConfig = readyLlmConfig(),
+            probeRemote = false
         )
+        val prompt = "画面".repeat(500)
+        val shot = sampleShot("shot_long", 1, prompt)
+
+        val report = checker.runPreflightCheck(
+            imageConfig = readyImageConfig(),
+            imageHostConfig = readyImageHostConfig(),
+            llmConfig = readyLlmConfig(),
+            probeRemote = false,
+            shots = listOf(shot)
+        )
+
+        val lengthItem = report.items.single { it.stage == ProductionPreflightChecker.STAGE_PROMPT_SAFETY }
+        assertEquals(PreflightStatus.WARN, lengthItem.status)
+        assertTrue(report.readyForCloudProduction)
+        assertTrue(report.overallScore < baseline.overallScore)
+        assertEquals(prompt, shot.visualPrompt)
     }
 
     @Test
@@ -190,7 +213,7 @@ class Wave6PreflightAndReviewNoteTest {
     }
 
     @Test
-    fun `runPreflightCheck ignores non-OPEN circuit breaker states and combines safety error with OPEN warn`() = runTest {
+    fun `runPreflightCheck ignores non-OPEN circuit breaker states and combines length warning with OPEN warn`() = runTest {
         val nonOpenHealths = listOf(
             ProviderHealthStatus(
                 providerId = "kling",
@@ -218,7 +241,7 @@ class Wave6PreflightAndReviewNoteTest {
                 sampleShot(
                     id = "shot_gore",
                     shotIndex = 2,
-                    visualPrompt = "反派被斩首，血肉模糊的特写镜头"
+                    visualPrompt = "反派被斩首，血肉模糊的特写镜头".repeat(80)
                 )
             ),
             circuitBreakerHealths = listOf(
@@ -234,7 +257,7 @@ class Wave6PreflightAndReviewNoteTest {
 
         assertTrue(
             combinedReport.items.any {
-                it.stage == ProductionPreflightChecker.STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR
+                it.stage == ProductionPreflightChecker.STAGE_PROMPT_SAFETY && it.status == PreflightStatus.WARN
             }
         )
         assertTrue(
@@ -244,7 +267,7 @@ class Wave6PreflightAndReviewNoteTest {
                     it.providerName.contains("hailuo")
             }
         )
-        assertFalse(combinedReport.readyForCloudProduction)
+        assertTrue(combinedReport.readyForCloudProduction)
     }
 
     @Test

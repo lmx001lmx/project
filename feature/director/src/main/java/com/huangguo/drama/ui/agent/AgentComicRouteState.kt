@@ -22,6 +22,7 @@ internal class AgentComicRouteState {
     var comicBatchRestoreResult by mutableStateOf<ComicBatchRestoreResult?>(null)
     var comicBookRetryReport by mutableStateOf<ComicBookRetryReport?>(null)
     val progressWriter = ComicReadingProgressWriter()
+    var publicationExport by mutableStateOf(com.huangguo.drama.ui.comic.ComicPublicationExportState())
     var comicStatusMessage by mutableStateOf("")
     var comicReloadJob by mutableStateOf<Job?>(null)
     var incompleteBatchesReloadJob: Job? = null

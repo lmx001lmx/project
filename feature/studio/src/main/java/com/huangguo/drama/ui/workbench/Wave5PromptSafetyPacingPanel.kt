@@ -45,13 +45,12 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 /**
- * 方案 O / P：提示词安全自检与分镜节奏优化可折叠面板。
+ * 方案 O / P：提示词长度检查与分镜节奏优化可折叠面板。
  * 采用 Clean Light / Cool-Gray 极简风格，纯 Column + FlowRow，无内部纵向滚动容器。
  */
 @Composable
 fun PromptSafetyAndPacingPanel(
     riskyShotCount: Int,
-    highRiskCount: Int,
     lintSummary: String,
     pacingScore: Int?,
     pacingSummary: String,
@@ -64,7 +63,6 @@ fun PromptSafetyAndPacingPanel(
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     val safeRiskyCount = riskyShotCount.coerceAtLeast(0)
-    val safeHighRiskCount = highRiskCount.coerceAtLeast(0)
     val clampedPacingScore = pacingScore?.coerceIn(0, 100)
 
     Column(
@@ -79,7 +77,6 @@ fun PromptSafetyAndPacingPanel(
         PromptSafetyPacingHeader(
             expanded = expanded,
             safeRiskyCount = safeRiskyCount,
-            safeHighRiskCount = safeHighRiskCount,
             clampedPacingScore = clampedPacingScore,
             onToggleExpanded = { expanded = !expanded }
         )
@@ -93,7 +90,6 @@ fun PromptSafetyAndPacingPanel(
             ) {
                 PromptSafetyCheckSection(
                     safeRiskyCount = safeRiskyCount,
-                    safeHighRiskCount = safeHighRiskCount,
                     lintSummary = lintSummary,
                     onRunPromptLint = onRunPromptLint,
                     onAutoSanitizePrompts = onAutoSanitizePrompts
@@ -113,7 +109,6 @@ fun PromptSafetyAndPacingPanel(
 private fun PromptSafetyPacingHeader(
     expanded: Boolean,
     safeRiskyCount: Int,
-    safeHighRiskCount: Int,
     clampedPacingScore: Int?,
     onToggleExpanded: () -> Unit
 ) {
@@ -152,7 +147,7 @@ private fun PromptSafetyPacingHeader(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "提示词安全自检与节奏优化",
+                    text = "提示词长度检查与节奏优化",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -160,7 +155,7 @@ private fun PromptSafetyPacingHeader(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "生成前合规预检净化 · 景别与分格节奏诊断调优",
+                    text = "提示词长度提醒 · 景别与分格节奏诊断调优",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -173,15 +168,10 @@ private fun PromptSafetyPacingHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (safeHighRiskCount > 0 || safeRiskyCount > 0) {
-                val isHighRisk = safeHighRiskCount > 0
-                val badgeBg = if (isHighRisk) HuangguoColors.ErrorSoftBg else HuangguoColors.WarningSoftBg
-                val badgeFg = if (isHighRisk) HuangguoColors.ErrorInk else HuangguoColors.WarningInk
-                val badgeBorder = if (isHighRisk) {
-                    HuangguoColors.CrimsonHot.copy(alpha = 0.3f)
-                } else {
-                    HuangguoColors.FlameOrange.copy(alpha = 0.35f)
-                }
+            if (safeRiskyCount > 0) {
+                val badgeBg = HuangguoColors.WarningSoftBg
+                val badgeFg = HuangguoColors.WarningInk
+                val badgeBorder = HuangguoColors.FlameOrange.copy(alpha = 0.35f)
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -194,12 +184,12 @@ private fun PromptSafetyPacingHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Warning,
-                        contentDescription = "安全风险提示",
+                        contentDescription = "提示词超长提示",
                         tint = badgeFg,
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
-                        text = if (isHighRisk) "高危 $safeHighRiskCount" else "风险 $safeRiskyCount",
+                        text = "超长 $safeRiskyCount",
                         color = badgeFg,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
@@ -244,7 +234,6 @@ private fun PromptSafetyPacingHeader(
 @Composable
 private fun PromptSafetyCheckSection(
     safeRiskyCount: Int,
-    safeHighRiskCount: Int,
     lintSummary: String,
     onRunPromptLint: () -> Unit,
     onAutoSanitizePrompts: () -> Unit
@@ -264,26 +253,26 @@ private fun PromptSafetyCheckSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "提示词安全预检",
+                text = "提示词长度检查",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
             val (pillBg, pillFg, pillText) = when {
-                safeHighRiskCount > 0 -> Triple(
-                    HuangguoColors.ErrorSoftBg,
-                    HuangguoColors.ErrorInk,
-                    "风险镜 $safeRiskyCount · 高危 $safeHighRiskCount"
-                )
                 safeRiskyCount > 0 -> Triple(
                     HuangguoColors.WarningSoftBg,
                     HuangguoColors.WarningInk,
-                    "风险镜 $safeRiskyCount"
+                    "超长提示词 $safeRiskyCount"
+                )
+                lintSummary.isBlank() -> Triple(
+                    HuangguoColors.SurfaceElevated,
+                    HuangguoColors.TextMuted,
+                    "尚未检查"
                 )
                 else -> Triple(
                     HuangguoColors.SuccessSoftBg,
                     HuangguoColors.EmeraldDone,
-                    "合规通过"
+                    "长度通过"
                 )
             }
             Text(
@@ -300,7 +289,7 @@ private fun PromptSafetyCheckSection(
 
         Text(
             text = lintSummary.ifBlank {
-                "尚未执行安全自检，建议在批量出图/出片前扫描违禁词与潜在风控风险。"
+                "仅检查提示词长度；如需缩短超长描述，请点击下方按钮。"
             },
             color = HuangguoColors.TextSecondary,
             fontSize = 12.sp,
@@ -330,7 +319,7 @@ private fun PromptSafetyCheckSection(
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = "执行安全自检",
+                    text = "执行长度检查",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -355,7 +344,7 @@ private fun PromptSafetyCheckSection(
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = "一键安全净化",
+                    text = "一键缩短超长提示词",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )

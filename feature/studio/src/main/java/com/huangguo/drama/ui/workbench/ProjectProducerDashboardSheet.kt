@@ -515,7 +515,7 @@ private fun QualityRiskSummaryCard(risk: ProjectQualityRiskSummary) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "质量与过审风险摘要",
+            text = "质量检查摘要",
             color = HuangguoColors.TextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
@@ -525,12 +525,7 @@ private fun QualityRiskSummaryCard(risk: ProjectQualityRiskSummary) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             RiskBadgePill(
-                label = "高危提示词 ${risk.highRiskPromptCount}",
-                bg = if (risk.highRiskPromptCount > 0) HuangguoColors.ErrorSoftBg else HuangguoColors.SuccessSoftBg,
-                fg = if (risk.highRiskPromptCount > 0) HuangguoColors.ErrorInk else HuangguoColors.EmeraldDone
-            )
-            RiskBadgePill(
-                label = "中危提示词 ${risk.mediumRiskPromptCount}",
+                label = "超长提示词 ${risk.mediumRiskPromptCount}",
                 bg = if (risk.mediumRiskPromptCount > 0) HuangguoColors.WarningSoftBg else StudioCanvasBg,
                 fg = if (risk.mediumRiskPromptCount > 0) HuangguoColors.WarningInk else HuangguoColors.TextSecondary
             )

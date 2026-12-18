@@ -19,7 +19,7 @@
 
 ### 2. 长篇小说整本导入与忠实原著分镜改编
 - **多格式整本解析与智能编码识别**：支持 `.txt` / `.epub` / `.docx` / `.md` / `.html` 导入及系统分享直达，自动识别 UTF-8 / GB18030 / GBK / UTF-16 / UTF-32 编码，支持无后缀文件按 MIME 识别、多 spine EPUB 长节自动切分与 URI 持久化读权限。
-- **超长单章忠实拆镜与安全审查**：超长单章自动按段落分段忠实拆镜；内置离线**原著忠实度核对 (`NovelFidelityChecker`)**、**跨章剧情记忆 (`storyMemorySummary`)**、**全书设定圣经 (Story Bible)**、上下文消歧中文安全审查 (`PromptSafetyLintChecker`) 与分镜景别节奏分析 (`ShotPacingAndVarietyAnalyzer`)。
+- **超长单章忠实拆镜与质量检查**：超长单章自动按段落分段忠实拆镜；内置离线**原著忠实度核对 (`NovelFidelityChecker`)**、**跨章剧情记忆 (`storyMemorySummary`)**、**全书设定圣经 (Story Bible)**、提示词长度提醒与手动缩短 (`PromptSafetyLintChecker`) 及分镜景别节奏分析 (`ShotPacingAndVarietyAnalyzer`)。
 
 ### 3. 角色、场景资产库与视觉一致性
 - **从小说自动提取人物与场景**：支持在「全书设定圣经」中分批提取人物与场景，自动标记待确认角色，支持重复角色合并、登场章节索引与孤儿资产安全扫描清理。

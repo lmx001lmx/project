@@ -25,6 +25,8 @@ import com.huangguo.drama.comic.comicReadingOrder
 import com.huangguo.drama.comic.isUsable
 import com.huangguo.drama.comic.meetsQuality
 import com.huangguo.drama.comic.rethrowComicStop
+import com.huangguo.drama.comic.withComicCancellation
+import com.huangguo.drama.ui.comic.ComicPublicationExportState
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.ui.comic.ComicPublishBundleAction
 import java.io.File
@@ -370,17 +372,20 @@ internal suspend fun AgentComicRuntime.estimateBookRetryCostCny(plan: ComicBookR
 
 internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) {
     if (action == ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE) {
-        backupComicProject(config.seriesTitle.ifBlank { activeProject?.title.orEmpty() })
+        backupComicProject(config.seriesTitle.ifBlank { activeProject?.title.orEmpty() }, publication = true)
         return
     }
-    val store = comicBookStore ?: return
-    val pipeline = comicGenerationPipeline ?: return
-    if (!ComicPublishManifest.isSafeProjectId(pid)) {
-        Toast.makeText(context, "工程 ID 含有不支持的文件名字符，无法导出", Toast.LENGTH_LONG).show()
+    val store = comicBookStore
+    val pipeline = comicGenerationPipeline
+    if (store == null || pipeline == null || !ComicPublishManifest.isSafeProjectId(pid)) {
+        state.publicationExport = ComicPublicationExportState(error =
+            if (store == null || pipeline == null) "漫画导出服务不可用"
+            else "工程 ID 含有不支持的文件名字符，无法导出"
+        )
         return
     }
     fun startBundleExport() {
-        launchComicTask("发行打包导出") { progress ->
+        launchComicTask("发行打包导出", publication = true) { progress ->
             val requireVision = comicRequiresVision
             val chapters = withContext(Dispatchers.IO) {
                 val current = expected.reload(store, pid)
@@ -397,7 +402,7 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
                 )
                 current
             }
-            if (chapters.isEmpty()) return@launchComicTask
+            require(chapters.isNotEmpty()) { "请选择至少一个章节后导出" }
             val exportDir = File(context.filesDir, "agent_comics/$pid/exports_center").apply { mkdirs() }
             val safeName = ComicPublishManifest.sanitizeZipFileName(
                 config.seriesTitle.ifBlank { activeProject?.title ?: "comic" },
@@ -422,48 +427,53 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
                 }
                 omnibusFiles = listOf(result.exportedPdfPath, result.exportedCbzPath)
                     .filter { it.isNotBlank() }.map(::File)
-                check(omnibusFiles.isNotEmpty() && omnibusFiles.all(ComicShareHelper::isSafeExportFile)) {
-                    "标准合集导出校验失败，请重新导出"
+                withContext(Dispatchers.IO) {
+                    check(omnibusFiles.isNotEmpty() && omnibusFiles.all(ComicShareHelper::isSafeExportFile)) {
+                        "标准合集导出校验失败，请重新导出"
+                    }
                 }
-                Toast.makeText(context, "标准发行包已合成，可在合集交付栏查看或分享", Toast.LENGTH_LONG).show()
+                completePublicationExport(omnibusFiles, "标准发行包已合成，可打开或分享 PDF / CBZ")
             } else {
                 val renderer = ComicPageRenderer()
                 progress("正在打包 ${action.label}…")
                 val ext = if (action == ComicPublishBundleAction.OFFLINE_HTML) "html" else "zip"
                 val outFile = File(exportDir, "${safeName}_${action.name.lowercase()}_${System.currentTimeMillis()}.$ext")
-                withContext(Dispatchers.IO) {
-                    when (action) {
-                        ComicPublishBundleAction.UNLETTERED_RAW_ZIP ->
-                            ComicPublishExporter.exportUnletteredZip(chapters, renderer, outFile, config, requireVision = requireVision)
-                        ComicPublishBundleAction.LAYERED_EXPORT_ZIP ->
-                            ComicPublishExporter.exportLayeredZip(chapters, renderer, outFile, config, requireVision = requireVision)
-                        ComicPublishBundleAction.WEBTOON_ZIP ->
-                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, asWebtoon = true, requireVision = requireVision)
-                        ComicPublishBundleAction.RENAMED_FLAT_ZIP ->
-                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, requireVision = requireVision)
-                        ComicPublishBundleAction.OFFLINE_HTML ->
-                            ComicPublishExporter.exportOfflineHtml(chapters, renderer, outFile, config, requireVision = requireVision)
-                        ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE,
-                        ComicPublishBundleAction.STANDARD_PDF_CBZ -> error("当前导出类型不是成品交付包")
+                var completed = false
+                try {
+                    val producedFile = withContext(Dispatchers.IO) {
+                        withComicCancellation {
+                            when (action) {
+                                ComicPublishBundleAction.UNLETTERED_RAW_ZIP ->
+                                    ComicPublishExporter.exportUnletteredZip(chapters, renderer, outFile, config, requireVision = requireVision)
+                                ComicPublishBundleAction.LAYERED_EXPORT_ZIP ->
+                                    ComicPublishExporter.exportLayeredZip(chapters, renderer, outFile, config, requireVision = requireVision)
+                                ComicPublishBundleAction.WEBTOON_ZIP ->
+                                    ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, asWebtoon = true, requireVision = requireVision)
+                                ComicPublishBundleAction.RENAMED_FLAT_ZIP ->
+                                    ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, requireVision = requireVision)
+                                ComicPublishBundleAction.OFFLINE_HTML ->
+                                    ComicPublishExporter.exportOfflineHtml(chapters, renderer, outFile, config, requireVision = requireVision)
+                                ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE,
+                                ComicPublishBundleAction.STANDARD_PDF_CBZ -> error("当前导出类型不是成品交付包")
+                            }
+                        }
                     }
-                }.let { producedFile ->
-                    val dlName = producedFile.name
+                    progress("正在校验并保存到下载目录…")
                     val saved = withContext(Dispatchers.IO) {
                         val ctx = coroutineContext
-                        try {
-                            expected.reload(store, pid)
-                            check(ComicShareHelper.isSafeExportFile(producedFile)) { "导出产物校验失败，请重新导出" }
-                        } catch (t: Throwable) {
-                            producedFile.delete()
-                            ComicPublishManifest.manifestFileFor(producedFile).delete()
-                            throw t
-                        }
-                        ComicShareHelper.saveDocumentToDownloads(context, producedFile, displayName = dlName) {
+                        expected.reload(store, pid)
+                        check(ComicShareHelper.isSafeExportFile(producedFile)) { "导出产物校验失败，请重新导出" }
+                        ComicShareHelper.saveDocumentToDownloads(context, producedFile, displayName = producedFile.name) {
                             ctx.ensureActive()
                         }
                     }
-                    val msg = formatComicDocumentDelivery(action.label, producedFile, saved)
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    completePublicationExport(listOf(producedFile), formatComicDocumentDelivery(action.label, producedFile, saved))
+                    completed = true
+                } finally {
+                    if (!completed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        outFile.delete()
+                        ComicPublishManifest.manifestFileFor(outFile).delete()
+                    }
                 }
             }
         }

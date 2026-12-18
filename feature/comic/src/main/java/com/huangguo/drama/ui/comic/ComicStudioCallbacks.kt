@@ -34,6 +34,13 @@ data class ComicWorksHubData(
     }
 )
 
+data class ComicPublicationExportState(
+    val running: Boolean = false,
+    val message: String = "",
+    val error: String? = null,
+    val files: List<String> = emptyList()
+)
+
 /**
  * 集中承载小说转漫画三阶段工作台的全部回调与数据载荷，
  * 使 [ComicReaderScreen]、[AgentDirectorScreen] 与 [AgentDirectorRouteHost] 之间保持清晰解耦且完全向后兼容。
@@ -99,6 +106,10 @@ data class ComicStudioCallbacks(
     val bookRetryReport: ComicBookRetryReport? = null,
     val onClearBookRetryReport: () -> Unit = {},
     val requireVisionForPublication: () -> Boolean = { false },
+    val publicationExportState: ComicPublicationExportState = ComicPublicationExportState(),
+    val onCancelPublicationExport: () -> Unit = {},
+    val onOpenPublicationExport: (String) -> Unit = {},
+    val onSharePublicationExport: (String) -> Unit = {},
     val onExportPublishBundle: (selection: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) -> Unit = { _, _, _ -> },
     val onUpdateContinuity: (expected: ComicChapter, notes: String) -> Unit = { _, _ -> },
     val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
