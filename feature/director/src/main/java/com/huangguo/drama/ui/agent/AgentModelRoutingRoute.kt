@@ -14,7 +14,8 @@ import kotlinx.coroutines.withContext
 fun AgentModelRoutingRoute(
     modelSlotStore: AgentModelSlotStore,
     agentClient: NovelAgentClient?,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenWorkbenchEngines: (() -> Unit)? = null
 ) {
     val registry by modelSlotStore.registryState.collectAsState()
     val aliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
@@ -22,6 +23,7 @@ fun AgentModelRoutingRoute(
         registryState = registry,
         configuredKeyAliases = aliases,
         onBack = onBack,
+        onOpenWorkbenchEngines = onOpenWorkbenchEngines,
         onSaveProfile = { profile, apiKey ->
             runCatchingCancellable { modelSlotStore.upsertProfile(profile, apiKey); Unit }
         },

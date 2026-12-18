@@ -15,6 +15,5 @@ dependencies {
     implementation(project(":core:database"))
     implementation(project(":core:design"))
     implementation(project(":engine"))
-    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
 }

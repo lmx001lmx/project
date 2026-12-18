@@ -136,14 +136,14 @@ internal fun ProjectGlossaryConfigCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "读音词典 & 全局负向词",
+                    text = "专有名词词典 & 全局负向词",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
                 val ruleCount = projectGlossary?.pronunciationMap?.size ?: 0
                 Text(
-                    text = "多音字纠偏（已配 $ruleCount 条）· 全局负向词",
+                    text = "专有名词规范（已配 $ruleCount 条）· 全局负向词",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -161,7 +161,7 @@ internal fun ProjectGlossaryConfigCard(
             OutlinedTextField(
                 value = pronunciationDraft,
                 onValueChange = onPronunciationDraftChange,
-                label = { Text("读音词典（每行 词=读音，如 重楼=崇楼）") },
+                label = { Text("专有名词词典（每行 原词=标准写法，如 重楼=崇楼）") },
                 minLines = 2,
                 maxLines = 5,
                 colors = studioFieldColors(),

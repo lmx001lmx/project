@@ -1,7 +1,9 @@
 package com.huangguo.drama.comic
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.huangguo.drama.data.PORTABLE_ARCHIVE_LIMIT_BYTES
+import kotlin.math.abs
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.media.StorageSpaceGuard
 import kotlinx.serialization.Serializable
@@ -718,6 +720,26 @@ object ComicPublishPreflightChecker {
                 message = "所选话次的单话封面设置不一致（$withCover 含单话封面页，其余不含），合集导出会按各话设置混排单话封面"
             )
         }
+        if (ordered.map { it.format }.distinct().size > 1) {
+            findings += ComicPreflightFinding(
+                chapterId = ordered.first().id,
+                chapterNumber = ordered.first().chapterNumber,
+                chapterTitle = ordered.first().title,
+                severity = ComicPreflightSeverity.WARNING,
+                code = "MIXED_COMIC_FORMAT",
+                message = "所选话次同时包含条漫与页漫两种排版格式，合集导出可能出现版式割裂"
+            )
+        }
+        if (ordered.map { it.artStyle.isMonochrome }.distinct().size > 1) {
+            findings += ComicPreflightFinding(
+                chapterId = ordered.first().id,
+                chapterNumber = ordered.first().chapterNumber,
+                chapterTitle = ordered.first().title,
+                severity = ComicPreflightSeverity.WARNING,
+                code = "MIXED_MONOCHROME_STYLE",
+                message = "所选话次同时包含黑白漫画与彩色漫画风格，合集视觉风格可能不统一"
+            )
+        }
         val duplicateSlots = ordered
             .groupBy { (it.parentChapterNumber ?: it.chapterNumber) to (it.subEpisodeIndex ?: 0) }
             .filterValues { it.size > 1 }
@@ -804,6 +826,83 @@ object ComicPublishPreflightChecker {
                 }
                 prevDigest = digest
             }
+            val lowResPanels = mutableListOf<Int>()
+            val aspectMismatchPanels = mutableListOf<Int>()
+            val bubbleOverflowPanels = mutableListOf<Int>()
+            val bubbleCollisionPanels = mutableListOf<Int>()
+            ch.panels.sortedBy { it.panelIndex }.forEach { panel ->
+                val file = panel.imagePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+                if (file != null) {
+                    val dims = probeImageDimensions(file)
+                    if (dims != null) {
+                        val (w, h) = dims
+                        if (minOf(w, h) < 480 || maxOf(w, h) < 640) {
+                            lowResPanels += panel.panelIndex + 1
+                        }
+                        val expectedRatio = panel.aspect.aspectRatio
+                        val actualRatio = w.toFloat() / h.toFloat()
+                        if (expectedRatio > 0f && abs(actualRatio - expectedRatio) / expectedRatio > 0.35f) {
+                            aspectMismatchPanels += panel.panelIndex + 1
+                        }
+                    }
+                }
+                val activeBubbles = panel.bubbles.filter { it.text.isNotBlank() }
+                if (activeBubbles.isNotEmpty()) {
+                    val hasOverflow = activeBubbles.any { b ->
+                        val len = b.text.trim().length
+                        val scale = b.fontScale.coerceIn(0.6f, 2.0f)
+                        val halfW = ((0.08f + len.coerceAtMost(40) * 0.009f) * scale).coerceAtMost(0.45f)
+                        val halfH = ((0.06f + (len / 12) * 0.035f) * scale).coerceAtMost(0.35f)
+                        b.normalizedX < 0.03f || b.normalizedX > 0.97f ||
+                            b.normalizedY < 0.03f || b.normalizedY > 0.97f ||
+                            b.normalizedX - halfW < -0.05f || b.normalizedX + halfW > 1.05f ||
+                            b.normalizedY - halfH < -0.05f || b.normalizedY + halfH > 1.05f
+                    }
+                    if (hasOverflow) bubbleOverflowPanels += panel.panelIndex + 1
+                    var hasCollision = false
+                    for (i in activeBubbles.indices) {
+                        for (j in i + 1 until activeBubbles.size) {
+                            val a = activeBubbles[i]
+                            val b = activeBubbles[j]
+                            if (abs(a.normalizedX - b.normalizedX) < 0.14f &&
+                                abs(a.normalizedY - b.normalizedY) < 0.10f) {
+                                hasCollision = true
+                                break
+                            }
+                        }
+                        if (hasCollision) break
+                    }
+                    if (hasCollision) bubbleCollisionPanels += panel.panelIndex + 1
+                }
+            }
+            if (lowResPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "LOW_PANEL_RESOLUTION",
+                    "第 ${ch.chapterNumber} 话有 ${lowResPanels.size} 格分辨率偏低（如第 ${lowResPanels.take(3).joinToString("、")} 格），放大或高清导出可能模糊"
+                )
+            }
+            if (aspectMismatchPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "PANEL_ASPECT_MISMATCH",
+                    "第 ${ch.chapterNumber} 话有 ${aspectMismatchPanels.size} 格成图画幅与分格比例偏差较大（如第 ${aspectMismatchPanels.take(3).joinToString("、")} 格），排版裁切可能损失主体"
+                )
+            }
+            if (bubbleOverflowPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "BUBBLE_OVERFLOW",
+                    "第 ${ch.chapterNumber} 话有 ${bubbleOverflowPanels.size} 格对白气泡靠近边缘或字数过多可能溢出（如第 ${bubbleOverflowPanels.take(3).joinToString("、")} 格）"
+                )
+            }
+            if (bubbleCollisionPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "BUBBLE_COLLISION",
+                    "第 ${ch.chapterNumber} 话有 ${bubbleCollisionPanels.size} 格存在多个气泡位置过近可能重叠（如第 ${bubbleCollisionPanels.take(3).joinToString("、")} 格）"
+                )
+            }
             ch.fidelityReport?.let { fid ->
                 if (fid.missingSnippets.isNotEmpty() || fid.issues.isNotEmpty()) {
                     findings += ComicPreflightFinding(
@@ -840,6 +939,23 @@ object ComicPublishPreflightChecker {
         }
         md.digest().joinToString("") { "%02x".format(it) }
     }.getOrNull()
+
+    private fun probeImageDimensions(file: File): Pair<Int, Int>? {
+        val androidDims = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+        }.getOrNull()
+        if (androidDims != null) return androidDims
+        return runCatching {
+            val imageIo = Class.forName("javax.imageio.ImageIO")
+            val read = imageIo.getMethod("read", File::class.java)
+            val img = read.invoke(null, file) ?: return@runCatching null
+            val w = (img.javaClass.getMethod("getWidth").invoke(img) as? Number)?.toInt() ?: 0
+            val h = (img.javaClass.getMethod("getHeight").invoke(img) as? Number)?.toInt() ?: 0
+            if (w > 0 && h > 0) w to h else null
+        }.getOrNull()
+    }
 }
 
 object ComicPublishExporter {
@@ -903,9 +1019,16 @@ object ComicPublishExporter {
         chapters: List<ComicChapter>,
         pageRenderer: ComicPageRenderer,
         outputZip: File,
-        config: ComicBookPublishConfig
+        config: ComicBookPublishConfig,
+        requireVision: Boolean = false,
+        requireUniformReadingDirection: Boolean = false
     ): File {
-        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages)
+        ComicPublishPreflightChecker.requireReady(
+            chapters,
+            config.allowOldImages,
+            requireVision = requireVision,
+            requireUniformReadingDirection = requireUniformReadingDirection
+        )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
         val tempDir = File(outputZip.parentFile, ".raw_stage_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -948,9 +1071,16 @@ object ComicPublishExporter {
         chapters: List<ComicChapter>,
         pageRenderer: ComicPageRenderer,
         outputZip: File,
-        config: ComicBookPublishConfig
+        config: ComicBookPublishConfig,
+        requireVision: Boolean = false,
+        requireUniformReadingDirection: Boolean = false
     ): File {
-        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages)
+        ComicPublishPreflightChecker.requireReady(
+            chapters,
+            config.allowOldImages,
+            requireVision = requireVision,
+            requireUniformReadingDirection = requireUniformReadingDirection
+        )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
         val tempDir = File(outputZip.parentFile, ".layered_stage_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -1040,15 +1170,87 @@ object ComicPublishExporter {
         }
     }
 
+    fun exportOfflineHtml(
+        chapters: List<ComicChapter>,
+        pageRenderer: ComicPageRenderer,
+        outputHtml: File,
+        config: ComicBookPublishConfig,
+        requireVision: Boolean = false,
+        requireUniformReadingDirection: Boolean = false
+    ): File {
+        ComicPublishPreflightChecker.requireReady(
+            chapters,
+            config.allowOldImages,
+            requireVision = requireVision,
+            requireUniformReadingDirection = requireUniformReadingDirection
+        )
+        val sorted = chapters.sortedWith(comicReadingOrder)
+        val projectId = sorted.first().projectId
+        val tempDir = File(outputHtml.parentFile, ".html_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val fmt = compressFormatFor(config.exportFormat)
+        try {
+            val renderedImages = mutableListOf<File>()
+            val chDigits = maxOf(3, sorted.size.toString().length)
+            sorted.forEachIndexed { index, ch ->
+                val seqTag = String.format(Locale.ROOT, "ch%0${chDigits}d", index + 1)
+                val pageDir = File(tempDir, seqTag).apply { mkdirs() }
+                val pageFiles = if (ch.format == ComicFormat.WEBTOON_STRIP) {
+                    pageRenderer.renderWebtoonStrips(
+                        ch, pageDir,
+                        stripWidth = config.exportWidthPx.coerceIn(480, 2160),
+                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(2048, 8192),
+                        compressionFormat = fmt,
+                        compressionQuality = config.compressionQuality,
+                        authorWatermark = config.authorName
+                    )
+                } else {
+                    val mangaWidth = config.exportWidthPx.coerceIn(720, 4096)
+                    val mangaHeight = ((mangaWidth * 2048f) / 1440f).toInt().coerceIn(960, 4096)
+                    pageRenderer.renderMangaPages(
+                        ch, pageDir,
+                        pageWidth = mangaWidth,
+                        pageHeight = mangaHeight,
+                        rightToLeft = ch.rightToLeft,
+                        verticalText = ch.rightToLeft,
+                        compressionFormat = fmt,
+                        compressionQuality = config.compressionQuality,
+                        authorWatermark = config.authorName
+                    )
+                }
+                renderedImages += pageFiles
+            }
+            ComicExporter.exportImagesToOfflineHtml(
+                imageFiles = renderedImages,
+                outputHtml = outputHtml,
+                title = config.seriesTitle.ifBlank { sorted.first().title },
+                isWebtoon = sorted.all { it.format == ComicFormat.WEBTOON_STRIP },
+                rightToLeft = sorted.any { it.rightToLeft },
+                author = config.authorName
+            )
+            ComicPublishManifest.writeHtmlManifest(outputHtml, projectId, sorted)
+            return outputHtml
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     /** 导出按 `ch001_p001.png` 规范扁平命名的平台上传图片 ZIP 包。 */
     fun exportPlatformRenamedPanelsZip(
         chapters: List<ComicChapter>,
         pageRenderer: ComicPageRenderer,
         outputZip: File,
         config: ComicBookPublishConfig,
-        asWebtoon: Boolean = false
+        asWebtoon: Boolean = false,
+        requireVision: Boolean = false,
+        requireUniformReadingDirection: Boolean = false
     ): File {
-        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages, customCoverPath = config.customCoverPath)
+        ComicPublishPreflightChecker.requireReady(
+            chapters,
+            config.allowOldImages,
+            requireVision = requireVision,
+            customCoverPath = config.customCoverPath,
+            requireUniformReadingDirection = requireUniformReadingDirection
+        )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
         val tempDir = File(outputZip.parentFile, ".flat_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }

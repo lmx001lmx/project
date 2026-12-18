@@ -111,13 +111,15 @@ object ComicPublishManifest {
     const val ACTION_WEBTOON_ZIP = "WEBTOON_ZIP"
     const val ACTION_RENAMED_FLAT_ZIP = "RENAMED_FLAT_ZIP"
     const val ACTION_EDITABLE_PROJECT_BUNDLE = "EDITABLE_PROJECT_BUNDLE"
+    const val ACTION_OFFLINE_HTML = "OFFLINE_HTML"
 
     val KNOWN_ACTIONS: Set<String> = setOf(
         ACTION_UNLETTERED_RAW_ZIP,
         ACTION_LAYERED_EXPORT_ZIP,
         ACTION_WEBTOON_ZIP,
         ACTION_RENAMED_FLAT_ZIP,
-        ACTION_EDITABLE_PROJECT_BUNDLE
+        ACTION_EDITABLE_PROJECT_BUNDLE,
+        ACTION_OFFLINE_HTML
     )
 
     private val json = Json {
@@ -216,6 +218,69 @@ object ComicPublishManifest {
         writeTextAtomically(manifestFile, json.encodeToString(ComicPublishZipManifest.serializer(), manifest))
         return manifestFile
     }
+
+    fun writeHtmlManifest(
+        htmlFile: File,
+        projectId: String,
+        chapters: List<ComicChapter>
+    ): File {
+        require(htmlFile.isFile && htmlFile.length() > 0L) { "待登记清单的离线 HTML 产物不存在或为空" }
+        require(isSafeProjectId(projectId)) { "离线 HTML 清单工程 ID 无效：$projectId" }
+        val sources = sourceSnapshots(chapters)
+        require(sources.isNotEmpty()) { "离线 HTML 清单缺少源章节" }
+        val manifest = ComicPublishZipManifest(
+            action = ACTION_OFFLINE_HTML,
+            projectId = projectId,
+            artifactName = htmlFile.name,
+            sizeBytes = htmlFile.length(),
+            sha256 = sha256Hex(htmlFile),
+            sourceChapterIds = sources.map { it.chapterId },
+            sources = sources,
+            entries = emptyList()
+        )
+        val manifestFile = manifestFileFor(htmlFile)
+        writeTextAtomically(manifestFile, json.encodeToString(ComicPublishZipManifest.serializer(), manifest))
+        return manifestFile
+    }
+
+    fun isValidExportHtml(
+        htmlFile: File,
+        expectedProjectId: String,
+        loadChapter: (projectId: String, chapterId: String) -> ComicChapter?
+    ): Boolean = runCatching {
+        if (!htmlFile.isFile || !htmlFile.canRead() || htmlFile.length() <= 0L) return@runCatching false
+        if (htmlFile.name != htmlFile.canonicalFile.name) return@runCatching false
+        val manifest = readManifest(htmlFile) ?: return@runCatching false
+        if (manifest.schemaVersion != 1) return@runCatching false
+        if (manifest.action != ACTION_OFFLINE_HTML) return@runCatching false
+        if (manifest.projectId != expectedProjectId) return@runCatching false
+        if (manifest.artifactName != htmlFile.name) return@runCatching false
+        if (manifest.sizeBytes != htmlFile.length()) return@runCatching false
+        if (manifest.sha256.length != 64 || !manifest.sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return@runCatching false
+        }
+        if (manifest.sha256 != sha256Hex(htmlFile)) return@runCatching false
+        if (manifest.sources.isEmpty()) return@runCatching false
+        if (manifest.sourceChapterIds != manifest.sources.map { it.chapterId }) return@runCatching false
+        if (manifest.sources.map { it.chapterId }.distinct().size != manifest.sources.size) {
+            return@runCatching false
+        }
+        manifest.sources.all { source ->
+            val live = loadChapter(expectedProjectId, source.chapterId)
+            live != null &&
+                live.projectId == expectedProjectId &&
+                live.id == source.chapterId &&
+                live.chapterNumber == source.chapterNumber &&
+                live.parentChapterNumber == source.parentChapterNumber &&
+                live.subEpisodeIndex == source.subEpisodeIndex &&
+                live.subEpisodeTotal == source.subEpisodeTotal &&
+                live.groupId == source.groupId &&
+                live.editionLabel == source.editionLabel &&
+                live.isPrimaryEdition == source.isPrimaryEdition &&
+                live.createdAtMs == source.createdAtMs &&
+                live.contentVersion == source.contentVersion
+        }
+    }.getOrDefault(false)
 
     fun readManifest(zipFile: File): ComicPublishZipManifest? {
         val manifestFile = manifestFileFor(zipFile)

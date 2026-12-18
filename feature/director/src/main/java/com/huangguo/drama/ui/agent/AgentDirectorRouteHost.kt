@@ -84,6 +84,7 @@ fun rememberAgentDirectorRoute(
     onOpenProjectStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
+    onOpenWorkbenchEngines: (() -> Unit)? = null,
     pendingComicProject: String? = null,
     pendingComicChapter: String? = null,
     pendingComicPanel: String? = null,
@@ -94,6 +95,7 @@ fun rememberAgentDirectorRoute(
     val scope = rememberCoroutineScope()
     val sessionState by agentCore.sessionState.collectAsState()
     val queuedMessageCount by agentCore.queuedMessageCount.collectAsState()
+    val streamingAssistantText by agentCore.streamingAssistantText.collectAsState()
     val registryState by modelSlotStore.registryState.collectAsState()
     val configuredKeyAliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
     val comicRequiresVision = registryState.profileFor(AgentModelSlot.VISION)?.credentialsReady(configuredKeyAliases) == true
@@ -400,6 +402,7 @@ fun rememberAgentDirectorRoute(
             configuredKeyAliases = configuredKeyAliases,
             queuedMessageCount = queuedMessageCount,
             onClearQueuedMessages = agentCore::clearQueuedMessages,
+            streamingAssistantText = streamingAssistantText,
             onSendMessage = { text, onQueued ->
                 if (changingSession) {
                     Toast.makeText(context, "会话正在切换，请稍后发送", Toast.LENGTH_SHORT).show()
@@ -469,6 +472,7 @@ fun rememberAgentDirectorRoute(
                 }
             },
             onOpenModelSettings = onOpenModelSettings,
+            onOpenWorkbenchEngines = onOpenWorkbenchEngines,
             bottomNavigation = bottomNavigation,
             onOpenProjectStudio = {
                 onOpenProjectStudio(activeProject?.id)

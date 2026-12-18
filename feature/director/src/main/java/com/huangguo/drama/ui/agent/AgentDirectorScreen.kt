@@ -119,6 +119,7 @@ fun AgentDirectorScreen(
     onSelectProject: (String) -> Unit,
     onCreateNewNovelChat: () -> Unit,
     onOpenModelSettings: () -> Unit,
+    onOpenWorkbenchEngines: (() -> Unit)? = null,
     onOpenProjectStudio: (() -> Unit)? = null,
     onOpenComicFile: (String) -> Unit,
     onShareComicFile: (String) -> Unit,
@@ -180,6 +181,7 @@ fun AgentDirectorScreen(
     comicStudioCallbacks: ComicStudioCallbacks = ComicStudioCallbacks(),
     queuedMessageCount: Int = 0,
     onClearQueuedMessages: () -> Unit = {},
+    streamingAssistantText: String = "",
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -641,11 +643,14 @@ fun AgentDirectorScreen(
                     }
                 } else {
                     val listState = rememberLazyListState()
-                    val totalItems = sessionState.messages.size + if (pendingApproval != null) 1 else 0
+                    val hasStreamingReply = sessionState.isRunning && streamingAssistantText.isNotBlank()
+                    val totalItems = sessionState.messages.size +
+                        (if (hasStreamingReply) 1 else 0) +
+                        (if (pendingApproval != null) 1 else 0)
                     val showScrollToBottom by remember {
                         derivedStateOf { listState.canScrollForward }
                     }
-                    LaunchedEffect(totalItems, pendingApproval?.id) {
+                    LaunchedEffect(totalItems, pendingApproval?.id, streamingAssistantText.length) {
                         if (totalItems > 0) {
                             val layoutInfo = listState.layoutInfo
                             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -731,6 +736,27 @@ fun AgentDirectorScreen(
                                 }
                             }
 
+                            if (hasStreamingReply) {
+                                item(key = "streaming_assistant_reply") {
+                                    DirectorMessageCard(
+                                        message = AgentChatMessage(
+                                            id = "streaming_assistant_reply",
+                                            role = AgentMessageRole.ASSISTANT,
+                                            content = streamingAssistantText
+                                        ),
+                                        onCopy = { clipboardManager.setText(AnnotatedString(streamingAssistantText)) },
+                                        onRegenerate = null,
+                                        onInspectTool = {},
+                                        onJumpToApproval = null,
+                                        liveChapters = currentChapters,
+                                        onOpenComicReader = {},
+                                        onOpenComicPanel = {},
+                                        onExportComicPdf = {},
+                                        onShareComic = { _, _ -> }
+                                    )
+                                }
+                            }
+
                             if (pendingApproval != null) {
                                 item(key = "pending_approval_${pendingApproval.id}") {
                                     AgentApprovalCard(
@@ -799,6 +825,12 @@ fun AgentDirectorScreen(
                     {
                         activeSubPage = AgentSubPage.NONE
                         openS()
+                    }
+                },
+                onOpenWorkbenchEngines = onOpenWorkbenchEngines?.let { openE ->
+                    {
+                        activeSubPage = AgentSubPage.NONE
+                        openE()
                     }
                 },
                 modifier = Modifier.fillMaxSize()

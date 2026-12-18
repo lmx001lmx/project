@@ -286,10 +286,17 @@ class LlmScriptGenerator(
             parsed.toScriptProtocolBody(protocol, profile).toString()
         }
         val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
+        val doPost: suspend () -> HttpCallResult = {
+            if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                support.postJsonSseAssembled(endpoint, requestBody, headers, protocol)
+            } else {
+                support.postJson(endpoint, requestBody, headers)
+            }
+        }
         val send: suspend () -> HttpCallResult = {
             // One permit and one billing reservation cover every attempt of this request.
             circuitBreaker.withProviderRequest(providerId, support) {
-                var resp = support.postJson(endpoint, requestBody, headers)
+                var resp = doPost()
                 var attempt = 0
                 while ((resp.code == 429 || resp.code == 503) && attempt < SCRIPT_MAX_RETRIES) {
                     val submission = currentCoroutineContext()[ModelSubmission]
@@ -299,7 +306,7 @@ class LlmScriptGenerator(
                     submission?.prepareRetry()
                     delay(delayMs)
                     attempt++
-                    resp = support.postJson(endpoint, requestBody, headers)
+                    resp = doPost()
                 }
                 resp
             }

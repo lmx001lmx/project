@@ -7,7 +7,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -20,7 +27,9 @@ import okio.ByteString.Companion.encodeUtf8
 import okio.HashingSink
 import okio.blackholeSink
 import okio.buffer
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -246,6 +255,131 @@ class HttpAdapterSupport(
         headers: Map<String, String> = emptyMap(),
         sameOriginOnly: Boolean = true
     ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly)
+
+    suspend fun postJsonSseAssembled(
+        url: String,
+        bodyJson: String,
+        headers: Map<String, String> = emptyMap(),
+        protocol: ScriptChatProtocol,
+        sameOriginOnly: Boolean = true
+    ): HttpCallResult = withContext(Dispatchers.IO) {
+        val parsedBody = JsonPathExtractor.parseOrNull(bodyJson) as? JsonObject
+            ?: return@withContext postJson(url, bodyJson, headers, sameOriginOnly)
+        val streamBody = JsonObject(parsedBody + ("stream" to JsonPrimitive(true))).toString()
+        val credentials = SecretRedactor.credentials(headers)
+        val submission = coroutineContext[ModelSubmission]
+        var receivedDelta = false
+        try {
+            withRedactedErrors(*credentials) {
+                val builder = requestBuilder(url, sameOriginOnly)
+                    .post(streamBody.toRequestBody(jsonMediaType))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream, application/json")
+                headers.forEach { (key, value) ->
+                    if (key.isNotBlank()) builder.header(key.trim(), value.trim())
+                }
+                executeCancellable(builder.build()) { resp ->
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.boundedText().orEmpty()
+                        val body = SecretRedactor.redactKnown(raw, *credentials)
+                        return@executeCancellable HttpCallResult(
+                            code = resp.code,
+                            isSuccessful = false,
+                            body = body,
+                            parsedJson = JsonPathExtractor.parseOrNull(body),
+                            retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                        )
+                    }
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (!contentType.contains("text/event-stream")) {
+                        val raw = resp.body?.boundedText().orEmpty()
+                        return@executeCancellable HttpCallResult(
+                            code = resp.code,
+                            isSuccessful = true,
+                            body = raw,
+                            parsedJson = JsonPathExtractor.parseOrNull(raw),
+                            retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                        )
+                    }
+                    val stream = resp.body?.byteStream() ?: throw IOException("SSE 响应体为空")
+                    val assembled = StringBuilder()
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            val trimmed = line.trim()
+                            if (!trimmed.startsWith("data:")) continue
+                            val data = trimmed.removePrefix("data:").trim()
+                            if (data.isEmpty() || data == "[DONE]") continue
+                            val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject ?: continue
+                            val delta = when (protocol) {
+                                ScriptChatProtocol.ANTHROPIC -> {
+                                    when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase()) {
+                                        "content_block_delta" -> {
+                                            val d = obj["delta"] as? JsonObject
+                                            if ((d?.get("type") as? JsonPrimitive)?.contentOrNull == "text_delta") {
+                                                (d["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            } else ""
+                                        }
+                                        "content_block_start" -> {
+                                            val cb = obj["content_block"] as? JsonObject
+                                            if ((cb?.get("type") as? JsonPrimitive)?.contentOrNull == "text") {
+                                                (cb["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            } else ""
+                                        }
+                                        else -> ""
+                                    }
+                                }
+                                else -> {
+                                    val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+                                    val d = (first?.get("delta") as? JsonObject) ?: (first?.get("message") as? JsonObject)
+                                    (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                }
+                            }
+                            if (delta.isNotEmpty()) {
+                                receivedDelta = true
+                                assembled.append(delta)
+                            }
+                        }
+                    }
+                    val syntheticJson = when (protocol) {
+                        ScriptChatProtocol.ANTHROPIC -> buildJsonObject {
+                            put("content", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", assembled.toString())
+                                })
+                            })
+                        }
+                        else -> buildJsonObject {
+                            put("choices", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("message", buildJsonObject {
+                                        put("role", "assistant")
+                                        put("content", assembled.toString())
+                                    })
+                                })
+                            })
+                        }
+                    }
+                    HttpCallResult(
+                        code = resp.code,
+                        isSuccessful = true,
+                        body = syntheticJson.toString(),
+                        parsedJson = syntheticJson,
+                        retryAfterMs = null
+                    )
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ioe: IOException) {
+            if (!receivedDelta && submission?.unresolved != true) {
+                postJson(url, bodyJson, headers, sameOriginOnly)
+            } else {
+                throw ioe
+            }
+        }
+    }
 
     suspend fun get(
         url: String,

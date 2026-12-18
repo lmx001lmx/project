@@ -121,6 +121,9 @@ class NovelAgentCore(
     private val _queuedMessageCount = MutableStateFlow(0)
     val queuedMessageCount: StateFlow<Int> = _queuedMessageCount.asStateFlow()
 
+    private val _streamingAssistantText = MutableStateFlow("")
+    val streamingAssistantText: StateFlow<String> = _streamingAssistantText.asStateFlow()
+
     // 仅由本次审批恢复的循环持有，完成、暂停、异常或进入下一个审批时自动失效。
     private class ApprovalGrant(
         var portraitProject: String? = null,
@@ -503,6 +506,7 @@ class NovelAgentCore(
             queueOwner = null
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
+            _streamingAssistantText.value = ""
             val current = activeLoopJob
             activeLoopJob = null
             val state = _sessionState.value
@@ -558,6 +562,7 @@ class NovelAgentCore(
             sessionEpoch.value += 1L
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
+            _streamingAssistantText.value = ""
             manualContextView = null
             _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
         }
@@ -788,7 +793,26 @@ class NovelAgentCore(
                                 AgentLlmTurnResult("", toolCalls = listOf(AgentLlmToolCall(resumed.id, resumed.toolName, resumed.argumentsJson)))
                             } else try {
                                 val plan: suspend () -> AgentLlmTurnResult = {
-                                    llmBackend.completeWithTools(directorProfile, directorApiKey, llmMessages, toolSpecs)
+                                    val streamBuffer = StringBuilder()
+                                    _streamingAssistantText.value = ""
+                                    try {
+                                        llmBackend.completeWithToolsStreaming(
+                                            profile = directorProfile,
+                                            apiKey = directorApiKey,
+                                            messages = llmMessages,
+                                            tools = toolSpecs,
+                                            onTextDelta = { delta ->
+                                                if (delta.isNotEmpty() && isGenerationActive(runGen)) {
+                                                    streamBuffer.append(delta)
+                                                    _streamingAssistantText.value = streamBuffer.toString()
+                                                }
+                                            }
+                                        )
+                                    } finally {
+                                        if (isGenerationActive(runGen)) {
+                                            _streamingAssistantText.value = ""
+                                        }
+                                    }
                                 }
                                 if (repo == null) plan() else repo.withModelCallBudget(
                                     snapshot.projectId, estimate, "DIRECTOR", directorProfile.modelName,

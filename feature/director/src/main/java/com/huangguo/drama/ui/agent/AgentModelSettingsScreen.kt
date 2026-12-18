@@ -61,7 +61,8 @@ fun AgentModelSettingsScreen(
     onAssignSlot: suspend (AgentModelSlot, String) -> Result<Unit>,
     modifier: Modifier = Modifier,
     configuredKeyAliases: Set<String> = emptySet(),
-    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null
+    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null,
+    onOpenWorkbenchEngines: (() -> Unit)? = null
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
@@ -134,6 +135,22 @@ fun AgentModelSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
+                    if (onOpenWorkbenchEngines != null) {
+                        Surface(
+                            onClick = onOpenWorkbenchEngines,
+                            shape = RoundedCornerShape(12.dp),
+                            color = HuangguoColors.SurfaceCard,
+                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                        ) {
+                            Text(
+                                text = "引擎与备份",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Plan B Dual-Tab bar: 场景分工 | 服务商与模型

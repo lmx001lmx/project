@@ -732,7 +732,7 @@ abstract class DramaDatabase : RoomDatabase() {
                         `coverColorStart` INTEGER NOT NULL,
                         `coverColorEnd` INTEGER NOT NULL,
                         `updatedAt` INTEGER NOT NULL,
-                        `storyBibleNotes` TEXT NOT NULL DEFAULT '',
+                        `storyBibleNotes` TEXT NOT NULL,
                         PRIMARY KEY(`id`)
                     )
                     """.trimIndent()
@@ -764,7 +764,7 @@ abstract class DramaDatabase : RoomDatabase() {
                         `wardrobePrompt` TEXT NOT NULL,
                         `referenceImageUrl` TEXT NOT NULL,
                         `accentColor` INTEGER NOT NULL,
-                        `outfitState` TEXT NOT NULL DEFAULT '',
+                        `outfitState` TEXT NOT NULL,
                         PRIMARY KEY(`id`)
                     )
                     """.trimIndent()
@@ -811,8 +811,8 @@ abstract class DramaDatabase : RoomDatabase() {
                         `hookEnding` TEXT NOT NULL,
                         `exportedComicPath` TEXT NOT NULL,
                         `exportedAt` INTEGER NOT NULL,
-                        `storyMemorySummary` TEXT NOT NULL DEFAULT '',
-                        `sourceNovelText` TEXT NOT NULL DEFAULT '',
+                        `storyMemorySummary` TEXT NOT NULL,
+                        `sourceNovelText` TEXT NOT NULL,
                         PRIMARY KEY(`id`)
                     )
                     """.trimIndent()
@@ -857,10 +857,10 @@ abstract class DramaDatabase : RoomDatabase() {
                         `remoteTaskId` TEXT NOT NULL,
                         `errorMessage` TEXT NOT NULL,
                         `updatedAt` INTEGER NOT NULL,
-                        `sceneId` TEXT NOT NULL DEFAULT '',
-                        `keyframeLocalPath` TEXT NOT NULL DEFAULT '',
-                        `remotePollEndpoint` TEXT NOT NULL DEFAULT '',
-                        `narration` TEXT NOT NULL DEFAULT '',
+                        `sceneId` TEXT NOT NULL,
+                        `keyframeLocalPath` TEXT NOT NULL,
+                        `remotePollEndpoint` TEXT NOT NULL,
+                        `narration` TEXT NOT NULL,
                         PRIMARY KEY(`id`)
                     )
                     """.trimIndent()

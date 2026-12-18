@@ -52,6 +52,14 @@ interface AgentLlmBackend {
         tools: List<AgentToolSpec>
     ): AgentLlmTurnResult
 
+    suspend fun completeWithToolsStreaming(
+        profile: AgentModelProfile,
+        apiKey: String,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>,
+        onTextDelta: (String) -> Unit = {}
+    ): AgentLlmTurnResult = completeWithTools(profile, apiKey, messages, tools)
+
     suspend fun inspectImageWithVision(
         profile: AgentModelProfile,
         apiKey: String,

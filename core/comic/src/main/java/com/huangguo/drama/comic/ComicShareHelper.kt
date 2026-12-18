@@ -51,6 +51,7 @@ object ComicShareHelper {
     private const val MIME_PDF = "application/pdf"
     private const val MIME_CBZ = "application/vnd.comicbook+zip"
     private const val MIME_ZIP = "application/zip"
+    private const val MIME_HTML = "text/html"
     private const val MIME_OCTET_STREAM = "application/octet-stream"
 
     private val invalidFileNameChars = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]+")
@@ -134,6 +135,7 @@ object ComicShareHelper {
             "pdf" -> MIME_PDF
             "cbz" -> MIME_CBZ
             "zip" -> MIME_ZIP
+            "html", "htm" -> MIME_HTML
             else -> MIME_OCTET_STREAM
         }
     }
@@ -154,10 +156,16 @@ object ComicShareHelper {
             val project = source.parentFile?.parentFile ?: return@runCatching false
             val root = project.parentFile ?: return@runCatching false
             if (root.name != "agent_comics") return@runCatching false
-            if (resolveComicMimeType(source.name) != MIME_ZIP) return@runCatching false
             val store = ComicBookStore(checkNotNull(root.parentFile))
-            return@runCatching ComicPublishManifest.isValidExportZip(source, project.name) { projectId, chapterId ->
-                store.loadChapter(projectId, chapterId)
+            return@runCatching when (resolveComicMimeType(source.name)) {
+                MIME_ZIP -> ComicPublishManifest.isValidExportZip(source, project.name) { projectId, chapterId ->
+                    store.loadChapter(projectId, chapterId)
+                }
+                MIME_HTML -> isValidDocument(source, null) &&
+                    ComicPublishManifest.isValidExportHtml(source, project.name) { projectId, chapterId ->
+                        store.loadChapter(projectId, chapterId)
+                    }
+                else -> false
             }
         }
         val exports = generateSequence(source.parentFile) { it.parentFile }.firstOrNull { it.name == "exports" }
@@ -181,7 +189,7 @@ object ComicShareHelper {
         when (resolveComicMimeType(source.name)) {
             MIME_PNG, MIME_JPEG, MIME_WEBP -> ComicExporter.imageExtension(source) ==
                 source.extension.lowercase().replace("jpeg", "jpg") && ComicExporter.isDecodableImage(source)
-            MIME_PDF, MIME_CBZ -> isValidDocument(source, pageCount)
+            MIME_PDF, MIME_CBZ, MIME_HTML -> isValidDocument(source, pageCount)
             else -> false
         }
     }.getOrDefault(false)
@@ -208,6 +216,20 @@ object ComicShareHelper {
                         (zip.getEntry(String.format(Locale.ROOT, "%0${pageDigits}d.%s", page, ext))?.size ?: 0L) > 0
                     }
                 }
+            }
+            MIME_HTML -> java.io.RandomAccessFile(source, "r").use { input ->
+                val start = ByteArray(32)
+                val end = ByteArray(32)
+                if (input.length() < 24L) return@use false
+                val startLen = minOf(start.size.toLong(), input.length()).toInt()
+                input.readFully(start, 0, startLen)
+                val endLen = minOf(end.size.toLong(), input.length()).toInt()
+                input.seek(input.length() - endLen)
+                input.readFully(end, 0, endLen)
+                val head = String(start, 0, startLen, Charsets.UTF_8).trimStart()
+                val tail = String(end, 0, endLen, Charsets.UTF_8).trimEnd()
+                head.startsWith("<!DOCTYPE html>", ignoreCase = true) &&
+                    tail.endsWith("</html>", ignoreCase = true)
             }
             else -> false
         }
@@ -339,7 +361,7 @@ object ComicShareHelper {
     ): Result<String> = runCatchingCancellable {
         checkActive()
         requireCurrentExport(context, docFile)
-        require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ, MIME_ZIP))
+        require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ, MIME_ZIP, MIME_HTML))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, docFile.name)
         val cleanSubDir = validateRelativeSubDir(subDir, "下载子目录")
         val mimeType = resolveComicMimeType(safeDisplayName).let { candidate ->

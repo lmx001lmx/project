@@ -386,7 +386,8 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
                 val current = expected.reload(store, pid)
                 val coverPath = when (action) {
                     ComicPublishBundleAction.UNLETTERED_RAW_ZIP,
-                    ComicPublishBundleAction.LAYERED_EXPORT_ZIP -> ""
+                    ComicPublishBundleAction.LAYERED_EXPORT_ZIP,
+                    ComicPublishBundleAction.OFFLINE_HTML -> ""
                     else -> config.customCoverPath
                 }
                 ComicPublishPreflightChecker.requireReady(
@@ -428,19 +429,22 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
             } else {
                 val renderer = ComicPageRenderer()
                 progress("正在打包 ${action.label}…")
-                val outZip = File(exportDir, "${safeName}_${action.name.lowercase()}_${System.currentTimeMillis()}.zip")
+                val ext = if (action == ComicPublishBundleAction.OFFLINE_HTML) "html" else "zip"
+                val outFile = File(exportDir, "${safeName}_${action.name.lowercase()}_${System.currentTimeMillis()}.$ext")
                 withContext(Dispatchers.IO) {
                     when (action) {
                         ComicPublishBundleAction.UNLETTERED_RAW_ZIP ->
-                            ComicPublishExporter.exportUnletteredZip(chapters, renderer, outZip, config)
+                            ComicPublishExporter.exportUnletteredZip(chapters, renderer, outFile, config, requireVision = requireVision)
                         ComicPublishBundleAction.LAYERED_EXPORT_ZIP ->
-                            ComicPublishExporter.exportLayeredZip(chapters, renderer, outZip, config)
+                            ComicPublishExporter.exportLayeredZip(chapters, renderer, outFile, config, requireVision = requireVision)
                         ComicPublishBundleAction.WEBTOON_ZIP ->
-                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outZip, config, asWebtoon = true)
+                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, asWebtoon = true, requireVision = requireVision)
                         ComicPublishBundleAction.RENAMED_FLAT_ZIP ->
-                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outZip, config)
+                            ComicPublishExporter.exportPlatformRenamedPanelsZip(chapters, renderer, outFile, config, requireVision = requireVision)
+                        ComicPublishBundleAction.OFFLINE_HTML ->
+                            ComicPublishExporter.exportOfflineHtml(chapters, renderer, outFile, config, requireVision = requireVision)
                         ComicPublishBundleAction.EDITABLE_PROJECT_BUNDLE,
-                        ComicPublishBundleAction.STANDARD_PDF_CBZ -> error("当前导出类型不是成品 ZIP")
+                        ComicPublishBundleAction.STANDARD_PDF_CBZ -> error("当前导出类型不是成品交付包")
                     }
                 }.let { producedFile ->
                     val dlName = producedFile.name

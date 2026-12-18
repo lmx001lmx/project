@@ -3091,6 +3091,165 @@ object ComicExporter {
         return sb.toString()
     }
 
+    fun exportImagesToOfflineHtml(
+        imageFiles: List<File>,
+        outputHtml: File,
+        title: String,
+        isWebtoon: Boolean = true,
+        rightToLeft: Boolean = false,
+        author: String = ""
+    ): File {
+        val validFiles = imageFiles.filter { it.isFile && it.canRead() && it.length() > 0L && isDecodableImage(it) }
+        if (validFiles.isEmpty()) throw IOException("没有可导出的有效漫画图片")
+        val safeTitle = escapeXml(title.ifBlank { "未命名漫画" })
+        val safeAuthor = escapeXml(author.trim())
+        val initialMode = if (isWebtoon) "webtoon" else "page"
+        val initialDir = if (rightToLeft) "rtl" else "ltr"
+        writeFileAtomically(outputHtml) { out ->
+            fun writeUtf8(text: String) {
+                out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+            }
+            writeUtf8(
+                """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>$safeTitle</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0f1115;color:#e8eaf0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100%}
+.bar{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:rgba(15,17,21,.92);border-bottom:1px solid #262a34;backdrop-filter:blur(8px)}
+.meta{display:flex;flex-direction:column;min-width:0}
+.title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52vw}
+.sub{font-size:12px;color:#9aa3b2}
+.ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+button{background:#1d222c;color:#e8eaf0;border:1px solid #303746;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer}
+button:hover{background:#283040}
+button:disabled{opacity:.45;cursor:default}
+#reader{width:100%;max-width:960px;margin:0 auto;padding:12px 0 48px}
+#reader.mode-webtoon .page{display:block;margin:0 auto}
+#reader.mode-webtoon .page img{display:block;width:100%;height:auto}
+#reader.mode-page{display:flex;flex-direction:column;align-items:center;padding:16px 12px 64px}
+#reader.mode-page .page{display:none;width:100%;text-align:center}
+#reader.mode-page .page.active{display:block}
+#reader.mode-page .page img{max-width:100%;max-height:82vh;width:auto;height:auto;margin:0 auto;border-radius:4px;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+.pager{display:none;position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:20;align-items:center;gap:10px;padding:8px 14px;background:rgba(20,24,32,.92);border:1px solid #303746;border-radius:999px}
+body.mode-page .pager{display:flex}
+.ind{font-size:12px;color:#cbd3e1;min-width:64px;text-align:center}
+</style>
+</head>
+<body class="mode-$initialMode">
+<header class="bar">
+  <div class="meta">
+    <div class="title">$safeTitle</div>
+    <div class="sub">${if (safeAuthor.isNotEmpty()) "$safeAuthor · " else ""}共 ${validFiles.size} 页 · 离线阅读包</div>
+  </div>
+  <div class="ctrls">
+    <button type="button" id="btnMode"></button>
+    <button type="button" id="btnDir"></button>
+    <span class="ind" id="topInd">1 / ${validFiles.size}</span>
+  </div>
+</header>
+<main id="reader" class="mode-$initialMode">
+"""
+            )
+            val encoder = java.util.Base64.getEncoder()
+            val chunkBuf = ByteArray(24 * 1024)
+            validFiles.forEachIndexed { idx, file ->
+                checkRenderActive()
+                val mime = when (imageExtension(file)) {
+                    "jpg" -> "image/jpeg"
+                    "webp" -> "image/webp"
+                    else -> "image/png"
+                }
+                val activeCls = if (idx == 0) " active" else ""
+                writeUtf8("<figure class=\"page$activeCls\" data-idx=\"$idx\"><img alt=\"P${idx + 1}\" loading=\"lazy\" src=\"data:$mime;base64,")
+                java.io.BufferedInputStream(java.io.FileInputStream(file), 24 * 1024).use { input ->
+                    var filled = 0
+                    while (true) {
+                        val read = input.read(chunkBuf, filled, chunkBuf.size - filled)
+                        if (read < 0) break
+                        filled += read
+                        if (filled == chunkBuf.size) {
+                            checkRenderActive()
+                            out.write(encoder.encode(chunkBuf))
+                            filled = 0
+                        }
+                    }
+                    if (filled > 0) {
+                        out.write(encoder.encode(chunkBuf.copyOf(filled)))
+                    }
+                }
+                writeUtf8("\"></figure>\n")
+            }
+            writeUtf8(
+                """</main>
+<nav class="pager" aria-label="翻页控制">
+  <button type="button" id="btnPrev">上一页</button>
+  <span class="ind" id="botInd">1 / ${validFiles.size}</span>
+  <button type="button" id="btnNext">下一页</button>
+</nav>
+<script>
+(function(){
+  var reader=document.getElementById("reader");
+  var pages=Array.prototype.slice.call(reader.querySelectorAll(".page"));
+  var btnMode=document.getElementById("btnMode");
+  var btnDir=document.getElementById("btnDir");
+  var btnPrev=document.getElementById("btnPrev");
+  var btnNext=document.getElementById("btnNext");
+  var topInd=document.getElementById("topInd");
+  var botInd=document.getElementById("botInd");
+  var mode="$initialMode";
+  var dir="$initialDir";
+  var idx=0;
+  function render(){
+    document.body.className="mode-"+mode;
+    reader.className="mode-"+mode;
+    btnMode.textContent=mode==="webtoon"?"切换单页翻页":"切换条漫纵滑";
+    btnDir.textContent=dir==="rtl"?"方向: 右→左":"方向: 左→右";
+    btnDir.style.display=mode==="page"?"inline-block":"none";
+    for(var i=0;i<pages.length;i++){pages[i].classList.toggle("active",i===idx);}
+    var label=(idx+1)+" / "+pages.length;
+    topInd.textContent=label;
+    botInd.textContent=label;
+    btnPrev.disabled=idx<=0;
+    btnNext.disabled=idx>=pages.length-1;
+  }
+  function step(delta){
+    var next=idx+delta;
+    if(next<0||next>=pages.length)return;
+    idx=next;
+    render();
+    window.scrollTo(0,0);
+  }
+  btnMode.onclick=function(){mode=mode==="webtoon"?"page":"webtoon";render();};
+  btnDir.onclick=function(){dir=dir==="rtl"?"ltr":"rtl";render();};
+  btnPrev.onclick=function(){step(-1);};
+  btnNext.onclick=function(){step(1);};
+  document.addEventListener("keydown",function(e){
+    if(mode!=="page")return;
+    if(e.key==="ArrowLeft"){step(dir==="rtl"?1:-1);}
+    else if(e.key==="ArrowRight"){step(dir==="rtl"?-1:1);}
+  });
+  window.addEventListener("scroll",function(){
+    if(mode!=="webtoon"||!pages.length)return;
+    var mid=window.innerHeight*0.35;
+    for(var i=0;i<pages.length;i++){
+      var r=pages[i].getBoundingClientRect();
+      if(r.bottom>=mid){idx=i;topInd.textContent=(idx+1)+" / "+pages.length;break;}
+    }
+  },{passive:true});
+  render();
+})();
+</script>
+</body>
+</html>"""
+            )
+        }
+        return outputHtml
+    }
+
     internal fun decodeBitmapSafely(file: File, reqWidth: Int, reqHeight: Int): Bitmap? = try {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         file.inputStream().use { BitmapFactory.decodeStream(it, null, boundsOpts) }

@@ -66,6 +66,7 @@ enum class ComicPublishBundleAction(val label: String, val subtitle: String) {
     UNLETTERED_RAW_ZIP("无字原图包 (Unlettered ZIP)", "导出不含文字气泡的纯粹分格原图，便于后期外包嵌字"),
     LAYERED_EXPORT_ZIP("可后期分层包 (原图+气泡JSON+成品)", "内含 raw_panels/、pages/ 与 bubbles_and_chapters.json"),
     RENAMED_FLAT_ZIP("平台规范按章分格命名包", "按 ch001_p001 等标准流水号扁平命名，一键批量上传"),
+    OFFLINE_HTML("离线网页包 (单文件 HTML)", "内嵌全部漫画图片，零外链浏览器直接离线阅读，支持条漫与翻页"),
     EDITABLE_PROJECT_BUNDLE("可迁移工程包 (.hgcomic.zip)", "备份全部话次和分支，含原文、草稿、候选、历史图、视觉设定与制作偏好")
 }
 

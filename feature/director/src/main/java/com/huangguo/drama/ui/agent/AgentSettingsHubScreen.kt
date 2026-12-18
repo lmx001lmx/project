@@ -56,6 +56,7 @@ fun AgentSettingsHubScreen(
     totalSkillCount: Int = 0,
     onOpenQueue: (() -> Unit)? = null,
     onOpenProjectStudio: (() -> Unit)? = null,
+    onOpenWorkbenchEngines: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showApprovalDialog by remember { mutableStateOf(false) }
@@ -149,6 +150,15 @@ fun AgentSettingsHubScreen(
                 onClick = onOpenModelSettings
             )
 
+            if (onOpenWorkbenchEngines != null) {
+                WarmPaperSettingRow(
+                    title = "引擎诊断、费用与配置备份 (.hgcfg)",
+                    subtitle = "管理工作台引擎、连通性体检、实际费用账本明细与 .hgcfg 加密配置备份恢复。",
+                    value = "进入配置与备份",
+                    onClick = onOpenWorkbenchEngines
+                )
+            }
+
             if (onOpenSkills != null) {
                 WarmPaperSettingRow(
                     title = "Agent 技能（Skills）",
@@ -188,7 +198,7 @@ fun AgentSettingsHubScreen(
             if (onOpenProjectStudio != null) {
                 WarmPaperSettingRow(
                     title = "专业精细工作台",
-                    subtitle = "进入分格排版、逐镜重绘、角色设定集与 PDF / CBZ 漫画导出。",
+                    subtitle = "按作品精细编辑剧本分镜、逐镜重绘与角色设定集；与 AI 导演共享同一作品库，可随时切回漫画工坊。",
                     value = if (projectCount > 0) "共 $projectCount 部作品 · 进入工作台" else "进入工作台",
                     onClick = onOpenProjectStudio
                 )

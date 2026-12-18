@@ -24,7 +24,7 @@ internal fun ChapterMusicMergeDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择合章后保留的配乐") },
+        title = { Text("选择合章后保留的氛围设定") },
         text = {
             Column {
                 TextButton(onClick = { onMerge(false) }) { Text("本章：${request.first}") }

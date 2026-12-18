@@ -15,6 +15,5 @@ dependencies {
     api(libs.androidx.ui)
     api(libs.androidx.material3)
     api(libs.androidx.material.icons.core)
-    implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
 }

@@ -760,6 +760,9 @@ class BatchGenerationWorker(
         if (err is CancellationException) {
             throw err
         }
+        if (err != null) {
+            android.util.Log.w("BatchGenerationWorker", "tryPromoteForeground failed: ${err.message}", err)
+        }
     }
 
     override suspend fun doWork(): Result = try {
@@ -773,13 +776,6 @@ class BatchGenerationWorker(
     private suspend fun runWithTimeBudget(): Result {
         val mode = resolveWorkMode(inputData.getString(KEY_MODE)) ?: return runGeneration()
         val type = resolveForegroundServiceType(mode)
-        if (Build.VERSION.SDK_INT < 35) {
-            val result = runGeneration()
-            if (isWorkSuccess(result)) inputData.getString(KEY_WORK_NAME)?.let { name ->
-                WorkerCheckpointStore(applicationContext, id.toString()).deleteIfNotPaused(name)
-            }
-            return result
-        }
         val result = ForegroundTimeBudget.shared.runWithinBudget(applicationContext, type) { runGeneration() }
         run {
             val name = inputData.getString(KEY_WORK_NAME) ?: BackgroundJobSpec.fromTags(tags)?.workName

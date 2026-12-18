@@ -85,14 +85,14 @@ fun summarizeRoutingOverrides(config: ProjectModelRoutingConfig): List<String> {
  */
 fun findSecretViolationField(config: ProjectModelRoutingConfig): String? {
     val fields = listOf(
-        "视频引擎" to config.videoProviderId,
-        "视频模型" to config.videoModelName,
-        "视频分辨率" to config.videoResolution,
+        "扩展引擎" to config.videoProviderId,
+        "扩展模型" to config.videoModelName,
+        "输出分辨率" to config.videoResolution,
         "生图服务" to config.imageProviderId,
         "生图模型" to config.imageModelName,
         "编剧 LLM 模型" to config.llmModelName,
-        "配音 TTS 供应商" to config.ttsProviderType,
-        "对口型供应商" to config.lipSyncProviderType
+        "扩展语音配置" to config.ttsProviderType,
+        "扩展渲染配置" to config.lipSyncProviderType
     )
     return fields.firstOrNull { (_, value) ->
         ProjectModelRoutingStore.containsLikelySecret(value)

@@ -450,18 +450,18 @@ internal fun ProjectStudioScriptTabHost(
         onSaveProjectGlossary = { config ->
             val saver = onSaveProjectGlossary
             if (saver == null) {
-                session.statusBanner = "当前环境暂未接入读音词典保存服务"
+                session.statusBanner = "当前环境暂未接入专有名词词典保存服务"
             } else if (!session.isSavingGlossary) {
                 scope.launch {
                     session.isSavingGlossary = true
-                    session.statusBanner = "正在保存读音词典与全局负向词..."
+                    session.statusBanner = "正在保存专有名词词典与全局负向词..."
                     try {
                         saver(project.id, config)
-                        session.statusBanner = "已保存读音词典（${config.pronunciationMap.size} 条）与全局负向词配置"
+                        session.statusBanner = "已保存专有名词词典（${config.pronunciationMap.size} 条）与全局负向词配置"
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.statusBanner = "保存读音词典失败：${e.message ?: "未知错误"}"
+                        session.statusBanner = "保存专有名词词典失败：${e.message ?: "未知错误"}"
                     } finally {
                         session.isSavingGlossary = false
                     }

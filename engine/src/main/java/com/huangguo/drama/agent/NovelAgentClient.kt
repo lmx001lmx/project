@@ -34,9 +34,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.ByteString.Companion.encodeUtf8
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -118,6 +120,53 @@ class NovelAgentClient(
         } catch (error: IOException) {
             // A malformed success response can still be billable. Stop the outer director retry loop.
             throw AgentTransportExhaustedException(error.message.orEmpty())
+        }
+    }
+
+    override suspend fun completeWithToolsStreaming(
+        profile: AgentModelProfile,
+        apiKey: String,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>,
+        onTextDelta: (String) -> Unit
+    ): AgentLlmTurnResult {
+        if (profile.providerKind != AgentProviderKind.OPENAI_COMPATIBLE &&
+            profile.providerKind != AgentProviderKind.ANTHROPIC
+        ) {
+            return completeWithTools(profile, apiKey, messages, tools)
+        }
+        val endpoint = resolveEndpointForProvider(profile)
+        val payload = JsonObject(buildChatPayload(profile, messages, tools) + ("stream" to JsonPrimitive(true)))
+        val headers = buildAuthHeaders(profile.providerKind, apiKey)
+        var emittedAnyDelta = false
+        val submission = currentCoroutineContext()[ModelSubmission]
+        return try {
+            val turn = executeStreamingPostWithRetry(
+                endpoint = endpoint,
+                headers = headers,
+                bodyJson = payload.toString(),
+                timeoutSec = profile.timeoutSec,
+                providerKind = profile.providerKind,
+                onTextDelta = { delta ->
+                    if (delta.isNotEmpty()) {
+                        emittedAnyDelta = true
+                        onTextDelta(delta)
+                    }
+                }
+            )
+            turn.copy(nativeReplay = turn.nativeReplay?.copy(connectionId = profile.replayConnectionId()))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (nonRetryable: NonRetryableHttpException) {
+            throw nonRetryable
+        } catch (ioe: IOException) {
+            if (!emittedAnyDelta && submission?.unresolved != true) {
+                completeWithTools(profile, apiKey, messages, tools)
+            } else if (ioe is AgentTransportExhaustedException) {
+                throw ioe
+            } else {
+                throw AgentTransportExhaustedException(ioe.message.orEmpty())
+            }
         }
     }
 
@@ -815,6 +864,378 @@ class NovelAgentClient(
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
+    }
+
+    private sealed interface StreamHttpOutcome {
+        data class Completed(val turn: AgentLlmTurnResult) : StreamHttpOutcome
+        data class Error(val code: Int, val body: String, val retryAfterHeader: String?) : StreamHttpOutcome
+    }
+
+    private class OpenAiToolCallAccumulator {
+        var id: String = ""
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+    }
+
+    private class AnthropicBlockAccumulator(
+        val type: String,
+        val rawStartBlock: JsonObject? = null
+    ) {
+        val text = StringBuilder()
+        val thinking = StringBuilder()
+        val signature = StringBuilder()
+        var id: String = ""
+        var name: String = ""
+        val inputJson = StringBuilder()
+        var initialInput: JsonElement? = null
+    }
+
+    private suspend fun executeStreamingPostWithRetry(
+        endpoint: String,
+        headers: Map<String, String>,
+        bodyJson: String,
+        timeoutSec: Int,
+        providerKind: AgentProviderKind,
+        onTextDelta: (String) -> Unit
+    ): AgentLlmTurnResult = withContext(Dispatchers.IO) {
+        val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
+        val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
+            submissionClient
+        } else {
+            submissionClient.newBuilder()
+                .readTimeout(effectiveTimeout, TimeUnit.SECONDS)
+                .writeTimeout(effectiveTimeout, TimeUnit.SECONDS)
+                .callTimeout(effectiveTimeout + 30L, TimeUnit.SECONDS)
+                .build()
+        }
+
+        val submission = currentCoroutineContext()[ModelSubmission]
+        val credentials = SecretRedactor.credentials(headers)
+        for (attempt in 0..maxRetries.coerceAtLeast(0)) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val requestBuilder = Request.Builder()
+                    .url(endpoint)
+                    .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream, application/json")
+
+                headers.forEach { (key, value) ->
+                    requestBuilder.header(key, value)
+                }
+
+                val call = client.newCall(requestBuilder.build())
+                submission?.begin(call.request())
+                val outcome = call.awaitResponse { res ->
+                    if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
+                    submission?.received(res.code)
+                    if (!res.isSuccessful) {
+                        StreamHttpOutcome.Error(
+                            code = res.code,
+                            body = res.body?.boundedText().orEmpty(),
+                            retryAfterHeader = res.header("Retry-After")
+                        )
+                    } else {
+                        val contentType = res.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                        if (!contentType.contains("text/event-stream")) {
+                            val rawText = res.body?.boundedText().orEmpty()
+                            StreamHttpOutcome.Completed(parseTurnResult(providerKind, rawText))
+                        } else {
+                            val stream = res.body?.byteStream() ?: throw IOException("SSE 响应体为空")
+                            val turn = when (providerKind) {
+                                AgentProviderKind.ANTHROPIC -> readAnthropicSseTurn(stream, call, onTextDelta)
+                                else -> readOpenAiSseTurn(stream, call, onTextDelta)
+                            }
+                            StreamHttpOutcome.Completed(turn)
+                        }
+                    }
+                }
+
+                when (outcome) {
+                    is StreamHttpOutcome.Completed -> return@withContext outcome.turn
+                    is StreamHttpOutcome.Error -> {
+                        val isRetryable = outcome.code in RETRYABLE_HTTP_CODES
+                        val errorDetail = SecretRedactor.redactKnown(
+                            extractApiErrorMessage(outcome.body).ifBlank { outcome.body }, *credentials
+                        ).take(300)
+
+                        if (!isRetryable) {
+                            throw NonRetryableHttpException(
+                                statusCode = outcome.code,
+                                message = "LLM 请求失败 (HTTP ${outcome.code}): $errorDetail"
+                            )
+                        }
+
+                        if (attempt < maxRetries && submission?.unresolved != true) {
+                            if (submission != null) {
+                                submission.prepareRetry()
+                            }
+                            val retryAfterSec = outcome.retryAfterHeader?.trim()?.toLongOrNull()
+                            val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
+                            delay(delayMs)
+                        } else {
+                            throw AgentTransportExhaustedException("LLM 请求失败 (HTTP ${outcome.code}): $errorDetail")
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (nonRetryable: NonRetryableHttpException) {
+                throw nonRetryable
+            } catch (exhausted: AgentTransportExhaustedException) {
+                throw exhausted
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
+            } catch (ioe: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw IOException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+            }
+        }
+        throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
+    }
+
+    private fun readOpenAiSseTurn(
+        stream: java.io.InputStream,
+        call: Call,
+        onTextDelta: (String) -> Unit
+    ): AgentLlmTurnResult {
+        val contentBuilder = StringBuilder()
+        val reasoningContentBuilder = StringBuilder()
+        val reasoningFallbackBuilder = StringBuilder()
+        var hasNativeReasoningContent = false
+        var hasRefusal = false
+        var finishReason = ""
+        val toolCallAcc = LinkedHashMap<Int, OpenAiToolCallAccumulator>()
+        var sawAnyEvent = false
+
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+            while (true) {
+                if (call.isCanceled()) throw IOException("流式请求已取消")
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val root = try {
+                    json.parseToJsonElement(data).asJsonObjectOrNull()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                sawAnyEvent = true
+                val firstChoice = root["choices"].asJsonArrayOrNull()?.firstOrNull()?.asJsonObjectOrNull() ?: continue
+                firstChoice["finish_reason"].asStringOrNull()?.takeIf { it.isNotBlank() }?.let {
+                    finishReason = it
+                }
+                val delta = firstChoice["delta"].asJsonObjectOrNull()
+                    ?: firstChoice["message"].asJsonObjectOrNull()
+                    ?: continue
+                val contentDelta = extractContentText(delta["content"])
+                if (contentDelta.isNotEmpty()) {
+                    contentBuilder.append(contentDelta)
+                    onTextDelta(contentDelta)
+                }
+                delta["reasoning_content"].asStringOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                    hasNativeReasoningContent = true
+                    reasoningContentBuilder.append(it)
+                }
+                if (!hasNativeReasoningContent) {
+                    delta["reasoning"].asStringOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                        reasoningFallbackBuilder.append(it)
+                    }
+                }
+                if (!delta["refusal"].asStringOrNull().isNullOrBlank()) {
+                    hasRefusal = true
+                }
+                delta["tool_calls"].asJsonArrayOrNull()?.forEach { tcElement ->
+                    val tcObj = tcElement.asJsonObjectOrNull() ?: return@forEach
+                    val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: toolCallAcc.size
+                    val acc = toolCallAcc.getOrPut(idx) { OpenAiToolCallAccumulator() }
+                    tcObj["id"].asStringOrNull()?.takeIf { it.isNotBlank() }?.let { acc.id = it }
+                    val fnObj = tcObj["function"].asJsonObjectOrNull()
+                    fnObj?.get("name").asStringOrNull()?.let { acc.name.append(it) }
+                    fnObj?.get("arguments").asStringOrNull()?.let { acc.arguments.append(it) }
+                }
+            }
+        }
+        if (!sawAnyEvent) {
+            throw IOException("SSE 流未返回任何有效数据帧")
+        }
+        val toolCalls = toolCallAcc.values.mapIndexedNotNull { idx, acc ->
+            val name = acc.name.toString().trim()
+            if (name.isEmpty()) return@mapIndexedNotNull null
+            AgentLlmToolCall(
+                id = acc.id.trim().ifBlank { "call_${System.currentTimeMillis()}_$idx" },
+                name = name,
+                argumentsJson = acc.arguments.toString().ifBlank { "{}" }
+            )
+        }
+        val reasoning = reasoningContentBuilder.toString().ifEmpty { reasoningFallbackBuilder.toString() }
+        val replay = if (hasNativeReasoningContent && toolCalls.isNotEmpty()) {
+            AgentNativeReplay(
+                AgentProviderKind.OPENAI_COMPATIBLE,
+                listOf(buildJsonObject { put("reasoning_content", reasoningContentBuilder.toString()) })
+            )
+        } else {
+            null
+        }
+        return AgentLlmTurnResult(
+            content = contentBuilder.toString(),
+            reasoningContent = reasoning,
+            toolCalls = toolCalls,
+            nativeReplay = replay,
+            finishReason = if (hasRefusal) "refusal" else finishReason
+        )
+    }
+
+    private fun readAnthropicSseTurn(
+        stream: java.io.InputStream,
+        call: Call,
+        onTextDelta: (String) -> Unit
+    ): AgentLlmTurnResult {
+        val blocks = LinkedHashMap<Int, AnthropicBlockAccumulator>()
+        var finishReason = ""
+        var sawAnyEvent = false
+
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+            while (true) {
+                if (call.isCanceled()) throw IOException("流式请求已取消")
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val root = try {
+                    json.parseToJsonElement(data).asJsonObjectOrNull()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                sawAnyEvent = true
+                when (root["type"].asStringOrNull()?.lowercase(Locale.ROOT)) {
+                    "content_block_start" -> {
+                        val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: blocks.size
+                        val cb = root["content_block"].asJsonObjectOrNull() ?: continue
+                        val cbType = cb["type"].asStringOrNull()?.lowercase(Locale.ROOT).orEmpty()
+                        val acc = AnthropicBlockAccumulator(type = cbType, rawStartBlock = cb)
+                        when (cbType) {
+                            "text" -> {
+                                cb["text"].asStringOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                                    acc.text.append(it)
+                                    onTextDelta(it)
+                                }
+                            }
+                            "thinking" -> {
+                                cb["thinking"].asStringOrNull()?.let { acc.thinking.append(it) }
+                                cb["signature"].asStringOrNull()?.let { acc.signature.append(it) }
+                            }
+                            "tool_use" -> {
+                                acc.id = cb["id"].asStringOrNull().orEmpty()
+                                acc.name = cb["name"].asStringOrNull().orEmpty()
+                                acc.initialInput = cb["input"]
+                            }
+                        }
+                        blocks[idx] = acc
+                    }
+                    "content_block_delta" -> {
+                        val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: 0
+                        val delta = root["delta"].asJsonObjectOrNull() ?: continue
+                        val deltaType = delta["type"].asStringOrNull()?.lowercase(Locale.ROOT)
+                        val acc = blocks.getOrPut(idx) {
+                            AnthropicBlockAccumulator(
+                                type = when (deltaType) {
+                                    "text_delta" -> "text"
+                                    "thinking_delta", "signature_delta" -> "thinking"
+                                    "input_json_delta" -> "tool_use"
+                                    else -> ""
+                                }
+                            )
+                        }
+                        when (deltaType) {
+                            "text_delta" -> {
+                                delta["text"].asStringOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                                    acc.text.append(it)
+                                    onTextDelta(it)
+                                }
+                            }
+                            "thinking_delta" -> {
+                                delta["thinking"].asStringOrNull()?.let { acc.thinking.append(it) }
+                            }
+                            "signature_delta" -> {
+                                delta["signature"].asStringOrNull()?.let { acc.signature.append(it) }
+                            }
+                            "input_json_delta" -> {
+                                delta["partial_json"].asStringOrNull()?.let { acc.inputJson.append(it) }
+                            }
+                        }
+                    }
+                    "message_delta" -> {
+                        root["delta"].asJsonObjectOrNull()?.get("stop_reason").asStringOrNull()
+                            ?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                    }
+                }
+            }
+        }
+        if (!sawAnyEvent) {
+            throw IOException("Anthropic SSE 流未返回任何有效数据帧")
+        }
+        val textParts = mutableListOf<String>()
+        val thinkingParts = mutableListOf<String>()
+        val toolCalls = mutableListOf<AgentLlmToolCall>()
+        val contentBlocks = mutableListOf<JsonObject>()
+
+        blocks.entries.sortedBy { it.key }.forEachIndexed { idx, (_, acc) ->
+            when (acc.type) {
+                "text" -> {
+                    val t = acc.text.toString()
+                    textParts.add(t)
+                    contentBlocks.add(buildJsonObject {
+                        put("type", "text")
+                        put("text", t)
+                    })
+                }
+                "thinking" -> {
+                    val th = acc.thinking.toString()
+                    if (th.isNotEmpty()) thinkingParts.add(th)
+                    contentBlocks.add(buildJsonObject {
+                        put("type", "thinking")
+                        put("thinking", th)
+                        if (acc.signature.isNotEmpty()) put("signature", acc.signature.toString())
+                    })
+                }
+                "tool_use" -> {
+                    val name = acc.name.trim()
+                    if (name.isEmpty()) return@forEachIndexed
+                    val id = acc.id.trim().ifBlank { "toolu_${System.currentTimeMillis()}_$idx" }
+                    val rawInput = acc.inputJson.toString().trim()
+                    val parsedInput: JsonElement = if (rawInput.isNotEmpty()) {
+                        try {
+                            json.parseToJsonElement(rawInput)
+                        } catch (_: Exception) {
+                            acc.initialInput ?: buildJsonObject {}
+                        }
+                    } else {
+                        acc.initialInput ?: buildJsonObject {}
+                    }
+                    val argsJson = encodeToolArgumentsElement(parsedInput)
+                    toolCalls.add(AgentLlmToolCall(id = id, name = name, argumentsJson = argsJson))
+                    contentBlocks.add(buildJsonObject {
+                        put("type", "tool_use")
+                        put("id", id)
+                        put("name", name)
+                        put("input", parsedInput)
+                    })
+                }
+                else -> {
+                    acc.rawStartBlock?.let { contentBlocks.add(it) }
+                }
+            }
+        }
+        return AgentLlmTurnResult(
+            content = textParts.joinToString("\n"),
+            reasoningContent = thinkingParts.joinToString("\n"),
+            toolCalls = toolCalls,
+            nativeReplay = AgentNativeReplay(AgentProviderKind.ANTHROPIC, contentBlocks),
+            finishReason = finishReason
+        )
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.

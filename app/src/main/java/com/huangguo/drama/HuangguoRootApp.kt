@@ -282,6 +282,7 @@ fun HuangguoRootApp(
             },
             onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
             onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
+            onOpenWorkbenchEngines = { navController.navigate(enginesRoute) { launchSingleTop = true } },
             pendingComicProject = pendingComicProject,
             pendingComicChapter = pendingComicChapter,
             pendingComicPanel = pendingComicPanel,
@@ -432,7 +433,12 @@ fun HuangguoRootApp(
                         )
                     }
                     composable(ROUTE_ROLES) {
-                        AgentModelRoutingRoute(agentModelSlotStore, agentClient) { navController.popBackStack() }
+                        AgentModelRoutingRoute(
+                            modelSlotStore = agentModelSlotStore,
+                            agentClient = agentClient,
+                            onBack = { navController.popBackStack() },
+                            onOpenWorkbenchEngines = { navController.navigate(enginesRoute) { launchSingleTop = true } }
+                        )
                     }
                 }
                 composable(enginesRoute) {

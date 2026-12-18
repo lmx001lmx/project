@@ -222,7 +222,7 @@ fun chapterSourcePage(episode: Episode, shotCount: Int, offset: Int, budget: Int
 }
 
 /**
- * 基于真实 [DramaRepository] 与 6 槽位 [AgentModelSlotStore] 的核心小说影视化工具执行器。
+ * 基于真实 [DramaRepository] 与 4 槽位 [AgentModelSlotStore] 的核心小说漫改工具执行器。
  */
 class RepositoryNovelToolExecutor(
     private val repository: DramaRepository,
@@ -235,10 +235,12 @@ class RepositoryNovelToolExecutor(
     }
 ) : NovelToolExecutor {
 
-    override fun toolSpecs(): List<AgentToolSpec> =
-        DEFAULT_TOOL_SPECS +
-            skillAndCheckTools?.toolSpecs().orEmpty() +
-            if (comicToolExecutor != null) NovelAgentComicTools.toolSpecs() else emptyList()
+    override fun toolSpecs(): List<AgentToolSpec> {
+        val base = DEFAULT_TOOL_SPECS + skillAndCheckTools?.toolSpecs().orEmpty()
+        if (comicToolExecutor == null) return base
+        return base.filterNot { it.name in LEGACY_STORYBOARD_TOOL_NAMES } +
+            NovelAgentComicTools.toolSpecs()
+    }
 
     override suspend fun execute(
         toolName: String,
@@ -1211,6 +1213,12 @@ class RepositoryNovelToolExecutor(
         const val TOOL_ADAPT_CHAPTER_STORYBOARD = "adapt_chapter_storyboard"
         const val TOOL_GENERATE_CHAPTER_KEYFRAMES = "generate_chapter_keyframes"
         const val TOOL_INSPECT_VISUAL_CONSISTENCY = "inspect_visual_consistency"
+
+        private val LEGACY_STORYBOARD_TOOL_NAMES = setOf(
+            TOOL_ADAPT_CHAPTER_STORYBOARD,
+            TOOL_GENERATE_CHAPTER_KEYFRAMES,
+            NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA
+        )
 
         internal const val DEFAULT_CINEMA_VISUAL_STYLE =
             "精致国漫厚涂质感，细腻光影与线条表现，3:4 竖版漫画分格忠实原著构图"

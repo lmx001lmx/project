@@ -52,7 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -567,10 +571,46 @@ private fun BibleReferenceField(
     if (pick == null && path.isBlank()) return
     val local = path.trim().removePrefix("file://")
     var available by remember(local) { mutableStateOf<Boolean?>(null) }
+    var cacheKey by remember(local) { mutableStateOf<String?>(null) }
     LaunchedEffect(local) {
-        if (local.isNotEmpty()) available = withContext(Dispatchers.IO) { File(local).isFile }
+        if (local.isNotEmpty()) {
+            val meta = withContext(Dispatchers.IO) {
+                val f = File(local)
+                if (f.isFile) "bible_ref:${f.absolutePath}:${f.lastModified()}:${f.length()}" else null
+            }
+            available = meta != null
+            cacheKey = meta
+        }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (available == true && local.isNotEmpty()) {
+            val context = LocalContext.current
+            val file = remember(local) { File(local) }
+            val request = remember(local, cacheKey) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .apply {
+                        cacheKey?.let {
+                            memoryCacheKey(it)
+                            diskCacheKey(it)
+                        }
+                    }
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+            )
+        }
         OutlinedButton(enabled = pick != null, onClick = {
             pick?.invoke { onChange(it.trim().removePrefix("file://")) }
         }) {

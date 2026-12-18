@@ -164,8 +164,15 @@ class SingleShotAiRewriter(
             val estimate = estimateRewriteCostCny(body.length)
             (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单镜AI改写($model)")
             val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
+            val doPost: suspend () -> HttpCallResult = {
+                if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                    support.postJsonSseAssembled(endpoint, body, headers, protocol)
+                } else {
+                    support.postJson(endpoint, body, headers)
+                }
+            }
             val send: suspend () -> HttpCallResult = {
-                var resp = support.postJson(endpoint, body, headers)
+                var resp = doPost()
                 var attempt = 0
                 while ((resp.code == 429 || resp.code == 503) && attempt < REWRITE_MAX_RETRIES) {
                     val submission = currentCoroutineContext()[ModelSubmission]
@@ -175,7 +182,7 @@ class SingleShotAiRewriter(
                     submission?.prepareRetry()
                     delay(delayMs)
                     attempt++
-                    resp = support.postJson(endpoint, body, headers)
+                    resp = doPost()
                 }
                 resp
             }
@@ -261,7 +268,7 @@ class SingleShotAiRewriter(
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 

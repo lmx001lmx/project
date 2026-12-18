@@ -160,7 +160,7 @@ private fun PromptSafetyPacingHeader(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "生成前合规预检净化 · 景别与时长节奏诊断调优",
+                    text = "生成前合规预检净化 · 景别与分格节奏诊断调优",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -413,7 +413,7 @@ private fun PacingOptimizationSection(
 
         Text(
             text = pacingSummary.ifBlank {
-                "尚未分析本集节奏，可一键诊断景别连撞、时长单调与情绪高潮分布。"
+                "尚未分析本集节奏，可一键诊断景别连撞、节奏单调与情绪高潮分布。"
             },
             color = HuangguoColors.TextSecondary,
             fontSize = 12.sp,

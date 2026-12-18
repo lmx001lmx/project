@@ -514,7 +514,10 @@ class ImageGenerationService(
         val localMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
         val maskRatio = localMask?.let { ComicRegionMaskCompositor.maskSelectionRatio(it) }
         val fullFrame = maskRatio != null && maskRatio <= 0f
-        val maskNativeCapable = effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT &&
+        val maskNativeCapable = (
+            effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT ||
+                effectiveConfig.providerType == ImageProviderType.DASHSCOPE_WANX_IMG
+            ) &&
             effectiveConfig.apiKey.isNotBlank() &&
             localOriginal != null &&
             localMask != null &&
@@ -531,14 +534,25 @@ class ImageGenerationService(
         if (maskNativeCapable) {
             val native: GeneratedKeyframeResult? = withRedactedErrors(effectiveConfig.apiKey) {
                 try {
-                    generateViaOpenAiCompatEdit(
-                        config = effectiveConfig,
-                        prompt = combinedPrompt,
-                        outputFile = outputFile,
-                        originalImageFile = localOriginal!!,
-                        maskImageFile = localMask!!,
-                        seed = seed
-                    )
+                    when (effectiveConfig.providerType) {
+                        ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanxEdit(
+                            config = effectiveConfig,
+                            prompt = combinedPrompt,
+                            outputFile = outputFile,
+                            originalImageFile = localOriginal!!,
+                            maskImageFile = localMask!!,
+                            seed = seed,
+                            negativePrompt = negativePrompt
+                        )
+                        else -> generateViaOpenAiCompatEdit(
+                            config = effectiveConfig,
+                            prompt = combinedPrompt,
+                            outputFile = outputFile,
+                            originalImageFile = localOriginal!!,
+                            maskImageFile = localMask!!,
+                            seed = seed
+                        )
+                    }
                 } catch (_: MaskEditUnsupportedException) {
                     null
                 }
@@ -558,7 +572,8 @@ class ImageGenerationService(
         } else {
             maskNativeFallbackReason = when {
                 fullFrame -> "未检测到有效涂抹选区，按整图重绘处理"
-                effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT -> "当前模型仅支持参考图引导重绘"
+                effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT &&
+                    effectiveConfig.providerType != ImageProviderType.DASHSCOPE_WANX_IMG -> "当前模型仅支持参考图引导重绘"
                 localOriginal == null || localMask == null -> "缺少本地原图或蒙版，使用参考图重绘"
                 maskRatio == null -> "蒙版无法解码，使用参考图重绘"
                 else -> "当前模型未启用蒙版原生编辑，使用参考图重绘"
@@ -1123,6 +1138,134 @@ class ImageGenerationService(
             throw AdapterException(submitResp.code, "通义万相文生图返回缺少 output.task_id", redactSensitiveText(submitResp.body))
         }
 
+        return pollDashScopeImageTask(
+            root = root,
+            taskId = taskId,
+            authHeader = authHeader,
+            outputFile = outputFile,
+            taskLabel = "通义万相文生图"
+        )
+    }
+
+    private suspend fun generateViaDashScopeWanxEdit(
+        config: ImageModelConfig,
+        prompt: String,
+        outputFile: File,
+        originalImageFile: File,
+        maskImageFile: File,
+        seed: Long? = null,
+        negativePrompt: String = ""
+    ): GeneratedKeyframeResult {
+        val root = support.stripPathSuffix(
+            config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
+            "/api/v1"
+        )
+        val submitEndpoint = "$root/api/v1/services/aigc/image2image/image-synthesis"
+        val configuredModel = config.modelName.trim()
+        val model = if (configuredModel.contains("imageedit", ignoreCase = true)) {
+            configuredModel
+        } else {
+            "wanx2.1-imageedit"
+        }
+        val cleanNegative = negativePrompt.trim()
+
+        fun encodeDataUrl(file: File): String {
+            val mime = when (file.extension.lowercase(Locale.ROOT)) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                else -> "image/png"
+            }
+            val encoded = Base64.getEncoder().encodeToString(file.readBytes())
+            return "data:$mime;base64,$encoded"
+        }
+
+        val (baseImageDataUrl, maskImageDataUrl) = withContext(Dispatchers.IO) {
+            runCatching {
+                encodeDataUrl(originalImageFile) to encodeDataUrl(maskImageFile)
+            }.getOrNull()
+        } ?: throw MaskEditUnsupportedException("无法读取局部重绘原图或蒙版文件")
+
+        val bodyJson = buildJsonObject {
+            put("model", model)
+            put("input", buildJsonObject {
+                put("function", "description_edit_with_mask")
+                put("prompt", prompt)
+                put("base_image_url", baseImageDataUrl)
+                put("mask_image_url", maskImageDataUrl)
+                if (cleanNegative.isNotEmpty()) {
+                    put("negative_prompt", cleanNegative)
+                }
+            })
+            put("parameters", buildJsonObject {
+                put("n", 1)
+                if (seed != null) {
+                    put("seed", seed)
+                }
+            })
+        }.toString()
+
+        val authHeader = "Bearer ${config.apiKey.trim()}"
+        val submitHeaders = mapOf(
+            "Authorization" to authHeader,
+            "X-DashScope-Async" to "enable"
+        )
+        val providerId = config.providerType.id
+        val submitBudget = PaidRetryBudget(MAX_DASH_SUBMIT_RETRIES)
+        val submission = coroutineContext[ModelSubmission]
+        var attempt = 0
+        var submitResp: HttpCallResult
+        while (true) {
+            coroutineContext.ensureActive()
+            submitResp = try {
+                circuitBreaker.withProviderRequest(providerId, support) {
+                    support.postJson(submitEndpoint, bodyJson, submitHeaders)
+                }
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "通义万相局部重绘接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
+            }
+            if (isRetryableProviderStatus(submitResp.code) && submission?.unresolved != true && submitBudget.tryConsume()) {
+                submission?.prepareRetry()
+                delay(providerBackoffMs(submitResp.retryAfterMs, attempt))
+                attempt++
+                continue
+            }
+            break
+        }
+        if (!submitResp.isSuccessful) {
+            if (submitResp.code in listOf(400, 404, 405, 422, 501)) {
+                throw MaskEditUnsupportedException(support.extractErrorMessage(submitResp))
+            }
+            throw AdapterException(
+                submitResp.code,
+                support.extractErrorMessage(submitResp),
+                redactSensitiveText(submitResp.body),
+                retryAfterMs = submitResp.retryAfterMs
+            )
+        }
+
+        val submitJson = submitResp.parsedJson as? JsonObject
+            ?: throw AdapterException(submitResp.code, "通义万相局部重绘提交返回非 JSON 对象响应", redactSensitiveText(submitResp.body))
+        val taskId = JsonPathExtractor.firstNonBlank(submitJson, "output.task_id", "task_id")
+        if (taskId.isBlank()) {
+            throw AdapterException(submitResp.code, "通义万相局部重绘返回缺少 output.task_id", redactSensitiveText(submitResp.body))
+        }
+
+        return pollDashScopeImageTask(
+            root = root,
+            taskId = taskId,
+            authHeader = authHeader,
+            outputFile = outputFile,
+            taskLabel = "通义万相局部重绘"
+        )
+    }
+
+    private suspend fun pollDashScopeImageTask(
+        root: String,
+        taskId: String,
+        authHeader: String,
+        outputFile: File,
+        taskLabel: String = "通义万相文生图"
+    ): GeneratedKeyframeResult {
         val pollUrl = "$root/api/v1/tasks/$taskId"
         val pollHeaders = mapOf("Authorization" to authHeader)
         var transientPollFailures = 0
@@ -1136,7 +1279,7 @@ class ImageGenerationService(
                 if (transientPollFailures >= MAX_DASH_POLL_TRANSIENT_RETRIES) {
                     throw AdapterException(
                         0,
-                        "通义万相文生图状态查询网络异常 (taskId=$taskId): ${redactSensitiveText(io.message ?: "连接失败")}"
+                        "${taskLabel}状态查询网络异常 (taskId=$taskId): ${redactSensitiveText(io.message ?: "连接失败")}"
                     )
                 }
                 transientPollFailures++
@@ -1158,14 +1301,14 @@ class ImageGenerationService(
             }
             transientPollFailures = 0
             val pollJson = pollResp.parsedJson as? JsonObject
-                ?: throw AdapterException(pollResp.code, "通义万相文生图状态查询返回非 JSON 对象响应", redactSensitiveText(pollResp.body))
+                ?: throw AdapterException(pollResp.code, "${taskLabel}状态查询返回非 JSON 对象响应", redactSensitiveText(pollResp.body))
             val status = JsonPathExtractor.firstNonBlank(
                 pollJson,
                 "output.task_status",
                 "task_status"
             ).trim().uppercase()
             if (status.isBlank()) {
-                throw AdapterException(pollResp.code, "通义万相文生图状态查询返回缺少 output.task_status", redactSensitiveText(pollResp.body))
+                throw AdapterException(pollResp.code, "${taskLabel}状态查询返回缺少 output.task_status", redactSensitiveText(pollResp.body))
             }
 
             when (status) {
@@ -1196,7 +1339,7 @@ class ImageGenerationService(
                             pollJson,
                             "output.message",
                             "message"
-                        ).ifBlank { "通义万相文生图任务失败 ($status)" }
+                        ).ifBlank { "${taskLabel}任务失败 ($status)" }
                     )
                     throw AdapterException(pollResp.code, errMsg, redactSensitiveText(pollResp.body))
                 }
@@ -1209,7 +1352,7 @@ class ImageGenerationService(
             }
         }
 
-        throw AdapterException(408, "通义万相文生图轮询超时 (taskId=$taskId)")
+        throw AdapterException(408, "${taskLabel}轮询超时 (taskId=$taskId)")
     }
 
     private suspend fun postOpenAiImageWithRetry(

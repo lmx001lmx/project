@@ -26,9 +26,14 @@ import com.huangguo.drama.ui.theme.HuangguoTheme
 class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
-        if (android.os.Build.VERSION.SDK_INT >= 35 && !recreatingActivity) {
+        if (!recreatingActivity) {
             val budget = com.huangguo.drama.work.ForegroundTimeBudget.shared
-            budget.onForeground(this, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+            budget.onForeground(this, serviceType)
         }
         recreatingActivity = false
     }
