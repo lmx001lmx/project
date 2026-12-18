@@ -14,6 +14,7 @@ import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.agent.ToolCallStatus
+import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.ui.theme.HuangguoTheme
@@ -122,8 +123,8 @@ class DirectorAuditRegressionTest {
     @Test
     fun buildPipelineStagesReportsPartialExportAndRecognizesPreflightTools() {
         val episodes = listOf(
-            Episode(id = "ep1", projectId = "p1", episodeNumber = 1, title = "第一章", exportedComicPath = "/tmp/1.cbz"),
-            Episode(id = "ep2", projectId = "p1", episodeNumber = 2, title = "第二章", exportedComicPath = "")
+            Episode(id = "ep1", projectId = "p1", episodeNumber = 1, title = "第一章", synopsis = "第一章梗概", exportedComicPath = "/tmp/1.cbz"),
+            Episode(id = "ep2", projectId = "p1", episodeNumber = 2, title = "第二章", synopsis = "第二章梗概", exportedComicPath = "")
         )
         val invocations = listOf(
             AgentToolInvocation(
@@ -202,7 +203,9 @@ class DirectorAuditRegressionTest {
     fun bookshelfDrawerTriggersImportAndDeleteProjectCallbacks() {
         var importClicked = false
         var deletedProjectId: String? = null
-        val project = DramaProject(id = "proj-1", title = "测试作品")
+        val project = DramaProject(
+            id = "proj-1", title = "测试作品", genre = DramaGenre.NOVEL_GENERAL, logline = "测试作品梗概"
+        )
 
         composeRule.setContent {
             HuangguoTheme {

@@ -250,19 +250,19 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
 
         store.removeShotBindings("project", setOf("deleted"))
         val reloaded = CharacterVariantStore(tempRoot)
-        val variants = reloaded.variantsForMutation("project").associateBy { it.id }
+        val variants = reloaded.listVariants("project").associateBy { it.id }
         assertFalse(variants.getValue("single").isActive)
         assertTrue(variants.getValue("single").boundShotIds.isEmpty())
         assertTrue(variants.getValue("partial").isActive)
         assertEquals(setOf("retained"), variants.getValue("partial").boundShotIds)
         assertFalse(variants.getValue("inactive").isActive)
         assertEquals(episode, variants.getValue("episode"))
-        assertEquals(other, reloaded.variantsForMutation("other").single())
+        assertEquals(other, reloaded.listVariants("other").single())
         assertFalse(reloaded.resolveForShot("project", "character", 1, "unrelated")!!
             .activeVariants.any { it.id == "single" || it.id == "partial" })
 
         reloaded.removeShotBindings("project", setOf("deleted"))
-        assertEquals(variants, reloaded.variantsForMutation("project").associateBy { it.id })
+        assertEquals(variants, reloaded.listVariants("project").associateBy { it.id })
     }
 
     @Test
