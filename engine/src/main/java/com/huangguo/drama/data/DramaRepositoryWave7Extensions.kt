@@ -11,7 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -198,7 +197,6 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
             runCatching { File(path).delete() }
         }
     }
-    _readyVideoUris.update { it - safeMediaPaths }
     remaining.first { it.id == earlier.id }
     }
 }

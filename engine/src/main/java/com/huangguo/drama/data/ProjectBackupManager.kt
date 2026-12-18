@@ -1792,7 +1792,7 @@ object ProjectBackupManager {
 
         val remappedProject = payload.project.copy(
             id = newProjectId,
-            title = payload.project.title.ifBlank { "导入短剧" },
+            title = payload.project.title.ifBlank { "导入漫画" },
             aspectRatio = payload.project.aspectRatio.ifBlank { ComicAspectRatio.LANDSCAPE_16_9.ratio },
             storyBibleNotes = payload.project.storyBibleNotes,
             updatedAt = now

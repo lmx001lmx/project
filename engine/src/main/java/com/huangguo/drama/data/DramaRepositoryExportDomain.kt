@@ -28,7 +28,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -1160,8 +1159,7 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
     dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
 
     require(!projectId.startsWith('.') && '/' !in projectId && '\\' !in projectId) { "项目 ID 非法" }
-    val deletedRawPaths = mutableSetOf<String>()
-    val freedBytes = withContext(Dispatchers.IO) {
+    withContext(Dispatchers.IO) {
         val protectedCanonicalPaths = collectAllReferencedCanonicalPathsWave7()
         var totalFreed = 0L
         val deletedCanonical = mutableSetOf<String>()
@@ -1182,7 +1180,6 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
-                    deletedRawPaths.add(file.absolutePath)
                 }
             }
         }
@@ -1200,18 +1197,12 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
-                    deletedRawPaths.add(file.absolutePath)
                 }
             }
         }
 
         totalFreed
     }
-
-    if (deletedRawPaths.isNotEmpty()) {
-        _readyVideoUris.update { it - deletedRawPaths }
-    }
-    freedBytes
 }
 
 internal suspend fun DramaRepository.inspectStorageUsageImpl(): StorageUsageReport = withContext(Dispatchers.IO) {

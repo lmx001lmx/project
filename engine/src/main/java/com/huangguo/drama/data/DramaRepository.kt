@@ -70,7 +70,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -257,10 +256,6 @@ class DramaRepository(
         com.huangguo.drama.comic.ComicBookStore(appContext?.filesDir ?: exportsDir.parentFile ?: exportsDir)
 ) {
     val shotsDir: File = File(exportsDir.parentFile ?: exportsDir, "shots")
-    internal val _readyVideoUris = MutableStateFlow<Set<String>>(emptySet())
-    val readyVideoUris: StateFlow<Set<String>> = _readyVideoUris
-    private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
-    private val theaterEpisodeLocks = ConcurrentHashMap<String, Mutex>()
     private val episodeShotMutationLocks = ConcurrentHashMap<String, Mutex>()
     val undoRedoManager = StoryboardUndoRedoManager()
     private val seedMutex = Mutex()
@@ -573,7 +568,6 @@ class DramaRepository(
         val paths: Set<String>,
         val wholeProject: Boolean = false,
         val characters: List<String> = emptyList(),
-        val theaterIds: List<String> = emptyList(),
         val priorArcs: com.huangguo.drama.data.local.ProjectArcConfig? = null,
         val priorContinuity: String? = null,
         val deletedNumbers: Set<Int> = emptySet()
@@ -664,11 +658,9 @@ class DramaRepository(
                 com.huangguo.drama.comic.ComicBibleStore(root).deleteBible(projectId)
             }
         }
-        val removed = mutableSetOf<String>()
         fun remove(file: File) {
             if (file.canonicalPath in retained) return
             check(!file.exists() || file.delete()) { "清理失败：${file.name}" }
-            removed.add(file.absolutePath)
         }
         task.paths.filter { File(it).isAbsolute }.forEach { remove(File(it)) }
         if (task.wholeProject) {
@@ -686,8 +678,6 @@ class DramaRepository(
                 if (retained.none { it.startsWith(prefix) }) check(dir.delete() || !dir.exists())
             }
         }
-        _readyVideoUris.update { it - removed }
-        removed.forEach { synthesisLocks.remove(it) }
         removeShotMixes(task.shots)
         removeLockedShotIds(task.shots.toSet())
         cleanupEpisodeBgmAssets(task.episodes, retained)
@@ -696,10 +686,7 @@ class DramaRepository(
             episodeSnapshotStore.deleteSnapshotsForEpisode(id)
             removeLastActiveEpisodeIfMatches(projectId, id)
             episodeShotMutationLocks.remove(id)
-            theaterEpisodeLocks.remove(id)
-            theaterEpisodeLocks.remove("te_user_$id")
         }
-        task.theaterIds.forEach { theaterEpisodeLocks.remove(it) }
         if (!task.wholeProject) {
             shotReviewNoteStore.deleteNotesForShots(task.shots.toSet())
             return
