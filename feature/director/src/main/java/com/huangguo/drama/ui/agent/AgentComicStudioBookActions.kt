@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.agent
 
 import android.widget.Toast
-import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.comic.ComicBatchJobMetadata
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicBookProductionPlan
@@ -26,7 +25,7 @@ internal suspend fun AgentComicRuntime.loadBookProductionPlan(chs: List<ComicCha
         costPerPanelCny = costPerPanel,
         productionSettings = remembered,
         maxBudgetCny = remembered?.maxBudgetCny ?: 0.0,
-        requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
+        requireVision = comicRequiresVision
     )
     ComicBookPlanner.rememberProductionSettings(pid, plan.productionSettings)
     return plan
@@ -127,15 +126,22 @@ internal fun AgentComicRuntime.startPlannedBatch(chapterNumbers: List<Int>, runI
                 val existing = store.archiveChapters(pid)
                 val remembered = store.loadProductionSettings(pid) ?: ComicBookPlanner.rememberedProductionSettings(pid)
                 val selectedEpisodes = episodes.filter { it.episodeNumber in chapterNumbers }
-                val requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
+                val requireVision = comicRequiresVision
                 val latest = ComicBookPlanner.buildBookProductionPlan(pid, selectedEpisodes, existing, costPerPanelCny = 0.0,
                     productionSettings = remembered, requireVision = requireVision)
                 check(latest.matchesSelectedProduction(confirmed, chapterNumbers)) {
                     "制作设置或稿件已变化，请重新打开制作计划核对"
                 }
-                val options = latest.productionSettings.copy(maxBudgetCny = 0.0)
+                val confirmedBudget = confirmed.productionSettings.maxBudgetCny
+                val latestBudget = latest.productionSettings.maxBudgetCny
+                val budget = when {
+                    confirmedBudget.isFinite() && confirmedBudget > 0.0 -> confirmedBudget
+                    latestBudget.isFinite() && latestBudget > 0.0 -> latestBudget
+                    else -> 0.0
+                }
+                val options = latest.productionSettings.copy(maxBudgetCny = budget)
                 options to ComicBookPlanner.buildPendingBatchInputs(pid, selectedEpisodes, existing, chapterNumbers,
-                    options, requireVision = requireVision)
+                    options, maxBudgetCny = budget, requireVision = requireVision)
             }
         }.getOrElse {
             Toast.makeText(context, "无法读取制作计划：${it.message}", Toast.LENGTH_LONG).show()
@@ -154,6 +160,7 @@ internal fun AgentComicRuntime.startPlannedBatch(chapterNumbers: List<Int>, runI
             targetPanelCount = settings.targetPanelCount,
             enableQualityGate = settings.enableQualityGate,
             selectedCharacterNames = settings.selectedCharacterNames,
+            maxBudgetCny = settings.maxBudgetCny,
             draftOnly = settings.draftOnly,
             seed = settings.seed,
             aspectOverride = settings.aspectOverride,

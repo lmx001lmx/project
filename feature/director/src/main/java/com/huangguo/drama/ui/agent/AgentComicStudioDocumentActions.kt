@@ -233,3 +233,37 @@ internal fun AgentComicRuntime.applyBubbleStyleToChapter(bubble: ComicSpeechBubb
         }
     }
 }
+
+internal fun AgentComicRuntime.updateContinuity(expected: ComicChapter, notes: String) {
+    val store = comicBookStore ?: return
+    if (expected.projectId != pid || expected.id != activeComicChapter?.id) return
+    launchComicTask("更新承接设定") {
+        val updated = withContext(Dispatchers.IO) { store.updateContinuity(expected, notes) }
+        if (isCurrent() && activeComicChapter?.id == expected.id) {
+            activeComicChapter = updated
+            refreshComicSummaries(store)
+            Toast.makeText(context, "已保存章末承接设定", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+internal fun AgentComicRuntime.cleanupOldPanelRevisions(chapterId: String, keepLatestCount: Int = 2) {
+    val store = comicBookStore ?: return
+    launchComicTask("清理旧修订图") {
+        val protectedPaths = repository.comicDeletionProtectedPaths()
+        val deletedCount = withContext(Dispatchers.IO) {
+            store.cleanupOldPanelRevisions(pid, chapterId, keepLatestCount, protectedPaths)
+        }
+        if (isCurrent()) {
+            if (deletedCount > 0) {
+                if (activeComicChapter?.id == chapterId) {
+                    activeComicChapter = withContext(Dispatchers.IO) { store.loadChapter(pid, chapterId) }
+                }
+                refreshComicSummaries(store)
+                Toast.makeText(context, "已清理 $deletedCount 份旧修订图", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "暂无可清理的旧修订图", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}

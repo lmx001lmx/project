@@ -3,6 +3,11 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.ScriptChatProtocol
+import com.huangguo.drama.agent.confidentProviderKindFromUrl
+import com.huangguo.drama.agent.scriptChatProtocol
+import com.huangguo.drama.agent.scriptProviderAuthHeaders
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.data.chapterDisplayLabel
@@ -32,6 +37,7 @@ import kotlin.coroutines.coroutineContext
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.UnknownServiceException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -39,7 +45,8 @@ data class PreflightProfile(val profile: AgentModelProfile, val hasApiKey: Boole
 
 data class PreflightAgentSlots(
     val director: PreflightProfile? = null,
-    val vision: PreflightProfile? = null
+    val vision: PreflightProfile? = null,
+    val script: PreflightProfile? = null
 )
 
 enum class PreflightStatus {
@@ -102,11 +109,14 @@ class ProductionPreflightChecker(
         val imageItem = checkImageStage(imageConfig, probeRemote)
         val imageHostItem = checkImageHostStage(imageHostConfig)
 
-        val slotItems = agentSlots?.let {
-            listOf(
-                checkSlot(AgentModelSlot.DIRECTOR, it.director),
-                checkSlot(AgentModelSlot.VISION, it.vision)
-            )
+        val slotItems = agentSlots?.let { slots ->
+            buildList {
+                add(checkSlot(AgentModelSlot.DIRECTOR, slots.director))
+                if (slots.script != null) {
+                    add(checkSlot(AgentModelSlot.SCRIPT, slots.script))
+                }
+                add(checkSlot(AgentModelSlot.VISION, slots.vision))
+            }
         }.orEmpty()
         val baseItems = listOf(
             llmItem,
@@ -128,7 +138,10 @@ class ProductionPreflightChecker(
         } else {
             emptyList()
         }
-        val circuitBreakerItems = buildCircuitBreakerPreflightItems(circuitBreakerHealths)
+        val circuitBreakerItems = buildCircuitBreakerPreflightItems(
+            circuitBreakerHealths,
+            activeProviderIds(llmConfig, imageConfig, imageHostConfig, agentSlots)
+        )
         val allCloudKeysBlank = llmConfig.apiKey.isBlank() &&
             (imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isBlank())
         val cloudAuthItems = if (allCloudKeysBlank) {
@@ -166,6 +179,7 @@ class ProductionPreflightChecker(
                 imageItem.status != PreflightStatus.LOCAL_FALLBACK &&
                 imageHostItem.status != PreflightStatus.ERROR &&
                 slotItems.none { it.status == PreflightStatus.ERROR } &&
+                circuitBreakerItems.none { it.status == PreflightStatus.ERROR } &&
                 !hasPromptSafetyError &&
                 longFormItems.none { it.status == PreflightStatus.ERROR }
 
@@ -383,8 +397,43 @@ class ProductionPreflightChecker(
         )
     }
 
+    private fun activeProviderIds(
+        llmConfig: LlmModelConfig,
+        imageConfig: ImageModelConfig,
+        imageHostConfig: ImageHostConfig,
+        agentSlots: PreflightAgentSlots?
+    ): Set<String> = buildSet {
+        if (llmConfig.apiKey.isNotBlank()) {
+            add(
+                llmConfig.providerLabel.trim().ifEmpty {
+                    llmConfig.modelName.trim().ifBlank { "deepseek-chat" }
+                }
+            )
+        }
+        if (imageConfig.providerType != ImageProviderType.LOCAL_KEYFRAME && imageConfig.apiKey.isNotBlank()) {
+            add(imageConfig.providerType.id)
+        }
+        val uploadUrl = when {
+            imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE ->
+                imageHostConfig.uploadUrl.trim().ifBlank { ImageHostUploader.DEFAULT_LITTERBOX_UPLOAD_URL }
+            else -> imageHostConfig.uploadUrl.trim()
+        }
+        uploadUrl.toHttpUrlOrNull()?.host?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let {
+            add("image_host:$it")
+        }
+        listOfNotNull(
+            agentSlots?.director?.profile,
+            agentSlots?.script?.profile,
+            agentSlots?.vision?.profile
+        ).forEach { profile ->
+            profile.name.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            profile.modelName.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        }
+    }
+
     private fun buildCircuitBreakerPreflightItems(
-        circuitBreakerHealths: List<ProviderHealthStatus>
+        circuitBreakerHealths: List<ProviderHealthStatus>,
+        activeProviderIds: Set<String> = emptySet()
     ): List<PreflightCheckItem> {
         val openCircuits = circuitBreakerHealths.filter { it.state == CircuitState.OPEN }
         if (openCircuits.isEmpty()) return emptyList()
@@ -392,22 +441,37 @@ class ProductionPreflightChecker(
         val providerNames = openCircuits.joinToString("、") { health ->
             health.providerId.trim().ifBlank { "未知引擎" }
         }
-        val circuitDetails = openCircuits.joinToString("；") { health ->
+        fun describe(health: ProviderHealthStatus): String {
             val name = health.providerId.trim().ifBlank { "未知引擎" }
             val cooldownSec = ((health.remainingCooldownMs + 999L) / 1000L).coerceAtLeast(0L)
             val errorSuffix = health.lastError.trim()
                 .takeIf { it.isNotEmpty() }
                 ?.let { "，最近错误：$it" }
                 .orEmpty()
-            "$name（连续失败 ${health.consecutiveFailures} 次，剩余冷却 ${cooldownSec}s$errorSuffix）"
+            return "$name（连续失败 ${health.consecutiveFailures} 次，剩余冷却 ${cooldownSec}s$errorSuffix）"
         }
+        val circuitDetails = openCircuits.joinToString("；") { describe(it) }
+        val normalizedActive = activeProviderIds.map { it.lowercase(Locale.ROOT) }.toSet()
+        val activeOpen = openCircuits.filter { health ->
+            health.providerId.trim().lowercase(Locale.ROOT) in normalizedActive
+        }
+        val activePrefix = if (activeOpen.isNotEmpty()) {
+            "当前配置正在使用且处于冷却熔断态的服务：${activeOpen.joinToString("；") { describe(it) }}；"
+        } else {
+            ""
+        }
+        val blocked = activeOpen.isNotEmpty()
         return listOf(
             PreflightCheckItem(
                 stage = STAGE_CIRCUIT,
                 providerName = providerNames,
-                status = PreflightStatus.WARN,
-                detail = "检测到 ${openCircuits.size} 个模型服务处于冷却熔断态（OPEN）：$circuitDetails",
-                actionHint = "请检查服务限流和账户状态，或等待冷却后重试"
+                status = if (blocked) PreflightStatus.ERROR else PreflightStatus.WARN,
+                detail = "${activePrefix}检测到 ${openCircuits.size} 个模型服务处于冷却熔断态（OPEN）：$circuitDetails",
+                actionHint = if (blocked) {
+                    "当前配置命中的服务仍在熔断冷却中，请求会被立即拒绝；请等待冷却结束、检查限流与账户状态，或在熔断面板重置后再批量生成"
+                } else {
+                    "请检查服务限流和账户状态，或等待冷却后重试"
+                }
             )
         )
     }
@@ -496,7 +560,28 @@ class ProductionPreflightChecker(
                 actionHint = "请填写以 http:// 或 https:// 开头的绘图 Base URL"
             )
         }
-        if (!probeRemote || config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) {
+        if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) {
+            val missingModel = config.modelName.isBlank()
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_IMAGE,
+                    providerName = providerName,
+                    status = if (missingModel) PreflightStatus.WARN else PreflightStatus.READY,
+                    detail = if (missingModel) {
+                        "通义万相异步绘图缺少模型名称，且未验证远端鉴权"
+                    } else {
+                        "通义万相异步绘图配置完整（模型：${config.modelName.trim()}；异步任务接口不支持 /models 探测，未验证远端鉴权）"
+                    },
+                    actionHint = if (missingModel) {
+                        "请填写通义万相模型名称（如 wanx2.1-t2i-turbo）"
+                    } else {
+                        "可执行一次小尺寸试绘验证 API Key 与模型可用性"
+                    }
+                ),
+                baseUrl
+            )
+        }
+        if (!probeRemote) {
             return applyPublicCleartextWarningIfNeeded(
                 PreflightCheckItem(
                     stage = STAGE_IMAGE,
@@ -577,6 +662,34 @@ class ProductionPreflightChecker(
             )
         }
 
+        if (config.mode == ImageHostMode.CUSTOM_MULTIPART) {
+            val path = config.responseUrlJsonPath.trim()
+            val pathIssue = when {
+                path.isBlank() -> "未填写响应 URL 提取路径（responseUrlJsonPath），上传后将回退默认 data.url"
+                path.contains(' ') || path.startsWith('.') || path.endsWith('.') || path.contains("..") ->
+                    "响应 URL 提取路径格式可疑：$path"
+                else -> null
+            }
+            val authIssue = if (config.apiKey.isNotBlank() && config.authHeaderName.isBlank()) {
+                "已填写图床 API Key 但鉴权头名称为空，上传将不带鉴权头"
+            } else {
+                null
+            }
+            val warning = listOfNotNull(pathIssue, authIssue).joinToString("；")
+            if (warning.isNotEmpty()) {
+                return applyPublicCleartextWarningIfNeeded(
+                    PreflightCheckItem(
+                        stage = STAGE_IMAGE_HOST,
+                        providerName = providerName,
+                        status = PreflightStatus.WARN,
+                        detail = "图床配置存在潜在问题：$warning",
+                        actionHint = "请检查自定义图床的响应 JSON 路径与鉴权头配置"
+                    ),
+                    uploadUrl
+                )
+            }
+        }
+
         return applyPublicCleartextWarningIfNeeded(
             PreflightCheckItem(
                 stage = STAGE_IMAGE_HOST,
@@ -588,6 +701,48 @@ class ProductionPreflightChecker(
         )
     }
 
+    private fun modelsProbeUrl(baseUrl: String, protocol: ScriptChatProtocol): String {
+        val normalizedBase = baseUrl.trim().trimEnd('/').let { trimmed ->
+            when {
+                trimmed.endsWith("/chat/completions", ignoreCase = true) ->
+                    trimmed.dropLast("/chat/completions".length).trimEnd('/')
+                trimmed.endsWith("/images/generations", ignoreCase = true) ->
+                    trimmed.dropLast("/images/generations".length).trimEnd('/')
+                protocol == ScriptChatProtocol.ANTHROPIC -> when {
+                    trimmed.endsWith("/v1/messages", ignoreCase = true) ->
+                        trimmed.dropLast("/v1/messages".length).trimEnd('/')
+                    trimmed.endsWith("/messages", ignoreCase = true) ->
+                        trimmed.dropLast("/messages".length).trimEnd('/')
+                    else -> trimmed
+                }
+                protocol == ScriptChatProtocol.GEMINI -> {
+                    val modelsMarker = trimmed.indexOf("/models/", ignoreCase = true)
+                    when {
+                        modelsMarker >= 0 -> trimmed.substring(0, modelsMarker).trimEnd('/')
+                        trimmed.endsWith(":generateContent", ignoreCase = true) ->
+                            trimmed.substringBefore(":generateContent").trimEnd('/')
+                        else -> trimmed
+                    }
+                }
+                else -> trimmed
+            }
+        }
+        return when (protocol) {
+            ScriptChatProtocol.OPENAI -> "$normalizedBase/models"
+            ScriptChatProtocol.ANTHROPIC ->
+                if (normalizedBase.endsWith("/v1", ignoreCase = true)) "$normalizedBase/models"
+                else "$normalizedBase/v1/models"
+            ScriptChatProtocol.GEMINI ->
+                if (normalizedBase.endsWith("/v1beta", ignoreCase = true) ||
+                    normalizedBase.endsWith("/v1", ignoreCase = true)
+                ) {
+                    "$normalizedBase/models"
+                } else {
+                    "$normalizedBase/v1beta/models"
+                }
+        }
+    }
+
     private suspend fun probeModelsEndpoint(
         stage: String,
         providerName: String,
@@ -595,27 +750,22 @@ class ProductionPreflightChecker(
         apiKey: String,
         keyHintTarget: String
     ): PreflightCheckItem = withContext(Dispatchers.IO) {
-        val normalizedBase = baseUrl.trim().trimEnd('/').let { trimmed ->
-            when {
-                trimmed.endsWith("/chat/completions", ignoreCase = true) ->
-                    trimmed.dropLast("/chat/completions".length).trimEnd('/')
-                trimmed.endsWith("/images/generations", ignoreCase = true) ->
-                    trimmed.dropLast("/images/generations".length).trimEnd('/')
-                else -> trimmed
-            }
-        }
-        val probeUrl = "$normalizedBase/models"
+        val inferredKind = confidentProviderKindFromUrl(baseUrl)
+        val protocol = scriptChatProtocol(inferredKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
+        val probeUrl = modelsProbeUrl(baseUrl, protocol)
         val startMs = System.currentTimeMillis()
         if (!coroutineContext.isActive) {
             throw CancellationException("Preflight probe cancelled")
         }
         var cancelHandle: DisposableHandle? = null
         val result = try {
-            val request = Request.Builder()
+            val requestBuilder = Request.Builder()
                 .url(probeUrl)
                 .get()
-                .header("Authorization", "Bearer ${apiKey.trim()}")
-                .build()
+            scriptProviderAuthHeaders(protocol, apiKey).forEach { (name, value) ->
+                requestBuilder.header(name, value)
+            }
+            val request = requestBuilder.build()
 
             val call = probeClient.newCall(request)
             cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
@@ -749,10 +899,12 @@ class ProductionPreflightChecker(
                 PROMPT_SAFETY_WARN_PENALTY
             else -> 0
         }
-        val circuitBreakerPenalty = if (circuitBreakerItems.any { it.status == PreflightStatus.WARN }) {
-            CIRCUIT_BREAKER_WARN_PENALTY
-        } else {
-            0
+        val circuitBreakerPenalty = when {
+            circuitBreakerItems.any { it.status == PreflightStatus.ERROR } ->
+                CIRCUIT_BREAKER_ERROR_PENALTY
+            circuitBreakerItems.any { it.status == PreflightStatus.WARN } ->
+                CIRCUIT_BREAKER_WARN_PENALTY
+            else -> 0
         }
 
         val modelWeight = if (slotItems.isEmpty()) 40 else 30
@@ -824,6 +976,7 @@ class ProductionPreflightChecker(
         private const val PROMPT_SAFETY_ERROR_PENALTY = 20
         private const val PROMPT_SAFETY_WARN_PENALTY = 5
         private const val CIRCUIT_BREAKER_WARN_PENALTY = 5
+        private const val CIRCUIT_BREAKER_ERROR_PENALTY = 15
 
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "漫画绘图/参考图"

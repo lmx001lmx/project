@@ -1,7 +1,15 @@
 package com.huangguo.drama.ui.queue
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -14,6 +22,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.workbench.loadCurrentWorkerCheckpointUiItems
+import com.huangguo.drama.work.BackgroundDeviceState
 import com.huangguo.drama.work.BackgroundJobSpec
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
@@ -43,7 +52,9 @@ internal fun resolveWorkNameFromWorkInfo(info: WorkInfo): String =
 
 private fun WorkInfo.toQueueTaskItem(
     episodeTitleById: Map<String, String> = emptyMap(),
-    projectTitleById: Map<String, String> = emptyMap()
+    projectTitleById: Map<String, String> = emptyMap(),
+    policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+    device: BackgroundDeviceState = BackgroundDeviceState.UNKNOWN
 ): QueueTaskItem {
     val jobSpec = BackgroundJobSpec.fromTags(tags)
     val workName = resolveWorkNameFromWorkInfo(this)
@@ -96,7 +107,9 @@ private fun WorkInfo.toQueueTaskItem(
         state == WorkInfo.State.ENQUEUED ||
         state == WorkInfo.State.BLOCKED
     val waitingReason = if (state == WorkInfo.State.ENQUEUED) {
-        QueueWaitingReasonResolver.REASON_SYSTEM_SCHEDULING
+        QueueWaitingReasonResolver.resolvePrimaryReason(
+            policy, device, ignorePowerLimits = BatchGenerationScheduler.TAG_IGNORE_POWER_LIMITS in tags
+        )
     } else {
         ""
     }
@@ -143,7 +156,57 @@ private fun WorkInfo.toQueueTaskItem(
             ?: progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
             ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
             ?: targetId.takeIf { it in episodeTitleById }.orEmpty(),
-        isCancelled = state == WorkInfo.State.CANCELLED
+        isCancelled = state == WorkInfo.State.CANCELLED,
+        isPaused = state == WorkInfo.State.SUCCEEDED && paused,
+        isSucceeded = state == WorkInfo.State.SUCCEEDED && !paused
+    )
+}
+
+internal fun readBackgroundDeviceState(context: Context): BackgroundDeviceState {
+    var isCharging = false
+    var batteryPercent = -1
+    var isBatteryLow = false
+    runCatching {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (intent != null) {
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) {
+                batteryPercent = ((level.toLong() * 100L) / scale.toLong()).toInt().coerceIn(0, 100)
+            }
+            isBatteryLow = intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false)
+        }
+    }
+    var hasNetwork = true
+    var isMeteredNetwork = false
+    var isNetworkKnown = false
+    runCatching {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (manager != null) {
+            val activeNetwork = manager.activeNetwork
+            if (activeNetwork == null) {
+                isNetworkKnown = true
+                hasNetwork = false
+            } else {
+                val capabilities = manager.getNetworkCapabilities(activeNetwork)
+                if (capabilities != null) {
+                    isNetworkKnown = true
+                    hasNetwork = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    isMeteredNetwork = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            }
+        }
+    }
+    return BackgroundDeviceState(
+        isCharging = isCharging,
+        batteryPercent = batteryPercent,
+        isBatteryLow = isBatteryLow,
+        hasNetwork = hasNetwork,
+        isMeteredNetwork = isMeteredNetwork,
+        isNetworkKnown = isNetworkKnown
     )
 }
 
@@ -200,6 +263,30 @@ class QueueState internal constructor(
             }
         }
     }
+
+    fun cancelTask(targetKey: String) {
+        val matchedWork = work.firstOrNull { info ->
+            !info.state.isFinished && (info.id.toString() == targetKey ||
+                resolveWorkNameFromWorkInfo(info) == targetKey ||
+                info.tags.contains(targetKey))
+        } ?: run {
+            backgroundNotice = "任务状态已变化，请刷新队列"
+            return
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    BatchGenerationScheduler.cancel(context, matchedWork)
+                }
+            }
+            backgroundNotice = result.fold(
+                { cancelled ->
+                    if (cancelled) "后台任务已取消" else "任务状态已变化，请刷新队列"
+                },
+                { error -> "取消失败：${error.message.orEmpty()}" }
+            )
+        }
+    }
 }
 
 @Composable
@@ -223,7 +310,24 @@ fun rememberQueueState(
     val projectTitleById = remember(projects) {
         projects.associate { it.id to it.title }
     }
-    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById) {
+    var deviceState by remember(context) { mutableStateOf(readBackgroundDeviceState(context)) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                deviceState = readBackgroundDeviceState(context)
+            }
+        }
+        val registered = runCatching {
+            context.registerReceiver(receiver, IntentFilter().apply {
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(ConnectivityManager.CONNECTIVITY_ACTION)
+            })
+        }.isSuccess
+        onDispose {
+            if (registered) runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById, backgroundPolicy, deviceState) {
         batchWorkInfos
             .sortedBy { info ->
                 when (info.state) {
@@ -236,7 +340,9 @@ fun rememberQueueState(
             .map {
                 it.toQueueTaskItem(
                     episodeTitleById = episodeTitleById,
-                    projectTitleById = projectTitleById
+                    projectTitleById = projectTitleById,
+                    policy = backgroundPolicy,
+                    device = deviceState
                 )
             }
     }

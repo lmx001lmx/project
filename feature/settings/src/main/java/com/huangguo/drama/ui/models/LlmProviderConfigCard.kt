@@ -56,7 +56,7 @@ internal fun LlmProviderConfigCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(HuangguoIcons.CloudQueue, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("剧本与分镜编剧模型 (OpenAI 兼容接口)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("编剧大模型（OpenAI / Anthropic / Gemini 协议）", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
         OutlinedTextField(
             value = modelName,
@@ -69,14 +69,14 @@ internal fun LlmProviderConfigCard(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { credential.edit(baseUrl, it) },
-            label = { Text("API Key (未填则自动用本地爽剧节拍引擎)") },
+            label = { Text("API Key（未填则使用本地模板引擎）") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             colors = hubFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
         AdvancedConnectionParamsSection(
-            summaryHint = "Base URL：$baseUrl"
+            summaryHint = "Base URL（按域名自动识别 OpenAI / Anthropic / Gemini 协议）：$baseUrl"
         ) {
             OutlinedTextField(
                 value = baseUrl,

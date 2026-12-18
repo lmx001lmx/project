@@ -3,6 +3,7 @@ package com.huangguo.drama.ui.agent
 import androidx.compose.ui.graphics.Color
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.NovelAgentComicTools
+import com.huangguo.drama.agent.NovelAgentSkillAndCheckTools
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -82,7 +83,12 @@ internal fun buildPipelineStages(
         it.localImagePath.isNotBlank() || it.referenceImageUrl.isNotBlank()
     }
     val exportedEpisodeCount = episodes.count { it.exportedComicPath.isNotBlank() }
-    val hasExportedComic = exportedEpisodeCount > 0
+    val allEpisodesExported = episodes.isNotEmpty() && exportedEpisodeCount == episodes.size
+    val exportedProgressLabel = when {
+        episodes.isNotEmpty() && exportedEpisodeCount > 0 -> "$exportedEpisodeCount/${episodes.size} 章已导出"
+        exportedEpisodeCount > 0 -> "$exportedEpisodeCount 章已导出"
+        else -> null
+    }
 
     val parseStatus = resolveStageStatus(
         matching = invocations.filter {
@@ -104,7 +110,9 @@ internal fun buildPipelineStages(
     val inspectStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == RepositoryNovelToolExecutor.TOOL_INSPECT_VISUAL_CONSISTENCY ||
-                it.toolName == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY
+                it.toolName == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY ||
+                it.toolName == NovelAgentSkillAndCheckTools.TOOL_PREFLIGHT_CHECK_PRODUCTION ||
+                it.toolName == NovelAgentSkillAndCheckTools.TOOL_INSPECT_EPISODE_QUALITY
         },
         assetCompleted = false,
         isSessionRunning = isSessionRunning
@@ -113,21 +121,21 @@ internal fun buildPipelineStages(
         matching = invocations.filter {
             it.toolName == NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
         },
-        assetCompleted = hasExportedComic,
+        assetCompleted = allEpisodesExported,
         isSessionRunning = isSessionRunning
     )
     val panelStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS
         },
-        assetCompleted = hasExportedComic,
+        assetCompleted = allEpisodesExported,
         isSessionRunning = isSessionRunning
     )
     val bubbleStatus = resolveStageStatus(
         matching = invocations.filter {
             it.toolName == NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES
         },
-        assetCompleted = hasExportedComic,
+        assetCompleted = allEpisodesExported,
         isSessionRunning = isSessionRunning
     )
     val composeStatus = resolveStageStatus(
@@ -135,7 +143,7 @@ internal fun buildPipelineStages(
             it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_CHAPTER ||
                 it.toolName == NovelAgentComicTools.TOOL_EXPORT_COMIC_OMNIBUS
         },
-        assetCompleted = hasExportedComic,
+        assetCompleted = allEpisodesExported,
         isSessionRunning = isSessionRunning
     )
 
@@ -164,29 +172,25 @@ internal fun buildPipelineStages(
         PipelineStageItem(
             stepIndex = 4,
             title = "分镜改编",
-            detail = stageFallbackLabel(storyboardStatus),
+            detail = exportedProgressLabel ?: stageFallbackLabel(storyboardStatus),
             status = storyboardStatus
         ),
         PipelineStageItem(
             stepIndex = 5,
             title = "分格绘制",
-            detail = stageFallbackLabel(panelStatus),
+            detail = exportedProgressLabel ?: stageFallbackLabel(panelStatus),
             status = panelStatus
         ),
         PipelineStageItem(
             stepIndex = 6,
             title = "气泡对白",
-            detail = stageFallbackLabel(bubbleStatus),
+            detail = exportedProgressLabel ?: stageFallbackLabel(bubbleStatus),
             status = bubbleStatus
         ),
         PipelineStageItem(
             stepIndex = 7,
             title = "导出成书",
-            detail = if (exportedEpisodeCount > 0) {
-                "$exportedEpisodeCount 章已导出"
-            } else {
-                stageFallbackLabel(composeStatus)
-            },
+            detail = exportedProgressLabel ?: stageFallbackLabel(composeStatus),
             status = composeStatus
         )
     )

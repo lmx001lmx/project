@@ -16,11 +16,43 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class Wave12LifecycleAndImportTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun sharedTextSurvivesIntentConsumptionAndStoreRecreation() {
+        val cacheDir = temporaryFolder.newFolder()
+        val text = "第一章\n" + "角色与对白。".repeat(100_000)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val key = PendingSharedTextStore(cacheDir).save(text)
+        markExternalImportIntentConsumed(intent)
+
+        assertFalse(intent.hasExtra(Intent.EXTRA_TEXT))
+        val restored = PendingSharedTextStore(cacheDir)
+        assertEquals(text, restored.restore(key))
+        restored.remove(key)
+        assertNull(restored.restore(key))
+    }
+
+    @Test
+    fun sharedTextStoreRejectsUnsafeAndMissingKeys() {
+        val store = PendingSharedTextStore(temporaryFolder.newFolder())
+        assertNull(store.restore(null))
+        assertNull(store.restore("../outside.txt"))
+        assertNull(store.restore("00000000-0000-0000-0000-000000000000.txt"))
+        store.remove("../outside.txt")
+    }
 
     // --- ExternalImportCoordinator: URI extraction & duplicate-intent rotation guard ---
 
@@ -106,6 +138,12 @@ class Wave12LifecycleAndImportTest {
         assertEquals("md", resolveExternalImportExtension("outline.md", null))
         assertEquals("markdown", resolveExternalImportExtension("outline.markdown", null))
         assertEquals("zip", resolveExternalImportExtension("backup.zip", null))
+        assertEquals("html", resolveExternalImportExtension("book.HTML", null))
+        assertEquals("xhtml", resolveExternalImportExtension("book.xhtml", null))
+        assertEquals("html", resolveExternalImportExtension("attachment", "text/html"))
+        assertEquals("xhtml", resolveExternalImportExtension("attachment", "application/xhtml+xml"))
+        assertEquals("md", resolveExternalImportExtension("attachment", "text/x-markdown"))
+        assertEquals("zip", resolveExternalImportExtension("attachment", "application/x-zip-compressed"))
 
         // MIME fallback when display name lacks a known extension
         assertEquals("zip", resolveExternalImportExtension("attachment", "application/zip"))

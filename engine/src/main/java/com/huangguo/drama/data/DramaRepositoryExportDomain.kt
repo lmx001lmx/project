@@ -13,6 +13,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import com.huangguo.drama.domain.StoryboardMarkdownCodec
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -436,12 +437,10 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
                 ?.let { repoJson.encodeToString(it) }
         }
 
-        val projectArcJson = runCatching {
-            sidecarCandidateDirs
-                .map { dir -> ProjectArcStore(dir).getArcConfig(projectId) }
-                .firstOrNull { it.arcs.isNotEmpty() }
-                ?.let { repoJson.encodeToString(it) }
-        }.getOrNull()
+        val projectArcJson = sidecarCandidateDirs
+            .map { dir -> ProjectArcStore(dir).getArcConfig(projectId) }
+            .firstOrNull { it.arcs.isNotEmpty() }
+            ?.let { repoJson.encodeToString(it) }
 
         val comics = comicBookStore
         SidecarExportBundle(
@@ -1030,10 +1029,30 @@ suspend fun DramaRepository.restoreImportedSidecar(
             if (decoded.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     val variantStore = CharacterVariantStore(sidecarRootDir)
-                    decoded.forEach { variant ->
-                        if (variant.characterId.isNotBlank() && variant.label.isNotBlank()) {
-                            variantStore.upsertVariant(variant.copy(projectId = newProjectId))
+                    val existingById = variantStore.variantsForMutation(newProjectId).associateBy { it.id }
+                    val touchedIds = linkedSetOf<String>()
+                    try {
+                        decoded.forEach { variant ->
+                            if (variant.characterId.isNotBlank() && variant.label.isNotBlank()) {
+                                val normalizedId = variant.id.trim().ifEmpty { UUID.randomUUID().toString() }
+                                touchedIds += normalizedId
+                                variantStore.upsertVariant(
+                                    variant.copy(id = normalizedId, projectId = newProjectId)
+                                )
+                            }
                         }
+                    } catch (t: Throwable) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            touchedIds.forEach { id ->
+                                val previous = existingById[id]
+                                if (previous != null) {
+                                    runCatching { variantStore.upsertVariant(previous) }
+                                } else {
+                                    runCatching { variantStore.deleteVariant(newProjectId, id) }
+                                }
+                            }
+                        }
+                        throw t
                     }
                 }
             }
@@ -1083,69 +1102,14 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
         episodeShotsMap[ep.id] = shotsByEpisodeId[ep.id].orEmpty()
     }
 
-    val markdown = buildString {
-        appendLine("# ${project.title} — 分镜脚本文档")
-        appendLine()
-        appendLine("## 项目元信息")
-        appendLine("- **项目 ID**：`${project.id}`")
-        appendLine("- **题材类型**：${project.genre.label}")
-        appendLine("- **画幅比例**：${project.aspectRatio}")
-        appendLine("- **视觉风格**：${project.visualStyle}")
-        appendLine("- **核心梗概**：${project.logline}")
-        appendLine()
-        appendLine("## Story Bible 摘要")
-        if (project.storyBibleNotes.isNotBlank()) {
-            appendLine(project.storyBibleNotes.trim())
-            appendLine()
-        } else {
-            appendLine("（暂无全书圣经备注）")
-            appendLine()
-        }
-        if (characters.isNotEmpty()) {
-            appendLine("### 角色卡（${characters.size}）")
-            characters.forEach { c ->
-                appendLine("- **${c.name}**（${c.roleTag}）：外貌「${c.appearancePrompt}」，服装「${c.wardrobePrompt}」")
-            }
-            appendLine()
-        }
-        if (scenes.isNotEmpty()) {
-            appendLine("### 场景卡（${scenes.size}）")
-            scenes.forEach { s ->
-                appendLine("- **${s.name}**：环境「${s.environmentPrompt}」，光影「${s.lightingStyle}」")
-            }
-            appendLine()
-        }
-
-        targetEpisodes.forEach { ep ->
-            val epTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}章" }
-            appendLine("## 第${ep.episodeNumber}章：$epTitle")
-            if (ep.synopsis.isNotBlank()) {
-                appendLine("> 剧情梗概：${ep.synopsis.trim()}")
-                appendLine()
-            }
-            if (ep.hookEnding.isNotBlank()) {
-                appendLine("> 尾钩悬念：${ep.hookEnding.trim()}")
-                appendLine()
-            }
-            val shots = episodeShotsMap[ep.id].orEmpty()
-            appendLine("| 镜号 | 景别 | 画面描述 | 旁白 | 对白 |")
-            appendLine("| --- | --- | --- | --- | --- |")
-            if (shots.isEmpty()) {
-                appendLine("| - | - | （本章节暂无分镜） | - | - |")
-            } else {
-                shots.forEach { shot ->
-                    val scaleLabel = shot.scale.label
-                    appendLine(
-                        "| #${shot.shotIndex} | ${escapeMarkdownCell(scaleLabel)} | " +
-                            "${escapeMarkdownCell(shot.visualPrompt)} | " +
-                            "${escapeMarkdownCell(shot.narration)} | " +
-                            "${escapeMarkdownCell(shot.dialogue)} |"
-                    )
-                }
-            }
-            appendLine()
-        }
-    }
+    val markdown = StoryboardMarkdownCodec.encode(
+        project = project,
+        episodes = targetEpisodes,
+        shotsByEpisodeId = episodeShotsMap,
+        characters = characters,
+        scenes = scenes,
+        storyBibleNotes = project.storyBibleNotes
+    )
 
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
@@ -1484,15 +1448,6 @@ internal fun DramaRepository.escapeHtml(raw: String): String = raw
     .replace(">", "&gt;")
     .replace("\"", "&quot;")
     .replace("'", "&#39;")
-
-internal fun DramaRepository.escapeMarkdownCell(raw: String): String {
-    val cleaned = raw.trim()
-        .replace("\r\n", " ")
-        .replace("\n", " ")
-        .replace("\r", " ")
-        .replace("|", "\\|")
-    return cleaned.ifBlank { "-" }
-}
 
 fun DramaRepository.resolveBestCoverBackdrop(
     shots: List<StoryboardShot>,

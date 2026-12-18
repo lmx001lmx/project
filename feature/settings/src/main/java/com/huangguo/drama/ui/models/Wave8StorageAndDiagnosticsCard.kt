@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.OrphanedStorageReport
+import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
@@ -47,7 +48,10 @@ fun Wave8StorageAndDiagnosticsCard(
     onScanOrphanedStorage: () -> Unit,
     onCleanupOrphanedStorage: (OrphanedStorageReport) -> Unit,
     onExportDiagnosticBundle: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
+    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
+    onNotice: (String) -> Unit = {}
 ) {
     val report = state.storageReport
     val storageBusy = state.isScanningStorage || state.isCleaningStorage
@@ -176,6 +180,15 @@ fun Wave8StorageAndDiagnosticsCard(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+        }
+
+        if (onInspectStorageUsage != null || onCleanupOrphanedTempFiles != null) {
+            HorizontalDivider(color = Wave8CardBorder)
+            LocalStorageUsageSection(
+                onInspectStorageUsage = onInspectStorageUsage,
+                onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
+                onNotice = onNotice
+            )
         }
 
         HorizontalDivider(color = Wave8CardBorder)

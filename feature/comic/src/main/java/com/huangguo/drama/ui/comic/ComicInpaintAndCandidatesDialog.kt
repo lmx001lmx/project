@@ -136,6 +136,8 @@ fun ComicInpaintAndCandidatesDialog(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var submittingMask by remember(panel.id) { mutableStateOf(false) }
+    // 提交蒙版或抽卡/选用进行中时禁止关闭，避免任务半途丢失结果或状态错乱。
+    val closeLocked = isBusy || submittingMask
     var tab by remember(panel.id, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var brushRadiusDp by remember { mutableFloatStateOf(22f) }
     var instruction by remember { mutableStateOf("") }
@@ -174,7 +176,7 @@ fun ComicInpaintAndCandidatesDialog(
         }
     }
 
-    StudioBottomSheet(onDismiss = onDismiss) {
+    StudioBottomSheet(onDismiss = { if (!closeLocked) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -205,7 +207,7 @@ fun ComicInpaintAndCandidatesDialog(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = { if (!closeLocked) onDismiss() }, enabled = !closeLocked) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -471,7 +473,7 @@ fun ComicInpaintAndCandidatesDialog(
                             Spacer(modifier = Modifier.weight(1f))
                             Button(
                                 onClick = { onGenerateCandidates(panel.id, candidateCount) },
-                                enabled = !isBusy,
+                                enabled = !closeLocked,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
@@ -559,7 +561,7 @@ fun ComicInpaintAndCandidatesDialog(
                                     } else {
                                         OutlinedButton(
                                             onClick = { onSelectCandidate(panel.id, cand.id) },
-                                            enabled = !isBusy,
+                                            enabled = !closeLocked,
                                             shape = RoundedCornerShape(999.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
@@ -580,7 +582,7 @@ fun ComicInpaintAndCandidatesDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = { if (!closeLocked) onDismiss() }, enabled = !closeLocked) {
                         Text("关闭", color = HuangguoColors.TextSecondary)
                     }
                     if (tab == 0) {
@@ -666,7 +668,7 @@ fun ComicInpaintAndCandidatesDialog(
         ComicCandidateLightboxDialog(
             panel = panel,
             candidateId = candidateId,
-            isBusy = isBusy,
+            isBusy = closeLocked,
             onDismiss = { previewCandidateId = null },
             onCandidateChange = { previewCandidateId = it },
             onSelectCandidate = onSelectCandidate
@@ -769,7 +771,7 @@ private fun ComicCandidateLightboxDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -875,7 +877,7 @@ private fun ComicCandidateLightboxDialog(
                         Text("重置缩放", fontSize = 12.sp)
                     }
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = { if (!isBusy) onDismiss() }, enabled = !isBusy) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭候选大图", tint = Color.White)
                 }
             }

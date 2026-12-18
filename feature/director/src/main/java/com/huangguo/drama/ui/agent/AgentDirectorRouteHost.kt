@@ -7,6 +7,12 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,11 +26,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.work.WorkManager
+import coil.compose.AsyncImage
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.NovelAgentCore
@@ -41,6 +55,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BackgroundJobSpec
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -65,6 +80,7 @@ fun rememberAgentDirectorRoute(
     comicGenerationPipeline: ComicGenerationPipeline? = null,
     projects: List<DramaProject>,
     onImportNovelFile: () -> Unit,
+    isImportingNovel: Boolean = false,
     onOpenProjectStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
@@ -78,8 +94,8 @@ fun rememberAgentDirectorRoute(
     val scope = rememberCoroutineScope()
     val sessionState by agentCore.sessionState.collectAsState()
     val registryState by modelSlotStore.registryState.collectAsState()
-    val comicRequiresVision = registryState.profileFor(AgentModelSlot.VISION) != null
     val configuredKeyAliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
+    val comicRequiresVision = registryState.profileFor(AgentModelSlot.VISION)?.credentialsReady(configuredKeyAliases) == true
 
     val activeProjectId = sessionState.projectId
     val activeProject = remember(projects, activeProjectId) {
@@ -110,6 +126,7 @@ fun rememberAgentDirectorRoute(
     }
     val validExports by exportFlow.collectAsState(initial = emptyList())
     var historyRevision by remember { mutableStateOf(0L) }
+    var imagePreview by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val characters by remember(resolvedProjectId) {
         if (resolvedProjectId.isNotBlank()) repository.observeCharacters(resolvedProjectId) else flowOf(emptyList<CharacterAsset>())
@@ -274,7 +291,12 @@ fun rememberAgentDirectorRoute(
         scope.launch {
             try {
                 runCatchingCancellable { action() }.onFailure {
-                    Toast.makeText(context, "提交审批失败，请重试", Toast.LENGTH_LONG).show()
+                    val message = if (agentCore.sessionState.value.pendingApproval?.kind == ApprovalKind.BUDGET_LIMIT) {
+                        "旧费用确认已退役，请直接发送新指令继续"
+                    } else {
+                        "提交审批失败，请重试"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
             } finally {
                 submittingApproval = false
@@ -282,8 +304,43 @@ fun rememberAgentDirectorRoute(
         }
     }
 
+    fun resolveExportTitle(path: String): String {
+        val matched = validExports.firstOrNull { it.exportedComicPath.trim() == path }
+        if (matched != null) {
+            return "第 ${matched.episodeNumber} 章 · ${matched.title.ifBlank { "漫画成品" }}"
+        }
+        return path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "漫画成品" }
+    }
+
     return {
         runtime.AgentComicRouteDialogs()
+        imagePreview?.let { (previewPath, previewTitle) ->
+            AlertDialog(
+                onDismissRequest = { imagePreview = null },
+                title = { Text(previewTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    val model = remember(previewPath) { resolveAgentImageModel(previewPath) }
+                    Box(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 480.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (model != null) {
+                            AsyncImage(
+                                model = model,
+                                contentDescription = previewTitle,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 480.dp)
+                            )
+                        } else {
+                            Text("图片暂不可用", color = HuangguoColors.TextMuted, fontSize = 13.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { imagePreview = null }) { Text("关闭") }
+                }
+            )
+        }
 
         AgentDirectorScreen(
             sessionState = sessionState,
@@ -292,6 +349,7 @@ fun rememberAgentDirectorRoute(
             onComicProjectOpened = onComicProjectOpened,
             projects = projects,
             activeProject = activeProject,
+            isImportingNovel = isImportingNovel,
             episodes = episodes.filter { it.projectId == resolvedProjectId },
             validExports = validExports.filter { it.projectId == resolvedProjectId && it in episodes },
             verifyExport = { ep ->
@@ -319,6 +377,24 @@ fun rememberAgentDirectorRoute(
                 }
             },
             onImportNovelFile = onImportNovelFile,
+            onDeleteProject = { projectId ->
+                scope.launch {
+                    runCatchingCancellable { repository.deleteProject(projectId) }
+                        .onSuccess {
+                            historyRevision++
+                            if (agentCore.sessionState.value.projectId == projectId) {
+                                agentCore.createNewSession()
+                            }
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                "删除作品失败：${err.message ?: "请稍后重试"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                }
+            },
             submittingApproval = submittingApproval,
             onRespondApproval = { requestId, approved, feedback ->
                 submitApproval { agentCore.respondToApproval(requestId, approved, feedback) }
@@ -360,49 +436,72 @@ fun rememberAgentDirectorRoute(
                     Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
                 } else {
                     scope.launch {
-                        val intentResult = withContext(Dispatchers.IO) {
-                            runCatchingCancellable {
-                                if (trimmed.startsWith("content://", ignoreCase = true)) {
-                                    val resolvedUri = Uri.parse(trimmed)
-                                    val mimeType = context.contentResolver.getType(resolvedUri)
-                                        ?: ComicShareHelper.resolveComicMimeType(trimmed)
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(resolvedUri, mimeType)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        clipData = ClipData.newRawUri("漫画成品", resolvedUri)
-                                    }
-                                    Intent.createChooser(intent, "打开漫画成品").apply {
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        clipData = ClipData.newRawUri("漫画成品", resolvedUri)
-                                    }
-                                } else {
-                                    val parsedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
-                                        runCatching { Uri.parse(trimmed).path }.getOrNull()
-                                            ?: trimmed.removePrefix("file://")
-                                    } else {
-                                        trimmed
-                                    }
-                                    val file = File(parsedPath)
-                                    check(file.exists()) { "漫画成品文件不存在或尚未生成" }
-                                    ComicShareHelper.buildViewIntent(
-                                        context = context,
-                                        file = file,
-                                        chooserTitle = "打开漫画成品"
-                                    ).getOrThrow()
-                                }
+                        val isContentUri = trimmed.startsWith("content://", ignoreCase = true)
+                        val mimeType = withContext(Dispatchers.IO) {
+                            if (isContentUri) {
+                                context.contentResolver.getType(Uri.parse(trimmed))
+                                    ?: ComicShareHelper.resolveComicMimeType(trimmed)
+                            } else {
+                                ComicShareHelper.resolveComicMimeType(trimmed)
                             }
                         }
-                        intentResult.onSuccess { chooserIntent ->
-                            runCatching { context.startActivity(chooserIntent) }.onFailure { err ->
-                                Toast.makeText(context, "无法打开阅读器：${err.message}", Toast.LENGTH_SHORT).show()
-                            }
-                        }.onFailure { err ->
-                            val msg = if (err is IllegalStateException && err.message == "漫画成品文件不存在或尚未生成") {
-                                "漫画成品文件不存在或尚未生成"
+                        if (mimeType.startsWith("image/", ignoreCase = true)) {
+                            val filePath = if (isContentUri) {
+                                null
+                            } else if (trimmed.startsWith("file://", ignoreCase = true)) {
+                                runCatching { Uri.parse(trimmed).path }.getOrNull()
+                                    ?: trimmed.removePrefix("file://")
                             } else {
-                                "无法打开阅读器：${err.message}"
+                                trimmed
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (filePath != null && !File(filePath).exists()) {
+                                Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
+                            } else {
+                                imagePreview = trimmed to resolveExportTitle(trimmed)
+                            }
+                        } else {
+                            val intentResult = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    if (isContentUri) {
+                                        val resolvedUri = Uri.parse(trimmed)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(resolvedUri, mimeType)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
+                                        }
+                                        Intent.createChooser(intent, "打开漫画成品").apply {
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            clipData = ClipData.newRawUri("漫画成品", resolvedUri)
+                                        }
+                                    } else {
+                                        val parsedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
+                                            runCatching { Uri.parse(trimmed).path }.getOrNull()
+                                                ?: trimmed.removePrefix("file://")
+                                        } else {
+                                            trimmed
+                                        }
+                                        val file = File(parsedPath)
+                                        check(file.exists()) { "漫画成品文件不存在或尚未生成" }
+                                        ComicShareHelper.buildViewIntent(
+                                            context = context,
+                                            file = file,
+                                            chooserTitle = "打开漫画成品"
+                                        ).getOrThrow()
+                                    }
+                                }
+                            }
+                            intentResult.onSuccess { chooserIntent ->
+                                runCatching { context.startActivity(chooserIntent) }.onFailure { err ->
+                                    Toast.makeText(context, "无法打开阅读器：${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }.onFailure { err ->
+                                val msg = if (err is IllegalStateException && err.message == "漫画成品文件不存在或尚未生成") {
+                                    "漫画成品文件不存在或尚未生成"
+                                } else {
+                                    "无法打开阅读器：${err.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -557,6 +656,26 @@ fun rememberAgentDirectorRoute(
                         Toast.makeText(context, "已恢复默认技能：$name", Toast.LENGTH_SHORT).show()
                     }.onFailure { err ->
                         Toast.makeText(context, err.message ?: "恢复失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onResetAllBuiltIns = {
+                val store = skillStore ?: return@AgentDirectorScreen
+                scope.launch {
+                    val failedNames = withContext(Dispatchers.IO) {
+                        AgentSkillStore.defaultBuiltInSkills().mapNotNull { skill ->
+                            store.resetBuiltInSkill(skill.name).exceptionOrNull()?.let { skill.name }
+                        }
+                    }
+                    reloadSkills()
+                    if (failedNames.isEmpty()) {
+                        Toast.makeText(context, "已恢复全部内置技能默认", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "部分内置技能恢复失败：${failedNames.joinToString("、")}",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             },

@@ -167,6 +167,51 @@ suspend fun DramaRepository.recoverCharacterRewrites() = characterRewriteMutex.w
     finishCharacterRewrites(null)
 }
 
+internal suspend fun <T> DramaRepository.withCharacterVariantMutation(projectId: String, change: suspend () -> T): T =
+    trashLock(projectId).withLock {
+        characterRewriteMutex.withLock {
+            finishCharacterRewrites(projectId)
+            check(dao.getProject(projectId) != null) { "项目已删除" }
+            change()
+        }
+    }
+
+suspend fun DramaRepository.saveCharacterVariant(variant: com.huangguo.drama.data.local.CharacterVisualVariant) =
+    withContext(Dispatchers.IO) {
+        withCharacterVariantMutation(variant.projectId) {
+            runInRoomTransaction {
+                check(dao.getCharacter(variant.characterId)?.projectId == variant.projectId) { "角色已删除或不属于当前项目" }
+                require(variant.startEpisodeIndex > 0 && (variant.endEpisodeIndex == null ||
+                    variant.endEpisodeIndex >= variant.startEpisodeIndex)) { "话数范围无效" }
+                require(variant.boundShotIds.all { dao.getShot(it)?.projectId == variant.projectId }) { "绑定的分镜已删除或不属于当前项目" }
+                val store = CharacterVariantStore(sidecarRootDir)
+                val existing = store.variantsForMutation(variant.projectId).find { it.id == variant.id }
+                check(existing == null || existing.characterId == variant.characterId) { "变体不属于当前角色" }
+                store.upsertVariant(variant)
+            }
+        }
+    }
+
+suspend fun DramaRepository.deleteCharacterVariant(projectId: String, characterId: String, variantId: String) =
+    withContext(Dispatchers.IO) {
+        withCharacterVariantMutation(projectId) {
+            check(dao.getCharacter(characterId)?.projectId == projectId) { "角色已删除或不属于当前项目" }
+            val store = CharacterVariantStore(sidecarRootDir)
+            val existing = store.variantsForMutation(projectId).find { it.id == variantId }
+            check(existing == null || existing.characterId == characterId) { "变体不属于当前角色" }
+            store.deleteVariant(projectId, variantId)
+        }
+    }
+
+internal suspend fun DramaRepository.removeDeletedShotVariantBindings(projectId: String, shotIds: Set<String>) = characterRewriteMutex.withLock {
+    finishCharacterRewrites(projectId)
+    characterVariantStores().forEach { it.removeShotBindings(projectId, shotIds) }
+}
+
+internal suspend fun DramaRepository.purgeDeletedCharacterVariants(projectId: String) = characterRewriteMutex.withLock {
+    characterVariantStores().forEach { it.deleteProjectVariants(projectId) }
+}
+
 internal suspend fun <T> DramaRepository.withCharacterRemoval(
     projectId: String, source: String, target: String?, change: suspend () -> T
 ): T = characterRewriteMutex.withLock {

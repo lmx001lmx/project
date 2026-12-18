@@ -14,7 +14,16 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.ScriptChatProtocol
+import com.huangguo.drama.agent.anthropicMessagesEndpoint
+import com.huangguo.drama.agent.extractScriptFinishReason
+import com.huangguo.drama.agent.extractScriptResponseText
+import com.huangguo.drama.agent.geminiGenerateContentEndpoint
+import com.huangguo.drama.agent.inferLlmProviderKind
 import com.huangguo.drama.agent.putOpenAiGenerationOptions
+import com.huangguo.drama.agent.scriptChatProtocol
+import com.huangguo.drama.agent.scriptProviderAuthHeaders
+import com.huangguo.drama.agent.toScriptProtocolBody
 import kotlinx.serialization.json.JsonObjectBuilder
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
@@ -22,6 +31,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -43,6 +53,7 @@ import okio.ByteString.Companion.encodeUtf8
 import java.util.UUID
 import java.util.logging.Logger
 import kotlin.math.round
+import kotlin.random.Random
 
 object FlexibleIntSerializer : KSerializer<Int> {
     private val NUMBER_TOKEN_REGEX = Regex("-?\\d+(?:\\.\\d+)?")
@@ -218,6 +229,40 @@ class LlmScriptGenerator(
         }.toString()
     }
 
+    /**
+     * Wire protocol of a script request: the bound slot profile when the request runs inside the
+     * agent execution context, otherwise what the configured base URL actually speaks.
+     */
+    private suspend fun scriptProtocolFor(config: LlmModelConfig): ScriptChatProtocol {
+        val execution = currentCoroutineContext()[AgentExecutionConfig]
+        val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
+        return scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+    }
+
+    private suspend fun scriptEndpoint(config: LlmModelConfig): String =
+        when (scriptProtocolFor(config)) {
+            ScriptChatProtocol.OPENAI -> {
+                val base = support.normalizeBaseUrl(config.baseUrl)
+                if (base.endsWith("/chat/completions", ignoreCase = true)) base else "$base/chat/completions"
+            }
+            ScriptChatProtocol.ANTHROPIC -> anthropicMessagesEndpoint(config.baseUrl)
+            ScriptChatProtocol.GEMINI -> geminiGenerateContentEndpoint(
+                config.baseUrl,
+                config.modelName.ifBlank { "deepseek-chat" }
+            )
+        }
+
+    private fun scriptBackoffDelayMs(attempt: Int, retryAfterMs: Long?): Long {
+        val retryAfter = retryAfterMs?.takeIf { it > 0 }
+        if (retryAfter != null) return retryAfter.coerceAtMost(SCRIPT_MAX_BACKOFF_MS)
+        val exponential = SCRIPT_BASE_BACKOFF_MS * (1L shl attempt)
+        return (exponential + Random.nextLong(100, 450)).coerceAtMost(SCRIPT_MAX_BACKOFF_MS)
+    }
+
+    /** 401 / 402 / 403 are configuration failures: falling back to an offline script would hide them. */
+    private fun Throwable.isFatalProviderAuthFailure(): Boolean =
+        this is AdapterException && httpCode in FATAL_PROVIDER_AUTH_CODES
+
     private suspend fun postScriptRequest(
         budgetGate: (suspend (Double, String) -> Unit)?,
         config: LlmModelConfig,
@@ -229,9 +274,34 @@ class LlmScriptGenerator(
         val label = "$action($model)"
         val estimate = estimateModelRequestCny(body.length)
         val providerId = config.providerLabel.trim().ifEmpty { model }
+        val execution = currentCoroutineContext()[AgentExecutionConfig]
+        val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
+        val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+        // The OpenAI-compatible body is posted byte-for-byte; only the native protocols are translated.
+        val requestBody = if (protocol == ScriptChatProtocol.OPENAI) {
+            body
+        } else {
+            val parsed = JsonPathExtractor.parseOrNull(body) as? JsonObject
+                ?: throw AdapterException(0, "编剧请求体无法解析为 JSON 对象，已拒绝按错误协议发送")
+            parsed.toScriptProtocolBody(protocol, profile).toString()
+        }
+        val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
         val send: suspend () -> HttpCallResult = {
+            // One permit and one billing reservation cover every attempt of this request.
             circuitBreaker.withProviderRequest(providerId, support) {
-                support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+                var resp = support.postJson(endpoint, requestBody, headers)
+                var attempt = 0
+                while ((resp.code == 429 || resp.code == 503) && attempt < SCRIPT_MAX_RETRIES) {
+                    val submission = currentCoroutineContext()[ModelSubmission]
+                    // An unresolved submission may already have been charged upstream; never replay it.
+                    if (submission?.unresolved == true) break
+                    val delayMs = scriptBackoffDelayMs(attempt, resp.retryAfterMs)
+                    submission?.prepareRetry()
+                    delay(delayMs)
+                    attempt++
+                    resp = support.postJson(endpoint, requestBody, headers)
+                }
+                resp
             }
         }
         (budgetGate ?: defaultBudgetGate)?.invoke(estimate, label)
@@ -290,12 +360,7 @@ class LlmScriptGenerator(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(llmConfig.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
-            }
+            val endpoint = scriptEndpoint(llmConfig)
             val isNovelAdaptationMode = premise.length >= NOVEL_ADAPTATION_MIN_LENGTH
             val charSummary = if (characters.isEmpty()) {
                 "请严格从原文/梗概中提取真实出场人物，严禁杜撰不存在的角色"
@@ -415,6 +480,7 @@ class LlmScriptGenerator(
         } catch (be: BudgetExceededException) {
             throw be
         } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) throw err
             buildStructuredOfflineScript(
                 projectId = projectId,
                 title = title,
@@ -487,12 +553,7 @@ class LlmScriptGenerator(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(config.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
-            }
+            val endpoint = scriptEndpoint(config)
             val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
@@ -674,6 +735,7 @@ class LlmScriptGenerator(
         } catch (be: BudgetExceededException) {
             throw be
         } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) throw err
             buildOfflineEpisodeContinuation(
                 project = project,
                 nextEpisodeNumber = nextEpisodeNumber,
@@ -763,12 +825,7 @@ class LlmScriptGenerator(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(config.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
-            }
+            val endpoint = scriptEndpoint(config)
             val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
             val characterContext = if (characters.isEmpty()) {
@@ -954,6 +1011,7 @@ class LlmScriptGenerator(
         } catch (be: BudgetExceededException) {
             throw be
         } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) throw err
             buildOfflineSplitEpisodes(
                 project = project,
                 novelText = trimmedNovel,
@@ -1065,6 +1123,7 @@ class LlmScriptGenerator(
         } catch (be: BudgetExceededException) {
             throw be
         } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) throw err
             buildFaithfulOfflineChapterBundle(
                 project = project,
                 chapterNumber = safeChapterNumber,
@@ -1250,6 +1309,7 @@ class LlmScriptGenerator(
                 } catch (be: BudgetExceededException) {
                     throw be
                 } catch (err: Exception) {
+                    if (err.isFatalProviderAuthFailure()) throw err
                     fallbackCount++
                     buildFaithfulOfflineChapterBundle(
                         project = project,
@@ -1404,10 +1464,12 @@ class LlmScriptGenerator(
             if (!resp.isSuccessful) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             val json = resp.parsedJson as? JsonObject
                 ?: throw AdapterException(resp.code, "LLM ${action}返回非 JSON 对象响应", resp.body)
-            val content = JsonPathExtractor.firstNonBlank(json, "choices[0].message.content", "output.text")
+            val protocol = scriptProtocolFor(config)
+            val content = extractScriptResponseText(json, protocol)
             if (content.isBlank()) throw AdapterException(resp.code, "LLM ${action}返回空文本内容", resp.body)
             val extracted = extractJsonPayloadWithStatus(content)
-            val truncated = extracted.wasTruncatedRepaired || extractFinishReason(json).equals("length", ignoreCase = true)
+            val truncated = extracted.wasTruncatedRepaired ||
+                extractScriptFinishReason(json, protocol).equals("length", ignoreCase = true)
             if (truncated) logger.warning("$action: LLM JSON output was truncated")
             val response = if (splitNovel) {
                 val split = parseSplitNovelBundle(extracted.json, alreadyExtracted = true)
@@ -1441,12 +1503,7 @@ class LlmScriptGenerator(
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         maxTailContinuationRounds: Int = MAX_TAIL_CONTINUATION_ROUNDS
     ): GeneratedScriptBundle {
-        val base = support.normalizeBaseUrl(config.baseUrl)
-        val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-            base
-        } else {
-            "$base/chat/completions"
-        }
+        val endpoint = scriptEndpoint(config)
 
         val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
         val characterContext = if (existingCharacters.isEmpty()) {
@@ -1652,6 +1709,7 @@ class LlmScriptGenerator(
                 } catch (be: BudgetExceededException) {
                     throw be
                 } catch (retryErr: Exception) {
+                    if (retryErr.isFatalProviderAuthFailure()) throw retryErr
                     logger.warning("adaptSingleChapterChunkRemote: tail retry round $round failed: ${safeFailure(retryErr, config.apiKey)}")
                     null
                 }
@@ -2507,12 +2565,7 @@ class LlmScriptGenerator(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(config.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
-            }
+            val endpoint = scriptEndpoint(config)
 
             val boundedSample = if (trimmedSample.length > MAX_STORY_BIBLE_SAMPLE_CHARS) {
                 val headLen = MAX_STORY_BIBLE_SAMPLE_CHARS * 2 / 3
@@ -2558,11 +2611,7 @@ class LlmScriptGenerator(
 
             val respJson = resp.parsedJson as? JsonObject
                 ?: throw AdapterException(resp.code, "世界观提炼返回非 JSON 对象响应", resp.body)
-            val rawContent = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
+            val rawContent = extractScriptResponseText(respJson, scriptProtocolFor(config))
             val cleaned = stripReasoningThinkBlocks(rawContent).trim()
             if (cleaned.isBlank()) {
                 localResult()
@@ -2574,8 +2623,8 @@ class LlmScriptGenerator(
             throw ce
         } catch (be: BudgetExceededException) {
             Result.failure(be)
-        } catch (_: Exception) {
-            localResult()
+        } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) Result.failure(err) else localResult()
         }
     }
 
@@ -2623,14 +2672,6 @@ class LlmScriptGenerator(
             cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
         }
         return cleaned.trim()
-    }
-
-    private fun extractFinishReason(respJson: JsonObject): String {
-        return JsonPathExtractor.firstNonBlank(
-            respJson,
-            "choices[0].finish_reason",
-            "output.finish_reason"
-        ).trim()
     }
 
     fun extractJsonPayloadWithStatus(raw: String): ExtractedJsonPayload {
@@ -3440,12 +3481,7 @@ class LlmScriptGenerator(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(config.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
-            }
+            val endpoint = scriptEndpoint(config)
 
             val charNameById = characters.associate { it.id to it.name.trim() }
             val sceneNameById = scenes.associate { it.id to it.name.trim() }
@@ -3524,11 +3560,7 @@ class LlmScriptGenerator(
 
             val respJson = resp.parsedJson as? JsonObject
                 ?: throw AdapterException(resp.code, "忠实度对白修复返回非 JSON 响应", resp.body)
-            val rawContent = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
+            val rawContent = extractScriptResponseText(respJson, scriptProtocolFor(config))
             val extracted = extractJsonPayloadWithStatus(rawContent)
             if (extracted.wasTruncatedRepaired) {
                 logger.warning("repairMissingFidelityDialogues: LLM JSON output was truncated and repaired")
@@ -3557,7 +3589,8 @@ class LlmScriptGenerator(
             throw ce
         } catch (be: BudgetExceededException) {
             throw be
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            if (err.isFatalProviderAuthFailure()) throw err
             emptyList()
         }
     }
@@ -3898,6 +3931,10 @@ class LlmScriptGenerator(
         )
         private const val MAX_SHOTS_PER_CHUNK = 15
         private const val MAX_TAIL_CONTINUATION_ROUNDS = 3
+        private const val SCRIPT_MAX_RETRIES = 2
+        private const val SCRIPT_BASE_BACKOFF_MS = 800L
+        private const val SCRIPT_MAX_BACKOFF_MS = 20_000L
+        private val FATAL_PROVIDER_AUTH_CODES = setOf(401, 402, 403)
         internal const val LONG_CHAPTER_CHUNK_THRESHOLD = 2000
         internal const val DEFAULT_LONG_CHAPTER_CHUNK_CHARS = 1900
         private val DEFAULT_CHARACTER_COLORS = listOf(

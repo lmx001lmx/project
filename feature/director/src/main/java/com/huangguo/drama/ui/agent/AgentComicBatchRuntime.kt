@@ -38,12 +38,13 @@ internal fun AgentComicRuntime.launchForegroundComicBatch(
         val creationCtx = ComicGenerationPipeline.buildCreationContextMaps(
             characters = projectChars,
             scenes = sceneSnapshot,
-            selectedCharacterNames = meta.selectedCharacterNames
+            selectedCharacterNames = meta.selectedCharacterNames,
+            bible = loadComicBible()
         )
         val slot = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)?.takeIf {
             !it.first.requiresApiKey || it.second.isNotBlank()
-        } ?: modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
-        val vision = if (meta.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        }
+        val vision = if (meta.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (meta.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val imageConfig = repository.resolveImageConfigForProject(pid)
         val model = imageConfig.modelName
@@ -180,8 +181,8 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
             checkNotNull(comicBookStore) { "漫画存储暂不可用" }
             fun configured(slot: AgentModelSlot) = modelSlotStore.resolveProfileWithApiKey(slot)
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-            fun scriptRoute() = configured(AgentModelSlot.SCRIPT) ?: configured(AgentModelSlot.DIRECTOR)
-            fun visionRoute() = if (meta.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+            fun scriptRoute() = configured(AgentModelSlot.SCRIPT)
+            fun visionRoute() = if (meta.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
             val imageConfig = comicImageConfig()
             val scriptSlot = scriptRoute()
             val visionSlot = visionRoute()

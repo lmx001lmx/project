@@ -16,7 +16,8 @@ data class AgentSkill(
     val body: String,
     val enabled: Boolean = true,
     val builtIn: Boolean = false,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val tags: List<String> = emptyList()
 )
 
 /**
@@ -74,13 +75,16 @@ class AgentSkillStore(
 
     /**
      * 新增或更新技能并原子落盘为 `SKILL.md`。
+     *
+     * `tags` 为 null 时保留磁盘上已有标签；传入列表时按去空、去重与长度上限规范化后写入。
      */
     fun saveSkill(
         name: String,
         title: String,
         description: String,
         body: String,
-        enabled: Boolean = true
+        enabled: Boolean = true,
+        tags: List<String>? = null
     ): Result<AgentSkill> = synchronized(lock) {
         runCatching {
             validateSkillNameOrThrow(name)
@@ -94,6 +98,9 @@ class AgentSkillStore(
             val skillFile = resolveSkillFileLocked(name)
                 ?: throw IllegalArgumentException("非法的技能路径：$name")
 
+            val resolvedTags = tags?.let { sanitizeTags(it) }
+                ?: runCatching { readSkillFileLocked(name, skillFile).tags }.getOrDefault(emptyList())
+
             val skill = AgentSkill(
                 name = name,
                 title = normalizedTitle,
@@ -101,7 +108,8 @@ class AgentSkillStore(
                 body = normalizedBody,
                 enabled = enabled,
                 builtIn = name in BUILT_IN_SKILL_MAP,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = System.currentTimeMillis(),
+                tags = resolvedTags
             )
             writeSkillFileAtomicallyLocked(skillFile, skill)
             val diskTs = skillFile.lastModified().takeIf { it > 0L } ?: skill.updatedAtMs
@@ -315,6 +323,9 @@ class AgentSkillStore(
         append("title: ").append(encodeYamlScalar(skill.title)).append('\n')
         append("description: ").append(encodeYamlScalar(skill.description)).append('\n')
         append("enabled: ").append(skill.enabled).append('\n')
+        if (skill.tags.isNotEmpty()) {
+            append("tags: ").append(encodeYamlTagList(skill.tags)).append('\n')
+        }
         append("---\n\n")
         append(skill.body.trimEnd())
         append('\n')
@@ -328,6 +339,7 @@ class AgentSkillStore(
         var parsedTitle = fallbackName
         var parsedDescription = ""
         var parsedEnabled = true
+        var parsedTags: List<String> = emptyList()
         var body = normalized.trim()
 
         if (lines.isNotEmpty() && lines[0].trim() == FRONTMATTER_DELIMITER) {
@@ -361,6 +373,9 @@ class AgentSkillStore(
                         "enabled" -> {
                             parsedEnabled = parseYamlBoolean(decodeYamlScalar(rawVal), defaultValue = true)
                         }
+                        "tags" -> {
+                            parsedTags = parseYamlTagList(rawVal)
+                        }
                     }
                 }
                 body = lines.drop(closingIndex + 1).joinToString("\n").trim()
@@ -374,8 +389,67 @@ class AgentSkillStore(
             body = body,
             enabled = parsedEnabled,
             builtIn = fallbackName in BUILT_IN_SKILL_MAP,
-            updatedAtMs = 0L
+            updatedAtMs = 0L,
+            tags = parsedTags
         )
+    }
+
+    private fun sanitizeTags(tags: List<String>): List<String> =
+        tags.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { it.take(MAX_TAG_LENGTH) }
+            .distinct()
+            .take(MAX_TAGS)
+            .toList()
+
+    private fun encodeYamlTagList(tags: List<String>): String =
+        tags.joinToString(separator = ", ", prefix = "[", postfix = "]") { encodeYamlScalar(it) }
+
+    private fun parseYamlTagList(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val inner = if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        return splitYamlListItems(inner)
+            .mapNotNull { item -> decodeYamlScalar(item.trim()).trim().takeIf { it.isNotEmpty() } }
+            .take(MAX_TAGS)
+    }
+
+    private fun splitYamlListItems(inner: String): List<String> {
+        val items = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var index = 0
+        while (index < inner.length) {
+            val ch = inner[index]
+            when {
+                quote != null -> {
+                    current.append(ch)
+                    if (ch == '\\' && quote == '"' && index + 1 < inner.length) {
+                        current.append(inner[index + 1])
+                        index += 1
+                    } else if (ch == quote) {
+                        quote = null
+                    }
+                }
+                ch == '"' || ch == '\'' -> {
+                    quote = ch
+                    current.append(ch)
+                }
+                ch == ',' -> {
+                    items += current.toString()
+                    current.setLength(0)
+                }
+                else -> current.append(ch)
+            }
+            index += 1
+        }
+        if (current.isNotEmpty()) items += current.toString()
+        return items
     }
 
     private fun encodeYamlScalar(value: String): String {
@@ -434,6 +508,8 @@ class AgentSkillStore(
     companion object {
         private const val FRONTMATTER_DELIMITER = "---"
         private const val TRUNCATION_NOTICE = "\n...（技能目录已截断）"
+        private const val MAX_TAGS = 16
+        private const val MAX_TAG_LENGTH = 32
         const val SKILL_FILE_NAME = "SKILL.md"
         const val DEFAULT_CATALOG_MAX_CHARS = 3200
 

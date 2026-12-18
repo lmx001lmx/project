@@ -30,7 +30,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1393,30 +1392,10 @@ class NovelAgentClient(
         }
     }
 
-    fun resolveAnthropicMessagesEndpoint(baseUrl: String): String {
-        return resolveEndpointWithPath(baseUrl) { path ->
-            when {
-                path.endsWith("/v1/messages", ignoreCase = true) -> path
-                path.endsWith("/messages", ignoreCase = true) -> path
-                path.endsWith("/v1", ignoreCase = true) -> "$path/messages"
-                else -> "$path/v1/messages"
-            }
-        }
-    }
+    fun resolveAnthropicMessagesEndpoint(baseUrl: String): String = anthropicMessagesEndpoint(baseUrl)
 
-    fun resolveGeminiGenerateContentEndpoint(baseUrl: String, modelName: String): String {
-        val cleanModel = modelName.trim().removePrefix("models/")
-        return resolveEndpointWithPath(baseUrl) { path ->
-            when {
-                path.contains(":generateContent", ignoreCase = true) -> path
-                path.endsWith("/models", ignoreCase = true) -> "$path/$cleanModel:generateContent"
-                path.contains("/models/", ignoreCase = true) -> "$path:generateContent"
-                path.endsWith("/v1beta", ignoreCase = true) || path.endsWith("/v1", ignoreCase = true) ->
-                    "$path/models/$cleanModel:generateContent"
-                else -> "$path/v1beta/models/$cleanModel:generateContent"
-            }
-        }
-    }
+    fun resolveGeminiGenerateContentEndpoint(baseUrl: String, modelName: String): String =
+        geminiGenerateContentEndpoint(baseUrl, modelName)
 
     internal fun resolveModelsListEndpoint(providerKind: AgentProviderKind, baseUrl: String): String {
         return resolveEndpointWithPath(baseUrl) { path ->
@@ -1442,16 +1421,8 @@ class NovelAgentClient(
         }
     }
 
-    private fun resolveEndpointWithPath(baseUrl: String, transformPath: (String) -> String): String {
-        val trimmed = baseUrl.trim()
-        val parsed = trimmed.toHttpUrlOrNull()
-        if (parsed != null) {
-            val cleanPath = parsed.encodedPath.trimEnd('/')
-            val updatedPath = transformPath(cleanPath).let { if (it.startsWith("/")) it else "/$it" }
-            return parsed.newBuilder().encodedPath(updatedPath).build().toString()
-        }
-        return transformPath(trimmed.trimEnd('/'))
-    }
+    private fun resolveEndpointWithPath(baseUrl: String, transformPath: (String) -> String): String =
+        resolveProviderEndpointWithPath(baseUrl, transformPath)
 
     internal fun parseModelsListResponse(providerKind: AgentProviderKind, rawBody: String): List<String> {
         val root = runCatching { json.parseToJsonElement(rawBody).asJsonObjectOrNull() }.getOrNull() ?: return emptyList()

@@ -132,9 +132,9 @@ class KeystoreInvalidatedException(
 
 @Serializable
 data class ExportedBackgroundWorkPolicy(
-    val networkPolicyId: String = BackgroundNetworkPolicy.UNMETERED_ONLY.id,
-    val requireCharging: Boolean = true,
-    val requireBatteryNotLow: Boolean = true,
+    val networkPolicyId: String = BackgroundWorkPolicy.SAFE_DEFAULT.network.id,
+    val requireCharging: Boolean = BackgroundWorkPolicy.SAFE_DEFAULT.requireCharging,
+    val requireBatteryNotLow: Boolean = BackgroundWorkPolicy.SAFE_DEFAULT.requireBatteryNotLow,
     val minBatteryPercent: Int = BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
 ) {
     fun toDomain(): BackgroundWorkPolicy = BackgroundWorkPolicy(
@@ -219,7 +219,7 @@ class SecureConfigStore(
     val llmConfigFlow: Flow<LlmModelConfig> = safeDataFlow.map { prefs ->
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         if (execution == null) decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
-        else checkNotNull(execution.script) { "请先为编剧槽绑定支持 /chat/completions 的 OpenAI 兼容模型" }
+        else checkNotNull(execution.script) { "请先为编剧槽绑定可用的文本模型" }
     }
 
     val imageConfigFlow: Flow<ImageModelConfig> = safeDataFlow.map { prefs ->
@@ -249,9 +249,11 @@ class SecureConfigStore(
 
     private fun backgroundPolicy(prefs: Preferences): BackgroundWorkPolicy =
         BackgroundWorkPolicy(
-            network = BackgroundNetworkPolicy.fromId(prefs[backgroundNetworkPolicyKey]),
-            requireCharging = prefs[backgroundRequireChargingKey] ?: true,
-            requireBatteryNotLow = prefs[backgroundRequireBatteryNotLowKey] ?: true,
+            network = BackgroundNetworkPolicy.fromId(
+                prefs[backgroundNetworkPolicyKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.network.id
+            ),
+            requireCharging = prefs[backgroundRequireChargingKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.requireCharging,
+            requireBatteryNotLow = prefs[backgroundRequireBatteryNotLowKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.requireBatteryNotLow,
             minBatteryPercent = prefs[backgroundMinBatteryPercentKey]
                 ?: BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
         ).sanitized()
@@ -406,17 +408,20 @@ class SecureConfigStore(
         saveEncryptedConfigInternal(costGovernanceConfigKey, config.sanitized(), allowOverwriteInvalidated = false)
     }
 
-    /** Legacy device restrictions are normalized away and never returned to scheduling callers. */
     suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy = backgroundWorkPolicyFlow.first()
 
-    /** Clears obsolete restriction keys; retained for source compatibility with older integrations. */
     suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
         appContext.modelConfigDataStore.edit { prefs ->
-            prefs.remove(backgroundNetworkPolicyKey)
-            prefs.remove(backgroundRequireChargingKey)
-            prefs.remove(backgroundRequireBatteryNotLowKey)
-            prefs.remove(backgroundMinBatteryPercentKey)
+            putBackgroundWorkPolicy(prefs, policy)
         }
+    }
+
+    private fun putBackgroundWorkPolicy(prefs: MutablePreferences, policy: BackgroundWorkPolicy) {
+        val sanitized = policy.sanitized()
+        prefs[backgroundNetworkPolicyKey] = sanitized.network.id
+        prefs[backgroundRequireChargingKey] = sanitized.requireCharging
+        prefs[backgroundRequireBatteryNotLowKey] = sanitized.requireBatteryNotLow
+        prefs[backgroundMinBatteryPercentKey] = sanitized.minBatteryPercent
     }
 
     private inline fun <reified T> decodeForExport(
@@ -650,12 +655,7 @@ class SecureConfigStore(
                 }
 
                 bundle.backgroundWorkPolicy?.let { imported ->
-                    // Accept old export fields, then remove their now-unsupported restrictions.
-                    imported.toDomain()
-                    prefs.remove(backgroundNetworkPolicyKey)
-                    prefs.remove(backgroundRequireChargingKey)
-                    prefs.remove(backgroundRequireBatteryNotLowKey)
-                    prefs.remove(backgroundMinBatteryPercentKey)
+                    putBackgroundWorkPolicy(prefs, imported.toDomain())
                     updatedCount++
                 }
 

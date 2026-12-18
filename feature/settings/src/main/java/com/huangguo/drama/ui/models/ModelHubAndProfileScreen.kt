@@ -155,14 +155,6 @@ fun ModelHubAndProfileScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(key = "config_transfer_card") {
-                        ConfigTransferCard(
-                            onExportSanitizedConfig = onExportSanitizedConfig,
-                            onImportConfigJson = onImportConfigJson,
-                            onNotice = { testNotice = it }
-                        )
-                    }
-
                     item(key = "production_preflight_card") {
                         val target = activeProject?.let { "工作台项目「${it.title}」的模型路由和全局默认配置" } ?: "工作台全局默认配置"
                         Text("体检范围为$target。总导演的模型分工请在导演设置中检查。",
@@ -224,7 +216,10 @@ fun ModelHubAndProfileScreen(
                         Wave8EncryptedBackupCard(
                             onExportEncryptedConfig = onExportEncryptedConfig,
                             onImportEncryptedConfig = onImportEncryptedConfig,
-                            state = encryptedBackupState
+                            state = encryptedBackupState,
+                            onExportSanitizedConfig = onExportSanitizedConfig,
+                            onImportConfigJson = onImportConfigJson,
+                            onNotice = { testNotice = it }
                         )
                     }
 
@@ -233,7 +228,10 @@ fun ModelHubAndProfileScreen(
                             state = storageAndDiagnosticsState,
                             onScanOrphanedStorage = onScanOrphanedStorage,
                             onCleanupOrphanedStorage = onCleanupOrphanedStorage,
-                            onExportDiagnosticBundle = onExportDiagnosticBundle
+                            onExportDiagnosticBundle = onExportDiagnosticBundle,
+                            onInspectStorageUsage = onInspectStorageUsage,
+                            onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
+                            onNotice = { testNotice = it }
                         )
                     }
                 }
@@ -256,8 +254,6 @@ fun ModelHubAndProfileScreen(
                     onClearLogs = onClearLogs,
                     onProbeLlmConnectivity = onProbeLlmConnectivity,
                     onClearModelLogs = onClearModelLogs,
-                    onInspectStorageUsage = onInspectStorageUsage,
-                    onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
                     lastCrashLog = lastCrashLog,
                     onClearCrashLog = onClearCrashLog,
                     modelCallStats = modelCallStats,

@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.agent
 
 import android.widget.Toast
-import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicShareHelper
 import java.io.File
@@ -25,7 +24,7 @@ internal fun AgentComicRuntime.exportComicOmnibus(ids: List<String>, title: Stri
                 exportCbz = cbz,
                 includeCoverAndToc = includeCoverAndToc,
                 authorWatermark = authorWatermark,
-                requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
+                requireVision = comicRequiresVision
             )
             val documents = listOf("PDF" to result.exportedPdfPath, "CBZ" to result.exportedCbzPath)
                 .filter { it.second.isNotBlank() }
@@ -55,7 +54,7 @@ internal fun AgentComicRuntime.exportComic(requestedChapterId: String?, exportPd
             val target = loadExact(requestedChapterId ?: checkNotNull(activeComicChapter).id)
             val exported = withContext(Dispatchers.IO) {
                 pipeline.composeAndExportChapter(pid, target.id, exportPdf = exportPdf, exportCbz = exportCbz,
-                    requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null,
+                    requireVision = comicRequiresVision,
                     expectedChapter = target)
             }
             check(exported.exportedVersion == exported.contentVersion && exported.exportPaths().isNotEmpty()) { "漫画成品无效" }

@@ -75,5 +75,7 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     bookRetryReport = comicBookRetryReport,
     onClearBookRetryReport = { comicBookRetryReport = null },
     requireVisionForPublication = { comicRequiresVision },
-    onExportPublishBundle = { expected, action, config -> exportPublishBundle(expected, action, config) }
+    onExportPublishBundle = { expected, action, config -> exportPublishBundle(expected, action, config) },
+    onUpdateContinuity = { expected, notes -> updateContinuity(expected, notes) },
+    onCleanupOldPanelRevisions = { chapterId, keepLatestCount -> cleanupOldPanelRevisions(chapterId, keepLatestCount) }
 )

@@ -168,7 +168,7 @@ internal fun QuickActionsSection(
             }
             if (onOpenProjectStudio != null) {
                 WarmCapsuleActionButton(
-                    label = "传统工作室",
+                    label = "专业工作台",
                     containerColor = HuangguoColors.SurfaceCard,
                     contentColor = HuangguoColors.TextSecondary,
                     borderColor = HuangguoColors.BorderSubtle,

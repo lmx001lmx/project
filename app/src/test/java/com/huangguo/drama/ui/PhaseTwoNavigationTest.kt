@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -61,5 +62,37 @@ class PhaseTwoNavigationTest {
         compose.onNodeWithText("45%").performClick()
         compose.onNodeWithText("全部队列").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals(true, opened) }
+    }
+
+    @Test fun progressSheetShowsAllTasksWithCancelAndOpenProjectActions() {
+        val tasks = listOf(
+            QueueTaskItem("1", "序章", "执行中", 45, true, workName = "first", projectId = "proj_1"),
+            QueueTaskItem("2", "第二章", "执行中", 20, true, workName = "second", projectId = "proj_2")
+        )
+        var cancelled = ""
+        var openedProject = ""
+        compose.setContent {
+            HuangguoTheme {
+                BackgroundTaskStrip(
+                    tasks = tasks,
+                    onPause = {},
+                    onQueue = {},
+                    onCancelTask = { cancelled = it },
+                    onOpenProject = { openedProject = it }
+                )
+            }
+        }
+
+        // 折叠条展示任务总数，展开后可见全部任务而非仅 firstOrNull
+        compose.onNodeWithText("共 2 项 ›").assertIsDisplayed().performClick()
+        compose.onNodeWithText("后台任务 · 2").assertIsDisplayed()
+        compose.onNodeWithText("第二章").assertIsDisplayed()
+
+        compose.onNodeWithTag("background_task_cancel_2").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("second", cancelled) }
+
+        compose.onNodeWithText("45%").performClick()
+        compose.onNodeWithTag("background_task_open_project_1").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("proj_1", openedProject) }
     }
 }

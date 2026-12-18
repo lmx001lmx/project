@@ -83,6 +83,7 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
     var customCoverPath by mutableStateOf("")
     var exportWidthPx by mutableIntStateOf(1080)
     var maxStripHeightPx by mutableIntStateOf(8192)
+    var compressionQuality by mutableIntStateOf(95)
     var exportFormat by mutableStateOf(ComicExportFormat.PNG)
     var allowOldImages by mutableStateOf(false)
 
@@ -96,6 +97,7 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
         customCoverPath = customCoverPath.trim(),
         exportWidthPx = exportWidthPx,
         maxStripHeightPx = maxStripHeightPx,
+        compressionQuality = compressionQuality.coerceIn(50, 100),
         exportFormat = exportFormat,
         allowOldImages = allowOldImages
     )
@@ -391,6 +393,27 @@ private fun ComicPublicationOptions(
                                         Text("${h}px", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("图片压缩质量:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                listOf(80, 95, 100).forEach { q ->
+                                    val active = formState.compressionQuality == q
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                                            .clickable(enabled = !busy) { formState.compressionQuality = q }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("${q}%", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    "仅影响 JPG/WebP 导出体积",
+                                    fontSize = 10.5.sp,
+                                    color = HuangguoColors.TextMuted
+                                )
                             }
                         }
                     }

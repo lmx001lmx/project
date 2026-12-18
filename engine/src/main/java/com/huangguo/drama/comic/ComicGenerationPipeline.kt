@@ -78,6 +78,28 @@ data class OmnibusExportResult(
     val sourceImagePaths: List<String> = emptyList()
 )
 
+/**
+ * 生图参考上下文：圣经锁定条目之外的基础素材多角度参考与固定种子。
+ * 管线自身会从磁盘重新加载圣经，因此这里只补圣经未覆盖（或未锁定）的那部分上下文。
+ */
+data class ComicRenderReferenceContext(
+    val characterMultiAngleRefs: Map<String, List<String>> = emptyMap(),
+    val sceneMultiAngleRefs: Map<String, List<String>> = emptyMap(),
+    val characterSeedMap: Map<String, Long> = emptyMap(),
+    val seriesSeed: Long? = null
+) {
+    companion object {
+        val EMPTY = ComicRenderReferenceContext()
+
+        fun from(maps: ComicCreationContextMaps): ComicRenderReferenceContext = ComicRenderReferenceContext(
+            characterMultiAngleRefs = maps.characterMultiAngleRefs,
+            sceneMultiAngleRefs = maps.sceneMultiAngleRefs,
+            characterSeedMap = maps.characterSeedMap,
+            seriesSeed = maps.seriesSeed
+        )
+    }
+}
+
 private class ComicRenderSeedElement(val seed: Long) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComicRenderSeedElement>
 }
@@ -455,11 +477,13 @@ class ComicGenerationPipeline(
         inspectExistingOnly: Boolean = false,
         panelIds: Set<String>? = null,
         expectedChapter: ComicChapter? = null,
-        sceneConsistencyAnchors: Map<String, String> = emptyMap()
+        sceneConsistencyAnchors: Map<String, String> = emptyMap(),
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): ComicChapter {
         return generate(projectId, chapterId, null, null, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, panelIds, expectedChapter, sceneConsistencyAnchors, onProgress)
+            qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, panelIds, expectedChapter,
+            sceneConsistencyAnchors, referenceContext, onProgress)
     }
 
     /**
@@ -617,6 +641,7 @@ class ComicGenerationPipeline(
                     autoHealFailedPanels = meta.enableQualityGate,
                     expectedChapter = checked,
                     panelIds = pendingPanels.mapTo(mutableSetOf()) { it.id },
+                    referenceContext = ComicRenderReferenceContext.from(creationCtx),
                     onProgress = { done, total, _ ->
                         onRenderProgress?.invoke(done, total)
                     }
@@ -664,11 +689,13 @@ class ComicGenerationPipeline(
         autoHealFailedPanels: Boolean = false,
         repairOf: ComicPanel? = null,
         expectedChapter: ComicChapter? = null,
-        sceneConsistencyAnchors: Map<String, String> = emptyMap()
+        sceneConsistencyAnchors: Map<String, String> = emptyMap(),
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): ComicChapter {
         return generate(projectId, chapterId, panelId, promptOverride, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
-            qualityApiKey, autoHealFailedPanels, 1, false, repairOf, null, expectedChapter, sceneConsistencyAnchors) { _, _, _ -> }
+            qualityApiKey, autoHealFailedPanels, 1, false, repairOf, null, expectedChapter,
+            sceneConsistencyAnchors, referenceContext) { _, _, _ -> }
     }
 
     /**
@@ -688,7 +715,8 @@ class ComicGenerationPipeline(
         qualityLlmProfile: AgentModelProfile? = null,
         qualityApiKey: String = "",
         expectedChapter: ComicChapter? = null,
-        sceneConsistencyAnchors: Map<String, String> = emptyMap()
+        sceneConsistencyAnchors: Map<String, String> = emptyMap(),
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val count = candidateCount.coerceIn(2, 4)
@@ -709,12 +737,14 @@ class ComicGenerationPipeline(
             if (config != null) checkRemoteProvider(config)
             val uploads = ReferenceUploadSession(referenceImageUploader)
             val effectivePrompt = promptOverride?.trim()?.ifBlank { null } ?: original.visualPrompt
-            val explicitRootSeed = resolveEffectiveSeed(baseSeed, original, chapter, bible, fallbackToNow = false)
+            val explicitRootSeed = resolveEffectiveSeed(baseSeed, original, chapter, bible, fallbackToNow = false,
+                referenceContext = referenceContext)
             val resumeDir = withComicCheckpoint("漫画候选图") { comicStore.candidateResumeDir(projectId, chapterId, panelId) }
             val resumeManifestFile = File(resumeDir, "manifest.json")
             val template = applyAppearanceAnchors(original.copy(visualPrompt = effectivePrompt),
                 characterAppearanceAnchors, bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
-            val references = resolveReferencePaths(template, characterPortraitMap, sceneReferenceMap, bible, chapter.selectedCharacterNames)
+            val references = resolveReferencePaths(template, characterPortraitMap, sceneReferenceMap, bible,
+                chapter.selectedCharacterNames, referenceContext)
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
             }
@@ -838,6 +868,7 @@ class ComicGenerationPipeline(
         qualityApiKey: String = "",
         expectedChapter: ComicChapter? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
         onRegionEditResolved: ((ComicRegionEditReport) -> Unit)? = null
     ): ComicChapter = coroutineScope {
         val cleanInstruction = editInstruction.trim()
@@ -864,7 +895,8 @@ class ComicGenerationPipeline(
                 characterPortraitMap,
                 sceneReferenceMap,
                 bible,
-                chapter.selectedCharacterNames
+                chapter.selectedCharacterNames,
+                referenceContext
             )
             val originalImageFile = original.imagePath.trim()
                 .takeIf { it.isNotEmpty() }
@@ -929,7 +961,8 @@ class ComicGenerationPipeline(
                 append("Targeted regional inpaint ($maskCoverageDescription): $cleanInstruction")
                 append(". Preserve surrounding composition, framing, lighting and characters outside masked area")
             }
-            val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false)
+            val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
+                referenceContext = referenceContext)
             val pending = original.copy(
                 visualPrompt = targetedPrompt,
                 revision = original.revision + 1,
@@ -990,7 +1023,7 @@ class ComicGenerationPipeline(
                 visualPrompt = original.visualPrompt,
                 candidates = original.candidates
             )
-            comicStore.commitPanel(task, original, committedCandidate)
+            comicStore.commitPanel(task, original, committedCandidate, recordUndo = true, undoLabel = "局部重绘")
             val latest = comicStore.current(task)
             val baseReport = regionEdit.report ?: referenceRegionEditReport(safeCandidate, localMaskFile)
             val resolvedReport = if (safeCandidate.status == ComicPanelStatus.READY) {
@@ -1018,6 +1051,7 @@ class ComicGenerationPipeline(
         heal: Boolean, concurrency: Int, inspectExistingOnly: Boolean, repairOf: ComicPanel?,
         panelIds: Set<String>?, expectedChapter: ComicChapter?,
         sceneAnchors: Map<String, String> = emptyMap(),
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
         progress: (Int, Int, ComicPanel) -> Unit
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
@@ -1076,13 +1110,15 @@ class ComicGenerationPipeline(
                                 errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
                                 repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(),
                                 qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null)
-                            val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false)
+                            val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
+                                referenceContext = referenceContext)
                             val seededPending = pending.copy(seed = effectiveSeed)
                             val candidate = try {
                                 if (config != null) checkRemoteProvider(config)
                                 checkProject(projectId)
                                 val refs = uploads.resolveAll(
-                                    resolveReferencePaths(seededPending, portraits, scenes, bible, chapter.selectedCharacterNames)
+                                    resolveReferencePaths(seededPending, portraits, scenes, bible,
+                                        chapter.selectedCharacterNames, referenceContext)
                                 ) {
                                     comicStore.verifyPanel(task, original)
                                 }
@@ -1286,10 +1322,12 @@ class ComicGenerationPipeline(
         }
     }
 
-    private fun collectExistingChapterRenderFiles(chapter: ComicChapter): List<File> {
+    private fun collectExistingChapterRenderFiles(chapter: ComicChapter, expectCover: Boolean? = null): List<File> {
         if (chapter.exportedVersion != chapter.contentVersion) return emptyList()
+        val hasCover = chapter.exportedCoverPath.isNotBlank()
+        if (expectCover != null && hasCover != expectCover) return emptyList()
         val paths = chapter.renderedImagePaths()
-        if (paths.size <= (if (chapter.exportedCoverPath.isBlank()) 0 else 1)) return emptyList()
+        if (paths.size <= (if (hasCover) 1 else 0)) return emptyList()
         val files = paths.map { File(it) }
         return if (paths.distinct().size == paths.size && files.all { ComicExporter.isDecodableImage(it) }) files else emptyList()
     }
@@ -1335,7 +1373,11 @@ class ComicGenerationPipeline(
         check(allPrimaries || expectedChapters == null || ComicPublishManifest.sourceSnapshots(expectedChapters) ==
             ComicPublishManifest.sourceSnapshots(selected)) { "待发行稿件已变化，请重新确认" }
         val coverPath = publishConfig?.customCoverPath.orEmpty()
-        ComicPublishPreflightChecker.requireReady(selected, allowOldImages, requireVision, customCoverPath = coverPath)
+        ComicPublishPreflightChecker.requireReady(
+            selected, allowOldImages, requireVision,
+            customCoverPath = if (includeCoverAndToc) coverPath else "",
+            requireUniformReadingDirection = true
+        )
         require(selected.all { it.readingDirection == selected.first().readingDirection }) { "合集各话阅读方向必须一致" }
         val baseConfigOptions = publishConfig?.let { cfg ->
             val minWidth = if (selected.any { it.format != ComicFormat.WEBTOON_STRIP }) 720 else 480
@@ -1357,7 +1399,7 @@ class ComicGenerationPipeline(
                 authorWatermark = baseConfigOptions.authorWatermark.ifBlank { loaded.authorName }
             )
             val expectedOptionsKey = chapterOptions?.cacheKey()
-            var chapterFiles = collectExistingChapterRenderFiles(loaded)
+            var chapterFiles = collectExistingChapterRenderFiles(loaded, expectCover = loaded.includeCoverPage)
                 .takeIf { expectedOptionsKey == null || loaded.exportOptionsKey == expectedOptionsKey }
                 .orEmpty()
             if (chapterFiles.isEmpty()) {
@@ -1375,7 +1417,7 @@ class ComicGenerationPipeline(
                     "合集排版期间章节已变更：$chapterId"
                 }
                 sources += composed
-                chapterFiles = collectExistingChapterRenderFiles(composed)
+                chapterFiles = collectExistingChapterRenderFiles(composed, expectCover = loaded.includeCoverPage)
             } else sources += loaded
             check(chapterFiles.isNotEmpty()) { "章节 $chapterId 缺页" }
             collectedFiles += chapterFiles
@@ -1504,17 +1546,35 @@ class ComicGenerationPipeline(
         }
     }
 
+    private fun resolveContextCharacterSeed(
+        panel: ComicPanel,
+        characterSeedMap: Map<String, Long>,
+        selectedCharacterNames: List<String>?
+    ): Long? {
+        if (characterSeedMap.isEmpty()) return null
+        val allowed = normalizedCharacterSelection(selectedCharacterNames)
+        val byName = characterSeedMap.entries.associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v }
+        return panel.characterNames.firstNotNullOfOrNull { rawName ->
+            val lower = rawName.trim().lowercase(Locale.ROOT)
+            if (lower.isEmpty() || (allowed != null && lower !in allowed)) return@firstNotNullOfOrNull null
+            byName[lower]
+        }
+    }
+
     private fun resolveEffectiveSeed(
         explicitSeed: Long?,
         panel: ComicPanel,
         chapter: ComicChapter,
         bible: ComicBibleState?,
-        fallbackToNow: Boolean
+        fallbackToNow: Boolean,
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): Long? = explicitSeed
         ?: panel.seed
         ?: resolveCharacterPinnedSeed(panel, bible, chapter.selectedCharacterNames)
+        ?: resolveContextCharacterSeed(panel, referenceContext.characterSeedMap, chapter.selectedCharacterNames)
         ?: chapter.seed
         ?: bible?.seriesSeed
+        ?: referenceContext.seriesSeed
         ?: if (fallbackToNow) System.currentTimeMillis() else null
 
     private fun candidateStatusSummary(status: ComicQualityStatus): String = when (status) {
@@ -1594,12 +1654,17 @@ class ComicGenerationPipeline(
         characterPortraitMap: Map<String, String>,
         sceneReferenceMap: Map<String, String> = emptyMap(),
         bible: ComicBibleState? = null,
-        selectedCharacterNames: List<String>? = null
+        selectedCharacterNames: List<String>? = null,
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): List<String> {
         val refs = LinkedHashSet<String>()
         val bibleCharsByName = bible?.characters?.associateBy { it.characterName.trim().lowercase(Locale.ROOT) }.orEmpty()
         val bibleScenesByName = bible?.scenes?.associateBy { it.sceneName.trim().lowercase(Locale.ROOT) }.orEmpty()
         val allowedCharacters = normalizedCharacterSelection(selectedCharacterNames)
+        val normalizedCharMultiRefs = referenceContext.characterMultiAngleRefs.entries
+            .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v }
+        val normalizedSceneMultiRefs = referenceContext.sceneMultiAngleRefs.entries
+            .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v }
 
         if (panel.characterNames.isNotEmpty()) {
             val normalizedCharMap = characterPortraitMap.entries
@@ -1621,6 +1686,10 @@ class ComicGenerationPipeline(
                 if (resolved != null) {
                     refs += resolved
                 }
+                // Unlocked entries only had a single portrait; keep extra angles after the primary reference.
+                normalizedCharMultiRefs[lower].orEmpty().forEach { raw ->
+                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += it }
+                }
             }
         }
 
@@ -1631,15 +1700,20 @@ class ComicGenerationPipeline(
             val bibleSceneRefs = bibleScene?.allReferencePaths().orEmpty()
             if (bibleSceneRefs.isNotEmpty()) {
                 refs += bibleSceneRefs
-            } else if (sceneReferenceMap.isNotEmpty()) {
-                val normalizedSceneMap = sceneReferenceMap.entries
-                    .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
-                val directScene = sceneReferenceMap[panel.sceneName]?.trim()
-                    ?: sceneReferenceMap[sceneName]?.trim()
-                val fallbackScene = normalizedSceneMap[lowerScene]
-                val resolvedScene = (directScene ?: fallbackScene)?.takeIf { it.isNotEmpty() }
-                if (resolvedScene != null) {
-                    refs += resolvedScene
+            } else {
+                if (sceneReferenceMap.isNotEmpty()) {
+                    val normalizedSceneMap = sceneReferenceMap.entries
+                        .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
+                    val directScene = sceneReferenceMap[panel.sceneName]?.trim()
+                        ?: sceneReferenceMap[sceneName]?.trim()
+                    val fallbackScene = normalizedSceneMap[lowerScene]
+                    val resolvedScene = (directScene ?: fallbackScene)?.takeIf { it.isNotEmpty() }
+                    if (resolvedScene != null) {
+                        refs += resolvedScene
+                    }
+                }
+                normalizedSceneMultiRefs[lowerScene].orEmpty().forEach { raw ->
+                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += it }
                 }
             }
         }

@@ -51,7 +51,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+
+      - name: Upload Room schemas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schemas
+          path: core/database/schemas/**/*.json
+          if-no-files-found: warn
 
       - name: Upload Lint reports
         if: always()

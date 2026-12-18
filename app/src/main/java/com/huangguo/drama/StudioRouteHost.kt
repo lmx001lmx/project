@@ -35,7 +35,10 @@ import com.huangguo.drama.data.StoryboardUndoRedoManager
 import com.huangguo.drama.data.autoBindMissingCharactersFromFidelity
 import com.huangguo.drama.data.importStoryboardScriptMarkdown
 import com.huangguo.drama.data.moveEpisode
-import com.huangguo.drama.data.projectModelRoutingStore
+import com.huangguo.drama.data.saveCharacterToGlobalLibrary
+import com.huangguo.drama.data.saveSceneToGlobalLibrary
+import com.huangguo.drama.ui.workbench.StudioGlobalAssetLibraryDialog
+import com.huangguo.drama.ui.workbench.StudioCharacterVariantsDialog
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.storyBibleCoverage
@@ -80,6 +83,25 @@ internal fun StudioRouteContent(
     val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
     val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
     val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
+    var showGlobalAssetLibrary by rememberSaveable(projectId) { mutableStateOf(false) }
+    var variantCharacterId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
+    var savingLibraryAssets by remember(projectId) { mutableStateOf(emptySet<String>()) }
+    fun saveLibraryAsset(key: String, action: suspend () -> Unit) {
+        if (key in savingLibraryAssets) return
+        savingLibraryAssets = savingLibraryAssets + key
+        scope.launch {
+            try {
+                runCatchingCancellable { action() }.fold(
+                    onSuccess = { Toast.makeText(context, "已保存到全局资产库", Toast.LENGTH_SHORT).show() },
+                    onFailure = { Toast.makeText(context, it.message ?: "全局资产保存失败", Toast.LENGTH_LONG).show() }
+                )
+            } finally { savingLibraryAssets = savingLibraryAssets - key }
+        }
+    }
+    if (showGlobalAssetLibrary) StudioGlobalAssetLibraryDialog(repository, projectId) { showGlobalAssetLibrary = false }
+    chars.firstOrNull { it.id == variantCharacterId }?.let { character ->
+        StudioCharacterVariantsDialog(repository, character) { variantCharacterId = null }
+    }
     var bibleCoverage by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
     bibleCoverage?.let { coverage ->
         androidx.compose.material3.AlertDialog(
@@ -110,7 +132,7 @@ internal fun StudioRouteContent(
             routingHealthError = null
             val loadedRoutingResult = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
-                    repository.projectModelRoutingStore(context.filesDir).getEffectiveRouting(projectId)
+                    repository.projectModelRoutingStore.getEffectiveRouting(projectId)
                 }
             }
             val loadedEpisodeId = withContext(Dispatchers.IO) {
@@ -187,6 +209,14 @@ internal fun StudioRouteContent(
             },
             onSaveCharacter = { ch -> launchEdit { repository.saveCharacter(ch) } },
             onDeleteCharacter = { chId -> launchEdit { repository.deleteCharacter(chId) } },
+            onOpenGlobalAssetLibrary = { showGlobalAssetLibrary = true },
+            onSaveCharacterToGlobalLibrary = { characterId ->
+                saveLibraryAsset("character:$characterId") { repository.saveCharacterToGlobalLibrary(projectId, characterId) }
+            },
+            onSaveSceneToGlobalLibrary = { sceneId ->
+                saveLibraryAsset("scene:$sceneId") { repository.saveSceneToGlobalLibrary(projectId, sceneId) }
+            },
+            onOpenCharacterVariants = { variantCharacterId = it },
             onCreateShot = { draft ->
                 runCatchingCancellable {
                     val (before, created, after) = repository.captureShotEdit(draft.episodeId) {
@@ -541,8 +571,8 @@ internal fun StudioRouteContent(
             onConsumedStudioTarget = { dashboard.jumpTarget = null }
         )
         Wave8StudioModalHost(
-            context = context,
             repo = repository,
+            rewriter = (context.applicationContext as HuangguoApp).singleShotAiRewriter,
             scope = scope,
             project = activeProj,
             episodes = eps,

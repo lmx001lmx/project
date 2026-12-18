@@ -148,6 +148,10 @@ fun ComicStoryboardDraftSheet(
         cameraDraft = panel.cameraAngle
     }
     var sourcePanel by remember(chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf<ComicPanel?>(null) }
+    // 拆格/合并会改变分格结构并触发重绘，先二次确认再派发，避免误触直接改动。
+    var pendingStructure by remember(chapter.id, chapter.createdAtMs) {
+        mutableStateOf<StoryboardStructureAction?>(null)
+    }
     sourcePanel?.let { target ->
         val range = requireNotNull(target.sourceRange)
         val original = range.excerpt(chapter.sourceNovelText)
@@ -174,10 +178,42 @@ fun ComicStoryboardDraftSheet(
     }
     val scope = rememberCoroutineScope()
 
+    pendingStructure?.let { action ->
+        val isSplit = action is StoryboardStructureAction.Split
+        AlertDialog(
+            onDismissRequest = { pendingStructure = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = { Text(if (isSplit) "确认拆分此格？" else "确认合并下一格？") },
+            text = {
+                Text(
+                    if (isSplit) {
+                        "拆分后两格都需要重新生图并标记待重绘，原有画面与气泡会按新分格重新分配。"
+                    } else {
+                        "合并后合成一格需要重新生图并标记待重绘，下一格的画面与气泡会并入本格。"
+                    },
+                    fontSize = 12.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val chosen = action
+                    pendingStructure = null
+                    when (chosen) {
+                        is StoryboardStructureAction.Split -> onSplitPanel(chosen.panelId)
+                        is StoryboardStructureAction.Merge -> onMergeWithNextPanel(chosen.firstPanelId, chosen.secondPanelId)
+                    }
+                }) { Text(if (isSplit) "确认拆分" else "确认合并") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStructure = null }) { Text("保留原样") }
+            }
+        )
+    }
+
     val selectedCount = orderedPanels.count { isPanelSelected(it) }
     val estCost = (selectedCount * estimatedCostPerPanelCny).coerceAtLeast(0.0)
     val costText = String.format(Locale.US, "%.2f", estCost)
-    val actionsLocked = editingPanel != null || saving
+    val actionsLocked = editingPanel != null || saving || pendingStructure != null
 
     StudioBottomSheet(onDismiss = { if (!saving) onDismiss() }) {
         Surface(
@@ -649,7 +685,7 @@ fun ComicStoryboardDraftSheet(
                                                 enabled = !actionsLocked,
                                                 onClick = {
                                                     moreOpen = false
-                                                    onSplitPanel(panel.id)
+                                                    pendingStructure = StoryboardStructureAction.Split(panel.id)
                                                 }
                                             )
                                             if (idx < orderedPanels.lastIndex) {
@@ -658,7 +694,10 @@ fun ComicStoryboardDraftSheet(
                                                     enabled = !actionsLocked,
                                                     onClick = {
                                                         moreOpen = false
-                                                        onMergeWithNextPanel(panel.id, orderedPanels[idx + 1].id)
+                                                        pendingStructure = StoryboardStructureAction.Merge(
+                                                            firstPanelId = panel.id,
+                                                            secondPanelId = orderedPanels[idx + 1].id
+                                                        )
                                                     }
                                                 )
                                             }
@@ -882,4 +921,9 @@ private fun StoryboardBubbleSection(bubbles: List<ComicSpeechBubble>) {
             )
         }
     }
+}
+
+private sealed interface StoryboardStructureAction {
+    data class Split(val panelId: String) : StoryboardStructureAction
+    data class Merge(val firstPanelId: String, val secondPanelId: String) : StoryboardStructureAction
 }

@@ -28,7 +28,6 @@ internal fun ProjectStudioScriptTabHost(
     episodes: List<Episode>,
     onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
-    onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
@@ -208,18 +207,6 @@ internal fun ProjectStudioScriptTabHost(
             }
         },
         onStatusMessage = { msg -> session.statusBanner = msg },
-        onApplyLiveActionPreset = {
-            scope.launch {
-                try {
-                    onApplyLiveActionPreset(project.id)
-                    session.statusBanner = "已切换为真人影视级写实画风预设"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    session.statusBanner = "切换画风失败：${e.message}"
-                }
-            }
-        },
         onContinueNext = {
             if (!session.isContinuingNextEpisode && !session.isGeneratingScript) {
                 scope.launch {

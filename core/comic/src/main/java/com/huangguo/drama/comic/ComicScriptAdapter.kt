@@ -1087,7 +1087,7 @@ object ComicScriptAdapter {
             val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
             val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
             val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx, readingDirection)
-            fun coordinate(key: String, default: Float) = if (anchor != ComicBubbleAnchor.CUSTOM) default else
+            fun coordinate(key: String, default: Float) =
                 (obj[key] as? JsonPrimitive)?.content?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: default
             ComicSpeechBubble(
                 id = "${panelId}_b${idx + 1}",

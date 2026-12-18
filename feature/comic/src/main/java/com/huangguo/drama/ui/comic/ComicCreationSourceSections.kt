@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -50,6 +51,7 @@ internal fun ComicCreationRecoverySection(
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)?
 ) {
     val hasBundleTools = onImportEditableBundle != null || onBackupEditableBundle != null
+    var pendingDiscard by remember { mutableStateOf<ComicIncompleteBatch?>(null) }
     if (hasBundleTools || trash.isNotEmpty()) {
         var toolsExpanded by remember { mutableStateOf(false) }
         var trashExpanded by remember { mutableStateOf(false) }
@@ -175,7 +177,7 @@ internal fun ComicCreationRecoverySection(
                         }
                         if (onDiscardIncompleteBatch != null) {
                             TextButton(
-                                onClick = { onDiscardIncompleteBatch(batch) },
+                                onClick = { pendingDiscard = batch },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -189,6 +191,34 @@ internal fun ComicCreationRecoverySection(
                 }
             }
         }
+    }
+    pendingDiscard?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { pendingDiscard = null },
+            title = { Text("放弃该断点？") },
+            text = {
+                Text(
+                    "该任务已完成 ${batch.completedChapters}/${batch.totalChapters} 话，放弃后进度不可恢复，需要重新创建任务。",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDiscard = null
+                        onDiscardIncompleteBatch?.invoke(batch)
+                    }
+                ) {
+                    Text("确认放弃", color = HuangguoColors.CrimsonHot, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscard = null }) {
+                    Text("保留断点", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
     }
 }
 

@@ -3,6 +3,8 @@ package com.huangguo.drama.agent
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicBibleStore
+import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapter
@@ -1375,7 +1377,8 @@ class NovelAgentComicToolExecutor(
                 characterPortraitMap = creationContext.characterPortraitMap,
                 sceneReferenceMap = creationContext.sceneReferenceMap,
                 characterAppearanceAnchors = creationContext.characterAppearanceAnchors,
-                qualityGate = effectiveGate, qualityLlmProfile = visionSlot?.first, qualityApiKey = visionSlot?.second.orEmpty()
+                qualityGate = effectiveGate, qualityLlmProfile = visionSlot?.first, qualityApiKey = visionSlot?.second.orEmpty(),
+                referenceContext = ComicRenderReferenceContext.from(creationContext)
             )
             val oldIds = target.candidates.map { it.id }.toSet()
             val fresh = updated.panels.single { it.id == target.id }.candidates.filterNot { it.id in oldIds }
@@ -1409,7 +1412,8 @@ class NovelAgentComicToolExecutor(
             qualityLlmProfile = visionSlot?.first,
             qualityApiKey = visionSlot?.second.orEmpty(),
             autoHealFailedPanels = effectiveGate != null,
-            panelIds = panelIds
+            panelIds = panelIds,
+            referenceContext = ComicRenderReferenceContext.from(creationContext)
         )
 
         val orderedPanels = rendered.panels.filter { it.id in panelIds }.sortedBy { it.panelIndex }
@@ -1619,7 +1623,8 @@ class NovelAgentComicToolExecutor(
             qualityGate = effectiveGate,
             qualityLlmProfile = visionSlot?.first,
             qualityApiKey = visionSlot?.second.orEmpty(),
-            autoHealFailedPanels = effectiveGate != null
+            autoHealFailedPanels = effectiveGate != null,
+            referenceContext = ComicRenderReferenceContext.from(creationContext)
         )
 
         val updatedPanel = updatedChapter.panels.first { it.id == panel.id }
@@ -1757,7 +1762,8 @@ class NovelAgentComicToolExecutor(
                         qualityGate = gate, qualityLlmProfile = visionProfile, qualityApiKey = visionApiKey,
                         repairOf = currentPanel,
                         expectedChapter = chapter,
-                        maxRetriesPerPanel = 0
+                        maxRetriesPerPanel = 0,
+                        referenceContext = ComicRenderReferenceContext.from(creationContext)
                     )
                     val regeneratedPanel = chapter.panels.firstOrNull { it.id == currentPanel.id }
                     if (regeneratedPanel != null && regeneratedPanel.revision > currentPanel.revision &&
@@ -2517,35 +2523,24 @@ class NovelAgentComicToolExecutor(
         selectedCharacterNames: List<String>? = null
     ): ComicCreationContextMaps {
         val repo = repository ?: return ComicCreationContextMaps()
-        val repoProjectId = args.optionalStr("project_id").trim().ifBlank { context.projectId.trim() }
+        val repoProjectId = runCatching { resolveProjectId(args, context) }.getOrNull() ?: return ComicCreationContextMaps()
         if (repoProjectId.isBlank()) return ComicCreationContextMaps()
-        return try {
-            val chars = repo.observeCharacters(repoProjectId).first().filter { it.projectId == repoProjectId }
-            val scenes = repo.observeScenes(repoProjectId).first().filter { it.projectId == repoProjectId }
-            ComicGenerationPipeline.buildCreationContextMaps(chars, scenes, selectedCharacterNames)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            ComicCreationContextMaps()
-        }
+        val chars = repo.observeCharacters(repoProjectId).first().filter { it.projectId == repoProjectId }
+        val scenes = repo.observeScenes(repoProjectId).first().filter { it.projectId == repoProjectId }
+        val bible = ComicBibleStore(comicBookStore.rootFilesDir).loadBible(repoProjectId)
+        return ComicGenerationPipeline.buildCreationContextMaps(chars, scenes, selectedCharacterNames, bible)
     }
 
     private fun resolveComicLlmSlot(): Pair<AgentModelProfile, String>? {
         val store = modelSlotStore ?: return null
-        val script = store.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
-        if (script != null && (!script.first.requiresApiKey || script.second.isNotBlank())) {
-            return script
-        }
-        val director = store.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
-        if (director != null && (!director.first.requiresApiKey || director.second.isNotBlank())) {
-            return director
-        }
-        return script ?: director
+        return store.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
+            ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
     }
 
     private fun resolveComicVisionSlot(): Pair<AgentModelProfile, String>? {
         val store = modelSlotStore ?: return null
         return store.resolveProfileWithApiKey(AgentModelSlot.VISION)
+            ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
     }
 
     private fun validateSafeIdentifier(value: String, fieldName: String) {

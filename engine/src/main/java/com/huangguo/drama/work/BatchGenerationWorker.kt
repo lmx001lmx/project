@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
@@ -13,7 +16,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
-import androidx.work.NetworkType
+import com.huangguo.drama.comic.ComicBibleStore
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkInfo
@@ -846,6 +849,11 @@ class BatchGenerationWorker(
                 )
             )
 
+        val ignorePowerLimits = inputData.getBoolean(KEY_IGNORE_POWER_LIMITS, false)
+        if (!ignorePowerLimits && !hasSafeBatteryForGeneration(applicationContext, repository.getBackgroundWorkPolicy())) {
+            return Result.retry()
+        }
+
         // An episode-only payload has no project tag. Check the actual owner before
         // consuming a resume token or starting work.
         val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()
@@ -1056,6 +1064,7 @@ class BatchGenerationWorker(
         const val KEY_BURN_SUBTITLES = "burn_subtitles"
         const val KEY_ASSEMBLY = "episode_assembly"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
+        const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
         const val KEY_TARGET_SHOT_COUNT = "target_shot_count"
         const val NOTIFICATION_CHANNEL_ID = "novel_ai_production_channel"
@@ -1131,18 +1140,27 @@ class BatchGenerationWorker(
             else -> "正在后台处理漫画任务"
         }
 
-        /** Legacy battery helpers remain callable but never delay or retry production work. */
+        /** Reads sticky battery state and applies the configured power policy. Unknown readings never block. */
         fun hasSafeBatteryForGeneration(
             context: Context,
             policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
-        ): Boolean = true
+        ): Boolean = runCatching {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return@runCatching true
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            isBatteryLevelSafe(level, scale, charging, policy)
+        }.getOrDefault(true)
 
         fun isBatteryLevelSafe(
             level: Int,
             scale: Int,
             charging: Boolean,
             policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
-        ): Boolean = true
+        ): Boolean = policy.sanitized().isBatteryLevelSafe(level, scale, charging)
 
         fun resolveWorkMode(rawMode: String?): String? {
             val normalized = rawMode?.trim().orEmpty()
@@ -1746,9 +1764,10 @@ class BatchGenerationWorker(
         val imageCost = repository.estimateImageCallCostCny(imageConfig)
         val scriptSlot = slotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
             ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-            ?: slotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
+        val visionSlot = if (savedMeta.enableQualityGate) {
+            slotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
-        val visionSlot = if (savedMeta.enableQualityGate) slotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        } else null
         val liveRoutes = comicRouteDigest(imageConfig, scriptSlot, visionSlot)
         val legacyRoutes = legacyComicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
         val costs = OperationCosts(id = batchId)
@@ -1795,7 +1814,8 @@ class BatchGenerationWorker(
                     val creationCtx = ComicGenerationPipeline.buildCreationContextMaps(
                         characters = allChars,
                         scenes = scenes,
-                        selectedCharacterNames = meta.selectedCharacterNames
+                        selectedCharacterNames = meta.selectedCharacterNames,
+                        bible = ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)
                     )
                     val gate = if (meta.enableQualityGate) ComicQualityGate(llmBackend = app.novelAgentClient) else null
 
@@ -1884,7 +1904,17 @@ class BatchGenerationWorker(
                                 modelDisplayLabel = imageConfig.modelName,
                                 previousContinuity = previousContinuity,
                                 reportStage = reportStage
-                            ) { _, _, _, _, block -> block() }
+                            ) { _, _, estimateCny, _, block ->
+                                currentCoroutineContext().ensureActive()
+                                if (isStopped) throw CancellationException("后台漫画任务已停止")
+                                require(estimateCny.isFinite() && estimateCny >= 0.0) { "漫画单章费用估算无效" }
+                                if (checkpointStore.load(workName)?.paused == true) {
+                                    throw CancellationException("后台漫画任务已暂停")
+                                }
+                                budget.verify()
+                                repository.requireProductionAllowed(projectId)
+                                block()
+                            }
 
                             accumulatedCostCny = readCumulativeCostCny()
                             previousContinuity = ComicScriptAdapter.summarizePreviousChapterContinuity(resultChapter)
@@ -2217,6 +2247,7 @@ data class BackgroundJobSpec(
 
 object BatchGenerationScheduler {
     private const val TAG_COMIC_RESUME_VERSION = "hg_comic_resume_version="
+    const val TAG_IGNORE_POWER_LIMITS = "hg_ignore_power_limits"
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduling = Mutex()
 
@@ -2352,7 +2383,8 @@ object BatchGenerationScheduler {
     }
 
     /**
-     * Builds unconstrained production work; [ignorePowerLimits] is a legacy no-op.
+     * Applies the configured network requirement and power gates; [ignorePowerLimits] drops the
+     * charging and battery gates while keeping the network requirement.
      */
     fun resolveConstraintsForSpec(
         spec: BackgroundJobSpec,
@@ -2392,6 +2424,7 @@ object BatchGenerationScheduler {
         val data = workDataOf(
             BatchGenerationWorker.KEY_WORK_NAME to workName,
             BatchGenerationWorker.KEY_MODE to spec.mode,
+            BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits,
             BatchGenerationWorker.KEY_EPISODE_ID to spec.episodeId,
             BatchGenerationWorker.KEY_PROJECT_ID to spec.projectId,
             BatchGenerationWorker.KEY_EPISODE_IDS to if (manifestPath != null) "" else cleanedEpisodeIds.joinToString(","),
@@ -2552,6 +2585,17 @@ object BatchGenerationScheduler {
         ignorePowerLimits: Boolean = false,
         maxBudgetCnyOverride: Double? = null
     ): String? = scheduling.withLock {
+        resumeLocked(context, workName, policy, ignorePowerLimits, maxBudgetCnyOverride)
+    }
+
+    /** Caller must hold [scheduling]; [resumeWork] is the public entry point. */
+    private suspend fun resumeLocked(
+        context: Context,
+        workName: String,
+        policy: BackgroundWorkPolicy,
+        ignorePowerLimits: Boolean,
+        maxBudgetCnyOverride: Double?
+    ): String? {
         val cleanName = workName.trim()
         if (cleanName.isEmpty()) return null
         val store = WorkerCheckpointStore(context)
@@ -2570,7 +2614,7 @@ object BatchGenerationScheduler {
             if (meta.projectId != checkpoint.projectId || (id.isNotBlank() && id != meta.batchId)) return null
         }
         val spec = checkpoint.toJobSpec().copy(maxBudgetCny = resolvedBudget ?: checkpoint.maxBudgetCny)
-        withContext(NonCancellable + Dispatchers.IO) {
+        return withContext(NonCancellable + Dispatchers.IO) {
             enqueueAndAwait(context, spec, policy, ignorePowerLimits, ExistingWorkPolicy.KEEP, checkpoint)
         }
     }
@@ -2630,6 +2674,7 @@ object BatchGenerationScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
             .setConstraints(resolveConstraintsForSpec(spec, policy, ignorePowerLimits))
         builder.addTag(TAG_GENERATION_WORK)
+        if (ignorePowerLimits) builder.addTag(TAG_IGNORE_POWER_LIMITS)
         if (checkpoint != null && spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
             builder.addTag("$TAG_COMIC_RESUME_VERSION${checkpoint.updatedAtMs}")
         }
@@ -2671,22 +2716,18 @@ object BatchGenerationScheduler {
         }
     }
 
-    /** Rebuilds only queued legacy requests; running and finished work is never restarted. */
-    suspend fun relaxQueuedWorkConstraints(context: Context): Int = withContext(Dispatchers.IO) {
+    suspend fun relaxQueuedWorkConstraints(
+        context: Context,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+    ): Int = withContext(Dispatchers.IO) {
         scheduling.withLock {
             val manager = WorkManager.getInstance(context)
             manager.getWorkInfosByTag(TAG_GENERATION_WORK).get()
-                .filter { info ->
-                    val constraints = info.constraints
-                    info.state == WorkInfo.State.ENQUEUED && (
-                        constraints.requiredNetworkType != NetworkType.NOT_REQUIRED ||
-                            constraints.requiresCharging() ||
-                            constraints.requiresBatteryNotLow() ||
-                            constraints.requiresDeviceIdle()
-                        )
-                }
+                .filter { it.state == WorkInfo.State.ENQUEUED }
                 .count { info ->
                     val spec = BackgroundJobSpec.fromTags(info.tags) ?: return@count false
+                    val ignorePowerLimits = TAG_IGNORE_POWER_LIMITS in info.tags
+                    if (info.constraints == resolveConstraintsForSpec(spec, policy, ignorePowerLimits)) return@count false
                     val checkpoint = WorkerCheckpointStore(context).load(spec.workName)
                     val version = info.tags.singleOrNull { it.startsWith(TAG_COMIC_RESUME_VERSION) }
                         ?.removePrefix(TAG_COMIC_RESUME_VERSION)?.toLongOrNull()
@@ -2701,8 +2742,8 @@ object BatchGenerationScheduler {
                         enqueueAndAwait(
                             context = context,
                             spec = spec,
-                            policy = BackgroundWorkPolicy.SAFE_DEFAULT,
-                            ignorePowerLimits = false,
+                            policy = policy,
+                            ignorePowerLimits = ignorePowerLimits,
                             existingWorkPolicy = ExistingWorkPolicy.REPLACE,
                             resumeFrom = pending
                         )
@@ -2711,7 +2752,7 @@ object BatchGenerationScheduler {
         }
     }
 
-    /** Requeues work without network, charging or battery constraints. */
+    /** Requeues work with the configured network, charging and battery constraints. */
     suspend fun requeue(
         context: Context,
         task: WorkInfo,
@@ -2737,6 +2778,13 @@ object BatchGenerationScheduler {
             check(pending != null || (version == null && (checkpoint == null || checkpoint.requestId.isEmpty())) ||
                 checkpoint?.requestId == latest.id.toString()) {
                 "该任务已有更新的执行记录，请从最新断点恢复"
+            }
+            // A finished job whose checkpoint is paused can only continue through the breakpoint;
+            // enqueueing it as a fresh run would fail the paused guard and lose the saved progress.
+            if (!runNow && checkpoint?.paused == true) {
+                return@withLock checkNotNull(
+                    resumeLocked(context, spec.workName, policy, ignorePowerLimits = false, maxBudgetCnyOverride = null)
+                ) { "任务已暂停，需从断点恢复；断点已变化或无法恢复，请刷新队列后重试" }
             }
             enqueueAndAwait(context, pending?.toJobSpec() ?: spec, policy, ignorePowerLimits = false,
                 if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending)

@@ -41,7 +41,7 @@ internal fun AgentComicRuntime.renderSelectedPanels(selectedIds: Set<String>) {
     launchComicTask("选格渲染", paid = true) { progress ->
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
-        val vision = if (current.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val subset = current.panels.filter { it.id in selectedIds }
         require(subset.isNotEmpty() && subset.size == selectedIds.size) { "所选分格已变化，请重新选择" }
@@ -70,7 +70,7 @@ internal fun AgentComicRuntime.renderSelectedPanels(selectedIds: Set<String>) {
                 panelIds = selectedIds
             )
             if (rendered.panels.all { it.meetsQuality(gate, vision?.first) && !it.needsRedraw }) {
-                pipeline.composeAndExportChapter(pid, rendered.id, requireVision = vision != null, expectedChapter = rendered)
+                pipeline.composeAndExportChapter(pid, rendered.id, requireVision = comicRequiresVision, expectedChapter = rendered)
             } else rendered
         }
         activeComicChapter = updated
@@ -96,7 +96,7 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
         val expected = current.panels.single { it.id == panelId }
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
-        val vision = if (current.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val est = 2 * repository.estimateImageCallCostCny(config) +
             ComicGenerationPipeline.estimateVisionCheckCny(expected, vision, expected.visualPrompt + instruction + regionSummary)
@@ -166,7 +166,7 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
         val oldCandidateIds = expectedPanel.candidates.map { it.id }.toSet()
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
-        val vision = if (current.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val est = count * (repository.estimateImageCallCostCny(config) +
             ComicGenerationPipeline.estimateVisionCheckCny(expectedPanel, vision))
@@ -269,7 +269,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
             val targetIds = targetsByChapter[ch.id].orEmpty()
             if (targetIds.isEmpty()) continue
             val ctx = currentComicContext(ch)
-            val vision = if (ch.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+            val vision = if (ch.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
             val gate = if (ch.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
             val est = estimates.getValue(ch.id)
             suspend fun isPanelFixed(panel: ComicPanel?): Boolean = withContext(Dispatchers.IO) {
@@ -381,12 +381,18 @@ internal fun AgentComicRuntime.exportPublishBundle(expected: ComicPublicationSel
     }
     fun startBundleExport() {
         launchComicTask("发行打包导出") { progress ->
-            val requireVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) != null
+            val requireVision = comicRequiresVision
             val chapters = withContext(Dispatchers.IO) {
                 val current = expected.reload(store, pid)
+                val coverPath = when (action) {
+                    ComicPublishBundleAction.UNLETTERED_RAW_ZIP,
+                    ComicPublishBundleAction.LAYERED_EXPORT_ZIP -> ""
+                    else -> config.customCoverPath
+                }
                 ComicPublishPreflightChecker.requireReady(
                     current, config.allowOldImages, requireVision,
-                    customCoverPath = config.customCoverPath
+                    customCoverPath = coverPath,
+                    requireUniformReadingDirection = action == ComicPublishBundleAction.STANDARD_PDF_CBZ
                 )
                 current
             }

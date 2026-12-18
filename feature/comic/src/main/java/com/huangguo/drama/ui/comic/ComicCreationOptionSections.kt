@@ -344,6 +344,8 @@ internal fun ComicCreationQualityAndAdvancedSection(
     onAspectOverrideChange: (ComicPanelAspect?) -> Unit,
     seedInput: String,
     onSeedInputChange: (String) -> Unit,
+    budgetInput: String = "",
+    onBudgetInputChange: (String) -> Unit = {},
     onOpenComicBible: (() -> Unit)?,
     runInBackground: Boolean,
     onRunInBackgroundChange: (Boolean) -> Unit,
@@ -359,6 +361,7 @@ internal fun ComicCreationQualityAndAdvancedSection(
         enableQualityGate,
         runInBackground,
         seedInput.isNotBlank(),
+        budgetInput.trim().toDoubleOrNull()?.let { it > 0.0 } == true,
         aspectOverride != ComicPanelAspect.WIDE_16_9,
         !splitUltraLongChapters,
         characterOptions.isNotEmpty() && selectedCharacterSet.size != characterOptions.size
@@ -368,7 +371,7 @@ internal fun ComicCreationQualityAndAdvancedSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         DirectorDisclosureCard(
             title = "高级设置",
-            summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 执行位置",
+            summary = "角色锁脸 · 质检 · 拆分 · 画幅 · Seed · 预算 · 执行位置",
             badgeText = if (adjustedCount > 0) "已调整 $adjustedCount 项" else null,
             initiallyExpanded = false
         ) {
@@ -442,6 +445,9 @@ internal fun ComicCreationQualityAndAdvancedSection(
                     listOf(
                         ComicPanelAspect.WIDE_16_9 to "16:9默认",
                         ComicPanelAspect.ULTRAWIDE_21_9 to "21:9宽幕",
+                        ComicPanelAspect.STANDARD_4_3 to "4:3标准",
+                        ComicPanelAspect.SQUARE_1_1 to "1:1方格",
+                        ComicPanelAspect.PORTRAIT_3_4 to "3:4竖版",
                         ComicPanelAspect.TALL_9_16 to "9:16竖屏",
                         null to "智能混合"
                     ).forEach { (aspect, label) ->
@@ -493,6 +499,33 @@ internal fun ComicCreationQualityAndAdvancedSection(
                         }
                     }
                 }
+            }
+
+            AdvancedDivider()
+
+            AdvancedSubsection(
+                title = "生图预算上限（可选）",
+                helperText = "留空或填 0 表示不限；须为不小于 0 的数字。"
+            ) {
+                val budgetInvalid = budgetInput.isNotBlank() &&
+                    budgetInput.trim().toDoubleOrNull()?.let { it.isFinite() && it >= 0.0 } != true
+                OutlinedTextField(
+                    value = budgetInput,
+                    onValueChange = { raw ->
+                        onBudgetInputChange(raw.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' })
+                    },
+                    label = { Text("预算上限（元）", fontSize = 12.sp) },
+                    placeholder = { Text("如 50", fontSize = 12.5.sp) },
+                    singleLine = true,
+                    isError = budgetInvalid,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = HuangguoColors.MangoGold,
+                        unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                        focusedLabelColor = HuangguoColors.MangoGold,
+                        unfocusedLabelColor = HuangguoColors.TextMuted
+                    )
+                )
             }
 
             AdvancedDivider()

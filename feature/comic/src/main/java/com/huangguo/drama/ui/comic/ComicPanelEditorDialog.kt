@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -116,41 +117,137 @@ fun ComicPanelEditorDialog(
     onMergeNext: (() -> Unit)? = null,
     onInsertAfter: (() -> Unit)? = null
 ) {
-    val expected = remember(panel.id, panel.revision) { panel }
+    // 保存分格不会递增 revision：合并基线必须跟随最新看到的分格刷新，否则二次保存会被判为「已被修改」。
+    // 状态只按 panel.id 复位，revision 变化时由下方 LaunchedEffect 决定是否采纳新分格，避免外部更新抹掉未保存草稿。
+    var baseline by remember(panel.id) { mutableStateOf(panel) }
+    var lastSeenPanel by remember(panel.id) { mutableStateOf(panel) }
     val scope = rememberCoroutineScope()
-    var saving by remember(panel.id, panel.revision) { mutableStateOf(false) }
-    var saveError by remember(panel.id, panel.revision) { mutableStateOf<String?>(null) }
+    var saving by remember(panel.id) { mutableStateOf(false) }
+    var saveError by remember(panel.id) { mutableStateOf<String?>(null) }
     var structureAction by remember(panel, chapterVersion) { mutableStateOf<PanelStructureAction?>(null) }
-    val editableBubbles = remember(panel.id, panel.revision) {
+    var pendingBlankAction by remember(panel.id) { mutableStateOf<PanelPendingAction?>(null) }
+    var pendingStyleBubble by remember(panel.id) { mutableStateOf<ComicSpeechBubble?>(null) }
+    var showDiscardConfirm by remember(panel.id) { mutableStateOf(false) }
+    val editableBubbles = remember(panel.id) {
         mutableStateListOf<ComicSpeechBubble>().apply { addAll(panel.bubbles) }
     }
-    var showPromptSection by remember(panel.id, panel.revision) { mutableStateOf(false) }
-    var showMetadataSection by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    var showPromptSection by remember(panel.id) { mutableStateOf(false) }
+    var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
     var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
 
-    var promptDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.visualPrompt) }
-    var cameraAngleDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.cameraAngle) }
-    var charactersDraft by remember(panel.id, panel.revision) {
+    var promptDraft by remember(panel.id) { mutableStateOf(panel.visualPrompt) }
+    var cameraAngleDraft by remember(panel.id) { mutableStateOf(panel.cameraAngle) }
+    var charactersDraft by remember(panel.id) {
         mutableStateOf(panel.characterNames.joinToString(", "))
     }
-    var aspectDraft by remember(panel.id, panel.revision) { mutableStateOf(panel.aspect) }
+    var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
     }
-    val trimmedPrompt = promptDraft.trim().ifBlank { expected.visualPrompt }
+    val trimmedPrompt = promptDraft.trim().ifBlank { baseline.visualPrompt }
     val trimmedCamera = cameraAngleDraft.trim()
-    val drawingChanged = trimmedPrompt != expected.visualPrompt || trimmedCamera != expected.cameraAngle ||
-        parsedCharacters != expected.characterNames || aspectDraft != expected.aspect
-    val hasDraft = drawingChanged || editableBubbles.toList() != expected.bubbles
+    val drawingChanged = trimmedPrompt != baseline.visualPrompt || trimmedCamera != baseline.cameraAngle ||
+        parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect
+    val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles
     val canRestructure = !isBusy && !saving && !hasDraft
-    var selectedBubbleIdx by remember(panel.id, panel.revision) { mutableIntStateOf(0) }
-    var dragTailMode by remember(panel.id, panel.revision) { mutableStateOf(false) }
+    var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
+    var dragTailMode by remember(panel.id) { mutableStateOf(false) }
 
     val allAnchors = remember { ComicBubbleAnchor.entries.toList() }
     val repairSuggestion = remember(panel) { ComicGenerationPipeline.suggestedRepairPromptFor(panel) }
 
+    // 外部更新（如重绘完成、换图、其他端保存）会换掉 panel：基线始终跟随最新分格，
+    // 但只有用户没有未保存草稿时才用新分格覆盖编辑区，避免静默丢失编辑。
+    LaunchedEffect(panel, saving) {
+        if (saving || panel == lastSeenPanel) return@LaunchedEffect
+        val pristine = !hasDraft
+        lastSeenPanel = panel
+        baseline = panel
+        if (pristine) {
+            promptDraft = panel.visualPrompt
+            cameraAngleDraft = panel.cameraAngle
+            charactersDraft = panel.characterNames.joinToString(", ")
+            aspectDraft = panel.aspect
+            editableBubbles.clear()
+            editableBubbles.addAll(panel.bubbles)
+        }
+    }
+
+    fun dispatchPending(action: PanelPendingAction, saved: ComicPanel) {
+        when (action) {
+            PanelPendingAction.Dismiss -> onDismiss()
+            PanelPendingAction.ReplaceImage -> onReplacePanelImage?.invoke()
+            is PanelPendingAction.Regenerate -> onRegenerate(action.promptOverride)
+            is PanelPendingAction.ApplyStyle -> {
+                val target = saved.bubbles.firstOrNull { it.id == action.bubbleId }
+                if (target != null) {
+                    onApplyBubbleStyleToChapter?.invoke(target)
+                } else {
+                    saveError = "该气泡已不在本分格，未同步字号样式。"
+                }
+            }
+            is PanelPendingAction.RestoreImage -> onRestoreImage(action.path)
+            is PanelPendingAction.OpenInpaint -> onOpenInpaintOrCandidates?.invoke(saved.id, action.initialTab)
+        }
+    }
+
+    fun startSave(action: PanelPendingAction, dropBlank: Boolean) {
+        if (saving || isBusy) return
+        val before = baseline
+        val draft = before.copy(
+            visualPrompt = trimmedPrompt,
+            cameraAngle = trimmedCamera,
+            characterNames = parsedCharacters,
+            aspect = aspectDraft,
+            bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
+        )
+        pendingBlankAction = null
+        pendingStyleBubble = null
+        saving = true
+        scope.launch {
+            try {
+                saveError = null
+                onSave(before, draft).getOrThrow()
+                baseline = draft
+                promptDraft = draft.visualPrompt
+                cameraAngleDraft = draft.cameraAngle
+                charactersDraft = draft.characterNames.joinToString(", ")
+                aspectDraft = draft.aspect
+                editableBubbles.clear()
+                editableBubbles.addAll(draft.bubbles)
+                selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
+                dispatchPending(action, draft)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                saveError = failure.message?.take(120)?.takeIf { it.isNotBlank() } ?: "请核对分格版本后重试。"
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    // 重绘 / 换图 / 恢复 / 局部重绘 / 同步全话前先落盘当前气泡与景别，避免动作覆盖未保存编辑。
+    fun requestSave(action: PanelPendingAction) {
+        if (saving || isBusy) return
+        if (action != PanelPendingAction.Dismiss && !hasDraft) {
+            dispatchPending(action, baseline)
+            return
+        }
+        if (editableBubbles.any { it.text.isBlank() }) {
+            pendingBlankAction = action
+            return
+        }
+        startSave(action, dropBlank = false)
+    }
+
+    fun requestClose() {
+        if (saving) return
+        if (hasDraft) showDiscardConfirm = true else onDismiss()
+    }
+
     Dialog(
-        onDismissRequest = { if (!saving) onDismiss() },
+        onDismissRequest = { requestClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -189,7 +286,7 @@ fun ComicPanelEditorDialog(
                             fontSize = 12.sp
                         )
                     }
-                    IconButton(onClick = { if (!saving) onDismiss() }) {
+                    IconButton(onClick = { requestClose() }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
@@ -222,7 +319,7 @@ fun ComicPanelEditorDialog(
                     if (onReplacePanelImage != null) PanelActionChip(
                         label = "从相册换图",
                         enabled = !isBusy && !saving,
-                        onClick = onReplacePanelImage
+                        onClick = { requestSave(PanelPendingAction.ReplaceImage) }
                     )
                     PanelActionChip(
                         label = "分享此格",
@@ -233,12 +330,12 @@ fun ComicPanelEditorDialog(
                         PanelActionChip(
                             label = "局部重绘",
                             enabled = !isBusy && !saving && panel.imagePath.isNotBlank(),
-                            onClick = { onOpenInpaintOrCandidates(panel.id, 0) }
+                            onClick = { requestSave(PanelPendingAction.OpenInpaint(0)) }
                         )
                         PanelActionChip(
                             label = "多方案抽卡",
                             enabled = !isBusy && !saving,
-                            onClick = { onOpenInpaintOrCandidates(panel.id, 1) }
+                            onClick = { requestSave(PanelPendingAction.OpenInpaint(1)) }
                         )
                     }
                     PanelActionChip(
@@ -340,7 +437,7 @@ fun ComicPanelEditorDialog(
                                 }
                             } else if (repairSuggestion != null) {
                                 Button(
-                                    onClick = { onRegenerate(repairSuggestion) },
+                                    onClick = { requestSave(PanelPendingAction.Regenerate(repairSuggestion)) },
                                     enabled = !isBusy && !saving,
                                     shape = RoundedCornerShape(999.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -425,7 +522,7 @@ fun ComicPanelEditorDialog(
                                     AsyncImage(model = resolveComicImageModel(path), contentDescription = "历史成图",
                                         contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(120.dp))
                                     TextButton(enabled = !isBusy && !saving,
-                                        onClick = { onRestoreImage(path) }) { Text("恢复此图") }
+                                        onClick = { requestSave(PanelPendingAction.RestoreImage(path)) }) { Text("恢复此图") }
                                 }
                             }
                         }
@@ -463,8 +560,8 @@ fun ComicPanelEditorDialog(
                                     editableBubbles.removeAt(idx)
                                     selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
                                 },
-                                onApplyStyleToChapter = onApplyBubbleStyleToChapter?.let { apply ->
-                                    { apply(bubble) }
+                                onApplyStyleToChapter = onApplyBubbleStyleToChapter?.let {
+                                    { pendingStyleBubble = bubble }
                                 }
                             )
                         }
@@ -672,8 +769,8 @@ fun ComicPanelEditorDialog(
                                 Button(
                                     onClick = {
                                         val trimmed = promptDraft.trim()
-                                        val override = trimmed.takeIf { it.isNotBlank() && it != panel.visualPrompt }
-                                        onRegenerate(override)
+                                        val override = trimmed.takeIf { it.isNotBlank() && it != baseline.visualPrompt }
+                                        requestSave(PanelPendingAction.Regenerate(override))
                                     },
                                     enabled = !isBusy && !saving,
                                     modifier = Modifier.fillMaxWidth(),
@@ -710,7 +807,7 @@ fun ComicPanelEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { if (!saving) onDismiss() }) {
+                    TextButton(onClick = { requestClose() }) {
                         Text(
                             text = "取消",
                             color = HuangguoColors.TextSecondary,
@@ -718,28 +815,7 @@ fun ComicPanelEditorDialog(
                         )
                     }
                     Button(
-                        onClick = {
-                            if (saving || isBusy) return@Button
-                            val draft = expected.copy(
-                                visualPrompt = trimmedPrompt,
-                                cameraAngle = trimmedCamera,
-                                characterNames = parsedCharacters,
-                                aspect = aspectDraft,
-                                bubbles = editableBubbles.filter { it.text.isNotBlank() }
-                            )
-                            saving = true
-                            scope.launch {
-                                try {
-                                    saveError = null
-                                    onSave(expected, draft).getOrThrow()
-                                    onDismiss()
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
-                                    saveError = failure.message?.take(120)?.takeIf { it.isNotBlank() } ?: "请核对分格版本后重试。"
-                                } finally { saving = false }
-                            }
-                        },
+                        onClick = { requestSave(PanelPendingAction.Dismiss) },
                         enabled = !isBusy && !saving,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
@@ -821,10 +897,146 @@ fun ComicPanelEditorDialog(
             }
         )
     }
+    pendingBlankAction?.let { action ->
+        val blankCount = editableBubbles.count { it.text.isBlank() }
+        AlertDialog(
+            onDismissRequest = { pendingBlankAction = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "有 $blankCount 个空白气泡尚未填写",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "空白气泡不会静默丢弃：请返回填写，或明确选择保留或丢弃后再保存。",
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { startSave(action, dropBlank = true) },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.CrimsonHot,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(text = "丢弃空白气泡并保存", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { pendingBlankAction = null }) {
+                        Text(text = "返回填写", color = HuangguoColors.TextSecondary)
+                    }
+                    TextButton(onClick = { startSave(action, dropBlank = false) }) {
+                        Text(text = "保留空白气泡并保存", color = HuangguoColors.MangoGold)
+                    }
+                }
+            }
+        )
+    }
+    pendingStyleBubble?.let { bubble ->
+        AlertDialog(
+            onDismissRequest = { pendingStyleBubble = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "字号样式同步全话？",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "将先保存当前分格的气泡与镜头修改，再把该气泡的字号、竖排与类型同步到本话同类气泡，并重排整话页面。",
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingStyleBubble = null
+                        requestSave(PanelPendingAction.ApplyStyle(bubble.id))
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.MangoGold,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(text = "保存并同步全话", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStyleBubble = null }) {
+                    Text(text = "取消", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "放弃未保存的修改？",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "当前分格的气泡与镜头、角色、画幅修改尚未保存，关闭后将全部丢失。",
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.CrimsonHot,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(text = "放弃修改并关闭", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(text = "继续编辑", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
 }
 
 private enum class PanelStructureAction(val label: String) {
     SPLIT("拆分此格"), MERGE("合并下一格")
+}
+
+/** 保存成功后要继续执行的分格动作：保证气泡与景别先落盘，再触发重绘、换图、局部重绘或全话同步。 */
+private sealed interface PanelPendingAction {
+    object Dismiss : PanelPendingAction
+    object ReplaceImage : PanelPendingAction
+    data class Regenerate(val promptOverride: String?) : PanelPendingAction
+    data class ApplyStyle(val bubbleId: String) : PanelPendingAction
+    data class RestoreImage(val path: String) : PanelPendingAction
+    data class OpenInpaint(val initialTab: Int) : PanelPendingAction
 }
 
 @Composable

@@ -91,7 +91,8 @@ class Wave13NavigationAndStateSyncTest {
                 hasRetryAllCallback = true
             )
         )
-        assertTrue(
+        // Historical failure logs without any FAILED task are not replayable: no retry-all button
+        assertFalse(
             shouldShowRetryAllFailedButton(
                 failedTaskCount = 0,
                 failedLogCount = 1,

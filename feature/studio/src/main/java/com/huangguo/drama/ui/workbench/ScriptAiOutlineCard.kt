@@ -54,7 +54,6 @@ internal fun ScriptAiOutlineCard(
     hasCurrentNovelSource: Boolean,
     hasAnyNovelSource: Boolean,
     currentEpisodeId: String?,
-    onApplyLiveActionPreset: () -> Unit,
     onImportNovelSplit: (String, Int) -> Unit,
     onAdaptChapterFaithfully: (String, Int) -> Unit,
     onBatchAdaptChaptersFaithfully: (Int) -> Unit,
@@ -90,13 +89,6 @@ internal fun ScriptAiOutlineCard(
                     .weight(1f)
                     .padding(end = 8.dp)
             )
-            ChipButton(
-                label = "切换真人影视画风",
-                selected = visualStyle.contains("ARRI"),
-                enabled = !isGenerating && !isContinuingNext
-            ) {
-                onApplyLiveActionPreset()
-            }
         }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),

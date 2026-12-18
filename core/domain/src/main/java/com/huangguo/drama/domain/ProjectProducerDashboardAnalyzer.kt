@@ -234,7 +234,24 @@ object ProjectProducerDashboardAnalyzer {
                 detail = "待处理 ${comics.panels - comics.ready} 格 · 失败 ${comics.failed} 格 · 已导出 ${comics.exported} 话",
                 actionLabel = "打开漫画工坊"
             ))
-        } else buildBlockers(
+            // 漫画项目仍保留过审、参考图、审片批注与节奏等质量诊断阻断项；
+            // 章节拆镜/待导出由漫画工坊进度统一承接，不再按分镜镜头重复提示。
+            addAll(buildBlockers(
+                episodes = projectEpisodes,
+                shots = projectShots,
+                shotsByEpisode = shotsByEpisode,
+                characters = projectCharacters,
+                scenes = projectScenes,
+                funnel = funnel,
+                qualityRisk = qualityRisk,
+                firstHighRiskEpisodeId = firstHighRiskEpisodeId,
+                firstHighRiskShotId = firstHighRiskShotId,
+                firstMediumRiskEpisodeId = firstMediumRiskEpisodeId,
+                firstMediumRiskShotId = firstMediumRiskShotId,
+                openNotes = allOpenNotes,
+                includeEpisodeWorkflowBlockers = false
+            ))
+        }.sortedWith(compareBy<ProducerBlockerItem> { it.severity.sortOrder }) else buildBlockers(
             episodes = projectEpisodes,
             shots = projectShots,
             shotsByEpisode = shotsByEpisode,
@@ -272,7 +289,8 @@ object ProjectProducerDashboardAnalyzer {
         firstHighRiskShotId: String?,
         firstMediumRiskEpisodeId: String?,
         firstMediumRiskShotId: String?,
-        openNotes: List<Pair<String, ShotReviewNote>>
+        openNotes: List<Pair<String, ShotReviewNote>>,
+        includeEpisodeWorkflowBlockers: Boolean = true
     ): List<ProducerBlockerItem> {
         val items = mutableListOf<ProducerBlockerItem>()
         val episodeById = episodes.associateBy { it.id }
@@ -346,7 +364,11 @@ object ProjectProducerDashboardAnalyzer {
         }
 
         // Unadapted episodes -> Tab 0 (Script)
-        val unadaptedEpisodes = episodes.filter { ep -> shotsByEpisode[ep.id].orEmpty().isEmpty() }
+        val unadaptedEpisodes = if (includeEpisodeWorkflowBlockers) {
+            episodes.filter { ep -> shotsByEpisode[ep.id].orEmpty().isEmpty() }
+        } else {
+            emptyList()
+        }
         if (unadaptedEpisodes.isNotEmpty()) {
             val firstUnadapted = unadaptedEpisodes.first()
             val severity = if (funnel.totalPanels == 0) {
@@ -414,11 +436,15 @@ object ProjectProducerDashboardAnalyzer {
         }
 
         // Episodes ready to assemble & export -> Tab 3 (Assemble)
-        val readyToExport = episodes.filter { ep ->
-            val epShots = shotsByEpisode[ep.id].orEmpty()
-            ep.exportedComicPath.isBlank() &&
-                epShots.isNotEmpty() &&
-                epShots.all { it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank() }
+        val readyToExport = if (includeEpisodeWorkflowBlockers) {
+            episodes.filter { ep ->
+                val epShots = shotsByEpisode[ep.id].orEmpty()
+                ep.exportedComicPath.isBlank() &&
+                    epShots.isNotEmpty() &&
+                    epShots.all { it.status == ShotStatus.COMPLETED && it.keyframeLocalPath.isNotBlank() }
+            }
+        } else {
+            emptyList()
         }
         if (readyToExport.isNotEmpty()) {
             val firstReady = readyToExport.first()

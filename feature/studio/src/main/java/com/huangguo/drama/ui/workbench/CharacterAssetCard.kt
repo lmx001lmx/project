@@ -49,6 +49,7 @@ internal fun CharacterAssetCard(
     mergingSourceCharId: String?,
     isCopyingRefImage: Boolean,
     isMergingCharacters: Boolean,
+    isBatchGeneratingAssets: Boolean = false,
     onGenerateCharacterPortrait: (String) -> Unit,
     onGenerateCharacterTurnaround: (String) -> Unit,
     onPickRefImage: (String) -> Unit,
@@ -199,25 +200,25 @@ internal fun CharacterAssetCard(
                 ChipButton(
                     label = if (portraitBusy) "生成定妆照中..." else "一键定妆照",
                     selected = portraitModel != null,
-                    enabled = !portraitBusy
+                    enabled = !portraitBusy && !isBatchGeneratingAssets
                 ) { onGenerateCharacterPortrait(char.id) }
                 ChipButton(
                     label = if (turnaroundBusy) "生成三视图中..." else "生成三视图设定表",
                     selected = hasTurnaround,
-                    enabled = !turnaroundBusy
+                    enabled = !turnaroundBusy && !isBatchGeneratingAssets
                 ) { onGenerateCharacterTurnaround(char.id) }
                 val charRefImgBusy = "char_ref_img:${char.id}" in busyAssetActions
                 ChipButton(
                     label = if (charRefImgBusy) "导入参考图中..." else "相册导入参考图",
                     selected = false,
-                    enabled = !charRefImgBusy && !isCopyingRefImage
+                    enabled = !charRefImgBusy && !isCopyingRefImage && !isBatchGeneratingAssets
                 ) {
                     onPickRefImage(char.id)
                 }
                 ChipButton(
                     label = if (outfitBusy) "更新着装中..." else "更新着装状态",
                     selected = editingOutfitCharId == char.id,
-                    enabled = !outfitBusy
+                    enabled = !outfitBusy && !isBatchGeneratingAssets
                 ) {
                     onToggleOutfitEditor(char)
                 }

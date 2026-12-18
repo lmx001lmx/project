@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,6 +22,11 @@ import com.huangguo.drama.ui.agent.readNovelPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+internal data class NovelImporterHandle(
+    val openPicker: () -> Unit,
+    val isImporting: Boolean
+)
+
 // The picker and review stay mounted across tab changes, including pending external intents.
 @Composable
 internal fun rememberNovelImporter(
@@ -33,11 +39,12 @@ internal fun rememberNovelImporter(
     navController: NavHostController,
     scope: CoroutineScope,
     banner: MutableState<String?>
-): () -> Unit {
+): NovelImporterHandle {
     val context = LocalContext.current
     var externalImportBanner by banner
     var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var pickerOriginDirectorTarget by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+    var activeImportCount by remember { mutableIntStateOf(0) }
     fun directorTarget() = agentCore?.let { core ->
         core.captureMessageTarget().takeIf { core.isSessionReady(it.third) }
     }
@@ -74,19 +81,24 @@ internal fun rememberNovelImporter(
             onImportProject = { document ->
                 consume()
                 scope.launch {
-                    externalImportBanner = "正在导入外部文件..."
-                    runCatchingCancellable {
-                        importExternalDocument(
-                            context = context,
-                            repository = repository,
-                            document = document,
-                            activeProviderId = ""
-                        )
-                    }.onSuccess { imported ->
-                        externalImportBanner = "已导入外部项目：${imported.title}"
-                        navController.navigate(buildStudioRoute(imported.id))
-                    }.onFailure { err ->
-                        externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
+                    activeImportCount++
+                    try {
+                        externalImportBanner = "正在导入外部文件..."
+                        runCatchingCancellable {
+                            importExternalDocument(
+                                context = context,
+                                repository = repository,
+                                document = document,
+                                activeProviderId = ""
+                            )
+                        }.onSuccess { imported ->
+                            externalImportBanner = "已导入外部项目：${imported.title}"
+                            navController.navigate(buildStudioRoute(imported.id))
+                        }.onFailure { err ->
+                            externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
+                        }
+                    } finally {
+                        activeImportCount = (activeImportCount - 1).coerceAtLeast(0)
                     }
                 }
             },
@@ -102,18 +114,23 @@ internal fun rememberNovelImporter(
                         }
                     }
                     scope.launch {
-                        runCatchingCancellable {
-                            agentCore.sendUserMessage(
-                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的角色设定图等我确认，确认后再按项目画幅全自动生成漫画。",
-                                attachedNovelTitle = novel.title,
-                                attachedNovelText = novel.text,
-                                attachedBook = novel.book,
-                                expectedSessionId = reviewTarget.first,
-                                expectedProjectId = reviewTarget.second,
-                                expectedSessionEpoch = reviewTarget.third
-                            )
-                        }.onFailure { err ->
-                            externalImportBanner = err.message ?: "发送小说失败，请重新选择文件后重试"
+                        activeImportCount++
+                        try {
+                            runCatchingCancellable {
+                                agentCore.sendUserMessage(
+                                    text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的角色设定图等我确认，确认后再按项目画幅全自动生成漫画。",
+                                    attachedNovelTitle = novel.title,
+                                    attachedNovelText = novel.text,
+                                    attachedBook = novel.book,
+                                    expectedSessionId = reviewTarget.first,
+                                    expectedProjectId = reviewTarget.second,
+                                    expectedSessionEpoch = reviewTarget.third
+                                )
+                            }.onFailure { err ->
+                                externalImportBanner = err.message ?: "发送小说失败，请重新选择文件后重试"
+                            }
+                        } finally {
+                            activeImportCount = (activeImportCount - 1).coerceAtLeast(0)
                         }
                     }
                 }
@@ -121,12 +138,15 @@ internal fun rememberNovelImporter(
         )
     }
 
-    return {
-        pickerOriginDirectorTarget = directorTarget()
-        runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
-            .onFailure {
-                pickerOriginDirectorTarget = null
-                externalImportBanner = "无法打开文件选择器"
-            }
-    }
+    return NovelImporterHandle(
+        openPicker = {
+            pickerOriginDirectorTarget = directorTarget()
+            runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
+                .onFailure {
+                    pickerOriginDirectorTarget = null
+                    externalImportBanner = "无法打开文件选择器"
+                }
+        },
+        isImporting = activeImportCount > 0
+    )
 }

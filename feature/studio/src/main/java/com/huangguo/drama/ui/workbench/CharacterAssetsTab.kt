@@ -108,8 +108,8 @@ internal fun CharacterAssetsTab(
         val target = pendingRefImageTarget
         pendingRefImageTarget = null
         if (uri != null && target != null && !isCopyingRefImage) {
+            isCopyingRefImage = true
             scope.launch {
-                isCopyingRefImage = true
                 try {
                     val ext = withContext(Dispatchers.IO) {
                         val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
@@ -231,7 +231,7 @@ internal fun CharacterAssetsTab(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "绑定外貌锚点与参考图，调用可灵/Seedance/海螺时自动注入防止串脸",
+                        text = "绑定外貌锚点与参考图，生成角色与漫画分格时自动注入防止串脸",
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp
                     )
@@ -339,6 +339,7 @@ internal fun CharacterAssetsTab(
                 mergingSourceCharId = mergingSourceCharId,
                 isCopyingRefImage = isCopyingRefImage,
                 isMergingCharacters = isMergingCharacters,
+                isBatchGeneratingAssets = isBatchGeneratingAssets,
                 onGenerateCharacterPortrait = onGenerateCharacterPortrait,
                 onGenerateCharacterTurnaround = onGenerateCharacterTurnaround,
                 onPickRefImage = { charId ->

@@ -37,6 +37,8 @@ class MainActivity : ComponentActivity() {
 
     private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
+    private var pendingSharedTextKey: String? = null
+    private val sharedTextStore by lazy { PendingSharedTextStore(cacheDir) }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -56,7 +58,9 @@ class MainActivity : ComponentActivity() {
         if (restoredPendingUri != null) {
             pendingExternalUri = restoredPendingUri
         }
-        if (savedInstanceState?.getBoolean("pending_shared_text") == true) pendingSharedText = sharedText(intent)
+        pendingSharedTextKey = savedInstanceState?.getString(STATE_PENDING_SHARED_TEXT_KEY)
+        pendingSharedText = sharedTextStore.restore(pendingSharedTextKey)
+            ?: if (savedInstanceState?.getBoolean("pending_shared_text") == true) sharedText(intent) else null
         receiveExternalImport(intent, savedInstanceState != null)
         val app = application as HuangguoApp
         setContent {
@@ -71,7 +75,13 @@ class MainActivity : ComponentActivity() {
                     agentSkillStore = app.agentSkillStore,
                     pendingExternalUri = pendingExternalUri,
                     pendingSharedText = pendingSharedText,
-                    onSharedTextConsumed = { if (pendingSharedText == it) pendingSharedText = null },
+                    onSharedTextConsumed = {
+                        if (pendingSharedText == it) {
+                            pendingSharedText = null
+                            sharedTextStore.remove(pendingSharedTextKey)
+                            pendingSharedTextKey = null
+                        }
+                    },
                     onExternalUriConsumed = { consumedUri ->
                         pendingExternalUri = resolvePendingExternalUriAfterConsumed(
                             currentPendingUri = pendingExternalUri,
@@ -93,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("pending_shared_text", pendingSharedText != null)
+        pendingSharedTextKey?.let { outState.putString(STATE_PENDING_SHARED_TEXT_KEY, it) }
         pendingExternalUri?.let { uri ->
             outState.putString(STATE_PENDING_EXTERNAL_URI, uri.toString())
         }
@@ -115,9 +126,17 @@ class MainActivity : ComponentActivity() {
         val uri = extractExternalImportUri(intent)
         val text = if (uri == null) sharedText(intent) else null
         if (text != null) {
+            val savedKey = runCatching { sharedTextStore.save(text) }.getOrElse { error ->
+                Toast.makeText(this, error.message ?: "分享文本保存失败，请重试", Toast.LENGTH_LONG).show()
+                return
+            }
+            sharedTextStore.remove(pendingSharedTextKey)
+            pendingSharedTextKey = savedKey
             pendingExternalUri = null
             pendingSharedText = text
         } else if (uri != null) {
+            sharedTextStore.remove(pendingSharedTextKey)
+            pendingSharedTextKey = null
             pendingSharedText = null
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -153,6 +172,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private var recreatingActivity = false
         internal const val STATE_PENDING_EXTERNAL_URI = "huangguo.state.PENDING_EXTERNAL_URI"
+        internal const val STATE_PENDING_SHARED_TEXT_KEY = "huangguo.state.PENDING_SHARED_TEXT_KEY"
         private var notificationPermissionRequestedInSession = false
     }
 }

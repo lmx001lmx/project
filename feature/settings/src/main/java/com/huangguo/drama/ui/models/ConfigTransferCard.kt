@@ -56,7 +56,7 @@ fun ConfigOverwriteDialog(
 }
 
 @Composable
-internal fun ConfigTransferCard(
+internal fun ConfigTransferSection(
     onExportSanitizedConfig: (suspend () -> String)?,
     onImportConfigJson: (suspend (String) -> Result<Int>)?,
     onNotice: (String) -> Unit
@@ -98,12 +98,7 @@ internal fun ConfigTransferCard(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(

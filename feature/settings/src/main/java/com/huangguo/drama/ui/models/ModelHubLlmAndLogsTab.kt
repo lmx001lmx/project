@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
-import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import java.io.File
@@ -28,8 +27,6 @@ internal fun LlmAndLogsTab(
     onClearLogs: () -> Unit,
     onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null,
     onClearModelLogs: (suspend () -> Int)? = null,
-    onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
-    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
     modelCallStats: ModelCallStats? = null,
@@ -83,14 +80,6 @@ internal fun LlmAndLogsTab(
 
         items(taskLogs, key = { it.id }) { log ->
             TaskLogItemCard(log = log, timeFormat = fmt)
-        }
-
-        item(key = "local_storage_management_card") {
-            LocalStorageManagementCard(
-                onInspectStorageUsage = onInspectStorageUsage,
-                onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
-                onNotice = onNotice
-            )
         }
 
         item(key = "crash_log_diagnostics_card") {

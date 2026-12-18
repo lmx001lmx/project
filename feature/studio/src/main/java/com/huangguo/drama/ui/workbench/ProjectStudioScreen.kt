@@ -82,7 +82,6 @@ fun ProjectStudioScreen(
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
-    onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onUpdateProjectSettings: suspend (String, String, String) -> Unit,
@@ -144,7 +143,12 @@ fun ProjectStudioScreen(
     jumpToStudioTarget: Triple<Int, String?, String?>? = null,
     onConsumedStudioTarget: () -> Unit = {},
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
-    onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
+    onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null,
+    onBatchGenerateTurnarounds: (() -> Unit)? = null,
+    onOpenGlobalAssetLibrary: (() -> Unit)? = null,
+    onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
+    onOpenCharacterVariants: ((String) -> Unit)? = null,
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
@@ -226,7 +230,6 @@ fun ProjectStudioScreen(
                 episodes = episodes,
                 onGenerateScript = onGenerateScript,
                 onGenerateNextEpisode = onGenerateNextEpisode,
-                onApplyLiveActionPreset = onApplyLiveActionPreset,
                 onImportNovelSplitEpisodes = onImportNovelSplitEpisodes,
                 onImportNovelFile = onImportNovelFile,
                 onUpdateProjectSettings = onUpdateProjectSettings,
@@ -287,7 +290,12 @@ fun ProjectStudioScreen(
                 wave2Actions = wave2Actions,
                 wave3Actions = wave3Actions,
                 scope = scope,
-                session = session
+                session = session,
+                onBatchGenerateTurnarounds = onBatchGenerateTurnarounds,
+                onOpenGlobalAssetLibrary = onOpenGlobalAssetLibrary,
+                onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
+                onOpenCharacterVariants = onOpenCharacterVariants,
+                onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary
             )
             2 -> ProjectStudioStoryboardTabHost(
                 onOpenQueue = onOpenQueue,

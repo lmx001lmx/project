@@ -215,6 +215,57 @@ class Wave10CharacterVariantAndGlobalLibraryTest {
     }
 
     @Test
+    fun `deleting project variants removes pending journals and temporary files without touching other projects`() {
+        val store = CharacterVariantStore(tempRoot)
+        val file = store.storeFileFor("deleted")
+        file.parentFile!!.mkdirs()
+        val leftovers = listOf(file, File(file.parentFile, "${file.name}.pending"),
+            File(file.parentFile, "${file.name}.tmp"), File(file.parentFile, "${file.name}.a1b2c3d4.tmp"),
+            File(file.parentFile, "${file.name}.pending.a1b2c3d4.tmp"))
+        leftovers.forEach { it.writeText("interrupted write") }
+        val retained = store.storeFileFor("retained").apply { writeText("retained") }
+
+        assertTrue(store.deleteProjectVariants("deleted"))
+        leftovers.forEach { assertFalse(it.exists()) }
+        assertEquals("retained", retained.readText())
+        assertFalse(store.deleteProjectVariants("deleted"))
+
+        File(file.parentFile, "${file.name}.pending").writeText("pending without main file")
+        assertTrue(store.deleteProjectVariants("deleted"))
+        assertFalse(File(file.parentFile, "${file.name}.pending").exists())
+    }
+
+    @Test
+    fun `deleted shot bindings do not turn a shot variant into an episode variant`() {
+        val store = CharacterVariantStore(tempRoot)
+        val base = CharacterVisualVariant(
+            id = "single", projectId = "project", characterId = "character",
+            label = "单镜变体", boundShotIds = setOf("deleted"), updatedAtMs = 1L
+        )
+        val partial = base.copy(id = "partial", boundShotIds = setOf("deleted", "retained"))
+        val episode = base.copy(id = "episode", boundShotIds = emptySet())
+        val inactive = partial.copy(id = "inactive", isActive = false)
+        val other = base.copy(projectId = "other")
+        listOf(base, partial, episode, inactive, other).forEach(store::upsertVariant)
+
+        store.removeShotBindings("project", setOf("deleted"))
+        val reloaded = CharacterVariantStore(tempRoot)
+        val variants = reloaded.variantsForMutation("project").associateBy { it.id }
+        assertFalse(variants.getValue("single").isActive)
+        assertTrue(variants.getValue("single").boundShotIds.isEmpty())
+        assertTrue(variants.getValue("partial").isActive)
+        assertEquals(setOf("retained"), variants.getValue("partial").boundShotIds)
+        assertFalse(variants.getValue("inactive").isActive)
+        assertEquals(episode, variants.getValue("episode"))
+        assertEquals(other, reloaded.variantsForMutation("other").single())
+        assertFalse(reloaded.resolveForShot("project", "character", 1, "unrelated")!!
+            .activeVariants.any { it.id == "single" || it.id == "partial" })
+
+        reloaded.removeShotBindings("project", setOf("deleted"))
+        assertEquals(variants, reloaded.variantsForMutation("project").associateBy { it.id })
+    }
+
+    @Test
     fun `comic actors omit default voice fields from the library index`() {
         val store = GlobalAssetLibraryStore(tempRoot)
         val saved = store.saveActor(GlobalActorAsset(id = "comic", displayName = "林默"))

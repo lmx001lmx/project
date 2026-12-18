@@ -80,7 +80,12 @@ fun AgentSettingsHubScreen(
     }
 
     val approvalSummary = remember(approvalPolicy, spentCny) {
-        val modeLabel = if (approvalPolicy.pauseAfterCharacterPortraits) "手动确认" else "自动通过"
+        val modeLabel = when {
+            approvalPolicy.pauseAfterCharacterPortraits && approvalPolicy.pauseAfterChapterStoryboard -> "定妆确认+分镜暂停"
+            approvalPolicy.pauseAfterCharacterPortraits -> "定妆确认"
+            approvalPolicy.pauseAfterChapterStoryboard -> "分镜暂停"
+            else -> "自动通过"
+        }
         val costLabel = approvalPolicy.budgetApprovalLabel()
         val spentLabel = if (spentCny.isFinite() && spentCny > 0.0) " · 本会话已用 ¥${String.format(Locale.US, "%.2f", spentCny)}" else ""
         "$modeLabel · $costLabel$spentLabel"
@@ -158,6 +163,17 @@ fun AgentSettingsHubScreen(
                 subtitle = "选择角色定妆后是否暂停。费用自动统计。",
                 value = approvalSummary,
                 onClick = { showApprovalDialog = true }
+            )
+
+            WarmPaperSettingRow(
+                title = "分镜完成后暂停",
+                subtitle = "每章分镜脚本完成后暂停，确认后再进入生图与排版。",
+                value = if (approvalPolicy.pauseAfterChapterStoryboard) "已开启 · 点击关闭" else "已关闭 · 点击开启",
+                onClick = {
+                    onUpdateApprovalPolicy(
+                        approvalPolicy.copy(pauseAfterChapterStoryboard = !approvalPolicy.pauseAfterChapterStoryboard)
+                    )
+                }
             )
 
             if (onOpenQueue != null) {

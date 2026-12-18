@@ -48,6 +48,49 @@ internal fun ProjectStudioAssetsTabHost(
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     var turnaroundFilePaths by remember(project.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var confirmBatchTurnarounds by remember(project.id) { mutableStateOf(false) }
+    if (confirmBatchTurnarounds) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmBatchTurnarounds = false },
+            title = { androidx.compose.material3.Text("补齐角色三视图？") },
+            text = { androidx.compose.material3.Text("仅生成尚无三视图的角色，调用已配置的生图服务并计入项目预算。生成失败或预算不足时会停止，已完成的图片会保留。") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmBatchTurnarounds = false
+                    val generator = wave2Actions.onGenerateCharacterTurnaround
+                    val pending = characters.filter { it.id !in session.turnaroundCharacterIds }
+                    if (generator != null && session.busyAssetActions.isEmpty() && !session.isBatchGeneratingAssets) {
+                        val locks = pending.map { "turnaround:${it.id}" }.toSet()
+                        session.busyAssetActions = session.busyAssetActions + locks
+                        session.isBatchGeneratingAssets = true
+                        scope.launch {
+                            var completed = 0
+                            try {
+                                pending.forEach { character ->
+                                    session.statusBanner = "正在补齐三视图：${character.name}（${completed + 1}/${pending.size}）"
+                                    val file = generator(project.id, character.id).getOrThrow()
+                                    session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
+                                    turnaroundFilePaths = turnaroundFilePaths + (character.id to file.absolutePath)
+                                    completed++
+                                }
+                                session.statusBanner = "已补齐 $completed 个角色三视图"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                session.statusBanner = "已完成 $completed 个三视图，后续生成停止：${e.message ?: "未知错误"}"
+                            } finally {
+                                session.busyAssetActions = session.busyAssetActions - locks
+                                session.isBatchGeneratingAssets = false
+                            }
+                        }
+                    } else {
+                        session.statusBanner = "请等待当前资产操作完成后再补齐三视图"
+                    }
+                }) { androidx.compose.material3.Text("开始生成") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmBatchTurnarounds = false }) { androidx.compose.material3.Text("取消") } }
+        )
+    }
     CharacterAssetsTab(
         projectId = project.id,
         characters = characters,
@@ -72,8 +115,8 @@ internal fun ProjectStudioAssetsTabHost(
             if (extractor == null) {
                 session.statusBanner = "当前环境暂未接入小说人物与场景自动提取服务"
             } else if (!session.isExtractingStoryBible) {
+                session.isExtractingStoryBible = true
                 scope.launch {
-                    session.isExtractingStoryBible = true
                     session.statusBanner = "正在分批提取原著中的人物与场景..."
                     try {
                         val res = extractor(project.id)
@@ -103,9 +146,9 @@ internal fun ProjectStudioAssetsTabHost(
         onDeleteScene = onDeleteScene,
         onGenerateCharacterPortrait = { charId ->
             val lockKey = "portrait:$charId"
-            if (lockKey !in session.busyAssetActions) {
+            if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
+                session.busyAssetActions = session.busyAssetActions + lockKey
                 scope.launch {
-                    session.busyAssetActions = session.busyAssetActions + lockKey
                     session.statusBanner = "正在生成角色定妆照..."
                     try {
                         val res = onGenerateCharacterPortrait(charId)
@@ -125,9 +168,9 @@ internal fun ProjectStudioAssetsTabHost(
         },
         onGenerateSceneConceptArt = { sceneId ->
             val lockKey = "scene_art:$sceneId"
-            if (lockKey !in session.busyAssetActions) {
+            if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
+                session.busyAssetActions = session.busyAssetActions + lockKey
                 scope.launch {
-                    session.busyAssetActions = session.busyAssetActions + lockKey
                     session.statusBanner = "正在生成场景概念图..."
                     try {
                         val res = onGenerateSceneConceptArt(sceneId)
@@ -147,9 +190,9 @@ internal fun ProjectStudioAssetsTabHost(
         },
         onUpdateCharacterOutfitState = { charId, outfitState ->
             val lockKey = "outfit:$charId"
-            if (lockKey !in session.busyAssetActions) {
+            if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
+                session.busyAssetActions = session.busyAssetActions + lockKey
                 scope.launch {
-                    session.busyAssetActions = session.busyAssetActions + lockKey
                     try {
                         onUpdateCharacterOutfitState(charId, outfitState)
                         session.statusBanner = "角色本集着装/状态已更新"
@@ -170,8 +213,8 @@ internal fun ProjectStudioAssetsTabHost(
             if (merger == null) {
                 session.statusBanner = "当前环境暂未接入合并重复角色服务"
             } else if (!session.isMergingCharacters) {
+                session.isMergingCharacters = true
                 scope.launch {
-                    session.isMergingCharacters = true
                     session.statusBanner = "正在合并重复角色并迁移分镜绑定..."
                     try {
                         val res = merger(project.id, sourceCharId, targetCharId)
@@ -191,8 +234,8 @@ internal fun ProjectStudioAssetsTabHost(
         },
         onBatchGenerateCharactersAndScenes = {
             if (!session.isBatchGeneratingAssets) {
+                session.isBatchGeneratingAssets = true
                 scope.launch {
-                    session.isBatchGeneratingAssets = true
                     session.statusBanner = "正在批量生成全员定妆照与场景概念图..."
                     try {
                         val res = onBatchGenerateCharactersAndScenes(project.id)
@@ -214,8 +257,8 @@ internal fun ProjectStudioAssetsTabHost(
         },
         onBatchGenerateVisualAssets = {
             if (!session.isBatchGeneratingAssets) {
+                session.isBatchGeneratingAssets = true
                 scope.launch {
-                    session.isBatchGeneratingAssets = true
                     session.statusBanner = "正在一键补齐全部角色与场景图..."
                     try {
                         val res = if (onBatchGenerateVisualAssets != null) {
@@ -245,7 +288,7 @@ internal fun ProjectStudioAssetsTabHost(
                 session.statusBanner = "当前环境暂未接入角色参考图导入服务"
             } else {
                 val lockKey = "char_ref_img:$charId"
-                if (lockKey !in session.busyAssetActions) {
+                if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
                         session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在导入角色参考图..."
                         try {
@@ -270,7 +313,7 @@ internal fun ProjectStudioAssetsTabHost(
                 session.statusBanner = "当前环境暂未接入场景参考图导入服务"
             } else {
                 val lockKey = "scene_ref_img:$sceneId"
-                if (lockKey !in session.busyAssetActions) {
+                if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
                         session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在导入场景参考图..."
                         try {
@@ -297,8 +340,8 @@ internal fun ProjectStudioAssetsTabHost(
             if (cleaner == null) {
                 session.statusBanner = "当前环境暂未接入未引用资产清理服务"
             } else if (!session.isCleaningUnusedAssets) {
+                session.isCleaningUnusedAssets = true
                 scope.launch {
-                    session.isCleaningUnusedAssets = true
                     session.statusBanner = "正在清理未引用角色与场景资产..."
                     try {
                         val res = cleaner(project.id)
@@ -322,9 +365,9 @@ internal fun ProjectStudioAssetsTabHost(
                 session.statusBanner = "当前环境暂未接入场景变体衍生服务"
             } else {
                 val lockKey = "derive_scene:$sceneId"
-                if (lockKey !in session.busyAssetActions) {
+                if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
+                    session.busyAssetActions = session.busyAssetActions + lockKey
                     scope.launch {
-                        session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在衍生场景变体（$variantLabel）..."
                         try {
                             val res = deriver(project.id, sceneId, variantLabel)
@@ -350,9 +393,9 @@ internal fun ProjectStudioAssetsTabHost(
                 session.statusBanner = "当前环境暂未接入三视图设定表生成服务"
             } else {
                 val lockKey = "turnaround:$charId"
-                if (lockKey !in session.busyAssetActions) {
+                if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
+                    session.busyAssetActions = session.busyAssetActions + lockKey
                     scope.launch {
-                        session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在生成角色三视图设定表..."
                         try {
                             val res = generator(project.id, charId)
@@ -378,7 +421,9 @@ internal fun ProjectStudioAssetsTabHost(
         characterAnalyticsSummary = wave3Actions.characterAnalyticsSummary,
         onStatusMessage = { msg -> session.statusBanner = msg },
         turnaroundFilePaths = turnaroundFilePaths,
-        onBatchGenerateTurnarounds = onBatchGenerateTurnarounds,
+        onBatchGenerateTurnarounds = onBatchGenerateTurnarounds ?: wave2Actions.onGenerateCharacterTurnaround?.let {
+            { confirmBatchTurnarounds = true }
+        },
         onOpenGlobalAssetLibrary = onOpenGlobalAssetLibrary,
         onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
         onOpenCharacterVariants = onOpenCharacterVariants,

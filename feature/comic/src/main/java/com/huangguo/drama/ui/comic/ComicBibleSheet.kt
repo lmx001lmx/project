@@ -505,11 +505,22 @@ fun ComicBibleSheet(
 @Composable
 private fun BibleTagField(label: String, tags: List<String>, onChange: (List<String>) -> Unit) {
     var raw by remember { mutableStateOf(tags.joinToString("，")) }
+    var lastEmitted by remember { mutableStateOf(tags) }
+    // 外部标签变化（重新载入、切换条目等）时同步回输入框；
+    // 自己输入触发的回写不覆盖 raw，否则正在输入的分隔符会被吞掉。
+    LaunchedEffect(tags) {
+        if (tags != lastEmitted) {
+            lastEmitted = tags
+            raw = tags.joinToString("，")
+        }
+    }
     OutlinedTextField(
         value = raw,
         onValueChange = { text ->
             raw = text
-            onChange(text.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+            val parsed = text.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            lastEmitted = parsed
+            onChange(parsed)
         },
         label = { Text("$label（逗号分隔）") },
         singleLine = true,

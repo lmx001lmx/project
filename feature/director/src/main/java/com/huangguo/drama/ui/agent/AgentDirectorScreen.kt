@@ -67,6 +67,7 @@ import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSessionSummary
 import com.huangguo.drama.agent.AgentToolInvocation
+import com.huangguo.drama.agent.ApprovalKind
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
@@ -111,6 +112,7 @@ fun AgentDirectorScreen(
     registryState: AgentModelRegistryState,
     onSendMessage: (text: String, onQueued: () -> Unit) -> Unit,
     onImportNovelFile: () -> Unit,
+    onDeleteProject: ((String) -> Unit)? = null,
     submittingApproval: Boolean,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
     onPauseRun: () -> Unit,
@@ -138,6 +140,7 @@ fun AgentDirectorScreen(
     onToggleSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteSkill: (String) -> Unit = {},
     onResetBuiltInSkill: (String) -> Unit = {},
+    onResetAllBuiltIns: (() -> Unit)? = null,
     onCompactContext: (() -> Unit)? = null,
     comicChapters: List<ComicChapterSummary> = emptyList(),
     activeComicChapter: ComicChapter? = null,
@@ -184,6 +187,7 @@ fun AgentDirectorScreen(
     var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
     var inspectedToolInvocation by remember { mutableStateOf<AgentToolInvocation?>(null) }
     var activeSubPage by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(AgentSubPage.NONE) }
+    var skillsOpenedFromHub by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val drafts = rememberSaveable(saver = DirectorDrafts.saver) { DirectorDrafts() }
     val draftKey = sessionState.projectId to sessionState.sessionId
@@ -231,7 +235,9 @@ fun AgentDirectorScreen(
         "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 质检 ${slotShort(AgentModelSlot.VISION)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
     }
 
-    val busy = sessionState.isRunning || isImportingNovel || isComicBusy || sessionState.pendingApproval != null
+    // 旧版费用确认（BUDGET_LIMIT）已退役：不再阻塞输入，用户直接发送新指令即可覆盖解除。
+    val blockingApproval = sessionState.pendingApproval?.takeUnless { it.kind == ApprovalKind.BUDGET_LIMIT }
+    val busy = sessionState.isRunning || isImportingNovel || isComicBusy || blockingApproval != null
     fun sendPrompt(text: String, onQueued: () -> Unit = {}) {
         when {
             text.isBlank() -> return
@@ -306,13 +312,18 @@ fun AgentDirectorScreen(
 
     val approvalShortLabel = remember(sessionState.approvalPolicy) {
         val p = sessionState.approvalPolicy
-        if (p.pauseAfterCharacterPortraits) "定妆确认开" else "定妆确认关"
+        when {
+            p.pauseAfterCharacterPortraits && p.pauseAfterChapterStoryboard -> "定妆+分镜确认开"
+            p.pauseAfterCharacterPortraits -> "定妆确认开"
+            p.pauseAfterChapterStoryboard -> "分镜暂停开"
+            else -> "审批确认关"
+        }
     }
 
     val closeSubPage: () -> Unit = {
         focusManager.clearFocus()
         activeSubPage = when (activeSubPage) {
-            AgentSubPage.SKILLS -> AgentSubPage.SETTINGS_HUB
+            AgentSubPage.SKILLS -> if (skillsOpenedFromHub) AgentSubPage.SETTINGS_HUB else AgentSubPage.NONE
             AgentSubPage.COMIC_READER -> AgentSubPage.NONE
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
             AgentSubPage.NONE -> AgentSubPage.NONE
@@ -367,6 +378,8 @@ fun AgentDirectorScreen(
                     validExports = completedEpisodes,
                     onSelectProject = onSelectProject,
                     onCreateNewNovelChat = onCreateNewNovelChat,
+                    onImportNovelFile = onImportNovelFile,
+                    onDeleteProject = onDeleteProject,
                     onOpenComicFile = onOpenComicFile,
                     onOpenOmnibus = openOmnibus,
                     panelProgress = panelProgress,
@@ -430,7 +443,7 @@ fun AgentDirectorScreen(
                             onCreateNew = { showComicCreationDialog = true }
                         )
 
-                        // 4. 轻量横向工具条（新对话 / 审批开关 / 队列 / 进度 / 长片）
+                        // 4. 轻量横向工具条（新对话 / 审批开关 / 队列 / 进度 / 合订本）
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -442,7 +455,8 @@ fun AgentDirectorScreen(
                                 onCreateNewNovelChat()
                                 Toast.makeText(context, "已新建对话", Toast.LENGTH_SHORT).show()
                             }
-                            val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits
+                            val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits ||
+                                sessionState.approvalPolicy.pauseAfterChapterStoryboard
                             WarmPaperSandChip(
                                 label = approvalShortLabel,
                                 accentText = anyApprovalGate
@@ -452,6 +466,7 @@ fun AgentDirectorScreen(
                                 onUpdateApprovalPolicy(next)
                             }
                             WarmPaperSandChip(label = "技能") {
+                                skillsOpenedFromHub = false
                                 activeSubPage = AgentSubPage.SKILLS
                             }
                             WarmPaperSandChip(
@@ -647,6 +662,13 @@ fun AgentDirectorScreen(
                                                 { sendPrompt(lastPrompt.content) }
                                             } else null,
                                             onInspectTool = { inspectedToolInvocation = it },
+                                            onJumpToApproval = if (pendingApproval != null) {
+                                                {
+                                                    scope.launch {
+                                                        listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+                                                    }
+                                                }
+                                            } else null,
                                             liveChapters = currentChapters,
                                             onOpenComicReader = { chapterId ->
                                                 if (isComicBusy) {
@@ -727,7 +749,10 @@ fun AgentDirectorScreen(
                 onBack = closeSubPage,
                 onOpenModelSettings = openModelSettings,
                 onUpdateApprovalPolicy = onUpdateApprovalPolicy,
-                onOpenSkills = { activeSubPage = AgentSubPage.SKILLS },
+                onOpenSkills = {
+                    skillsOpenedFromHub = true
+                    activeSubPage = AgentSubPage.SKILLS
+                },
                 enabledSkillCount = skills.count { it.enabled },
                 totalSkillCount = skills.size,
                 onOpenQueue = onOpenQueue?.let { openQ ->
@@ -755,6 +780,7 @@ fun AgentDirectorScreen(
                 onToggleEnabled = onToggleSkillEnabled,
                 onDeleteSkill = onDeleteSkill,
                 onResetBuiltIn = onResetBuiltInSkill,
+                onResetAllBuiltIns = onResetAllBuiltIns,
                 modifier = Modifier.fillMaxSize()
             )
         }

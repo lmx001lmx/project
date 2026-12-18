@@ -26,7 +26,7 @@ import java.nio.file.Files
 
 const val EXTRA_EXTERNAL_IMPORT_CONSUMED = "com.huangguo.drama.EXTRA_EXTERNAL_IMPORT_CONSUMED"
 
-private val SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS = setOf("txt", "epub", "docx", "md", "markdown", "zip")
+private val SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS = setOf("txt", "epub", "docx", "md", "markdown", "html", "xhtml", "zip")
 private val PROVIDER_AUTHORITY = Regex("[A-Za-z0-9_.-]+")
 
 internal fun isExternalContentUri(uri: Uri, packageName: String = com.huangguo.drama.engine.BuildConfig.APP_ID): Boolean {
@@ -105,6 +105,8 @@ fun resolveExternalImportExtension(displayName: String, mimeType: String?): Stri
         normalizedMime == "application/epub+zip" -> "epub"
         normalizedMime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
         normalizedMime in setOf("text/markdown", "text/x-markdown") -> "md"
+        normalizedMime == "text/html" -> "html"
+        normalizedMime == "application/xhtml+xml" -> "xhtml"
         normalizedMime == "text/plain" -> "txt"
         else -> rawExt
     }
@@ -176,7 +178,7 @@ suspend fun describeExternalDocument(context: Context, uri: Uri): ExternalDocume
         val name = resolveUriDisplayName(context, uri).substringAfterLast('/').substringAfterLast('\\')
         val type = runCatchingCancellable { context.contentResolver.getType(uri) }.getOrNull()
         val ext = resolveExternalImportExtension(name, type)
-        require(ext in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS) { "仅支持 .txt / .epub / .docx / .md / .zip" }
+        require(ext in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS) { "仅支持 .txt / .epub / .docx / .md / .html / .xhtml / .zip" }
         val title = resolveExternalImportTitle(name).take(64).replace(Regex("[\\p{C}]"), "_")
         ExternalDocument(uri, title, ext)
     }

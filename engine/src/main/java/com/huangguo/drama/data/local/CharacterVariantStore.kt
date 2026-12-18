@@ -140,6 +140,26 @@ class CharacterVariantStore(private val rootDir: File) {
         }
     }
 
+    fun removeShotBindings(projectId: String, shotIds: Set<String>) {
+        if (shotIds.isEmpty()) return
+        val file = storeFileFor(projectId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            check(Files.notExists(pendingFile(projectId).toPath())) { "角色变体迁移尚未恢复" }
+            val existing = readChecked(file, projectId)
+            val updated = existing.map { variant ->
+                if (variant.boundShotIds.none { it in shotIds }) variant else {
+                    val remaining = variant.boundShotIds - shotIds
+                    variant.copy(
+                        boundShotIds = remaining,
+                        isActive = variant.isActive && remaining.isNotEmpty(),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                }
+            }
+            if (existing != updated) writeVariantsAtomicallyLocked(file, projectId, updated)
+        }
+    }
+
     internal fun variantsForMutation(projectId: String): List<CharacterVisualVariant> {
         val file = storeFileFor(projectId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
@@ -249,11 +269,20 @@ class CharacterVariantStore(private val rootDir: File) {
         if (normalizedProjectId.isEmpty()) return false
         val file = storeFileFor(normalizedProjectId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val tmpFile = File(file.parentFile ?: storeDir, "${file.name}.tmp")
-            if (tmpFile.exists()) {
-                tmpFile.delete()
+            val directory = file.parentFile ?: storeDir
+            val companions = directory.listFiles { candidate ->
+                candidate.name == "${file.name}.pending" || candidate.name == "${file.name}.tmp" ||
+                    (candidate.name.startsWith("${file.name}.") && candidate.name.endsWith(".tmp"))
+            } ?: if (directory.exists()) error("无法读取角色变体目录") else emptyArray()
+            var deleted = false
+            val failures = mutableListOf<String>()
+            (companions.toList() + file).distinct().forEach { target ->
+                if (target.exists()) {
+                    if (target.isFile && target.delete()) deleted = true else failures += target.name
+                }
             }
-            if (file.exists()) file.delete() else false
+            check(failures.isEmpty()) { "无法清理角色变体：${failures.joinToString()}" }
+            deleted
         }
     }
 

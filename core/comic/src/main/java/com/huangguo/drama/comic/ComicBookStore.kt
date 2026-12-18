@@ -269,7 +269,13 @@ class ComicBookStore(
         live
     }
 
-    fun commitPanel(task: Task, original: ComicPanel, candidate: ComicPanel): ComicPanel = lock.withLock {
+    fun commitPanel(
+        task: Task,
+        original: ComicPanel,
+        candidate: ComicPanel,
+        recordUndo: Boolean = false,
+        undoLabel: String = "局部重绘"
+    ): ComicPanel = lock.withLock {
         val live = verifyPanel(task, original)
         val index = live.panels.indexOfFirst { it.id == original.id }
         val panel = live.panels[index]
@@ -332,12 +338,46 @@ class ComicBookStore(
                 )
             }
             val panels = live.panels.toMutableList().apply { set(index, result) }
+            val updated = live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs))
             checkOwner(task)
-            clearRedoAndWriteLocked(task.file, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), task = task)
+            val saved = if (recordUndo && result != panel) {
+                pushUndoAndWriteLocked(task.file, live, updated, undoLabel, task = task)
+            } else {
+                clearRedoAndWriteLocked(task.file, updated, task = task)
+            }
+            if (panel.visualPrompt != result.visualPrompt && panel.candidates.isNotEmpty()) {
+                cleanupDroppedCandidatesLocked(task, saved, panel, panel.candidates)
+            }
             result
         } catch (error: Throwable) {
             discardUncommittedMedia(task.file, published)
             throw error
+        }
+    }
+
+    private fun cleanupDroppedCandidatesLocked(
+        task: Task,
+        savedChapter: ComicChapter,
+        panel: ComicPanel,
+        dropped: List<ComicPanelCandidate>
+    ) {
+        runCatching {
+            val keepPaths = mutableSetOf<String>()
+            keepPaths += otherChapterPaths(task.file)
+            keepPaths += snapshotMediaPathsLocked(chapterDir(savedChapter.projectId, savedChapter.id))
+            savedChapter.mediaPaths().forEach { keepPaths += canonicalPathOrRaw(it) }
+            tasks.values.filter { it !== task }.forEach { active ->
+                active.initial?.mediaPaths()?.forEach { keepPaths += canonicalPathOrRaw(it) }
+            }
+            val mediaCanonical = chapterMediaDir(savedChapter.projectId, savedChapter.id).canonicalFile
+            dropped.forEach { cand ->
+                val file = File(cand.imagePath)
+                if (file.name.startsWith("${panel.id}_cand_") && !Files.isSymbolicLink(file.toPath()) &&
+                    file.canonicalFile.parentFile == mediaCanonical && file.canonicalPath !in keepPaths
+                ) {
+                    file.delete()
+                }
+            }
         }
     }
 
@@ -1510,6 +1550,17 @@ class ComicBookStore(
             }
         }
 
+        for (file in mediaFiles) {
+            if (REVISION_FILE_REGEX.matchEntire(file.name) != null) continue
+            if (CANDIDATE_FILE_REGEX.matchEntire(file.name) == null) continue
+            val canonical = canonicalPathOrRaw(file.path)
+            if (canonical in protectedCanonicalPaths) continue
+            if (file.delete()) {
+                deletedCanonicalPaths += canonical
+                deletedCount++
+            }
+        }
+
         if (deletedCanonicalPaths.isNotEmpty()) {
             var historyChanged = false
             val prunedPanels = existing.panels.map { panel ->
@@ -1791,6 +1842,60 @@ class ComicBookStore(
             )
             ?.toList()
             .orEmpty()
+    }
+
+    /** 永久清理某批回收站中当前项目的章节副本，不触碰共享媒体与项目其他批次。 */
+    fun purgeTrashBatch(projectId: String, batchId: String): Boolean = lock.withLock {
+        val safeProject = runCatching { validateSegment(projectId, "projectId") }.getOrNull() ?: return@withLock false
+        val safeBatch = runCatching { validateSegment(batchId, "batchId") }.getOrNull() ?: return@withLock false
+        val trashRoot = File(comicsRootDir, TRASH_DIR_NAME)
+        if (!trashRoot.isDirectory || Files.isSymbolicLink(trashRoot.toPath())) return@withLock false
+        val batchDir = runCatching { safeChild(trashRoot, safeBatch) }.getOrNull() ?: return@withLock false
+        if (!batchDir.isDirectory || Files.isSymbolicLink(batchDir.toPath())) return@withLock false
+        val projectTrash = runCatching { safeChild(batchDir, safeProject) }.getOrNull() ?: return@withLock false
+        if (!projectTrash.isDirectory || Files.isSymbolicLink(projectTrash.toPath())) return@withLock false
+        if (!deleteTreeNoFollow(projectTrash)) return@withLock false
+        cleanupEmptyTrashParents(batchDir, trashRoot)
+        true
+    }
+
+    /** 永久清空当前项目在回收站中的全部批次副本，返回清理的批次数。 */
+    fun emptyTrash(projectId: String): Int = lock.withLock {
+        val safeProject = runCatching { validateSegment(projectId, "projectId") }.getOrNull() ?: return@withLock 0
+        val trashRoot = File(comicsRootDir, TRASH_DIR_NAME)
+        if (!trashRoot.isDirectory || Files.isSymbolicLink(trashRoot.toPath())) return@withLock 0
+        val batchDirs = trashRoot.listFiles()
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            .orEmpty()
+        var purgedBatches = 0
+        for (batchDir in batchDirs) {
+            val projectTrash = runCatching { safeChild(batchDir, safeProject) }.getOrNull() ?: continue
+            if (!projectTrash.isDirectory || Files.isSymbolicLink(projectTrash.toPath())) continue
+            if (deleteTreeNoFollow(projectTrash)) purgedBatches++
+        }
+        batchDirs.forEach { batchDir ->
+            if (batchDir.list()?.isEmpty() == true) runCatching { batchDir.delete() }
+        }
+        if (trashRoot.list()?.isEmpty() == true) runCatching { trashRoot.delete() }
+        purgedBatches
+    }
+
+    private fun deleteTreeNoFollow(root: File): Boolean = runCatching {
+        val stream = Files.walk(root.toPath())
+        try {
+            stream.sorted(compareByDescending<java.nio.file.Path> { it.nameCount })
+                .forEach { Files.deleteIfExists(it) }
+        } finally {
+            stream.close()
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun cleanupEmptyTrashParents(batchDir: File, trashRoot: File) {
+        runCatching {
+            if (batchDir.list()?.isEmpty() == true) batchDir.delete()
+            if (trashRoot.list()?.isEmpty() == true) trashRoot.delete()
+        }
     }
 
     /** Each editable branch owns its files so recycling either edition cannot break the other. */
@@ -3626,5 +3731,6 @@ class ComicBookStore(
         private val FIDELITY_SPEAKER_EXCLUDES = setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然")
         private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private val REVISION_FILE_REGEX = Regex("^(.+)_r(\\d+)(?:_[a-f0-9-]+)?\\.(png|jpg|webp)$")
+        private val CANDIDATE_FILE_REGEX = Regex("^(.+)_cand_[A-Za-z0-9-]+\\.(png|jpg|jpeg|webp)$")
     }
 }

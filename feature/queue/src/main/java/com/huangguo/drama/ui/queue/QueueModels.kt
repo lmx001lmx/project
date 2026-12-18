@@ -21,6 +21,8 @@ data class QueueTaskItem(
     val projectId: String = "",
     val episodeId: String = "",
     val isCancelled: Boolean = false,
+    val isPaused: Boolean = false,
+    val isSucceeded: Boolean = false,
 )
 
 data class BatchCheckpointUiItem(
@@ -124,11 +126,56 @@ fun extractActiveRunningWorkNames(tasks: List<QueueTaskItem>): Set<String> {
         .toSet()
 }
 
+@Suppress("UNUSED_PARAMETER")
 fun shouldShowRetryAllFailedButton(
     failedTaskCount: Int,
     failedLogCount: Int,
     hasRetryAllCallback: Boolean
-): Boolean = (failedTaskCount > 0 || failedLogCount > 0) && hasRetryAllCallback
+): Boolean = failedTaskCount > 0 && hasRetryAllCallback
+
+internal fun pausedCheckpointWorkNames(checkpoints: List<BatchCheckpointUiItem>): Set<String> {
+    return checkpoints
+        .asSequence()
+        .filter { it.paused }
+        .map { it.workName.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+}
+
+internal fun isQueueTaskPaused(task: QueueTaskItem): Boolean {
+    if (task.isRunning) return false
+    val label = task.stateLabel.trim()
+    return task.isPaused ||
+        label.contains("暂停") ||
+        label.contains("paused", ignoreCase = true)
+}
+
+internal fun queueTaskMatchesPausedCheckpoint(
+    task: QueueTaskItem,
+    pausedWorkNames: Set<String>
+): Boolean {
+    if (pausedWorkNames.isEmpty()) return false
+    val workName = task.workName.trim()
+    return (workName.isNotEmpty() && workName in pausedWorkNames) ||
+        task.id in pausedWorkNames
+}
+
+internal fun isQueueTaskPausedWithCheckpoint(
+    task: QueueTaskItem,
+    pausedWorkNames: Set<String>
+): Boolean = !task.isRunning &&
+    (isQueueTaskPaused(task) || queueTaskMatchesPausedCheckpoint(task, pausedWorkNames))
+
+internal fun isQueueTaskSucceeded(task: QueueTaskItem): Boolean {
+    if (task.isRunning || isQueueTaskFailed(task)) return false
+    if (task.isPaused || isQueueTaskPaused(task)) return false
+    val label = task.stateLabel.trim()
+    return task.isSucceeded ||
+        label.contains("完成") ||
+        label.contains("成功") ||
+        label.contains("succeed", ignoreCase = true) ||
+        label.contains("complete", ignoreCase = true)
+}
 
 fun isResumableCheckpoint(
     checkpoint: BatchCheckpointUiItem,

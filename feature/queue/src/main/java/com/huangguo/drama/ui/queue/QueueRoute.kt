@@ -9,14 +9,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.work.WorkInfo
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
 import com.huangguo.drama.ui.workbench.loadCurrentWorkerCheckpointUiItems
 import com.huangguo.drama.work.BatchGenerationScheduler
-import java.io.File
+import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,21 +43,49 @@ fun QueueRoute(
             runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrElse { emptyList() }
         }
     }
-    fun requeue(tasks: List<WorkInfo>) {
+    // A paused batch must continue from its checkpoint: requeueing it fails the paused guard.
+    fun retryTasks(tasks: List<WorkInfo>, emptyNotice: String) {
+        if (tasks.isEmpty()) {
+            backgroundNotice = emptyNotice
+            return
+        }
         scope.launch {
-            val results = withContext(Dispatchers.IO) {
+            val outcomes = withContext(Dispatchers.IO) {
                 tasks.map { task ->
-                    runCatchingCancellable {
-                        BatchGenerationScheduler.requeue(context, task, backgroundPolicy)
+                    val workName = resolveWorkNameFromWorkInfo(task)
+                    val resumeFromCheckpoint = workName.isNotBlank() && checkpointItems.any {
+                        it.workName == workName && it.paused && isResumableCheckpoint(it)
+                    }
+                    resumeFromCheckpoint to runCatchingCancellable {
+                        if (resumeFromCheckpoint) {
+                            BatchGenerationScheduler.resumeWork(
+                                context = context,
+                                workName = workName,
+                                policy = backgroundPolicy
+                            ) ?: error("断点已变化或无法恢复，请刷新队列后重试")
+                        } else {
+                            if (task.state == WorkInfo.State.SUCCEEDED) {
+                                error("任务已暂停，需从断点恢复；断点已变化或无法恢复，请刷新队列后重试")
+                            }
+                            BatchGenerationScheduler.requeue(context, task, backgroundPolicy)
+                        }
                     }
                 }
             }
-            val count = results.count { it.isSuccess }
-            val failure = results.firstNotNullOfOrNull { it.exceptionOrNull()?.message }
-            backgroundNotice = when {
-                tasks.isEmpty() -> "未找到可重新入队的任务"
-                count < tasks.size -> "已重新入队 $count 个任务，${tasks.size - count} 个未入队。${failure.orEmpty()}"
-                else -> "已重新入队 $count 个任务"
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrNull()
+            }?.let { checkpointItems = it }
+            val handled = outcomes.count { it.second.isSuccess }
+            val resumed = outcomes.count { it.first && it.second.isSuccess }
+            val failure = outcomes.firstNotNullOfOrNull { it.second.exceptionOrNull()?.message }.orEmpty()
+            backgroundNotice = if (handled == outcomes.size) {
+                when {
+                    resumed == outcomes.size -> "已从断点恢复 $resumed 个后台任务"
+                    resumed > 0 -> "已从断点恢复 $resumed 个、重新入队 ${handled - resumed} 个任务"
+                    else -> "已重新入队 $handled 个任务"
+                }
+            } else {
+                "已处理 $handled 个任务（其中 $resumed 个从断点恢复），${outcomes.size - handled} 个未处理。$failure"
             }
         }
     }
@@ -99,17 +126,45 @@ fun QueueRoute(
             }
         },
         onRetryAllFailed = {
-            requeue(batchWorkInfos.filter { it.state == WorkInfo.State.FAILED })
+            val failedLogCount = taskLogs.count { !it.success }
+            retryTasks(
+                tasks = batchWorkInfos.filter { it.state == WorkInfo.State.FAILED },
+                emptyNotice = if (failedLogCount > 0) {
+                    "当前没有可重跑的后台任务：$failedLogCount 条失败记录属于历史调用日志，无法直接重跑。" +
+                        "请打开对应项目重新提交，或在「失败」日志中查看原因。"
+                } else {
+                    "未找到可重新入队的任务"
+                }
+            )
         },
         onExportCostLedgerCsv = {
             withContext(Dispatchers.IO) {
-                val ledgerFile = File(context.filesDir, "actual_cost_ledger.jsonl")
-                val outCsv = File(context.filesDir, "exports/cost_ledger_${System.currentTimeMillis()}.csv")
-                repository.exportActualCostLedgerCsv(ledgerFile, outCsv).absolutePath
+                repository.exportActualCostLedgerCsv().getOrThrow().absolutePath
             }
         },
         onRetryTask = { taskId ->
-            requeue(batchWorkInfos.filter { it.id.toString() == taskId && (it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED) })
+            val pausedCheckpointNames = checkpointItems
+                .asSequence()
+                .filter { it.paused }
+                .map { it.workName.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            retryTasks(
+                tasks = batchWorkInfos.filter { info ->
+                    if (info.id.toString() != taskId) return@filter false
+                    when (info.state) {
+                        WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> true
+                        WorkInfo.State.SUCCEEDED -> {
+                            val stage = info.outputData.getString(BatchGenerationWorker.KEY_STAGE)
+                                ?: info.progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
+                            stage == BatchGenerationWorker.STAGE_PAUSED ||
+                                resolveWorkNameFromWorkInfo(info).let { it.isNotBlank() && it in pausedCheckpointNames }
+                        }
+                        else -> false
+                    }
+                },
+                emptyNotice = "任务状态已变化，请刷新队列"
+            )
         },
         pausedCheckpoints = checkpointItems,
         onPauseActiveBatch = { targetKey -> queue.pauseBatch(targetKey) { checkpointItems = it } },

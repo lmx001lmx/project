@@ -4,8 +4,8 @@ import androidx.work.Constraints
 import androidx.work.NetworkType
 
 /**
- * Legacy network setting retained so old preferences and configuration backups still decode.
- * Production scheduling no longer applies a network constraint.
+ * Network requirement for background generation work.
+ * [fromId] keeps decoding stored preference ids, defaulting to unmetered-only.
  */
 enum class BackgroundNetworkPolicy(
     val id: String,
@@ -25,8 +25,8 @@ enum class BackgroundNetworkPolicy(
 }
 
 /**
- * Legacy background policy. Its fields remain readable for preference and backup compatibility,
- * but network, charging and battery values never constrain execution.
+ * Constraints applied to background generation work.
+ * [ignorePowerLimits] drops charging and battery gates while keeping the network requirement.
  */
 data class BackgroundWorkPolicy(
     val network: BackgroundNetworkPolicy = BackgroundNetworkPolicy.NOT_REQUIRED,
@@ -36,29 +36,42 @@ data class BackgroundWorkPolicy(
 ) {
 
     fun sanitized(): BackgroundWorkPolicy = copy(
-        network = BackgroundNetworkPolicy.NOT_REQUIRED,
-        requireCharging = false,
-        requireBatteryNotLow = false,
         minBatteryPercent = minBatteryPercent.coerceIn(MIN_BATTERY_PERCENT, MAX_BATTERY_PERCENT)
     )
 
-    /** No network, charging or low-battery gate; [ignorePowerLimits] is a legacy no-op. */
-    fun toConstraints(ignorePowerLimits: Boolean = false): Constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
-        .setRequiresCharging(false)
-        .setRequiresBatteryNotLow(false)
-        .build()
+    /** Network requirement is always honored; [ignorePowerLimits] drops charging and battery gates. */
+    fun toConstraints(ignorePowerLimits: Boolean = false): Constraints {
+        val safe = sanitized()
+        return Constraints.Builder()
+            .setRequiredNetworkType(safe.network.networkType)
+            .setRequiresCharging(!ignorePowerLimits && safe.requireCharging)
+            .setRequiresBatteryNotLow(!ignorePowerLimits && safe.requireBatteryNotLow)
+            .build()
+    }
 
-    /** Local exports retain only the storage-space guard needed to avoid corrupted output. */
-    fun toLocalOnlyConstraints(ignorePowerLimits: Boolean = false): Constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
-        .setRequiresStorageNotLow(true)
-        .setRequiresCharging(false)
-        .setRequiresBatteryNotLow(false)
-        .build()
+    /** Local exports need no network but keep the storage-space guard and configured power gates. */
+    fun toLocalOnlyConstraints(ignorePowerLimits: Boolean = false): Constraints {
+        val safe = sanitized()
+        return Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+            .setRequiresStorageNotLow(true)
+            .setRequiresCharging(!ignorePowerLimits && safe.requireCharging)
+            .setRequiresBatteryNotLow(!ignorePowerLimits && safe.requireBatteryNotLow)
+            .build()
+    }
 
-    /** Legacy API retained for callers from older integrations; battery level never blocks work. */
-    fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean = true
+    /**
+     * Charging always counts as safe. Unknown battery readings never block work.
+     * When [requireBatteryNotLow] is set, the battery percentage must reach [minBatteryPercent].
+     */
+    fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean {
+        if (charging) return true
+        if (requireCharging) return false
+        if (level < 0 || scale <= 0) return true
+        if (!requireBatteryNotLow) return true
+        val percent = ((level.toLong() * 100L) / scale.toLong()).toInt()
+        return percent >= sanitized().minBatteryPercent
+    }
 
     companion object {
         const val MIN_BATTERY_PERCENT = 5
@@ -70,7 +83,7 @@ data class BackgroundWorkPolicy(
     }
 }
 
-/** Device snapshot retained for diagnostics and compatibility with older queue data. */
+/** Device snapshot used to explain why queued work is waiting for constraints. */
 data class BackgroundDeviceState(
     val isCharging: Boolean = false,
     val batteryPercent: Int = -1,
@@ -85,21 +98,52 @@ data class BackgroundDeviceState(
 }
 
 
-/** Device network and power conditions no longer explain or block queue scheduling. */
+/** Explains which configured constraints currently block a queued task. */
 object QueueWaitingReasonResolver {
 
     const val REASON_SYSTEM_SCHEDULING = "等待系统调度"
+    const val REASON_WAITING_UNMETERED = "等待 Wi-Fi（不计费网络）"
+    const val REASON_WAITING_NETWORK = "等待网络连接"
+    const val REASON_WAITING_CHARGING = "等待连接充电器"
 
     fun resolveBlockingReasons(
         policy: BackgroundWorkPolicy,
         device: BackgroundDeviceState,
         ignorePowerLimits: Boolean = false
-    ): List<String> = emptyList()
+    ): List<String> {
+        val safe = policy.sanitized()
+        val reasons = mutableListOf<String>()
+        if (device.isNetworkKnown) {
+            when (safe.network) {
+                BackgroundNetworkPolicy.UNMETERED_ONLY -> {
+                    if (!device.hasNetwork || device.isMeteredNetwork) {
+                        reasons += REASON_WAITING_UNMETERED
+                    }
+                }
+                BackgroundNetworkPolicy.ANY_CONNECTED -> {
+                    if (!device.hasNetwork) reasons += REASON_WAITING_NETWORK
+                }
+                BackgroundNetworkPolicy.NOT_REQUIRED -> Unit
+            }
+        }
+        val powerStateKnown = device.isCharging || device.batteryPercent >= 0 || device.isBatteryLow
+        if (!ignorePowerLimits && powerStateKnown) {
+            when {
+                safe.requireCharging && !device.isCharging -> reasons += REASON_WAITING_CHARGING
+                !device.isCharging && safe.requireBatteryNotLow && (
+                    (device.batteryPercent >= 0 && device.batteryPercent < safe.minBatteryPercent) ||
+                        (device.batteryPercent < 0 && device.isBatteryLow)
+                    ) -> reasons += "等待电量充足（至少 ${safe.minBatteryPercent}%）"
+            }
+        }
+        return reasons
+    }
 
     fun resolvePrimaryReason(
         policy: BackgroundWorkPolicy,
         device: BackgroundDeviceState,
         ignorePowerLimits: Boolean = false
-    ): String = REASON_SYSTEM_SCHEDULING
+    ): String = resolveBlockingReasons(policy, device, ignorePowerLimits).firstOrNull()
+        ?: REASON_SYSTEM_SCHEDULING
 
 }

@@ -177,7 +177,7 @@ internal fun AgentComicRuntime.onGalleryPickerResult(pickedUri: Uri?) {
             refreshComicSummaries(store)
             if (updated.enableQualityGate) {
                 val pipeline = comicGenerationPipeline
-                val vision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+                val vision = if (comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
                 val replacedPanel = updated.panels.singleOrNull { it.id == panelId }
                 if (pipeline != null && vision != null && replacedPanel != null && replacedPanel.canInspectDrawing()) {
                     val gate = ComicQualityGate(llmBackend = agentClient)

@@ -57,6 +57,7 @@ private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = "")
 internal fun queueTaskProgressColor(task: QueueTaskItem): Color = when {
     task.isRunning -> HuangguoColors.MangoGold
     isQueueTaskFailed(task) -> HuangguoColors.CrimsonHot
+    isQueueTaskPaused(task) -> HuangguoColors.FlameOrange
     task.stateLabel.contains("取消") || task.stateLabel.contains("cancel", ignoreCase = true) -> HuangguoColors.TextMuted
     else -> HuangguoColors.EmeraldDone
 }
@@ -73,6 +74,7 @@ internal fun QueueActiveTaskCard(
     val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
     val modeStyle = resolveQueueModeBadgeStyle(task.workMode, modeLabel.orEmpty())
     val isFailedTask = isQueueTaskFailed(task)
+    val isPausedTask = isQueueTaskPaused(task)
     val progressColor = queueTaskProgressColor(task)
     Column(
         modifier = Modifier
@@ -84,6 +86,7 @@ internal fun QueueActiveTaskCard(
                 1.dp,
                 when {
                     isFailedTask -> HuangguoColors.CrimsonHot.copy(alpha = 0.5f)
+                    isPausedTask -> HuangguoColors.FlameOrange.copy(alpha = 0.5f)
                     task.isRunning -> modeStyle.accentColor.copy(alpha = 0.5f)
                     else -> HuangguoColors.BorderSubtle
                 },
@@ -211,6 +214,23 @@ internal fun QueueActiveTaskCard(
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
+            } else if (isPausedTask && onRetryTask != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "继续执行",
+                    color = HuangguoColors.FlameOrange,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .testTag("queue_retry_task_${task.id}")
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HuangguoColors.WarningSoftBg)
+                        .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            onRetryTask(task.id)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             } else if ((isFailedTask || task.isCancelled) && onRetryTask != null) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(

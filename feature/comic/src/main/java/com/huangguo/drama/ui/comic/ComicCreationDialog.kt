@@ -186,12 +186,26 @@ fun ComicCreationDialog(
     var rightToLeft by remember { mutableStateOf(false) }
     var selectedStyle by remember { mutableStateOf(ComicArtStyle.entries.first()) }
     var targetPanelCount by remember { mutableStateOf<Int?>(null) }
-    var selectedCharacterSet by remember(characterOptions) { mutableStateOf(characterOptions.toSet()) }
+    // 锁脸选择必须跨「视觉圣经」往返保留：保留用户显式取消勾选的角色，
+    // 只移除已不存在的角色，并让新出现的角色默认勾选（含首次异步加载）。
+    var selectedCharacterSet by remember { mutableStateOf(characterOptions.toSet()) }
+    var lastCharacterOptions by remember { mutableStateOf(characterOptions) }
+    LaunchedEffect(characterOptions) {
+        if (characterOptions != lastCharacterOptions) {
+            val previous = lastCharacterOptions.toSet()
+            val available = characterOptions.toSet()
+            val added = available - previous
+            selectedCharacterSet = (selectedCharacterSet intersect available) + added
+            lastCharacterOptions = characterOptions
+        }
+    }
     var enableQualityGate by remember { mutableStateOf(false) }
     var runInBackground by remember { mutableStateOf(false) }
     // 默认优先先审分镜：只出文字分镜草稿，不生图、0 生图费。
     var draftOnly by remember { mutableStateOf(true) }
     var seedInput by remember { mutableStateOf("") }
+    // 空或 0 表示不限预算；提交前校验，非法输入不允许提交。
+    var budgetInput by remember { mutableStateOf("") }
     var aspectOverride by remember { mutableStateOf<ComicPanelAspect?>(ComicPanelAspect.WIDE_16_9) }
     var splitUltraLongChapters by remember { mutableStateOf(true) }
 
@@ -224,10 +238,14 @@ fun ComicCreationDialog(
     val effectiveDraftOnly = draftOnly && onConfirmRequest != null
     val legacyMultiSelection = onConfirmRequest == null && sortedSelectedChapters.size > 1
     val invalidSeed = currentStep == CREATION_STEP_CONFIRM && seedInput.isNotEmpty() && seedInput.toLongOrNull() == null
+    val budgetValue = budgetInput.trim().toDoubleOrNull()
+    val invalidBudget = budgetInput.isNotBlank() &&
+        (budgetValue == null || !budgetValue.isFinite() || budgetValue < 0.0)
+    val effectiveBudgetCny = if (invalidBudget) 0.0 else budgetValue ?: 0.0
     val isConfirmEnabled = when (sourceMode) {
         ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText && !legacyMultiSelection
         ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty() && onConfirmRequest != null
-    } && !invalidSeed
+    } && !invalidSeed && !invalidBudget
     val isSubmitting = submission.busy || submissionLocked
 
     val selectedChapterCount = when {
@@ -250,6 +268,7 @@ fun ComicCreationDialog(
         sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口未接入新版生成接口，暂不支持自定义剧情；请改用已有章节"
         sourceMode == ComicSourceMode.CUSTOM_STORY && customText.trim().isEmpty() -> "请在「1 选择剧情」粘贴自定义剧情正文"
         invalidSeed -> "Seed 超出有效范围，请在高级设置中修改或清空"
+        invalidBudget -> "预算上限需为不小于 0 的数字；留空或填 0 表示不限"
         else -> null
     }
 
@@ -303,13 +322,18 @@ fun ComicCreationDialog(
             sourceMode == ComicSourceMode.CUSTOM_STORY && onConfirmRequest == null -> "当前入口不支持自定义剧情"
             missingText -> "所选章节缺少正文或摘要"
             invalidSeed -> "请修正 Seed"
+            invalidBudget -> "请修正预算上限"
             else -> "请先补全剧情内容"
         }
         effectiveDraftOnly -> if (runInBackground) "后台 · 先生成分镜（不生图）" else "先生成分镜（不生图）"
         else -> if (runInBackground) "后台 · 直接生成漫画" else "直接生成漫画"
     }
     val confirmMetaText = when {
-        validationMessage != null -> if (invalidSeed) "Seed 需为 0–${Long.MAX_VALUE}，或留空随机" else "请在「1 选择剧情」完成剧情选择"
+        validationMessage != null -> when {
+            invalidSeed -> "Seed 需为 0–${Long.MAX_VALUE}，或留空随机"
+            invalidBudget -> "预算上限需为不小于 0 的数字，或留空不限"
+            else -> "请在「1 选择剧情」完成剧情选择"
+        }
         else -> "$selectedChapterCount 章 · $panelSummary · $costSummary"
     }
 
@@ -349,6 +373,7 @@ fun ComicCreationDialog(
             selectedCharacterNames = characterOptions.filter { it in selectedCharacterSet },
             runInBackground = runInBackground,
             draftOnly = effectiveDraftOnly,
+            maxBudgetCny = effectiveBudgetCny,
             seed = seedInput.toLongOrNull(),
             aspectOverride = aspectOverride,
             splitUltraLongChapters = splitUltraLongChapters
@@ -669,6 +694,8 @@ fun ComicCreationDialog(
                                     onAspectOverrideChange = { aspectOverride = it },
                                     seedInput = seedInput,
                                     onSeedInputChange = { seedInput = it },
+                                    budgetInput = budgetInput,
+                                    onBudgetInputChange = { budgetInput = it },
                                     onOpenComicBible = onOpenComicBible,
                                     runInBackground = runInBackground,
                                     onRunInBackgroundChange = { runInBackground = it },

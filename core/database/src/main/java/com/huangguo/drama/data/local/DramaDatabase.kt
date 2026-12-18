@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Embedded
 import androidx.room.Insert
+import androidx.room.Index
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
@@ -34,7 +35,7 @@ private val dbJson = Json {
     coerceInputValues = true
 }
 
-@Entity(tableName = "drama_projects")
+@Entity(tableName = "drama_projects", indices = [Index(value = ["updatedAt"])])
 data class DramaProjectEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -49,7 +50,7 @@ data class DramaProjectEntity(
     val storyBibleNotes: String = ""
 )
 
-@Entity(tableName = "character_assets")
+@Entity(tableName = "character_assets", indices = [Index(value = ["projectId"])])
 data class CharacterAssetEntity(
     @PrimaryKey val id: String,
     val projectId: String,
@@ -62,7 +63,7 @@ data class CharacterAssetEntity(
     val outfitState: String = ""
 )
 
-@Entity(tableName = "scene_assets")
+@Entity(tableName = "scene_assets", indices = [Index(value = ["projectId"])])
 data class SceneAssetEntity(
     @PrimaryKey val id: String,
     val projectId: String,
@@ -73,7 +74,7 @@ data class SceneAssetEntity(
     val localImagePath: String
 )
 
-@Entity(tableName = "episodes")
+@Entity(tableName = "episodes", indices = [Index(value = ["projectId", "episodeNumber"])])
 data class EpisodeEntity(
     @PrimaryKey val id: String,
     val projectId: String,
@@ -87,7 +88,10 @@ data class EpisodeEntity(
     val sourceNovelText: String = ""
 )
 
-@Entity(tableName = "storyboard_shots")
+@Entity(
+    tableName = "storyboard_shots",
+    indices = [Index(value = ["projectId", "shotIndex"]), Index(value = ["episodeId", "shotIndex"]), Index(value = ["sceneId"])]
+)
 data class StoryboardShotEntity(
     @PrimaryKey val id: String,
     val episodeId: String,
@@ -111,7 +115,7 @@ data class StoryboardShotEntity(
     val narration: String = ""
 )
 
-@Entity(tableName = "task_logs")
+@Entity(tableName = "task_logs", indices = [Index(value = ["timestamp"]), Index(value = ["shotId"])])
 data class TaskLogEntity(
     @PrimaryKey val id: String,
     val timestamp: Long,
@@ -605,7 +609,7 @@ interface DramaDao {
         StoryboardShotEntity::class,
         TaskLogEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -915,6 +919,20 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_drama_projects_updatedAt` ON `drama_projects` (`updatedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_character_assets_projectId` ON `character_assets` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scene_assets_projectId` ON `scene_assets` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_episodes_projectId_episodeNumber` ON `episodes` (`projectId`, `episodeNumber`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_projectId_shotIndex` ON `storyboard_shots` (`projectId`, `shotIndex`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_episodeId_shotIndex` ON `storyboard_shots` (`episodeId`, `shotIndex`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_sceneId` ON `storyboard_shots` (`sceneId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_task_logs_timestamp` ON `task_logs` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_task_logs_shotId` ON `task_logs` (`shotId`)")
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -927,7 +945,8 @@ abstract class DramaDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                     MIGRATION_5_6,
-                    MIGRATION_6_7
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
                 )
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()

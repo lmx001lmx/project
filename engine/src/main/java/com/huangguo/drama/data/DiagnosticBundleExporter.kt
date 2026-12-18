@@ -68,7 +68,6 @@ object DiagnosticBundleExporter {
 
     const val CRASH_LOGS_DIR_NAME = "crash_logs"
     const val DIAGNOSTICS_DIR_NAME = "diagnostics"
-    private const val MAX_ROLLING_CRASH_FILES = 10
     internal const val MAX_SINGLE_LOG_CHARS = 256 * 1024
     private const val MAX_FAILED_TASK_LOGS = 200
 
@@ -140,7 +139,7 @@ object DiagnosticBundleExporter {
     fun writeRollingCrashLog(
         appFilesDir: File,
         reportText: String,
-        maxFiles: Int = MAX_ROLLING_CRASH_FILES,
+        maxFiles: Int = HuangguoApp.MAX_ROLLING_CRASH_LOGS,
         timestampMs: Long = System.currentTimeMillis()
     ): File {
         val dir = File(appFilesDir, CRASH_LOGS_DIR_NAME).apply { mkdirs() }
@@ -268,7 +267,7 @@ object DiagnosticBundleExporter {
             val rollingFiles = rollingDir.listFiles { f -> f.isFile && f.length() > 0L }
                 .orEmpty()
                 .sortedByDescending { it.lastModified() }
-                .take(MAX_ROLLING_CRASH_FILES)
+                .take(HuangguoApp.MAX_ROLLING_CRASH_LOGS)
             for (file in rollingFiles) {
                 val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 val entryPath = "crash_logs/$safeName"

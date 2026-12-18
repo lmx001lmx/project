@@ -41,11 +41,17 @@ class BackgroundWorkPolicyTest {
         assertFalse(policy.requireBatteryNotLow)
         assertEquals(20, policy.minBatteryPercent)
 
-        policy.toConstraints().assertNoNetworkOrPowerRestrictions()
+        val constraints = policy.toConstraints()
+        constraints.assertNoNetworkOrPowerRestrictions()
+        assertFalse(constraints.requiresStorageNotLow())
+
+        val localOnly = policy.toLocalOnlyConstraints()
+        localOnly.assertNoNetworkOrPowerRestrictions()
+        assertTrue(localOnly.requiresStorageNotLow())
     }
 
     @Test
-    fun `legacy strict policy and power bypass flag cannot restrict execution`() {
+    fun `strict policy maps network and power gates and power bypass keeps network`() {
         val policy = BackgroundWorkPolicy(
             network = BackgroundNetworkPolicy.UNMETERED_ONLY,
             requireCharging = true,
@@ -53,16 +59,60 @@ class BackgroundWorkPolicyTest {
             minBatteryPercent = 95
         )
 
-        policy.toConstraints(ignorePowerLimits = false).assertNoNetworkOrPowerRestrictions()
-        policy.toConstraints(ignorePowerLimits = true).assertNoNetworkOrPowerRestrictions()
-        assertEquals(BackgroundNetworkPolicy.NOT_REQUIRED, policy.sanitized().network)
-        assertFalse(policy.sanitized().requireCharging)
-        assertFalse(policy.sanitized().requireBatteryNotLow)
+        val full = policy.toConstraints(ignorePowerLimits = false)
+        assertEquals(NetworkType.UNMETERED, full.requiredNetworkType)
+        assertTrue(full.requiresCharging())
+        assertTrue(full.requiresBatteryNotLow())
+        assertFalse(full.requiresStorageNotLow())
+        assertFalse(full.requiresDeviceIdle())
+
+        val powerBypass = policy.toConstraints(ignorePowerLimits = true)
+        assertEquals(NetworkType.UNMETERED, powerBypass.requiredNetworkType)
+        assertFalse(powerBypass.requiresCharging())
+        assertFalse(powerBypass.requiresBatteryNotLow())
+
+        val local = policy.toLocalOnlyConstraints(ignorePowerLimits = false)
+        assertEquals(NetworkType.NOT_REQUIRED, local.requiredNetworkType)
+        assertTrue(local.requiresStorageNotLow())
+        assertTrue(local.requiresCharging())
+        assertTrue(local.requiresBatteryNotLow())
+
+        val localBypass = policy.toLocalOnlyConstraints(ignorePowerLimits = true)
+        assertEquals(NetworkType.NOT_REQUIRED, localBypass.requiredNetworkType)
+        assertTrue(localBypass.requiresStorageNotLow())
+        assertFalse(localBypass.requiresCharging())
+        assertFalse(localBypass.requiresBatteryNotLow())
+
+        val sanitized = policy.sanitized()
+        assertEquals(BackgroundNetworkPolicy.UNMETERED_ONLY, sanitized.network)
+        assertTrue(sanitized.requireCharging)
+        assertTrue(sanitized.requireBatteryNotLow)
+        assertEquals(
+            BackgroundWorkPolicy.MAX_BATTERY_PERCENT,
+            policy.copy(minBatteryPercent = 500).sanitized().minBatteryPercent
+        )
+        assertEquals(
+            BackgroundWorkPolicy.MIN_BATTERY_PERCENT,
+            policy.copy(minBatteryPercent = -10).sanitized().minBatteryPercent
+        )
     }
 
     @Test
-    fun `battery level and legacy threshold never block work`() {
-        val strict = BackgroundWorkPolicy(minBatteryPercent = 95)
+    fun `battery level threshold honors charging and clamps configured minimum`() {
+        val batteryOnly = BackgroundWorkPolicy(requireBatteryNotLow = true, minBatteryPercent = 30)
+        assertTrue(batteryOnly.isBatteryLevelSafe(29, 100, charging = true))
+        assertFalse(batteryOnly.isBatteryLevelSafe(29, 100, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(30, 100, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(60, 200, charging = false))
+        assertFalse(batteryOnly.isBatteryLevelSafe(59, 200, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(-1, 100, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(50, 0, charging = false))
+
+        val chargingRequired = BackgroundWorkPolicy(requireCharging = true, minBatteryPercent = 95)
+        assertTrue(chargingRequired.isBatteryLevelSafe(0, 100, charging = true))
+        assertFalse(chargingRequired.isBatteryLevelSafe(100, 100, charging = false))
+
+        val noPowerGate = BackgroundWorkPolicy(minBatteryPercent = 95)
         listOf(
             Triple(-1, 100, false),
             Triple(0, 100, false),
@@ -71,61 +121,140 @@ class BackgroundWorkPolicyTest {
             Triple(50, 0, false),
             Triple(5, 100, true)
         ).forEach { (level, scale, charging) ->
-            assertTrue(strict.isBatteryLevelSafe(level, scale, charging))
-            assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level, scale, charging, strict))
+            assertTrue(noPowerGate.isBatteryLevelSafe(level, scale, charging))
+            assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level, scale, charging, noPowerGate))
         }
 
-        // Legacy backup fields remain bounded and decodable, but are not scheduling thresholds.
-        assertEquals(BackgroundWorkPolicy.MIN_BATTERY_PERCENT, BackgroundWorkPolicy(minBatteryPercent = -10).sanitized().minBatteryPercent)
-        assertEquals(BackgroundWorkPolicy.MAX_BATTERY_PERCENT, BackgroundWorkPolicy(minBatteryPercent = 500).sanitized().minBatteryPercent)
+        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(29, 100, charging = false, policy = batteryOnly))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(30, 100, charging = false, policy = batteryOnly))
+        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(100, 100, charging = false, policy = chargingRequired))
+
+        val clamped = BackgroundWorkPolicy(requireBatteryNotLow = true, minBatteryPercent = 500)
+        assertEquals(BackgroundWorkPolicy.MAX_BATTERY_PERCENT, clamped.sanitized().minBatteryPercent)
+        assertFalse(clamped.isBatteryLevelSafe(94, 100, charging = false))
+        assertTrue(clamped.isBatteryLevelSafe(95, 100, charging = false))
     }
 
     @Test
-    fun `legacy network ids remain decodable without affecting constraints`() {
+    fun `network ids decode and map to required network constraints`() {
         assertEquals(BackgroundNetworkPolicy.UNMETERED_ONLY, BackgroundNetworkPolicy.fromId(null))
         assertEquals(BackgroundNetworkPolicy.UNMETERED_ONLY, BackgroundNetworkPolicy.fromId("  "))
         assertEquals(BackgroundNetworkPolicy.UNMETERED_ONLY, BackgroundNetworkPolicy.fromId("bogus"))
         assertEquals(BackgroundNetworkPolicy.ANY_CONNECTED, BackgroundNetworkPolicy.fromId(" connected "))
         assertEquals(BackgroundNetworkPolicy.NOT_REQUIRED, BackgroundNetworkPolicy.fromId("none"))
-        BackgroundNetworkPolicy.entries.forEach { legacyPolicy ->
-            BackgroundWorkPolicy(network = legacyPolicy).toConstraints().assertNoNetworkOrPowerRestrictions()
+
+        assertEquals(NetworkType.UNMETERED, BackgroundNetworkPolicy.UNMETERED_ONLY.networkType)
+        assertEquals(NetworkType.CONNECTED, BackgroundNetworkPolicy.ANY_CONNECTED.networkType)
+        assertEquals(NetworkType.NOT_REQUIRED, BackgroundNetworkPolicy.NOT_REQUIRED.networkType)
+
+        BackgroundNetworkPolicy.entries.forEach { networkPolicy ->
+            val constraints = BackgroundWorkPolicy(network = networkPolicy).toConstraints()
+            assertEquals(networkPolicy.networkType, constraints.requiredNetworkType)
+            assertFalse(constraints.requiresCharging())
+            assertFalse(constraints.requiresBatteryNotLow())
+            assertFalse(constraints.requiresDeviceIdle())
         }
     }
 
     @Test
-    fun `waiting reasons never blame charging battery or network and offer no power bypass`() {
-        val policy = BackgroundWorkPolicy(
+    fun `waiting reasons explain configured network charging and battery gates`() {
+        val strict = BackgroundWorkPolicy(
             network = BackgroundNetworkPolicy.UNMETERED_ONLY,
             requireCharging = true,
             requireBatteryNotLow = true,
-            minBatteryPercent = 95
+            minBatteryPercent = 80
         )
-        val devices = listOf(
-            BackgroundDeviceState(
-                isCharging = false,
-                batteryPercent = 1,
-                isBatteryLow = true,
-                hasNetwork = false,
-                isMeteredNetwork = true,
-                isNetworkKnown = true
+        val offline = BackgroundDeviceState(
+            isCharging = false,
+            batteryPercent = 10,
+            isBatteryLow = true,
+            hasNetwork = false,
+            isMeteredNetwork = false,
+            isNetworkKnown = true
+        )
+        assertEquals(
+            listOf(
+                QueueWaitingReasonResolver.REASON_WAITING_UNMETERED,
+                QueueWaitingReasonResolver.REASON_WAITING_CHARGING
             ),
-            BackgroundDeviceState.UNKNOWN,
-            BackgroundDeviceState(isCharging = true, batteryPercent = 100, hasNetwork = true)
+            QueueWaitingReasonResolver.resolveBlockingReasons(strict, offline)
+        )
+        assertEquals(
+            QueueWaitingReasonResolver.REASON_WAITING_UNMETERED,
+            QueueWaitingReasonResolver.resolvePrimaryReason(strict, offline)
+        )
+        assertEquals(
+            listOf(QueueWaitingReasonResolver.REASON_WAITING_UNMETERED),
+            QueueWaitingReasonResolver.resolveBlockingReasons(strict, offline, ignorePowerLimits = true)
         )
 
-        devices.forEach { device ->
-            assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(policy, device).isEmpty())
-            assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(policy, device, ignorePowerLimits = true).isEmpty())
-            assertEquals(
-                QueueWaitingReasonResolver.REASON_SYSTEM_SCHEDULING,
-                QueueWaitingReasonResolver.resolvePrimaryReason(policy, device)
-            )
-            assertFalse(
-                QueueWaitingReasonResolver.resolveBlockingReasons(policy, device).any {
-                    "充电" in it || "电量" in it || "网络" in it || "Wi-Fi" in it
-                }
-            )
-        }
+        val meteredCharging = BackgroundDeviceState(
+            isCharging = true,
+            batteryPercent = 10,
+            isBatteryLow = true,
+            hasNetwork = true,
+            isMeteredNetwork = true,
+            isNetworkKnown = true
+        )
+        assertEquals(
+            listOf(QueueWaitingReasonResolver.REASON_WAITING_UNMETERED),
+            QueueWaitingReasonResolver.resolveBlockingReasons(strict, meteredCharging)
+        )
+
+        val anyConnected = BackgroundWorkPolicy(network = BackgroundNetworkPolicy.ANY_CONNECTED)
+        assertEquals(
+            listOf(QueueWaitingReasonResolver.REASON_WAITING_NETWORK),
+            QueueWaitingReasonResolver.resolveBlockingReasons(anyConnected, offline)
+        )
+        val connectedCharging = BackgroundDeviceState(
+            isCharging = true,
+            batteryPercent = 80,
+            isBatteryLow = false,
+            hasNetwork = true,
+            isMeteredNetwork = true,
+            isNetworkKnown = true
+        )
+        assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(anyConnected, connectedCharging).isEmpty())
+        assertEquals(
+            QueueWaitingReasonResolver.REASON_SYSTEM_SCHEDULING,
+            QueueWaitingReasonResolver.resolvePrimaryReason(anyConnected, connectedCharging)
+        )
+
+        val batteryOnly = BackgroundWorkPolicy(requireBatteryNotLow = true, minBatteryPercent = 30)
+        val lowBattery = BackgroundDeviceState(
+            isCharging = false,
+            batteryPercent = 20,
+            isBatteryLow = false,
+            hasNetwork = true,
+            isMeteredNetwork = false,
+            isNetworkKnown = true
+        )
+        assertEquals(
+            listOf("等待电量充足（至少 30%）"),
+            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBattery)
+        )
+        assertTrue(
+            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBattery, ignorePowerLimits = true)
+                .isEmpty()
+        )
+        val lowBatteryFlag = BackgroundDeviceState(
+            isCharging = false,
+            batteryPercent = -1,
+            isBatteryLow = true,
+            hasNetwork = true,
+            isMeteredNetwork = false,
+            isNetworkKnown = true
+        )
+        assertEquals(
+            listOf("等待电量充足（至少 30%）"),
+            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBatteryFlag)
+        )
+
+        assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(strict, BackgroundDeviceState.UNKNOWN).isEmpty())
+        assertEquals(
+            QueueWaitingReasonResolver.REASON_SYSTEM_SCHEDULING,
+            QueueWaitingReasonResolver.resolvePrimaryReason(strict, BackgroundDeviceState.UNKNOWN)
+        )
     }
 
 

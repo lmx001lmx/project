@@ -29,7 +29,11 @@ data class ComicSearchPanel(
     val charactersAndScene: String,
     val pending: Boolean,
     val failed: Boolean,
-    val statusLabel: String
+    val statusLabel: String,
+    val cameraAngle: String = "",
+    val failureReason: String = "",
+    val reviewNote: String = "",
+    val hasReviewNote: Boolean = reviewNote.isNotBlank()
 )
 
 data class ShotSearchHit(
@@ -93,27 +97,55 @@ object ProjectGlobalSearchEngine {
         val hits = ArrayList<ShotSearchHit>(minOf(maxResults, 32))
 
         for (panel in comicPanels) {
-            if (filter == SearchScopeFilter.HAS_REVIEW_NOTE ||
+            val panelHasReviewNote = panel.hasReviewNote || panel.reviewNote.isNotBlank()
+            if ((filter == SearchScopeFilter.HAS_REVIEW_NOTE && !panelHasReviewNote) ||
                 (filter == SearchScopeFilter.PENDING && !panel.pending) ||
                 (filter == SearchScopeFilter.FAILED && !panel.failed)) continue
             val dialogue = SearchField("气泡", panel.dialogue)
             val visual = SearchField("画面提示词", panel.visualPrompt)
             val cast = SearchField("角色/场景", panel.charactersAndScene)
+            val camera = panel.cameraAngle.takeIf { it.isNotBlank() }?.let {
+                SearchField("分镜景别", it.trim())
+            }
+            val failure = panel.failureReason.takeIf { it.isNotBlank() }?.let {
+                SearchField("失败原因", it.trim())
+            }
+            val review = panel.reviewNote.takeIf { it.isNotBlank() }?.let {
+                SearchField("审片批注", it.trim())
+            }
+            val chapter = SearchField("章节", panel.chapterTitle)
             val fields = when (filter) {
                 SearchScopeFilter.DIALOGUE -> listOf(dialogue)
-                SearchScopeFilter.VISUAL_PROMPT -> listOf(visual)
+                SearchScopeFilter.VISUAL_PROMPT -> listOfNotNull(visual, camera)
                 SearchScopeFilter.CHARACTER_OR_SCENE -> listOf(cast)
-                else -> listOf(dialogue, visual, cast, SearchField("章节", panel.chapterTitle))
+                SearchScopeFilter.HAS_REVIEW_NOTE -> listOfNotNull(
+                    review, dialogue, visual, cast, camera, chapter, failure
+                )
+                SearchScopeFilter.FAILED -> listOfNotNull(
+                    failure, review, dialogue, visual, cast, camera, chapter
+                )
+                else -> listOfNotNull(
+                    dialogue, visual, cast, camera, review, chapter, failure
+                )
             }
             val match = if (tokens.isEmpty()) {
-                val text = fields.firstOrNull { it.displayText.isNotBlank() }?.displayText.orEmpty()
-                panel.statusLabel to buildBoundedSnippet(text, normalizedQuery, tokens)
+                val (label, text) = when (filter) {
+                    SearchScopeFilter.HAS_REVIEW_NOTE -> "审片批注" to panel.reviewNote
+                    SearchScopeFilter.FAILED -> if (panel.failureReason.isNotBlank()) {
+                        "失败原因" to panel.failureReason
+                    } else {
+                        "生成失败" to fields.firstOrNull { it.displayText.isNotBlank() }?.displayText.orEmpty()
+                    }
+                    else -> panel.statusLabel to
+                        fields.firstOrNull { it.displayText.isNotBlank() }?.displayText.orEmpty()
+                }
+                label to buildBoundedSnippet(text, normalizedQuery, tokens)
             } else matchFields(fields, normalizedQuery, tokens) ?: continue
             hits += ShotSearchHit(
                 episodeId = panel.chapterId, episodeNumber = panel.chapterNumber,
                 episodeTitle = panel.chapterTitle, shotId = panel.panelId, shotNumber = panel.panelNumber,
                 matchedFieldLabel = match.first, snippet = match.second, statusLabel = panel.statusLabel,
-                hasReviewNote = false, isComic = true
+                hasReviewNote = panelHasReviewNote, isComic = true
             )
             if (hits.size >= maxResults) return hits
         }

@@ -386,7 +386,6 @@ class NovelAgentSkillAndCheckTools(
             .ifBlank { arguments.str("content").trim() }
         val displayName = arguments.str("display_name").trim().ifBlank { name }
         val enabled = arguments.boolOrNull("enabled") ?: true
-        val tags = arguments.strList("tags")
 
         if (name.isEmpty()) {
             return errorResult("参数校验失败：save_skill 需要非空的 name")
@@ -397,6 +396,21 @@ class NovelAgentSkillAndCheckTools(
         if (markdownContent.isEmpty()) {
             return errorResult("参数校验失败：save_skill 需要非空的 markdown_content")
         }
+
+        val existing = try {
+            backend.loadSkill(name)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+        val isBuiltIn = existing?.builtIn == true ||
+            AgentSkillStore.defaultBuiltInSkills().any { it.name == name }
+        if (isBuiltIn) {
+            return errorResult("内置技能「$name」受保护，save_skill 不能覆盖；请改用新的技能名保存自定义流程")
+        }
+        // 未显式传 tags 时保留磁盘上已有标签，避免一次正文更新把技能标签清空。
+        val tags = if (arguments["tags"] is JsonArray) arguments.strList("tags") else existing?.tags.orEmpty()
 
         val saved = backend.saveSkill(
             SkillSaveInput(
@@ -634,8 +648,15 @@ class NovelAgentSkillAndCheckTools(
         )
     }
 
-    private fun resolveProjectId(arguments: JsonObject, fallbackProjectId: String): String =
-        arguments.str("project_id").trim().ifBlank { fallbackProjectId.trim() }
+    private fun resolveProjectId(arguments: JsonObject, fallbackProjectId: String): String {
+        val bound = fallbackProjectId.trim()
+        val requested = arguments.str("project_id").trim()
+        if (bound.isNotEmpty()) {
+            require(requested.isEmpty() || requested == bound) { "project_id 与当前会话项目不一致" }
+            return bound
+        }
+        return requested
+    }
 
     private fun errorResult(message: String): ExtendedToolResult = ExtendedToolResult(
         succeeded = false,
@@ -792,7 +813,7 @@ class NovelAgentSkillAndCheckTools(
             AgentToolSpec(
                 name = TOOL_SAVE_SKILL,
                 displayTitle = "保存工作流技能",
-                description = "保存或更新一条可复用的导演工作流技能（Markdown 格式），供后续项目复用。",
+                description = "保存或更新一条可复用的导演工作流技能（Markdown 格式），供后续项目复用。内置技能受保护，不能覆盖；省略 tags 时保留已有标签。",
                 parametersSchemaJson = """
                     {
                       "type": "object",

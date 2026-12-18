@@ -174,17 +174,34 @@ class ChapterCheckpoints {
     }
 
     private suspend fun read(file: File?, legacy: File?): MutableMap<String, ChapterResponse> = withContext(Dispatchers.IO) {
-        try {
-            // Unknown (e.g. a non-directory parent) must not be treated as a cache miss.
-            val source = listOfNotNull(file, legacy).firstOrNull { !Files.notExists(it.toPath()) }
-                ?: return@withContext mutableMapOf()
-            val result = Json.decodeFromString<MutableMap<String, ChapterResponse>>(source.readText())
-            check(result.isNotEmpty())
-            result
+        // Unknown (e.g. a non-directory parent) must not be treated as a cache miss.
+        val source = listOfNotNull(file, legacy).firstOrNull { !Files.notExists(it.toPath()) }
+            ?: return@withContext mutableMapOf()
+        val text = try {
+            source.readText()
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
             throw BudgetExceededException("无法读取改编断点，已暂停重复付费请求，请检查存储后重试")
+        }
+        val decoded = try {
+            Json.decodeFromString<MutableMap<String, ChapterResponse>>(text)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+        if (decoded != null && decoded.isNotEmpty()) return@withContext decoded
+        // Decodable text that holds no response cannot carry a paid result, so it must not block
+        // every retry behind a budget exception. Keep it as evidence and start a fresh run.
+        quarantine(source)
+        mutableMapOf()
+    }
+
+    private fun quarantine(source: File) {
+        runCatching {
+            val parent = source.parentFile ?: return@runCatching
+            source.renameTo(File(parent, "${source.name}.corrupt-${System.currentTimeMillis()}.bak"))
         }
     }
 

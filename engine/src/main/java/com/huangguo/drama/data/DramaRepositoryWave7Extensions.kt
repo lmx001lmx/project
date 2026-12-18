@@ -224,42 +224,6 @@ suspend fun DramaRepository.batchSetShotsLocked(
 }
 
 /**
- * 批量修改指定章节内目标分镜的供应商与模型名，跳过锁定和生成中的分镜。
- */
-suspend fun DramaRepository.batchUpdateShotsProvider(
-    episodeId: String,
-    shotIds: Collection<String>,
-    providerId: String,
-    modelName: String = ""
-): Int {
-    val cleanEpisodeId = episodeId.trim()
-    val cleanProviderId = providerId.trim()
-    val cleanModelName = modelName.trim()
-    require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
-    require(cleanProviderId.isNotEmpty()) { "供应商 ID 不能为空" }
-
-    val targetIds = shotIds.asSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toSet()
-    if (targetIds.isEmpty()) return 0
-
-    return runInRoomTransaction {
-        val lockedIds = getLockedShotIds()
-        val now = System.currentTimeMillis()
-        val updates = dao.getEpisodeShots(cleanEpisodeId).mapNotNull { entity ->
-            val shot = entity.toDomain()
-            if (shot.id !in targetIds || shot.id in lockedIds || shot.hasActiveShotWork() ||
-                (shot.providerId == cleanProviderId && shot.modelName == cleanModelName)
-            ) return@mapNotNull null
-            shot.copy(providerId = cleanProviderId, modelName = cleanModelName, updatedAt = now).toEntity()
-        }
-        if (updates.isNotEmpty()) dao.upsertShots(updates)
-        updates.size
-    }
-}
-
-/**
  * 批量删除指定章节内的未锁定分镜，并在删除后重新连续编排剩余分镜的 `shotIndex`（1..N）。
  */
 suspend fun DramaRepository.batchDeleteShots(
@@ -495,8 +459,10 @@ suspend fun DramaRepository.purgeTrashedProjectIfUnchanged(
 /**
  * 获取基于 [baseDir] 的项目级模型路由覆盖侧车存储实例（`project_routing/routing_<safeId>.json`）。
  */
-fun DramaRepository.projectModelRoutingStore(baseDir: File): ProjectModelRoutingStore =
-    ProjectModelRoutingStore(baseDir)
+fun DramaRepository.projectModelRoutingStore(baseDir: File): ProjectModelRoutingStore {
+    require(baseDir.canonicalFile == sidecarRootDir.canonicalFile) { "模型路由必须使用当前工程存储目录" }
+    return projectModelRoutingStore
+}
 
 /**
  * 自动清理回收站中已超过保留期（默认 14 天）的过期项目：

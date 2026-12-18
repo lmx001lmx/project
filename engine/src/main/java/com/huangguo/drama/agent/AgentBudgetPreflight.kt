@@ -14,6 +14,25 @@ suspend fun DramaRepository.inspectAgentBudget(
         AgentQualityInspector.SEVERITY_WARNING,
         code, projectId, "$detail。$guidance", guidance
     )
+    // 会话累计费用与账本无关：账本不可读时仍要提示，且只报 WARNING（费用仅统计，不阻断生产）。
+    val spent = session.spentCny.safeCny()
+    val cap = session.approvalPolicy.budgetCapCny.safeCny()
+    if (cap > 0.0) {
+        when {
+            spent >= cap -> add(
+                issue(
+                    "SESSION_BUDGET_EXCEEDED",
+                    "本会话累计估算费用 ¥$spent 已达或超过费用上限 ¥$cap，继续生产前请确认是否放宽上限"
+                )
+            )
+            spent >= cap * 0.8 -> add(
+                issue(
+                    "SESSION_BUDGET_NEAR_LIMIT",
+                    "本会话累计估算费用 ¥$spent 已接近费用上限 ¥$cap"
+                )
+            )
+        }
+    }
     try {
         BudgetLedgerCoordinator.withLedgerLock {
             val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile)

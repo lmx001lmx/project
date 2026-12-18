@@ -880,12 +880,6 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     }
 }
 
-suspend fun DramaRepository.adaptChapterIfEmpty(episodeId: String): Result<List<StoryboardShot>> =
-    runSuspendCatching {
-        adaptImportedChapterFaithfullyImpl(episodeId, 0, onlyIfEmpty = true).getOrThrow()
-            .ifEmpty { dao.getEpisodeShots(episodeId).map { it.toDomain() } }
-    }
-
 private suspend fun DramaRepository.adaptClaimedChapter(
     episodeId: String, targetShotCount: Int, revisionFeedback: String,
     onlyIfEmpty: Boolean, expectedProjectId: String?

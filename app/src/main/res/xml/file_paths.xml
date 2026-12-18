@@ -3,7 +3,6 @@
     <files-path name="drama_exports" path="exports/" />
     <files-path name="drama_diagnostics" path="diagnostics/" />
     <files-path name="drama_downloads" path="Downloads/" />
-    <cache-path name="drama_cache_exports" path="exports/" />
     <external-files-path name="external_downloads" path="Download/" />
     <cache-path name="comic_share" path="comic_share/" />
     <files-path name="exports_center" path="exports_center/" />

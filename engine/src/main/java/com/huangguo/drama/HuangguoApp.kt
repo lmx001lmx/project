@@ -195,7 +195,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                             displayName = s.title,
                             description = s.description,
                             enabled = s.enabled,
-                            builtIn = s.builtIn
+                            builtIn = s.builtIn,
+                            tags = s.tags
                         )
                     }
 
@@ -207,7 +208,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                         description = s.description,
                         markdownContent = s.body,
                         enabled = s.enabled,
-                        builtIn = s.builtIn
+                        builtIn = s.builtIn,
+                        tags = s.tags
                     )
                 }
 
@@ -217,7 +219,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     title = input.displayName,
                     description = input.description,
                     body = input.markdownContent,
-                    enabled = input.enabled
+                    enabled = input.enabled,
+                    tags = input.tags
                 ).getOrThrow()
                 return SkillDocument(
                     name = saved.name,
@@ -225,7 +228,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     description = saved.description,
                     markdownContent = saved.body,
                     enabled = saved.enabled,
-                    builtIn = saved.builtIn
+                    builtIn = saved.builtIn,
+                    tags = saved.tags
                 )
             }
         }
@@ -394,8 +398,12 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                         if (e is CancellationException) throw e
                         Log.e(TAG, "Failed to purge expired trashed projects", e)
                     }
-                runCatchingCancellable { BatchGenerationScheduler.relaxQueuedWorkConstraints(this@HuangguoApp) }
-                    .onFailure { Log.e(TAG, "Failed to relax queued work constraints", it) }
+                runCatchingCancellable {
+                    BatchGenerationScheduler.relaxQueuedWorkConstraints(
+                        this@HuangguoApp,
+                        repository.getBackgroundWorkPolicy()
+                    )
+                }.onFailure { Log.e(TAG, "Failed to synchronize queued work constraints", it) }
             }
         }
     }

@@ -104,21 +104,13 @@ internal fun ApprovalQuickSelectDialog(
     val options = listOf(
         Triple(
             "定妆照手动确认",
-            "生成角色定妆照后暂停，确认形象再继续制作。",
-            currentPolicy.copy(
-                pauseAfterCharacterPortraits = true,
-                pauseOnBudgetLimit = false,
-                pauseAfterChapterStoryboard = false
-            )
+            "生成角色定妆照后暂停，确认形象再继续制作。分镜暂停等其他设置保持不变。",
+            currentPolicy.copy(pauseAfterCharacterPortraits = true)
         ),
         Triple(
             "定妆照自动通过",
-            "直接继续制作，覆盖或删除漫画仍需确认。",
-            currentPolicy.copy(
-                pauseAfterCharacterPortraits = false,
-                pauseOnBudgetLimit = false,
-                pauseAfterChapterStoryboard = false
-            )
+            "直接继续制作，覆盖或删除漫画仍需确认。分镜暂停等其他设置保持不变。",
+            currentPolicy.copy(pauseAfterCharacterPortraits = false)
         )
     )
 
@@ -129,8 +121,7 @@ internal fun ApprovalQuickSelectDialog(
         ) {
             Text("审批模式", color = HuangguoColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             options.forEach { (label, desc, candidate) ->
-                val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits &&
-                    candidate.pauseAfterChapterStoryboard == currentPolicy.pauseAfterChapterStoryboard
+                val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

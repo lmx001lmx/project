@@ -35,19 +35,37 @@ internal fun writeReviewedBook(stream: OutputStream, book: ParsedNovelBook) {
     out.flush()
 }
 
+private const val MAX_REVIEWED_BOOK_BYTES = 4 * NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES
+
 private fun readReviewedBook(file: File): ParsedNovelBook {
+    val declaredLength = file.length()
+    require(declaredLength in 1..MAX_REVIEWED_BOOK_BYTES) { "原著附件体积异常，请重新选择原著" }
     val hash = MessageDigest.getInstance("SHA-256")
     return DataInputStream(DigestInputStream(file.inputStream().buffered(), hash)).use { input ->
+        // available() 不能可靠反映剩余字节，改用「已消费字节」对声明长度做确定性边界检查。
+        var consumed = 0L
+        fun remaining(): Long = declaredLength - consumed
+        fun readInt(): Int {
+            require(remaining() >= 4L) { "原著附件结构异常，请重新选择原著" }
+            consumed += 4L
+            return input.readInt()
+        }
         fun text(): String {
-            val size = input.readInt()
-            require(size >= 0 && size <= input.available() && size <= 4 * NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES)
-            return ByteArray(size).also { input.readFully(it) }.toString(Charsets.UTF_8)
+            val size = readInt()
+            require(
+                size >= 0 &&
+                    size.toLong() <= remaining() &&
+                    size.toLong() <= 4 * NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES
+            ) { "原著附件结构异常，请重新选择原著" }
+            val bytes = ByteArray(size).also { input.readFully(it) }
+            consumed += size.toLong()
+            return bytes.toString(Charsets.UTF_8)
         }
         val title = text()
-        val total = input.readInt()
-        val count = input.readInt()
-        require(count in 1..(input.available() / 16))
-        val chapters = List(count) { ParsedNovelChapter(input.readInt(), text(), text(), input.readInt()) }
+        val total = readInt()
+        val count = readInt()
+        require(count >= 1 && count.toLong() <= remaining() / 16) { "原著附件结构异常，请重新选择原著" }
+        val chapters = List(count) { ParsedNovelChapter(readInt(), text(), text(), readInt()) }
         val expected = hash.digest()
         val actual = ByteArray(expected.size).also { input.readFully(it) }
         check(input.read() == -1 && expected.contentEquals(actual)) { "附件校验失败，请重新选择原著" }
@@ -60,10 +78,21 @@ fun resolveNovelImport(path: String?, inline: String, title: String): ParsedNove
     if (file != null) {
         require(file.isFile && file.canRead() && file.length() > 0) { "原著附件已失效，请重新选择文件" }
         if (file.extension == "book") return readReviewedBook(file)
+        // 非审阅附件一律走解析器的安全入口：25MB 上限、EPUB/DOCX、GB18030/UTF-16 探测、
+        // PDF/旧版 .doc 明确拒绝，避免整文件 readText() 产生乱码或 OOM。
+        val parsed = NovelChapterParser.parseFile(file)
+        require(parsed.chapters.isNotEmpty()) { "缺少原著正文" }
+        val requestedTitle = title.trim()
+        if (requestedTitle.isNotEmpty()) return parsed.copy(bookTitle = requestedTitle)
+        val fileFallback = file.nameWithoutExtension.trim().ifBlank { "未命名小说" }
+        return if (parsed.bookTitle.isNotBlank() && parsed.bookTitle != fileFallback) {
+            parsed
+        } else {
+            parsed.copy(bookTitle = "长篇小说漫画创作项目")
+        }
     }
-    val text = file?.readText() ?: inline
-    require(text.isNotBlank()) { "缺少原著正文" }
-    return NovelChapterParser.parseRawText(text, fallbackTitle = title.ifBlank { "长篇小说漫画创作项目" })
+    require(inline.isNotBlank()) { "缺少原著正文" }
+    return NovelChapterParser.parseRawText(inline, fallbackTitle = title.ifBlank { "长篇小说漫画创作项目" })
 }
 
 fun verifyImportedBook(book: ParsedNovelBook, rows: List<Episode>) {

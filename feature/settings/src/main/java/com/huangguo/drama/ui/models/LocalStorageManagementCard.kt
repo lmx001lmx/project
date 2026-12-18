@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
-internal fun LocalStorageManagementCard(
+internal fun LocalStorageUsageSection(
     onInspectStorageUsage: (suspend () -> StorageUsageReport)?,
     onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)?,
     onNotice: (String) -> Unit
@@ -73,12 +73,7 @@ internal fun LocalStorageManagementCard(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(

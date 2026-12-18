@@ -261,16 +261,165 @@ internal fun AgentApprovalCard(
                     }
                 }
 
-                ApprovalKind.BUDGET_LIMIT -> Unit
-                ApprovalKind.COMIC_MUTATION -> {
-                    Button(onClick = { onRespondApproval(approval.id, true, "") }, enabled = !isSubmittingApproval) {
-                        Text("确认${approval.title}")
+                ApprovalKind.BUDGET_LIMIT -> {
+                    Text(
+                        text = "费用确认已改为自动统计，这条确认来自旧版本会话。" +
+                            "可选择继续或取消；若提交无响应，直接发送一条新指令即可解除。",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Button(
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                onRespondApproval(approval.id, true, feedbackText.trim())
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HuangguoColors.MangoGold,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isSubmittingApproval) "正在提交…" else "继续执行",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    TextButton(onClick = { onRespondApproval(approval.id, false, "") }, enabled = !isSubmittingApproval) {
-                        Text("取消，保留原稿")
+                    TextButton(
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                onRespondApproval(
+                                    approval.id,
+                                    false,
+                                    feedbackText.trim().ifBlank { "取消旧费用确认" }
+                                )
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "取消本次任务",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                ApprovalKind.COMIC_MUTATION -> {
+                    val detailRows = remember(approval.id, approval.metadataJson) {
+                        buildApprovalDetailRows(approval)
+                    }
+                    if (detailRows.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            detailRows.forEach { (label, value) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.width(84.dp)
+                                    )
+                                    Text(
+                                        text = value,
+                                        color = HuangguoColors.TextPrimary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = feedbackText,
+                        onValueChange = { feedbackText = it },
+                        enabled = !isSubmittingApproval,
+                        placeholder = { Text("输入处理意见（可选）…", fontSize = 12.5.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HuangguoColors.MangoGold,
+                            unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                            focusedContainerColor = HuangguoColors.SurfaceCard,
+                            unfocusedContainerColor = HuangguoColors.InsetSurface
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                onRespondApproval(approval.id, true, feedbackText.trim())
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HuangguoColors.MangoGold,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isSubmittingApproval) "正在提交…" else "确认${approval.title}",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                onRespondApproval(
+                                    approval.id,
+                                    false,
+                                    feedbackText.trim().ifBlank { "取消，保留原稿" }
+                                )
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "取消，保留原稿",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
         }
     }
+}
+
+private fun buildApprovalDetailRows(approval: AgentApprovalRequest): List<Pair<String, String>> {
+    val rows = mutableListOf<Pair<String, String>>()
+    val metadata = runCatching { Json.parseToJsonElement(approval.metadataJson).jsonObject }.getOrNull()
+    metadata?.forEach { (key, value) ->
+        val text = (value as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (text.isNotEmpty() && text != "*") rows += key to text
+    }
+    if (approval.estimatedCostCny > 0.0) {
+        rows += "预估费用" to String.format(Locale.ROOT, "¥%.2f", approval.estimatedCostCny)
+    }
+    if (approval.toolInvocationId.isNotBlank()) {
+        rows += "工具调用" to approval.toolInvocationId
+    }
+    return rows
 }

@@ -99,5 +99,7 @@ data class ComicStudioCallbacks(
     val bookRetryReport: ComicBookRetryReport? = null,
     val onClearBookRetryReport: () -> Unit = {},
     val requireVisionForPublication: () -> Boolean = { false },
-    val onExportPublishBundle: (selection: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) -> Unit = { _, _, _ -> }
+    val onExportPublishBundle: (selection: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) -> Unit = { _, _, _ -> },
+    val onUpdateContinuity: (expected: ComicChapter, notes: String) -> Unit = { _, _ -> },
+    val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
 )

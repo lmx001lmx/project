@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.agent
 
 import android.widget.Toast
-import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBatchJobMetadata
@@ -212,14 +211,16 @@ internal fun AgentComicRuntime.changeComicPageLayout(pageIndex: Int, template: C
 internal fun AgentComicRuntime.toggleComicBookmark(pageIndex: Int) {
     val store = comicBookStore ?: return
     val current = activeComicChapter ?: return
-    launchComicTask("更新漫画") {
-        val updatedBookmarks = current.bookmarkedPageIndices.toMutableSet().apply {
-            if (!add(pageIndex)) remove(pageIndex)
-        }.sorted()
-        val updated = withContext(Dispatchers.IO) {
-            store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
+    if (!isComicBusy) {
+        launchComicTask("更新漫画") {
+            val updatedBookmarks = current.bookmarkedPageIndices.toMutableSet().apply {
+                if (!add(pageIndex)) remove(pageIndex)
+            }.sorted()
+            val updated = withContext(Dispatchers.IO) {
+                store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
+            }
+            if (updated != null) activeComicChapter = updated
         }
-        if (updated != null) activeComicChapter = updated
     }
 }
 
@@ -293,7 +294,7 @@ internal fun AgentComicRuntime.shareComicPanel(panelId: String) {
         val intent = withContext(Dispatchers.IO) {
             val chapter = loadExact(current.id)
             val panel = chapter.panels.single { it.id == panelId }
-            check(panel.isProductionReady(chapter.enableQualityGate, modelSlotStore.resolveProfile(AgentModelSlot.VISION) != null)) {
+            check(panel.isProductionReady(chapter.enableQualityGate, comicRequiresVision)) {
                 "请先完成该分格的绘制和质检再分享"
             }
             val out = File(store.exportsDir(pid, chapter.id), "share_${panel.id}_${chapter.contentVersion}.png")

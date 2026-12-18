@@ -35,7 +35,10 @@ fun Wave8EncryptedBackupCard(
     onExportEncryptedConfig: (CharArray) -> Unit,
     onImportEncryptedConfig: (CharArray) -> Unit,
     modifier: Modifier = Modifier,
-    state: Wave8EncryptedBackupUiState = Wave8EncryptedBackupUiState()
+    state: Wave8EncryptedBackupUiState = Wave8EncryptedBackupUiState(),
+    onExportSanitizedConfig: (suspend () -> String)? = null,
+    onImportConfigJson: (suspend (String) -> Result<Int>)? = null,
+    onNotice: (String) -> Unit = {}
 ) {
     var modeTab by remember { mutableIntStateOf(0) } // 0 = 导出, 1 = 导入
     var exportPassphrase by remember { mutableStateOf("") }
@@ -253,6 +256,14 @@ fun Wave8EncryptedBackupCard(
             Wave8StatusBanner(
                 message = state.statusMessage,
                 isError = state.isError
+            )
+        }
+
+        if (onExportSanitizedConfig != null || onImportConfigJson != null) {
+            ConfigTransferSection(
+                onExportSanitizedConfig = onExportSanitizedConfig,
+                onImportConfigJson = onImportConfigJson,
+                onNotice = onNotice
             )
         }
     }

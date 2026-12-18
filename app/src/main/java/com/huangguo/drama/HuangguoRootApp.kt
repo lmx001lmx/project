@@ -178,7 +178,7 @@ fun HuangguoRootApp(
         }
     }
 
-    val importNovel = rememberNovelImporter(
+    val novelImporter = rememberNovelImporter(
         repository = repository,
         pendingExternalUri = pendingExternalUri,
         onExternalUriConsumed = onExternalUriConsumed,
@@ -209,7 +209,15 @@ fun HuangguoRootApp(
     fun MainNavigation(route: String?) {
         Column {
             if (route != TopTab.QUEUE.route && activeTasks.isNotEmpty()) {
-                BackgroundTaskStrip(activeTasks, onPause = { queue.pauseBatch(it) }, onQueue = { navigateTopTab(TopTab.QUEUE.route) })
+                BackgroundTaskStrip(
+                    activeTasks,
+                    onPause = { queue.pauseBatch(it) },
+                    onQueue = { navigateTopTab(TopTab.QUEUE.route) },
+                    onCancelTask = { queue.cancelTask(it) },
+                    onOpenProject = { projectId ->
+                        navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                    }
+                )
             }
             HuangguoBottomBar(tabs, route, activeTasks.size) { navigateTopTab(it.route) }
         }
@@ -228,7 +236,8 @@ fun HuangguoRootApp(
             projects = lifecycleRecords?.let { records ->
                 projects.filterNot { records[it.id]?.isTrashed == true }
             }.orEmpty(),
-            onImportNovelFile = importNovel,
+            onImportNovelFile = novelImporter.openPicker,
+            isImportingNovel = novelImporter.isImporting,
             onOpenProjectStudio = { activeProjectId ->
                 if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
                 else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
@@ -254,9 +263,17 @@ fun HuangguoRootApp(
                 if (showBottomBar) MainNavigation(currentRoute)
                 else if (showStudioProgress) {
                     Box(Modifier.navigationBarsPadding()) {
-                        BackgroundTaskStrip(activeTasks, onPause = { queue.pauseBatch(it) }, onQueue = {
-                            navController.navigate(TopTab.QUEUE.route) { launchSingleTop = true }
-                        })
+                        BackgroundTaskStrip(
+                            activeTasks,
+                            onPause = { queue.pauseBatch(it) },
+                            onQueue = {
+                                navController.navigate(TopTab.QUEUE.route) { launchSingleTop = true }
+                            },
+                            onCancelTask = { queue.cancelTask(it) },
+                            onOpenProject = { projectId ->
+                                navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                            }
+                        )
                     }
                 }
             }
@@ -372,8 +389,8 @@ fun HuangguoRootApp(
                             aliases = aliases,
                             onSetup = agentModelSlotStore::setupDirector,
                             onDirector = { navigateTopTab(TopTab.DIRECTOR.route) },
-                            onRoles = { navController.navigate(ROUTE_ROLES) },
-                            onWorkbench = { navController.navigate(enginesRoute) }
+                            onRoles = { navController.navigate(ROUTE_ROLES) { launchSingleTop = true } },
+                            onWorkbench = { navController.navigate(enginesRoute) { launchSingleTop = true } }
                         )
                     }
                     composable(ROUTE_ROLES) {

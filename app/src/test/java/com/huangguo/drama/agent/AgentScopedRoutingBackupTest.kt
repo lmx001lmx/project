@@ -52,7 +52,7 @@ class AgentScopedRoutingBackupTest {
 
     @After fun cleanup() = runBlocking { config.clearAllForTest() }
 
-    @Test fun quickSetupPreservesOtherBindingsAndRejectsAnIncompatibleSharedModel() = runTest {
+    @Test fun quickSetupPreservesOtherBindingsAndSupportsNativeSharedModels() = runTest {
         val dir = temp.newFolder()
         val slots = AgentModelSlotStore(dir, cipher)
         val originalRegistry = slots.bootstrapFromLegacyConfig(config)
@@ -65,8 +65,9 @@ class AgentScopedRoutingBackupTest {
             saved.registryState.value.assignments - AgentModelSlot.DIRECTOR)
         assertTrue(saved.registryState.value.profiles.containsAll(originalRegistry.profiles))
         val gemini = AgentProviderCatalog.PRESETS.first { it.id == "preset_gemini" }
-        val failure = runCatching { saved.setupDirector(gemini, "unbound-key", includeScript = true) }
-        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+        saved.setupDirector(gemini, "gemini-key", includeScript = true)
+        assertEquals(AgentProviderKind.GEMINI, saved.resolveProfile(AgentModelSlot.SCRIPT)?.providerKind)
+        assertEquals(saved.resolveProfile(AgentModelSlot.DIRECTOR), saved.resolveProfile(AgentModelSlot.SCRIPT))
         assertEquals(saved.registryState.value, AgentModelSlotStore(dir, cipher).registryState.value)
         saved.setupDirector(preset, "shared-key", includeScript = true)
         assertEquals(saved.resolveProfile(AgentModelSlot.DIRECTOR), saved.resolveProfile(AgentModelSlot.SCRIPT))
@@ -170,14 +171,17 @@ class AgentScopedRoutingBackupTest {
         restart.syncBackToLegacyConfig(config)
     }
 
-    @Test fun `native director is not a script fallback and profile edits cannot bypass protocol checks`() = runTest {
+    @Test fun `native script binding works and profile edits cannot bypass protocol checks`() = runTest {
         val slots = AgentModelSlotStore(temp.newFolder(), cipher)
         config.saveLlmConfig(original.copy(baseUrl = "https://api.anthropic.com/v1"))
         slots.bootstrapFromLegacyConfig(config)
         val director = requireNotNull(slots.resolveProfile(AgentModelSlot.DIRECTOR))
-        assertNull(slots.resolveProfile(AgentModelSlot.SCRIPT))
-        assertTrue(runCatching { slots.assignSlot(AgentModelSlot.SCRIPT, director.id) }.isFailure)
-        slots.withExecutionConfig(config) { assertTrue(runCatching { config.getLlmConfig() }.isFailure) }
+        assertEquals(AgentProviderKind.ANTHROPIC, slots.resolveProfile(AgentModelSlot.SCRIPT)?.providerKind)
+        slots.assignSlot(AgentModelSlot.SCRIPT, director.id)
+        slots.withExecutionConfig(config) {
+            assertEquals("https://api.anthropic.com/v1", config.getLlmConfig().baseUrl)
+            assertEquals(original.apiKey, config.getLlmConfig().apiKey)
+        }
         val gateway = director.copy(id = "gateway", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai", apiKeyAlias = "gateway")
         slots.upsertProfile(gateway, "test-gateway")

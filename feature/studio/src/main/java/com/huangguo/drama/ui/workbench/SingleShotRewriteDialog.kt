@@ -68,7 +68,7 @@ fun SingleShotRewriteDialog(
     onApplyProposal: (ShotRewriteProposal) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    rewriter: SingleShotAiRewriter = remember { SingleShotAiRewriter() },
+    rewriter: SingleShotAiRewriter,
     budgetGate: (suspend (Double, String) -> Unit)? = null
 ) {
     SingleShotRewriteDialog(

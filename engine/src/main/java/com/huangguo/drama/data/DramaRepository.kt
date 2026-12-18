@@ -463,7 +463,13 @@ class DramaRepository(
 
     suspend fun initializeSeedAndMedia() {
         seedMutex.withLock {
-            recoverPortableImports()
+            try {
+                recoverPortableImports()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("PortableImport", "便携包导入尚未恢复，保留恢复记录", e)
+            }
             retryDeletionCleanup()
             try {
                 recoverCharacterRewrites()
@@ -689,8 +695,10 @@ class DramaRepository(
         }
         if (!task.wholeProject) {
             shotReviewNoteStore.deleteNotesForShots(task.shots.toSet())
+            removeDeletedShotVariantBindings(projectId, task.shots.toSet())
             return
         }
+        purgeDeletedCharacterVariants(projectId)
         shotReviewNoteStore.deleteNotesForProject(projectId)
         episodeSnapshotStore.deleteSnapshotsForProject(projectId)
         deleteProjectStyleControls(projectId)
@@ -873,23 +881,27 @@ class DramaRepository(
 
     suspend fun deleteScene(sceneId: String) {
         if (sceneId.isBlank()) return
-        val scene = runInRoomTransaction {
-            val current = dao.getScene(sceneId) ?: return@runInRoomTransaction null
-            val affected = dao.getProjectShots(current.projectId).filter { it.sceneId == sceneId }
-            val now = System.currentTimeMillis()
-            if (affected.isNotEmpty()) dao.upsertShots(affected.map { entity ->
-                val shot = entity.toDomain()
-                requireShotEditable(shot)
-                shot.copy(sceneId = "", updatedAt = now).invalidateChangedMedia(shot).toEntity()
-            })
-            affected.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
-            dao.deleteScene(sceneId)
-            current
-        } ?: return
-        val localPath = scene.localImagePath
-        if (localPath.isNotBlank() && canonicalOrAbsolute(localPath) !in collectAllReferencedCanonicalPathsWave7()) {
-            withContext(Dispatchers.IO) {
-                runCatching { File(localPath).delete() }
+        val projectId = dao.getScene(sceneId)?.projectId ?: return
+        trashLock(projectId).withLock {
+            val scene = runInRoomTransaction {
+                val current = dao.getScene(sceneId) ?: return@runInRoomTransaction null
+                check(current.projectId == projectId) { "场景归属已变更" }
+                val affected = dao.getProjectShots(current.projectId).filter { it.sceneId == sceneId }
+                val now = System.currentTimeMillis()
+                if (affected.isNotEmpty()) dao.upsertShots(affected.map { entity ->
+                    val shot = entity.toDomain()
+                    requireShotEditable(shot)
+                    shot.copy(sceneId = "", updatedAt = now).invalidateChangedMedia(shot).toEntity()
+                })
+                affected.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
+                dao.deleteScene(sceneId)
+                current
+            } ?: return@withLock
+            val localPath = scene.localImagePath
+            if (localPath.isNotBlank() && canonicalOrAbsolute(localPath) !in collectAllReferencedCanonicalPathsWave7()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { File(localPath).delete() }
+                }
             }
         }
     }
@@ -1315,7 +1327,6 @@ class DramaRepository(
 
     suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
         val globalCfg = configStore.getLlmConfig()
-        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) return globalCfg
         val overrideModel = withContext(Dispatchers.IO) {
             projectModelRoutingStore.getRouting(projectId)?.llmModelName?.trim().orEmpty()
         }
@@ -1324,7 +1335,6 @@ class DramaRepository(
 
     suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
         val globalCfg = configStore.getImageConfig()
-        if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) return globalCfg
         val routing = withContext(Dispatchers.IO) { projectModelRoutingStore.getRouting(projectId) }
         return routing?.resolveImage(globalCfg) ?: globalCfg
     }
@@ -2200,9 +2210,6 @@ class DramaRepository(
     suspend fun getShotReviewNotesForProject(projectId: String): List<ShotReviewNote> =
         if (projectId.isBlank()) emptyList() else shotReviewNoteStore.getNotesForProject(projectId)
 
-    suspend fun getUnresolvedReviewShotIds(episodeId: String): Set<String> =
-        if (episodeId.isBlank()) emptySet() else shotReviewNoteStore.getUnresolvedShotIds(episodeId)
-
     suspend fun addShotReviewNote(
         projectId: String,
         episodeId: String,
@@ -2354,7 +2361,11 @@ class DramaRepository(
         fun resolve(slot: AgentModelSlot) = store.resolveProfile(slot)?.let { profile ->
             PreflightProfile(profile, store.hasApiKey(profile.apiKeyAlias))
         }
-        PreflightAgentSlots(resolve(AgentModelSlot.DIRECTOR), resolve(AgentModelSlot.VISION))
+        PreflightAgentSlots(
+            director = resolve(AgentModelSlot.DIRECTOR),
+            vision = resolve(AgentModelSlot.VISION),
+            script = resolve(AgentModelSlot.SCRIPT)
+        )
     }
 
     fun getProviderHealthStatuses(): List<ProviderHealthStatus> =

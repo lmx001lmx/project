@@ -14,7 +14,6 @@
 - `CommonComponents.kt`
   - `MangoGradientButton`：陶土渐变主操作按钮，支持禁用态与可选图标。
   - `ShotStatusBadge`：镜头生成状态徽标（结合 `ShotStatus` 与进度百分比）。
-  - `DanmakuOverlay`：弹幕叠加层（最多 8 条、三轨滚动）。
   - `resolveValidCoverModel` / `resolveValidCoverModelOnIo`：封面 URI/本地文件校验工具，供跨模块与测试调用。
 - `ProgressiveDisclosureKit.kt`
   - `StudioTierHeader`：主创作流与进阶配置区分层标题。
@@ -23,8 +22,8 @@
 - `StudioBottomSheet.kt`
   - `StudioBottomSheet`：统一暖纸风格的 ModalBottomSheet 容器。
 - `HuangguoIcons.kt`
-  - `HuangguoIcons`：内置矢量图标集合（如 `PlayCircle`、`Tune`、`AutoAwesome`、`Whatshot` 等）。
+  - `HuangguoIcons`：内置矢量图标集合（如 `Tune`、`AutoAwesome`、`Bookmark`、`History` 等）。
 
 ## 依赖边界
 
-仅依赖 `:core:model`（领域模型如 `ShotStatus`、`DanmakuComment`）及外部库（Compose、Coil、Kotlin Coroutines 等）；不得依赖业务功能模块。公开声明保持稳定，仅模块内部使用的辅助实现保持 `private`/`internal`。
+仅依赖 `:core:model`（领域模型如 `ShotStatus`）及外部库（Compose、Coil、Kotlin Coroutines 等）；不得依赖业务功能模块。公开声明保持稳定，仅模块内部使用的辅助实现保持 `private`/`internal`。

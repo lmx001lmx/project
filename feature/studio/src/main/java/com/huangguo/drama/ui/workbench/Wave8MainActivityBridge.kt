@@ -1,6 +1,5 @@
 package com.huangguo.drama.ui.workbench
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +13,6 @@ import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
-import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.data.remote.ShotRewriteContext
 import com.huangguo.drama.data.remote.ShotRewriteProposal
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
@@ -83,8 +81,8 @@ fun buildStudioWave8Actions(
  */
 @Composable
 fun Wave8StudioModalHost(
-    context: Context,
     repo: DramaRepository,
+    rewriter: SingleShotAiRewriter,
     scope: CoroutineScope,
     project: DramaProject,
     episodes: List<Episode>,
@@ -167,7 +165,6 @@ fun Wave8StudioModalHost(
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, projectRoutingConfig, llmConfig) {
-            val rewriter = remember { SingleShotAiRewriter() }
             SingleShotRewriteDialog(
                 context = rewriteContext,
                 onGenerateProposal = { preset, instruction ->
@@ -219,7 +216,7 @@ fun Wave8StudioModalHost(
                 scope.launch {
                     runCatchingCancellable {
                         withContext(Dispatchers.IO) {
-                            repo.projectModelRoutingStore(context.filesDir)
+                            repo.projectModelRoutingStore
                                 .saveRouting(updated.copy(projectId = project.id))
                         }
                     }.onSuccess { saved ->
@@ -234,7 +231,7 @@ fun Wave8StudioModalHost(
                 scope.launch {
                     runCatchingCancellable {
                         withContext(Dispatchers.IO) {
-                            repo.projectModelRoutingStore(context.filesDir).clearRouting(project.id)
+                            repo.projectModelRoutingStore.clearRouting(project.id)
                         }
                     }.onSuccess {
                         onProjectRoutingUpdated(ProjectModelRoutingConfig(projectId = project.id))

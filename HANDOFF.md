@@ -1,16 +1,16 @@
 # 小说 AI 漫画工作台 — 项目交接文档 (Handoff)
 
-> 2026-12-16 · 分支 `feat/comic-studio-only` · 已完成全项目从「AI 影视制片工作台」向 **「小说 AI 漫画工作台」** 的架构瘦身与重构：彻底移除全部 AI 视频生成、TTS 配音、口型同步、Media3 播放/合成、多轨时间轴、剧场/弹幕/观影历史模块与代码。
+> 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」全量审计修复正在集成收尾。跨模块接线与静态检查已完成，本轮修复保存为本地提交，尚未发布到远端；构建、测试、lint 与真实 Room Schema 均待远端 GitHub Actions 验证。
 
 ## 1. 项目概览
 
 * **应用定位**：**对话式 Agent 总脑驱动的长篇小说 → 忠实原著 AI 漫画工作台**（`小说 AI 漫画工作台`）。用户以自然语言向总脑（`DIRECTOR`）下发任务，总脑自主编排工具、技能（`SKILL.md`）、预检与 `SCRIPT / IMAGE / VISION` 槽位模型，完成小说导入、角色/场景设定、忠实分镜改编、漫画分格绘制、视觉质检与 PDF / CBZ / 图片发行。
 * **视觉体系**：**方案 C「暖纸书卷」(Warm Paper)**（`#FBF8F3` 暖纸底色、`#FFFFFF` + `#E8E1D5` 细暖边框卡片、`#C05A3B` 陶土主色、`#F6E4D4` 暖杏用户气泡、`#231F1B` 暖墨正文）。
 * **Package / Application ID**：`com.huangguo.drama`（保留原包名以确保 WorkManager、序列化与数据库实体反射兼容；应用显示名已更新为 `小说 AI 漫画工作台`）。
-* **数据库**：Room `version = 6`，数据库文件名 `huangguo_comic.db`（`.fallbackToDestructiveMigration()`），仅保留 6 张漫画/小说/工作台核心表：`drama_projects`、`character_assets`、`scene_assets`、`episodes`、`storyboard_shots`、`task_logs`（已移除 `shot_takes`、`theater_dramas`、`theater_episodes`、`watch_history`）。
+* **数据库**：Room `version = 8`，数据库文件名 `huangguo_comic.db`（`MIGRATION_1_2`..`MIGRATION_7_8`，9 个非破坏性索引，`.fallbackToDestructiveMigrationOnDowngrade()`），仅保留 6 张漫画/小说/工作台核心表：`drama_projects`、`character_assets`、`scene_assets`、`episodes`、`storyboard_shots`、`task_logs`（已移除 `shot_takes`、`theater_dramas`、`theater_episodes`、`watch_history`）。
 * **模型槽位**：4 个漫画核心槽位：`DIRECTOR`、`SCRIPT`、`IMAGE`、`VISION`（已移除 `VIDEO`、`VOICE`）。
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)。
-* **代码规模**：共 **403** 个 Kotlin 文件（**297** 个主源码文件 + **106** 个单元测试文件），全部通过括号/语法栈静态平衡校验且零残留已删视频/音视频/Media3 符号引用。
+* **代码规模**：共 **410** 个 Kotlin 文件（**300** 个主源码文件 + **110** 个测试文件）；连同 15 个 Kotlin DSL 文件，已完成忽略字符串及注释的括号平衡、冲突标记和重复 import 扫描，未发现问题；版本目录中的依赖别名核对通过。这些静态检查不等于 Kotlin 编译或测试通过。
 
 ## 2. 模块架构（13 个 Gradle 模块）
 
@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | `:core:model` | 领域模型、漫画模型配置 (`ComicModelModels`)、共享存储/原子写/导出工具、归档上限与取消处理 | 无 |
 | `:core:domain` | 小说解析、忠实度核对、成本账本分析、搜索与分镜 Markdown 编解码 | model |
-| `:core:database` | Room v6 (`huangguo_comic.db`)、DAO 与种子数据 | model |
+| `:core:database` | Room v8 (`huangguo_comic.db`, `MIGRATION_1_2`..`MIGRATION_7_8`)、DAO 与种子数据 | model |
 | `:core:agent` | 4 槽位模型路由、会话、技能 (`SKILL.md`)、上下文压缩与可注入后端接口 | model、domain |
 | `:core:comic` | 漫画改编、书库、画页排版、质检、批次断点、PDF/CBZ 发行与分享 | model、agent |
 | `:core:design` | 暖纸主题、图标与共用 Compose 组件 | model |
@@ -32,10 +32,15 @@
 | `:feature:settings` | 模型配置、费用统计与供应商熔断、预检、诊断与存储管理 | engine、model、domain、database、design |
 | `:app` | `MainActivity`、`HuangguoRootApp`、4 Tab 导航（`AI漫改 / 漫画书架 / 队列 / 模型`）、打包与单元测试 | 全部库模块 |
 
-## 3. 验收与后续 CI 验证建议
+## 3. 验收状态与远端 CI
 
-由于当前离线沙箱未预装 Android SDK，本次重构已完成全仓 403 个 Kotlin 文件的静态括号栈平衡校验（0 错误）与已删视频/TTS/口型/Media3 符号清零校验（0 残留）。推送至远端仓库后，请在 GitHub Actions 或本地 Android SDK 环境执行最终构建门禁：
+按用户要求，禁止运行本地 Gradle；本次只完成代码核查与静态检查，没有运行构建、测试或 lint。新增导演回归测试位于 `feature/director/src/test`，以验证该模块的 internal 接口；已补齐 Android 资源和 Compose/Robolectric 测试配置。
+
+本轮修复已保存为本地提交，尚未推送。已检查之前使用的 Git credential-cache，缓存未返回凭据；当前环境未设置 GitHub API Token，也没有可直接写入仓库的已认证 API 工具。远端发布仍受认证通道阻塞。恢复现有授权通道后，应使用 Git Data API 保留历史并以 `force: false` 快进更新 `main`，通过 `.github/workflows/android-build.yml` 在远端执行以下门禁：
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug lintDebug
+./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
+./gradlew lintDebug assembleRelease --stacktrace --console=plain
 ```
+
+必须依据本轮提交对应的 Actions 结果确认状态，不能沿用旧基线的成功记录。全部门禁通过后，下载该次运行的 `room-schemas` artifact，将真实生成的 JSON 纳入仓库，并再次验证最终提交；不得手写 Schema 替代编译产物。

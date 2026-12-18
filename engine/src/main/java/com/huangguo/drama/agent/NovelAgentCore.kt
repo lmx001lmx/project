@@ -1579,7 +1579,7 @@ class NovelAgentCore(
             .ifBlank { fallbackId }
         if (id == NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) return fallbackId to fallbackTitle
         val explicitProjectTitle = obj["project_title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val isEpisodeScoped = obj["episode_id"] != null || obj["chapter_number"] != null
+        val isEpisodeScoped = obj["episode_id"] != null || obj["chapter_id"] != null || obj["chapter_number"] != null
         val projectLevelTitle = if (!isEpisodeScoped) {
             obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         } else {

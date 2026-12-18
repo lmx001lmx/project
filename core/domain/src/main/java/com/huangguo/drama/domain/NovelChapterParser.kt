@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -117,6 +118,8 @@ object NovelChapterParser {
         RegexOption.IGNORE_CASE
     )
     private val MD_CHAPTER_HEADING_REGEX = Regex("""^\s*(#{1,2})\s+(.+?)\s*#*\s*$""")
+    private val MD_SETEXT_H1_UNDERLINE_REGEX = Regex("""^\s*=+\s*$""")
+    private val MD_SETEXT_H2_UNDERLINE_REGEX = Regex("""^\s*-+\s*$""")
     private val MD_ANY_HEADING_PREFIX_REGEX = Regex("""^\s*#{1,6}\s+""")
     private val MD_FENCE_LINE_REGEX = Regex("""^\s*(?:```|~~~).*$""")
     private val MD_HR_LINE_REGEX = Regex("""^\s*(?:[-*_]\s*){3,}$""")
@@ -286,6 +289,9 @@ object NovelChapterParser {
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelResult {
         var documentXmlBytes: ByteArray? = null
+        var coreXmlBytes: ByteArray? = null
+        var footnotesXmlBytes: ByteArray? = null
+        var endnotesXmlBytes: ByteArray? = null
 
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
@@ -294,13 +300,41 @@ object NovelChapterParser {
                 val safePath = normalizeSafeZipPath(rawName)
                     ?: throw IllegalArgumentException("不安全的 DOCX 压缩路径: $rawName")
 
-                if (!entry.isDirectory && safePath.equals("word/document.xml", ignoreCase = true)) {
-                    documentXmlBytes = readBoundedZipEntryBytes(
-                        input = zis,
-                        maxBytes = MAX_DOCX_XML_BYTES,
-                        entryLabel = "DOCX 正文",
-                        declaredSize = entry.size
-                    )
+                if (!entry.isDirectory) {
+                    when {
+                        safePath.equals("word/document.xml", ignoreCase = true) -> {
+                            documentXmlBytes = readBoundedZipEntryBytes(
+                                input = zis,
+                                maxBytes = MAX_DOCX_XML_BYTES,
+                                entryLabel = "DOCX 正文",
+                                declaredSize = entry.size
+                            )
+                        }
+                        safePath.equals("docProps/core.xml", ignoreCase = true) -> {
+                            coreXmlBytes = readBoundedZipEntryBytes(
+                                input = zis,
+                                maxBytes = MAX_DOCX_XML_BYTES,
+                                entryLabel = "DOCX 元数据",
+                                declaredSize = entry.size
+                            )
+                        }
+                        safePath.equals("word/footnotes.xml", ignoreCase = true) -> {
+                            footnotesXmlBytes = readBoundedZipEntryBytes(
+                                input = zis,
+                                maxBytes = MAX_DOCX_XML_BYTES,
+                                entryLabel = "DOCX 脚注",
+                                declaredSize = entry.size
+                            )
+                        }
+                        safePath.equals("word/endnotes.xml", ignoreCase = true) -> {
+                            endnotesXmlBytes = readBoundedZipEntryBytes(
+                                input = zis,
+                                maxBytes = MAX_DOCX_XML_BYTES,
+                                entryLabel = "DOCX 尾注",
+                                declaredSize = entry.size
+                            )
+                        }
+                    }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -310,13 +344,75 @@ object NovelChapterParser {
         val xmlBytes = documentXmlBytes
             ?: throw IllegalArgumentException("无效的 DOCX 文件：缺少 word/document.xml")
 
-        val plainText = extractPlainTextFromDocxXml(xmlBytes)
+        val metadataTitle = coreXmlBytes
+            ?.let { extractDocxMetadataTitle(it) }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val resolvedTitle = metadataTitle ?: defaultTitle
+        val mainText = extractPlainTextFromDocxXml(xmlBytes)
+        val noteTexts = buildList {
+            footnotesXmlBytes?.let { add(extractOptionalDocxNotes(it)) }
+            endnotesXmlBytes?.let { add(extractOptionalDocxNotes(it)) }
+        }.filter { it.isNotBlank() }
+        val plainText = if (noteTexts.isEmpty()) mainText else (listOf(mainText) + noteTexts).joinToString("\n\n")
         return parseRawText(
             rawText = plainText,
-            fallbackTitle = defaultTitle,
+            fallbackTitle = resolvedTitle,
             cleanWebNovelNoise = cleanNoise,
             mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
         )
+    }
+
+    private fun extractDocxMetadataTitle(xmlBytes: ByteArray): String? {
+        ensureSafeDocxXml(xmlBytes)
+        val title = runCatching {
+            val doc = createSafeEpubDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+            findFirstElementText(doc.documentElement, "title")
+        }.getOrNull()
+        return title?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractOptionalDocxNotes(xmlBytes: ByteArray): String {
+        ensureSafeDocxXml(xmlBytes)
+        return runCatching { extractPlainTextFromDocxXml(xmlBytes) }.getOrDefault("")
+    }
+
+    private fun ensureSafeDocxXml(xmlBytes: ByteArray) {
+        val preview = decodeTextBytes(xmlBytes)
+        require(!DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(preview)) {
+            "不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明"
+        }
+    }
+
+    private data class MarkdownHeading(
+        val lineIndex: Int,
+        val level: Int,
+        val title: String,
+        val underlineLineIndex: Int? = null
+    ) {
+        fun bodyStartLineIndex(): Int =
+            if (underlineLineIndex == lineIndex + 1) lineIndex + 2 else lineIndex + 1
+    }
+
+    private fun setextHeadingLevel(line: String): Int? = when {
+        MD_SETEXT_H1_UNDERLINE_REGEX.matches(line) -> 1
+        MD_SETEXT_H2_UNDERLINE_REGEX.matches(line) -> 2
+        else -> null
+    }
+
+    private fun isSetextHeadingTextLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        if (line.startsWith("    ") || line.startsWith("\t")) return false
+        if (MD_FENCE_LINE_REGEX.matches(line)) return false
+        if (MD_CHAPTER_HEADING_REGEX.matches(line)) return false
+        if (MD_ANY_HEADING_PREFIX_REGEX.containsMatchIn(line)) return false
+        if (MD_HR_LINE_REGEX.matches(line)) return false
+        if (setextHeadingLevel(line) != null) return false
+        if (MD_BLOCKQUOTE_PREFIX_REGEX.containsMatchIn(line)) return false
+        if (MD_UNORDERED_LIST_PREFIX_REGEX.containsMatchIn(line)) return false
+        if (MD_ORDERED_LIST_PREFIX_REGEX.containsMatchIn(line)) return false
+        return true
     }
 
     fun parseMarkdown(
@@ -336,7 +432,7 @@ object NovelChapterParser {
         }
 
         val rawLines = normalized.split('\n')
-        val headings = mutableListOf<Triple<Int, Int, String>>() // (lineIndex, level, cleanedTitle)
+        val headings = mutableListOf<MarkdownHeading>()
         var inCodeFence = false
         for (idx in rawLines.indices) {
             val line = rawLines[idx]
@@ -350,7 +446,28 @@ object NovelChapterParser {
                 val level = match.groupValues[1].length
                 val titleText = cleanMarkdownInline(match.groupValues[2]).trim()
                 if (titleText.isNotEmpty()) {
-                    headings.add(Triple(idx, level, titleText))
+                    headings.add(MarkdownHeading(idx, level, titleText))
+                }
+                continue
+            }
+            val setextLevel = setextHeadingLevel(line)
+            if (setextLevel != null && idx > 0) {
+                val previousIndex = idx - 1
+                val previousLine = rawLines[previousIndex]
+                if (isSetextHeadingTextLine(previousLine) &&
+                    headings.none { it.lineIndex == previousIndex || it.underlineLineIndex == previousIndex }
+                ) {
+                    val titleText = cleanMarkdownInline(previousLine.trim()).trim()
+                    if (titleText.isNotEmpty()) {
+                        headings.add(
+                            MarkdownHeading(
+                                lineIndex = previousIndex,
+                                level = setextLevel,
+                                title = titleText,
+                                underlineLineIndex = idx
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -369,18 +486,19 @@ object NovelChapterParser {
         var chapterStartHeadingIdx = 0
 
         val firstHeading = headings.first()
-        val hasLevel2Headings = headings.any { it.second == 2 }
-        if (firstHeading.second == 1 && hasLevel2Headings && headings.size >= 2) {
-            val betweenLines = if (firstHeading.first + 1 < headings[1].first) {
-                rawLines.subList(firstHeading.first + 1, headings[1].first)
+        val hasLevel2Headings = headings.any { it.level == 2 }
+        if (firstHeading.level == 1 && hasLevel2Headings && headings.size >= 2) {
+            val betweenStart = firstHeading.bodyStartLineIndex()
+            val betweenLines = if (betweenStart < headings[1].lineIndex) {
+                rawLines.subList(betweenStart, headings[1].lineIndex)
             } else {
                 emptyList()
             }
             val cleanedBetween = cleanMarkdownLines(betweenLines)
             val betweenWordCount = countWordChars(cleanedBetween)
-            if (betweenWordCount == 0 || !shouldKeepPreambleAsChapter(cleanedBetween, firstHeading.third)) {
+            if (betweenWordCount == 0 || !shouldKeepPreambleAsChapter(cleanedBetween, firstHeading.title)) {
                 if (resolvedBookTitle == "未命名小说") {
-                    resolvedBookTitle = firstHeading.third
+                    resolvedBookTitle = firstHeading.title
                 }
                 chapterStartHeadingIdx = 1
             }
@@ -389,8 +507,8 @@ object NovelChapterParser {
         val activeHeadings = headings.subList(chapterStartHeadingIdx, headings.size)
         val chapters = mutableListOf<ParsedNovelChapter>()
 
-        if (chapterStartHeadingIdx == 0 && activeHeadings.first().first > 0) {
-            val preambleRaw = rawLines.subList(0, activeHeadings.first().first)
+        if (chapterStartHeadingIdx == 0 && activeHeadings.first().lineIndex > 0) {
+            val preambleRaw = rawLines.subList(0, activeHeadings.first().lineIndex)
             val preambleCleaned = cleanMarkdownLines(preambleRaw)
             val preamblePrepared = if (cleanNoise) cleanNovelNoise(preambleCleaned) else preambleCleaned
             val preambleLines = preamblePrepared.split('\n')
@@ -414,10 +532,12 @@ object NovelChapterParser {
         }
 
         for (i in activeHeadings.indices) {
-            val (startLineIdx, _, headingTitle) = activeHeadings[i]
-            val endLineIdx = if (i + 1 < activeHeadings.size) activeHeadings[i + 1].first else rawLines.size
-            val bodyRawLines = if (startLineIdx + 1 < endLineIdx) {
-                rawLines.subList(startLineIdx + 1, endLineIdx)
+            val heading = activeHeadings[i]
+            val headingTitle = heading.title
+            val bodyStartLineIdx = heading.bodyStartLineIndex()
+            val endLineIdx = if (i + 1 < activeHeadings.size) activeHeadings[i + 1].lineIndex else rawLines.size
+            val bodyRawLines = if (bodyStartLineIdx < endLineIdx) {
+                rawLines.subList(bodyStartLineIdx, endLineIdx)
             } else {
                 emptyList()
             }
@@ -743,7 +863,7 @@ object NovelChapterParser {
 
     fun decodeTextBytes(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
-        val detected = detectTextEncoding(bytes, minOf(bytes.size, ENCODING_PROBE_BYTES))
+        val detected = probeTextEncoding(bytes)
         val offset = detected.bomSkipBytes.coerceAtMost(bytes.size)
         val length = bytes.size - offset
         if (length <= 0) return ""
@@ -752,6 +872,108 @@ object NovelChapterParser {
         } else {
             String(bytes, offset, length, detected.charset)
         }
+    }
+
+    private fun isPureAscii(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val len = length.coerceIn(0, bytes.size)
+        var i = 0
+        while (i < len) {
+            if ((bytes[i].toInt() and 0x80) != 0) return false
+            i++
+        }
+        return true
+    }
+
+    private fun acceptsAsciiPrefixRefinement(detected: DetectedEncoding): Boolean =
+        detected.charset == Charsets.UTF_8 && detected.bomSkipBytes == 0 && !detected.lenientUtf8
+
+    private fun refineEncodingFromTailProbe(tail: ByteArray, tailLength: Int): DetectedEncoding? {
+        if (tailLength <= 0) return null
+        val tailDetected = detectTextEncoding(tail, tailLength)
+        // A BOM-looking byte pair at an arbitrary tail offset must not switch the whole file to UTF-16.
+        if (tailDetected.bomSkipBytes != 0) return null
+        if (tailDetected.charset != Charsets.UTF_8 && tailDetected.charset != GB18030_CHARSET) return null
+        return DetectedEncoding(tailDetected.charset, 0, lenientUtf8 = tailDetected.lenientUtf8)
+    }
+
+    private fun probeTextEncoding(bytes: ByteArray): DetectedEncoding {
+        val probeLength = minOf(bytes.size, ENCODING_PROBE_BYTES)
+        val initial = detectTextEncoding(bytes, probeLength)
+        if (!acceptsAsciiPrefixRefinement(initial)) return initial
+        if (probeLength < ENCODING_PROBE_BYTES || bytes.size <= ENCODING_PROBE_BYTES) return initial
+        if (!isPureAscii(bytes, probeLength)) return initial
+        var firstNonAscii = probeLength
+        while (firstNonAscii < bytes.size && (bytes[firstNonAscii].toInt() and 0x80) == 0) {
+            firstNonAscii++
+        }
+        if (firstNonAscii >= bytes.size) return initial
+        val tailLength = minOf(bytes.size - firstNonAscii, ENCODING_PROBE_BYTES)
+        val tail = bytes.copyOfRange(firstNonAscii, firstNonAscii + tailLength)
+        return refineEncodingFromTailProbe(tail, tailLength) ?: initial
+    }
+
+    private fun probeFileEncoding(
+        file: File,
+        probeBuffer: ByteArray,
+        probeRead: Int
+    ): DetectedEncoding {
+        val initial = detectTextEncoding(probeBuffer, probeRead)
+        if (!acceptsAsciiPrefixRefinement(initial)) return initial
+        if (probeRead < ENCODING_PROBE_BYTES) return initial
+        if (!isPureAscii(probeBuffer, probeRead)) return initial
+        val fileLength = file.length()
+        if (fileLength <= probeRead.toLong()) return initial
+        val firstNonAscii = findFirstNonAsciiOffset(file, probeRead.toLong()) ?: return initial
+        val tailLength = minOf(fileLength - firstNonAscii, ENCODING_PROBE_BYTES.toLong()).toInt()
+        if (tailLength <= 0) return initial
+        val tail = ByteArray(tailLength)
+        val tailRead = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(firstNonAscii)
+                var offset = 0
+                while (offset < tailLength) {
+                    val n = raf.read(tail, offset, tailLength - offset)
+                    if (n < 0) break
+                    offset += n
+                }
+                offset
+            }
+        }.getOrDefault(0)
+        return refineEncodingFromTailProbe(tail, tailRead) ?: initial
+    }
+
+    private fun findFirstNonAsciiOffset(file: File, startOffset: Long): Long? {
+        var result: Long? = null
+        runCatching {
+            file.inputStream().use { raw ->
+                var toSkip = startOffset
+                while (toSkip > 0L) {
+                    val skipped = raw.skip(toSkip)
+                    if (skipped <= 0L) {
+                        if (raw.read() < 0) return@use
+                        toSkip--
+                    } else {
+                        toSkip -= skipped
+                    }
+                }
+                val buffer = ByteArray(8192)
+                var offset = startOffset
+                while (result == null) {
+                    val n = raw.read(buffer)
+                    if (n < 0) break
+                    var i = 0
+                    while (i < n) {
+                        if ((buffer[i].toInt() and 0x80) != 0) {
+                            result = offset + i
+                            break
+                        }
+                        i++
+                    }
+                    offset += n
+                }
+            }
+        }
+        return result
     }
 
     private fun decodeUtf8Tolerant(bytes: ByteArray, offset: Int, length: Int): String {
@@ -895,7 +1117,7 @@ object NovelChapterParser {
                 chapters = emptyList()
             )
         }
-        val detected = detectTextEncoding(probeBuffer, probeRead)
+        val detected = probeFileEncoding(file, probeBuffer, probeRead)
 
         var resolvedBookTitle = defaultTitle
         val chapters = mutableListOf<ParsedNovelChapter>()
@@ -1734,7 +1956,7 @@ object NovelChapterParser {
     private fun extractPlainTextFromDocxXml(xmlBytes: ByteArray): String {
         // Use the same decoded characters for validation and SAX, even on Android
         // parsers that don't support the optional Xerces feature switches.
-        val encoding = detectTextEncoding(xmlBytes, minOf(xmlBytes.size, ENCODING_PROBE_BYTES))
+        val encoding = probeTextEncoding(xmlBytes)
         fun openXml() = InputStreamReader(
             ByteArrayInputStream(xmlBytes, encoding.bomSkipBytes, xmlBytes.size - encoding.bomSkipBytes),
             encoding.charset.newDecoder()

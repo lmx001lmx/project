@@ -208,7 +208,7 @@ private fun SheetHeaderRow(
                 }
             }
             Text(
-                text = "$projectTitle · $episodesCount 集 · $charactersCount 角色 · $scenesCount 场景",
+                text = "$projectTitle · $episodesCount 章 · $charactersCount 角色 · $scenesCount 场景",
                 fontSize = 12.sp,
                 color = HuangguoColors.TextMuted,
                 maxLines = 1,

@@ -45,7 +45,7 @@ import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 internal enum class ReaderDialog {
-    Cover, Draft, Proof, Fidelity, Works, Bible, Publication, Snapshots, Aspect, Layout, Insert, Omnibus, Rename, Delete
+    Cover, Draft, Proof, Fidelity, Works, Bible, Publication, Snapshots, Aspect, Layout, Insert, Omnibus, Rename, Delete, Continuity, CleanupRevisions
 }
 
 /**
@@ -98,9 +98,9 @@ internal fun ComicReaderChapterMenu(
         else -> "下一步：先审分镜，再继续出图补齐 ${missingCount ?: 0} 格"
     }
     val advancedSummary = when {
-        historyFailed -> "历史快照读取失败 · 画幅与页面版式"
-        snapshotCount != null -> "历史快照 ${snapshotCount} 份 · 画幅与页面版式"
-        else -> "历史快照 · 画幅与页面版式"
+        historyFailed -> "历史快照读取失败 · 画幅与页面版式 · 承接设定"
+        snapshotCount != null -> "历史快照 ${snapshotCount} 份 · 画幅与页面版式 · 承接设定"
+        else -> "历史快照 · 画幅与页面版式 · 承接设定"
     }
 
     StudioBottomSheet(onDismiss = onDismiss) {
@@ -369,7 +369,7 @@ internal fun ComicReaderChapterMenu(
                     // 作品与发布（低频，默认收起）
                     ReaderMenuSectionHeader(
                         title = "作品与发布",
-                        summary = "作品架 · 发布预检 · 视觉圣经 · 封面署名",
+                        summary = "作品架 · 视觉圣经 · 封面署名",
                         expanded = worksExpanded,
                         onToggle = { worksExpanded = !worksExpanded }
                     )
@@ -379,13 +379,6 @@ internal fun ComicReaderChapterMenu(
                                 title = "作品架 · 全书计划与质检总览",
                                 subtitle = "跨话管理、全书制片计划与项目质检报告",
                                 onClick = { onOpen(ReaderDialog.Works) }
-                            )
-                            ReaderMenuOption(
-                                title = "发布预检与多平台导出中心",
-                                subtitle = "检查发布就绪度，生成多平台发行包",
-                                enabled = !isBusy && hasChapters,
-                                accent = true,
-                                onClick = { onOpen(ReaderDialog.Publication) }
                             )
                             ReaderMenuOption(
                                 title = "角色与场景视觉圣经",
@@ -496,6 +489,18 @@ internal fun ComicReaderChapterMenu(
                                     onClick = { onOpen(ReaderDialog.Layout) }
                                 )
                             }
+                            ReaderMenuOption(
+                                title = "章末承接设定",
+                                subtitle = "记录本章结束状态（限 200 字），供下一章衔接",
+                                enabled = !isBusy,
+                                onClick = { onOpen(ReaderDialog.Continuity) }
+                            )
+                            ReaderMenuOption(
+                                title = "清理旧修订图（保留最近 2 份）",
+                                subtitle = "清理未被引用或快照保护的旧分格图与候选图",
+                                enabled = !isBusy,
+                                onClick = { onOpen(ReaderDialog.CleanupRevisions) }
+                            )
                         }
                     }
                 }

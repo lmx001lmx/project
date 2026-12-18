@@ -8,6 +8,20 @@ plugins {
 android {
     namespace = "com.huangguo.drama.feature.director"
     buildFeatures.compose = true
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+            all {
+                val sdkRepository = if (System.getenv("GITHUB_ACTIONS") == "true") {
+                    "https://maven-central.storage-download.googleapis.com/maven2"
+                } else "https://repo.maven.apache.org/maven2"
+                it.systemProperty("robolectric.dependency.repo.url", sdkRepository)
+                it.maxHeapSize = "2048m"
+                it.timeout.set(java.time.Duration.ofMinutes(8))
+            }
+        }
+    }
 }
 
 dependencies {
@@ -25,4 +39,11 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.ui.test.junit4)
+    debugImplementation(libs.androidx.ui.test.manifest)
 }

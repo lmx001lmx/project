@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -146,13 +147,17 @@ fun AgentBookshelfDrawerContent(
     onDeleteSessions: (List<String>) -> Unit,
     onNewProjectSession: () -> Unit,
     onOpenModelSettings: (() -> Unit)? = null,
-    onOpenQueue: (() -> Unit)? = null
+    onOpenQueue: (() -> Unit)? = null,
+    onImportNovelFile: (() -> Unit)? = null,
+    onDeleteProject: ((String) -> Unit)? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingDeleteLabel by remember { mutableStateOf("") }
+    var pendingDeleteProjectId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteProjectTitle by remember { mutableStateOf("") }
     var showQuickCleanDialog by remember { mutableStateOf(false) }
 
     var history by remember { mutableStateOf<List<AgentSessionSummary>>(emptyList()) }
@@ -220,6 +225,12 @@ fun AgentBookshelfDrawerContent(
                 }
                 if (!activeProjectId.isNullOrBlank()) TextButton(onClick = { onNewProjectSession(); onCloseDrawer() }) {
                     Text("本书新对话")
+                }
+                if (showBooks && onImportNovelFile != null) {
+                    val importNovel = onImportNovelFile
+                    TextButton(onClick = { importNovel(); onCloseDrawer() }) {
+                        Text("导入小说")
+                    }
                 }
             }
             // 2. 暖纸搜索框
@@ -406,9 +417,79 @@ fun AgentBookshelfDrawerContent(
                         }
                     }
                     items(books, key = { "book_${it.id}" }) { book ->
-                        TextButton(onClick = { onSelectProject(book.id); onCloseDrawer() }) {
-                            val progress = if (book.id == activeProjectId && panelProgress != null) " · $panelProgress" else ""
-                            Text("${book.title} · ${book.aspectRatio}$progress")
+                        val isActive = book.id == activeProjectId
+                        val chapterCount = episodes.count { it.projectId == book.id }
+                        val progress = if (isActive && panelProgress != null) panelProgress else null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isActive) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
+                                .border(
+                                    1.dp,
+                                    if (isActive) HuangguoColors.MangoGold.copy(alpha = 0.65f) else HuangguoColors.BorderSubtle,
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    onSelectProject(book.id)
+                                    onCloseDrawer()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 50.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(Color(book.coverColorStart), Color(book.coverColorEnd))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = HuangguoIcons.Bookmark,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = book.title.ifBlank { "未命名作品" },
+                                    color = if (isActive) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    DrawerMetaPill(text = book.aspectRatio)
+                                    if (chapterCount > 0) DrawerMetaPill(text = "$chapterCount 章")
+                                    if (progress != null) DrawerMetaPill(text = progress)
+                                }
+                            }
+                            if (onDeleteProject != null) {
+                                IconButton(
+                                    onClick = {
+                                        pendingDeleteProjectId = book.id
+                                        pendingDeleteProjectTitle = book.title.ifBlank { "未命名作品" }
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "删除作品",
+                                        tint = HuangguoColors.TextMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 } else if (history.isEmpty()) {
@@ -545,8 +626,7 @@ fun AgentBookshelfDrawerContent(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     DrawerMetaPill(text = "${session.messageCount} 条消息")
-                                    Text(session.lastMessagePreview, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(2f), fontSize = 11.sp)
-                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(session.lastMessagePreview, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = 11.sp)
                                     Text(
                                         text = formatDrawerTimestamp(session.updatedAtMs),
                                         color = HuangguoColors.TextMuted,
@@ -742,6 +822,49 @@ fun AgentBookshelfDrawerContent(
             },
             confirmButton = {
                 TextButton(onClick = { showQuickCleanDialog = false }) {
+                    Text("取消", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteProjectId != null) {
+        val targetId = pendingDeleteProjectId
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProjectId = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = {
+                Text(
+                    text = "删除作品",
+                    color = HuangguoColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "确定要删除「$pendingDeleteProjectTitle」吗？\n将同时移除该作品的原文、角色设定与已生成内容，无法恢复。",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteProjectId = null
+                        if (targetId != null) onDeleteProject?.invoke(targetId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.CrimsonHot,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProjectId = null }) {
                     Text("取消", color = HuangguoColors.TextSecondary)
                 }
             }

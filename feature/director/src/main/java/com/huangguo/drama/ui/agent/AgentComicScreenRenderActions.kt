@@ -28,7 +28,7 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
         val ctx = currentComicContext(current)
         val suggested = ComicGenerationPipeline.suggestedRepairPromptFor(expected)
         val useGate = current.enableQualityGate || (promptOverride != null && promptOverride == suggested)
-        val vision = if (useGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (useGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (useGate) ComicQualityGate(llmBackend = agentClient) else null
         val visionCost = ComicGenerationPipeline.estimateVisionCheckCny(expected, vision,
             promptOverride?.takeIf { it.isNotBlank() } ?: expected.visualPrompt)
@@ -81,7 +81,7 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
     launchComicTask("补绘分格", paid = true) { progress ->
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
-        val vision = if (current.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val missingPanels = withContext(Dispatchers.IO) { current.panels.filter { it.needsRedraw || !it.meetsQuality(gate, vision?.first) } }
         val estimate = withContext(Dispatchers.IO) { ComicGenerationPipeline.estimateChapterRenderAndRepairCostCny(
@@ -114,7 +114,7 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
                 autoHealFailedPanels = current.enableQualityGate
             )
             if (rendered.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) }) {
-                pipeline.composeAndExportChapter(pid, rendered.id, requireVision = vision != null, expectedChapter = rendered)
+                pipeline.composeAndExportChapter(pid, rendered.id, requireVision = comicRequiresVision, expectedChapter = rendered)
             } else rendered
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
@@ -139,7 +139,8 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
     val current = activeComicChapter ?: return
     launchComicTask(if (autoHeal) "视觉质检并自愈" else "画质体检", paid = true) { progress ->
         val ctx = currentComicContext(current)
-        val vision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+        val configuredVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+        val vision = configuredVision.takeIf { comicRequiresVision }
         val gate = ComicQualityGate(llmBackend = agentClient)
         val config = repository.resolveImageConfigForProject(pid)
         val selected = withContext(Dispatchers.IO) {
@@ -152,8 +153,8 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 "分格已变化，请刷新后重新选择"
             }
             check(withContext(Dispatchers.IO) { panel.hasReadableImage() }) { "底图缺失或损坏，请先恢复图片" }
-            check(vision != null) { "请先配置视觉模型，补检会沿用现有底图" }
-            gate.requireAvailableForDrawing(vision.first, vision.second)
+            check(configuredVision != null) { "请先配置视觉模型，补检会沿用现有底图" }
+            gate.requireAvailableForDrawing(configuredVision.first, configuredVision.second)
         }
         val ids = selected.mapTo(mutableSetOf()) { it.id }
         val inspectEstimate = withContext(Dispatchers.IO) {
@@ -193,7 +194,7 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 panelIds = ids
             )
             if (autoHeal && res.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) } && res.contentVersion != current.contentVersion) {
-                pipeline.composeAndExportChapter(pid, res.id, requireVision = vision != null, expectedChapter = res)
+                pipeline.composeAndExportChapter(pid, res.id, requireVision = comicRequiresVision, expectedChapter = res)
             } else {
                 res
             }

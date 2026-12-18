@@ -36,7 +36,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -98,7 +97,6 @@ internal fun MangaPageReaderView(
     onToggleReadingDirection: (ComicReadingDirection) -> Unit = {},
     onActivePageChanged: (Int) -> Unit,
     onToggleImmersive: () -> Unit,
-    onToggleBookmark: (Int) -> Unit,
     onChangePageLayout: (Int, ComicPageLayoutTemplate) -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
@@ -188,7 +186,6 @@ internal fun MangaPageReaderView(
     val safePageIdx = pagerState.currentPage.coerceIn(0, effectivePages.lastIndex)
     val currentPage = effectivePages[safePageIdx]
     val activeZoom = remember(currentPage.pageIndex, currentPage.renderedPagePath) { ComicZoomState() }
-    val isBookmarked = currentPage.pageIndex in bookmarkedPages
     val pageProgress = (safePageIdx + 1).toFloat() / effectivePages.size.toFloat()
 
     LaunchedEffect(currentPage.pageIndex) {
@@ -354,15 +351,6 @@ internal fun MangaPageReaderView(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.Star,
-                                contentDescription = if (isBookmarked) "已加书签" else "加入书签",
-                                tint = if (isBookmarked) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onToggleBookmark(currentPage.pageIndex) }
-                            )
                         }
                         if (effectivePages.size <= 12) {
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

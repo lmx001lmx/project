@@ -47,7 +47,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.Locale
@@ -252,7 +251,12 @@ class RepositoryNovelToolExecutor(
             return errorResult("工具 $toolName 参数 JSON 无效：${err.message.orEmpty()}")
         }
         return try {
-            val projectId = resolveProjectId(args, context)
+            val projectId = if (toolName == TOOL_IMPORT_NOVEL_TEXT) {
+                // 导入工具显式 project_id 表示向已有项目追加章节；留空才新建项目。
+                args.str("project_id").trim()
+            } else {
+                resolveProjectId(args, context)
+            }
             if (projectId.isNotBlank() && repository.isProjectTrashed(projectId)) {
                 return errorResult("项目已移入回收站，请恢复后再继续")
             }
@@ -453,7 +457,7 @@ class RepositoryNovelToolExecutor(
         context: ToolExecutionContext
     ): AgentToolExecutionResult {
         val episode = resolveEpisode(args, context)
-            ?: return errorResult("未找到目标章节，请提供有效的 episode_id 或 chapter_number")
+            ?: return errorResult("未找到目标章节，请提供有效的 episode_id、chapter_id 或 chapter_number")
         val shotCount = repository.dao.episodeShotCount(episode.id)
         val payload = chapterSourcePage(episode, shotCount, args.int("offset") ?: 0, context.pageBudgetChars)
         val continuation = payload.int("next_offset")?.let { "，请从 offset=$it 继续读取" }.orEmpty()
@@ -913,12 +917,34 @@ class RepositoryNovelToolExecutor(
         if (projectId.isBlank() || projectId != context.projectId || !context.isCurrentProject()) {
             return errorResult("视觉审核仅允许使用当前项目的图片")
         }
+        val explicitChapterId = args.str("chapter_id").trim()
+        val explicitEpisodeId = args.str("episode_id").trim()
+        if (explicitChapterId.isNotEmpty() && explicitEpisodeId.isNotEmpty() && explicitChapterId != explicitEpisodeId) {
+            return errorResult("chapter_id 与 episode_id 不一致")
+        }
+        val requestedChapterId = explicitChapterId.ifEmpty { explicitEpisodeId }
+        val boundEpisode: Episode? = if (requestedChapterId.isNotEmpty()) {
+            val episode = repository.dao.getEpisode(requestedChapterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            val comicChapter = withContext(Dispatchers.IO) {
+                repository.comicBookStore.loadChapter(projectId, requestedChapterId)
+            }
+            if (episode == null && comicChapter == null) {
+                return errorResult("章节不属于当前项目或不存在")
+            }
+            episode
+        } else {
+            null
+        }
         suspend fun authorizedPath(): String? {
             val assets = repository.observeCharacters(projectId).first().map { it.referenceImageUrl } +
                 repository.observeScenes(projectId).first().flatMap { listOf(it.localImagePath, it.referenceImageUrl) } +
-                repository.observeProjectShots(projectId).first().map { it.keyframeLocalPath }
+                repository.observeProjectShots(projectId).first()
+                    .filter { boundEpisode == null || it.episodeId == boundEpisode.id }
+                    .map { it.keyframeLocalPath }
             return withContext(Dispatchers.IO) {
-                val comics = repository.comicBookStore.listChapters(projectId).flatMap { chapter ->
+                val chapters = repository.comicBookStore.listChapters(projectId)
+                    .filter { requestedChapterId.isEmpty() || it.id == requestedChapterId }
+                val comics = chapters.flatMap { chapter ->
                     chapter.panels.flatMap { panel -> listOf(panel.imagePath) + panel.candidates.map { it.imagePath } }
                 }
                 authorizedVisionPath(imagePath, assets + comics)
@@ -929,8 +955,9 @@ class RepositoryNovelToolExecutor(
         val estimate = estimateModelRequestCny(expectedDesc.length)
         return runBudgeted(
             projectId, operationScope(
-                projectId, imagePath, expectedDesc, profile.providerKind.name, profile.baseUrl, profile.modelName,
-                profile.maxTokens.toString(), if (profile.thinkingEnabled) profile.thinkingEffort.wireValue else "off"
+                projectId, requestedChapterId, imagePath, expectedDesc, profile.providerKind.name, profile.baseUrl,
+                profile.modelName, profile.maxTokens.toString(),
+                if (profile.thinkingEnabled) profile.thinkingEffort.wireValue else "off"
             ),
             TOOL_INSPECT_VISUAL_CONSISTENCY, "视觉质检", estimate, context
         ) {
@@ -940,16 +967,23 @@ class RepositoryNovelToolExecutor(
                 projectId, estimate, "VISION", profile.modelName,
                 accepted = { response -> response.rawResponse.isNotEmpty() }
             ) { agentClient.inspectImage(profile, visionPair.second, authorized, expectedDesc) }
-            visualInspectionResult(result, imagePath)
+            visualInspectionResult(result, imagePath, projectId, requestedChapterId)
         }
     }
 
-    private fun visualInspectionResult(result: VisionInspectionResult, imagePath: String): AgentToolExecutionResult {
+    private fun visualInspectionResult(
+        result: VisionInspectionResult,
+        imagePath: String,
+        projectId: String = "",
+        chapterId: String = ""
+    ): AgentToolExecutionResult {
         if (result.reviewError) return errorResult(result.summary)
         val payload = buildJsonObject {
             put("passed", result.passed)
             put("score", result.score)
             put("summary", result.summary)
+            if (projectId.isNotBlank()) put("project_id", projectId)
+            if (chapterId.isNotBlank()) put("chapter_id", chapterId)
             put(
                 "issues",
                 buildJsonArray {
@@ -1091,7 +1125,13 @@ class RepositoryNovelToolExecutor(
         }
         val result = completed
         val delta = operationCosts.amountCny()
-        val payload = json.parseToJsonElement(result.payloadJson).jsonObject
+        val payload = try {
+            json.parseToJsonElement(result.payloadJson) as? JsonObject
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        } ?: JsonObject(emptyMap())
         result.copy(
             operationId = operationCosts.id,
             costDeltaCny = delta,
@@ -1109,14 +1149,26 @@ class RepositoryNovelToolExecutor(
             aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
         )
 
-    private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String =
-        args.str("project_id").trim().ifBlank { context.projectId.trim() }
+    private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {
+        val bound = context.projectId.trim()
+        val requested = args.str("project_id").trim()
+        if (bound.isNotEmpty()) {
+            require(requested.isEmpty() || requested == bound) { "project_id 与当前会话项目不一致" }
+            return bound
+        }
+        return requested
+    }
 
     private suspend fun currentEpisode(projectId: String, id: String): Episode =
         checkNotNull(repository.dao.getEpisode(id)?.takeIf { it.projectId == projectId }) { "分镜所属章节已变化" }.toDomain()
 
     private suspend fun resolveEpisode(args: JsonObject, context: ToolExecutionContext): Episode? {
-        val explicitId = args.str("episode_id").trim()
+        val explicitEpisodeId = args.str("episode_id").trim()
+        val explicitChapterId = args.str("chapter_id").trim()
+        require(explicitEpisodeId.isEmpty() || explicitChapterId.isEmpty() || explicitEpisodeId == explicitChapterId) {
+            "chapter_id 与 episode_id 不一致"
+        }
+        val explicitId = explicitEpisodeId.ifEmpty { explicitChapterId }
         val chapterNum = args.int("chapter_number")
         val projectId = resolveProjectId(args, context)
         if (projectId.isBlank() || (explicitId.isEmpty() && chapterNum == null)) return null
@@ -1205,6 +1257,7 @@ class RepositoryNovelToolExecutor(
                       "properties": {
                         "project_id": { "type": "string" },
                         "episode_id": { "type": "string" },
+                        "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
                         "chapter_number": { "type": "integer", "description": "章节号（从 1 开始）" },
                         "offset": { "type": "integer", "minimum": 0, "description": "首段省略，后续原样传入上次返回的 next_offset" }
                       }
@@ -1266,6 +1319,7 @@ class RepositoryNovelToolExecutor(
                       "properties": {
                         "project_id": { "type": "string" },
                         "episode_id": { "type": "string" },
+                        "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
                         "chapter_number": { "type": "integer" },
                         "target_shot_count": { "type": "integer", "description": "目标分镜数，默认 8" },
                         "revision_feedback": { "type": "string", "description": "可选，用户或导演提出的分镜修订意见，将注入本次改编提示词" }
@@ -1283,6 +1337,7 @@ class RepositoryNovelToolExecutor(
                       "properties": {
                         "project_id": { "type": "string" },
                         "episode_id": { "type": "string" },
+                        "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
                         "chapter_number": { "type": "integer" }
                       }
                     }
@@ -1296,6 +1351,9 @@ class RepositoryNovelToolExecutor(
                     {
                       "type": "object",
                       "properties": {
+                        "project_id": { "type": "string", "description": "可选，仅允许当前会话绑定项目；留空使用当前项目" },
+                        "episode_id": { "type": "string", "description": "可选，限定仅审核该章节分镜关联图片" },
+                        "chapter_id": { "type": "string", "description": "可选，限定仅审核该章节（小说章节或漫画章节）关联图片" },
                         "image_path": { "type": "string", "description": "本地图片绝对路径或 http/https 图片 URL" },
                         "expected_description": { "type": "string", "description": "预期的角色外貌或分镜画面描述" }
                       },

@@ -173,7 +173,7 @@ internal class AgentComicRuntime(
     suspend fun refreshComicSummaries(store: ComicBookStore) {
         val summaries = runCatchingCancellable {
             withContext(Dispatchers.IO) {
-                store.listChapterSummaries(pid, modelSlotStore.resolveProfile(AgentModelSlot.VISION) != null)
+                store.listChapterSummaries(pid, comicRequiresVision)
             }
         }.getOrElse { err ->
             if (isCurrent()) comicStatusMessage = "刷新漫画列表失败：${err.message.orEmpty()}"
@@ -354,7 +354,7 @@ internal class AgentComicRuntime(
                 check(plan.versions[id] == (chapter.createdAtMs to chapter.contentVersion)) { "待重试话次已变化" }
                 val subset = chapter.panels.filter { it.id in ids }
                 check(subset.size == ids.size) { "待重试分格已变化" }
-                val vision = if (chapter.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+                val vision = if (chapter.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
                 ComicGenerationPipeline.estimateChapterRenderAndRepairCostCny(subset, imageCost,
                     chapter.enableQualityGate, vision?.first, vision?.second.orEmpty())
             }

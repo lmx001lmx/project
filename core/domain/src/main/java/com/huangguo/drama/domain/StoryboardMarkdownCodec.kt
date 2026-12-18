@@ -20,7 +20,10 @@ data class ParsedMarkdownShotRow(
     val visualPrompt: String = "",
     val narration: String = "",
     val dialogue: String = "",
-    val isLegacySixColumn: Boolean = false
+    /** 旧版紧凑表（5/6 列，无角色/场景/情绪列）导入时保留原有绑定，不覆盖。 */
+    val isLegacySixColumn: Boolean = false,
+    /** 源表列数，便于上层提示"导入的是旧版表格"。 */
+    val columnCount: Int = 8
 )
 
 data class ParsedMarkdownEpisodeBlock(
@@ -48,10 +51,14 @@ data class MarkdownImportPreview(
  * 双向分镜脚本 Markdown 编解码器（纯 Kotlin，无 Android 依赖）。
  *
  * [encode] 导出 8 列分镜表，并在章节标题和镜号列嵌入 HTML 注释锚点。
- * [decode] 兼容旧版 9 列和 6 列表格，忽略漫画分镜不使用的运镜和时长。
+ * [decode] 兼容旧版 9 列、6 列以及生产导出曾手写的 5 列表格，忽略漫画分镜不使用的运镜和时长。
  * [mergeIntoExistingShots] 优先按 `shotId` 锚点对齐，回退按 `shotIndex` 对齐，保留状态并跳过锁定分镜。
  */
 object StoryboardMarkdownCodec {
+
+    /** 旧版紧凑表：镜号 | 景别 | 画面描述 | 旁白 | 对白（可选第 6 列时长）。 */
+    private val COMPACT_WIDTHS = setOf(5, 6)
+    private val SUPPORTED_WIDTHS = setOf(5, 6, 8, 9)
 
     private val EPISODE_ANCHOR_REGEX = Regex("""<!--\s*ep:([^\s>]+)\s*-->""", RegexOption.IGNORE_CASE)
     private val SHOT_ANCHOR_REGEX = Regex("""<!--\s*shot:([^\s>]+)\s*-->""", RegexOption.IGNORE_CASE)
@@ -70,7 +77,8 @@ object StoryboardMarkdownCodec {
         episodes: List<Episode>,
         shotsByEpisodeId: Map<String, List<StoryboardShot>>,
         characters: List<CharacterAsset> = emptyList(),
-        scenes: List<SceneAsset> = emptyList()
+        scenes: List<SceneAsset> = emptyList(),
+        storyBibleNotes: String = project.storyBibleNotes
     ): String {
         val characterNameById = characters.associate { it.id to it.name.trim() }
         val sceneNameById = scenes.associate { it.id to it.name.trim() }
@@ -85,6 +93,13 @@ object StoryboardMarkdownCodec {
             appendLine("- **画幅比例**：${project.aspectRatio}")
             appendLine("- **视觉风格**：${project.visualStyle}")
             appendLine("- **核心梗概**：${project.logline}")
+            appendLine()
+            appendLine("## Story Bible 摘要")
+            if (storyBibleNotes.isNotBlank()) {
+                appendLine(storyBibleNotes.trim())
+            } else {
+                appendLine("（暂无全书圣经备注）")
+            }
             appendLine()
 
             if (characters.isNotEmpty()) {
@@ -157,13 +172,15 @@ object StoryboardMarkdownCodec {
         episode: Episode,
         shots: List<StoryboardShot>,
         characters: List<CharacterAsset> = emptyList(),
-        scenes: List<SceneAsset> = emptyList()
+        scenes: List<SceneAsset> = emptyList(),
+        storyBibleNotes: String = project.storyBibleNotes
     ): String = encode(
         project = project,
         episodes = listOf(episode),
         shotsByEpisodeId = mapOf(episode.id to shots),
         characters = characters,
-        scenes = scenes
+        scenes = scenes,
+        storyBibleNotes = storyBibleNotes
     )
 
     fun decode(markdown: String): List<ParsedMarkdownEpisodeBlock> {
@@ -242,8 +259,9 @@ object StoryboardMarkdownCodec {
             if (rawCells.isNotEmpty() && rawCells.all { SEPARATOR_CELL_REGEX.matches(it) }) continue
             val firstCellPlain = ANY_HTML_COMMENT_REGEX.replace(rawCells.firstOrNull().orEmpty(), "").trim()
             val header = isHeaderRow(firstCellPlain, rawCells)
+            val hasShotAnchor = SHOT_ANCHOR_REGEX.containsMatchIn(line)
             if (tableColumnMode == 0 && !header && rawCells.size < 6 &&
-                !SHOT_INDEX_REGEX.matches(firstCellPlain) && !SHOT_ANCHOR_REGEX.containsMatchIn(line)) {
+                !SHOT_INDEX_REGEX.matches(firstCellPlain) && !hasShotAnchor) {
                 continue
             }
 
@@ -253,16 +271,27 @@ object StoryboardMarkdownCodec {
                 pendingEpisodeId = null
             }
             val width = rawCells.size
-            if (header) tableColumnMode = width
-            val truncatedHeader = header && width == 6 && rawCells[2] == "角色"
-            if (truncatedHeader || (width != 6 && width != 8 && width != 9) ||
+            val modeBeforeRow = tableColumnMode
+            // 8 列富表被截断成 5/6 列时，表头仍保留"角色"列，必须判为残缺而不是旧版紧凑表。
+            val truncatedHeader = header && width in COMPACT_WIDTHS && rawCells.getOrNull(2)?.trim() == "角色"
+            // 无表头又无锚点的 5 列行无法与"被截断的 8 列行"区分，继续判为残缺以保护现有分镜。
+            val ambiguousFiveColumn = width == 5 && !header && modeBeforeRow == 0 && !hasShotAnchor
+            if (truncatedHeader || ambiguousFiveColumn || width !in SUPPORTED_WIDTHS ||
                 (tableColumnMode != 0 && width != tableColumnMode)) {
+                if (truncatedHeader) tableColumnMode = -1
                 malformedLine = malformedLine ?: (index + 1)
                 continue
             }
-            if (header) continue
+            if (header) {
+                tableColumnMode = width
+                continue
+            }
             tableColumnMode = width
-            val parsedRow = if (width == 6) parseLegacySixColumnRow(rawCells) else parseEightColumnRow(rawCells)
+            val parsedRow = if (width in COMPACT_WIDTHS) {
+                parseLegacyCompactRow(rawCells, width)
+            } else {
+                parseEightColumnRow(rawCells, width)
+            }
             if (parsedRow != null) currentRows.add(parsedRow)
         }
 
@@ -551,7 +580,7 @@ object StoryboardMarkdownCodec {
             (normalizedCells.any { it == "画面描述" } && normalizedCells.any { it == "时长" || it == "对白" })
     }
 
-    private fun parseEightColumnRow(cells: List<String>): ParsedMarkdownShotRow? {
+    private fun parseEightColumnRow(cells: List<String>, width: Int = 8): ParsedMarkdownShotRow? {
         val shotCellRaw = cells[0]
         val shotId = SHOT_ANCHOR_REGEX.find(shotCellRaw)?.groupValues?.getOrNull(1)?.trim()
         val shotCellPlain = ANY_HTML_COMMENT_REGEX.replace(shotCellRaw, "").trim()
@@ -603,11 +632,13 @@ object StoryboardMarkdownCodec {
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            isLegacySixColumn = false
+            isLegacySixColumn = false,
+            columnCount = width
         )
     }
 
-    private fun parseLegacySixColumnRow(cells: List<String>): ParsedMarkdownShotRow? {
+    /** 5/6 列紧凑表：镜号 | 景别 | 画面描述 | 旁白 | 对白 | [时长]。 */
+    private fun parseLegacyCompactRow(cells: List<String>, width: Int): ParsedMarkdownShotRow? {
         val shotCellRaw = cells[0]
         val shotId = SHOT_ANCHOR_REGEX.find(shotCellRaw)?.groupValues?.getOrNull(1)?.trim()
         val shotCellPlain = ANY_HTML_COMMENT_REGEX.replace(shotCellRaw, "").trim()
@@ -629,7 +660,8 @@ object StoryboardMarkdownCodec {
             visualPrompt = visualPrompt,
             narration = narration,
             dialogue = dialogue,
-            isLegacySixColumn = true
+            isLegacySixColumn = true,
+            columnCount = width
         )
     }
 

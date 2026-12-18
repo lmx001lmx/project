@@ -495,12 +495,12 @@ object ComicLayoutEngine {
 
         val rawNormX: Float? = bubble.normalizedX
         val rawNormY: Float? = bubble.normalizedY
-        val normX = if (bubble.anchor == ComicBubbleAnchor.CUSTOM && rawNormX != null && rawNormX.isFinite()) {
+        val normX = if (rawNormX != null && rawNormX.isFinite()) {
             rawNormX.coerceIn(0.05f, 0.95f)
         } else {
             bubble.anchor.defaultX.coerceIn(0.05f, 0.95f)
         }
-        val normY = if (bubble.anchor == ComicBubbleAnchor.CUSTOM && rawNormY != null && rawNormY.isFinite()) {
+        val normY = if (rawNormY != null && rawNormY.isFinite()) {
             rawNormY.coerceIn(0.05f, 0.95f)
         } else {
             bubble.anchor.defaultY.coerceIn(0.05f, 0.95f)
@@ -720,6 +720,38 @@ object ComicLayoutEngine {
 }
 
 /**
+ * 可配置的漫画页面渲染样式（配色、字体、描边粗细与拟声字旋转角度）。
+ * 所有字段默认值与历史硬编码保持一致，默认样式输出等价。
+ */
+data class ComicPageRenderStyle(
+    val paperWarm: Int = 0xFFF6EFE2.toInt(),
+    val paperMono: Int = 0xFFF3F3F1.toInt(),
+    val narrationBg: Int = 0xFFFAF4E4.toInt(),
+    val narrationMono: Int = 0xFFF2F2F2.toInt(),
+    val shoutBg: Int = 0xFFFFFBF0.toInt(),
+    val ink: Int = 0xFF141418.toInt(),
+    val sfxAccent: Int = 0xFFC81E1E.toInt(),
+    val mutedText: Int = 0xFF6B655C.toInt(),
+    val stripBg: Int = 0xFFFAF9F6.toInt(),
+    val whisperInk: Int = 0xFF3A3A44.toInt(),
+    val bubbleFill: Int = Color.WHITE,
+    val whisperFill: Int = 0xF5FFFFFF.toInt(),
+    val sfxOutlineColor: Int = Color.WHITE,
+    val bodyTypeface: Typeface? = null,
+    val serifTypeface: Typeface? = null,
+    val sfxTypeface: Typeface? = null,
+    val panelBorderWidthScale: Float = 1f,
+    val pageBorderWidthScale: Float = 1f,
+    val bubbleStrokeWidthScale: Float = 1f,
+    val sfxStrokeWidthScale: Float = 1f,
+    val sfxRotationDegrees: Float = -11f
+) {
+    companion object {
+        val DEFAULT = ComicPageRenderStyle()
+    }
+}
+
+/**
  * Android Canvas 漫画分格、矢量气泡、竖屏条漫与高清页漫渲染引擎。
  */
 class ComicPageRenderer {
@@ -754,16 +786,18 @@ class ComicPageRenderer {
         targetWidth: Int = 1080,
         monochrome: Boolean = false,
         artStyle: ComicArtStyle? = null,
-        verticalText: Boolean = false
+        verticalText: Boolean = false,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): Bitmap {
         val safeWidth = targetWidth.coerceIn(240, 4096)
         val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
         val safeHeight = (safeWidth / aspect).roundToInt().coerceIn(240, min(4096, MAX_BITMAP_PIXELS / safeWidth))
-        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText)
+        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText, style)
     }
 
     private fun renderSlot(panel: ComicPanel, safeWidth: Int, safeHeight: Int, monochrome: Boolean,
-                           artStyle: ComicArtStyle?, verticalText: Boolean): Bitmap {
+                           artStyle: ComicArtStyle?, verticalText: Boolean,
+                           style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT): Bitmap {
         checkRenderActive()
         require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
         val effectiveMonochrome = monochrome || (artStyle?.isMonochrome == true)
@@ -791,19 +825,19 @@ class ComicPageRenderer {
                 output.recycle()
                 throw IOException("漫画分格无法解码：${panel.id}")
             }
-            drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome)
+            drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome, style)
         }
 
         // 1.5 黑白网点日漫叠加轻量程序化网点与角落速度线（零额外 Bitmap 分配）
         if (artStyle == ComicArtStyle.BW_MANGA_TONE) {
-            drawMangaToneAndSpeedlinesOverlay(canvas, fullRect)
+            drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style)
         }
 
         // 2. 叠加 crisp 黑色漫画边框
-        val borderWidth = (safeWidth * 0.008f).coerceIn(4f, 10f)
+        val borderWidth = ((safeWidth * 0.008f).coerceIn(4f, 10f) * style.panelBorderWidthScale).coerceAtLeast(1f)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = borderWidth
             strokeJoin = Paint.Join.MITER
         }
@@ -828,7 +862,8 @@ class ComicPageRenderer {
                     panelWidth = safeWidth.toFloat(),
                     panelHeight = safeHeight.toFloat(),
                     monochrome = effectiveMonochrome,
-                    verticalText = verticalText
+                    verticalText = verticalText,
+                    style = style
                 )
             }
         }
@@ -847,14 +882,16 @@ class ComicPageRenderer {
         targetWidth: Int = 1080,
         authorWatermark: String = "",
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
-        compressionQuality: Int = 100
+        compressionQuality: Int = 100,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): File {
         val bitmap = renderPanelWithBubbles(
             panel = panel,
             targetWidth = targetWidth,
             monochrome = artStyle.isMonochrome,
             artStyle = artStyle,
-            verticalText = verticalText
+            verticalText = verticalText,
+            style = style
         )
         try {
             if (authorWatermark.isNotBlank()) {
@@ -864,7 +901,8 @@ class ComicPageRenderer {
                     watermark = authorWatermark,
                     canvasWidth = bitmap.width.toFloat(),
                     baselineY = bitmap.height - (bitmap.width * 0.022f).coerceIn(14f, 28f),
-                    rightPadding = (bitmap.width * 0.025f).coerceIn(16f, 32f)
+                    rightPadding = (bitmap.width * 0.025f).coerceIn(16f, 32f),
+                    style = style
                 )
             }
             writeBitmapAtomically(
@@ -891,7 +929,8 @@ class ComicPageRenderer {
         maxStripHeightPx: Int = 8192,
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
-        verticalText: Boolean = chapter.rightToLeft
+        verticalText: Boolean = chapter.rightToLeft,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -934,7 +973,8 @@ class ComicPageRenderer {
                 authorWatermark = authorWatermark,
                 outputFile = coverFile,
                 compressionFormat = compressionFormat,
-                compressionQuality = compressionQuality
+                compressionQuality = compressionQuality,
+                style = style
             )
             outputFiles += coverFile
         }
@@ -951,10 +991,10 @@ class ComicPageRenderer {
             val stripBitmap = Bitmap.createBitmap(safeWidth, totalHeight, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(stripBitmap)
-                canvas.drawColor(if (monochrome) Color.WHITE else COLOR_STRIP_BG)
+                canvas.drawColor(if (monochrome) style.bubbleFill else style.stripBg)
 
                 var cursorY = if (chunkIdx == 0) {
-                    drawChapterStripHeader(canvas, chapter, safeWidth.toFloat(), headerHeightPx.toFloat(), monochrome)
+                    drawChapterStripHeader(canvas, chapter, safeWidth.toFloat(), headerHeightPx.toFloat(), monochrome, style)
                     headerHeightPx + gutterPx
                 } else {
                     gutterPx
@@ -964,7 +1004,7 @@ class ComicPageRenderer {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
                     val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
-                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText)
+                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, style)
                     try {
                         canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
                         cursorY += panelBitmap.height + gutterPx
@@ -979,7 +1019,8 @@ class ComicPageRenderer {
                         watermark = authorWatermark,
                         canvasWidth = safeWidth.toFloat(),
                         baselineY = totalHeight - bottomPaddingPx * 0.32f,
-                        rightPadding = sideMargin.toFloat()
+                        rightPadding = sideMargin.toFloat(),
+                        style = style
                     )
                 }
 
@@ -1008,7 +1049,8 @@ class ComicPageRenderer {
         includeCoverPage: Boolean = false,
         authorWatermark: String = "",
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
-        compressionQuality: Int = 100
+        compressionQuality: Int = 100,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -1027,19 +1069,19 @@ class ComicPageRenderer {
         val baseOuterMargin = (safePageW * 0.032f).coerceIn(28f, 64f)
         val baseGutter = (safePageW * 0.016f).coerceIn(14f, 32f)
         val footerSpace = (safePageH * 0.025f).coerceIn(36f, 64f)
-        val borderStroke = (safePageW * 0.0045f).coerceIn(4f, 8f)
+        val borderStroke = ((safePageW * 0.0045f).coerceIn(4f, 8f) * style.pageBorderWidthScale).coerceAtLeast(1f)
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = borderStroke
         }
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             textSize = (safePageW * 0.018f).coerceIn(20f, 32f)
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         }
 
         val outputFiles = mutableListOf<File>()
@@ -1054,7 +1096,8 @@ class ComicPageRenderer {
                 authorWatermark = authorWatermark,
                 outputFile = coverFile,
                 compressionFormat = compressionFormat,
-                compressionQuality = compressionQuality
+                compressionQuality = compressionQuality,
+                style = style
             )
             outputFiles += coverFile
         }
@@ -1094,7 +1137,7 @@ class ComicPageRenderer {
                     val slotRect = rects[slot]
                     val destRect = RectF(slotRect.left, slotRect.top, slotRect.right, slotRect.bottom)
                     val panelBitmap = renderSlot(panel, slotRect.width.roundToInt(), slotRect.height.roundToInt(),
-                        monochrome, chapter.artStyle, verticalText)
+                        monochrome, chapter.artStyle, verticalText, style)
                     try {
                         canvas.save()
                         canvas.clipRect(destRect)
@@ -1119,7 +1162,8 @@ class ComicPageRenderer {
                             watermark = authorWatermark,
                             canvasWidth = pageW.toFloat(),
                             baselineY = footerBaselineY,
-                            rightPadding = max(16f, effectiveOuterMargin)
+                            rightPadding = max(16f, effectiveOuterMargin),
+                            style = style
                         )
                     }
                 }
@@ -1145,7 +1189,8 @@ class ComicPageRenderer {
         targetWidth: Int = 1080,
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
-        fileNamePrefix: String? = null
+        fileNamePrefix: String? = null,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val ext = fileExtensionFor(compressionFormat)
@@ -1163,7 +1208,8 @@ class ComicPageRenderer {
                 verticalText = false,
                 targetWidth = targetWidth,
                 compressionFormat = compressionFormat,
-                compressionQuality = compressionQuality
+                compressionQuality = compressionQuality,
+                style = style
             )
             outFile
         }
@@ -1180,9 +1226,10 @@ class ComicPageRenderer {
         panelWidth: Float,
         panelHeight: Float,
         monochrome: Boolean,
-        verticalText: Boolean = false
+        verticalText: Boolean = false,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
-        val strokeW = (panelWidth * 0.0042f).coerceIn(2.6f, 5.5f)
+        val strokeW = ((panelWidth * 0.0042f).coerceIn(2.6f, 5.5f) * style.bubbleStrokeWidthScale).coerceAtLeast(1f)
         val targetX = resolveTailTarget(bubble.tailTowardX, panelWidth, panelWidth * 0.5f)
         val targetY = resolveTailTarget(bubble.tailTowardY, panelHeight, panelHeight * 0.55f)
         val text = bubble.text.trim()
@@ -1192,7 +1239,7 @@ class ComicPageRenderer {
         val fontSize = ComicLayoutEngine.estimateBubbleFontSize(bubble.type, bubble.fontScale, panelWidth)
         when (bubble.type.name) {
             "SPEECH" -> {
-                drawSpeechBubble(canvas, rect, targetX, targetY, strokeW)
+                drawSpeechBubble(canvas, rect, targetX, targetY, strokeW, style)
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
@@ -1201,8 +1248,9 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.12f,
                     baseFontSize = fontSize,
                     bold = false,
-                    textColor = COLOR_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.ink,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
@@ -1218,7 +1266,8 @@ class ComicPageRenderer {
                     strokeW = strokeW,
                     monochrome = monochrome,
                     tailTargetX = if (hasExplicitTail) rawTailX!! * panelWidth else null,
-                    tailTargetY = if (hasExplicitTail) rawTailY!! * panelHeight else null
+                    tailTargetY = if (hasExplicitTail) rawTailY!! * panelHeight else null,
+                    style = style
                 )
                 drawBubbleText(
                     canvas = canvas,
@@ -1228,13 +1277,14 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.20f,
                     baseFontSize = fontSize,
                     bold = true,
-                    textColor = COLOR_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.ink,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
             "THOUGHT" -> {
-                drawThoughtCloudBubble(canvas, rect, targetX, targetY, strokeW)
+                drawThoughtCloudBubble(canvas, rect, targetX, targetY, strokeW, style)
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
@@ -1243,13 +1293,14 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.16f,
                     baseFontSize = fontSize,
                     bold = false,
-                    textColor = COLOR_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.ink,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
             "NARRATION" -> {
-                drawNarrationBox(canvas, rect, strokeW, monochrome)
+                drawNarrationBox(canvas, rect, strokeW, monochrome, style)
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
@@ -1258,8 +1309,9 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.12f,
                     baseFontSize = fontSize,
                     bold = false,
-                    textColor = COLOR_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.ink,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
@@ -1270,12 +1322,13 @@ class ComicPageRenderer {
                     rect = rect,
                     baseFontSize = fontSize,
                     monochrome = monochrome,
-                    verticalText = effectiveVertical
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
             "WHISPER" -> {
-                drawWhisperBubble(canvas, rect, targetX, targetY, strokeW)
+                drawWhisperBubble(canvas, rect, targetX, targetY, strokeW, style)
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
@@ -1284,13 +1337,14 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.14f,
                     baseFontSize = fontSize,
                     bold = false,
-                    textColor = COLOR_WHISPER_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.whisperInk,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
 
             else -> {
-                drawSpeechBubble(canvas, rect, targetX, targetY, strokeW)
+                drawSpeechBubble(canvas, rect, targetX, targetY, strokeW, style)
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
@@ -1299,8 +1353,9 @@ class ComicPageRenderer {
                     insetY = rect.height * 0.12f,
                     baseFontSize = fontSize,
                     bold = false,
-                    textColor = COLOR_INK,
-                    verticalText = effectiveVertical
+                    textColor = style.ink,
+                    verticalText = effectiveVertical,
+                    style = style
                 )
             }
         }
@@ -1311,18 +1366,19 @@ class ComicPageRenderer {
         rect: ComicLayoutEngine.PanelRectF,
         targetX: Float,
         targetY: Float,
-        strokeW: Float
+        strokeW: Float,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
         val radius = min(rect.width, rect.height) * 0.28f
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.WHITE
+            color = style.bubbleFill
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = strokeW
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
@@ -1429,7 +1485,8 @@ class ComicPageRenderer {
         strokeW: Float,
         monochrome: Boolean,
         tailTargetX: Float? = null,
-        tailTargetY: Float? = null
+        tailTargetY: Float? = null,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val spikes = 12
         val totalVertices = spikes * 2
@@ -1454,11 +1511,11 @@ class ComicPageRenderer {
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (monochrome) Color.WHITE else COLOR_SHOUT_BG
+            color = if (monochrome) style.bubbleFill else style.shoutBg
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = strokeW * 1.45f
             strokeJoin = Paint.Join.MITER
         }
@@ -1527,7 +1584,8 @@ class ComicPageRenderer {
         rect: ComicLayoutEngine.PanelRectF,
         targetX: Float,
         targetY: Float,
-        strokeW: Float
+        strokeW: Float,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
         val dashLen = (strokeW * 3.0f).coerceIn(8f, 18f)
@@ -1535,11 +1593,11 @@ class ComicPageRenderer {
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = 0xF5FFFFFF.toInt()
+            color = style.whisperFill
         }
         val dashedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_WHISPER_INK
+            color = style.whisperInk
             strokeWidth = (strokeW * 0.85f).coerceAtLeast(2f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
@@ -1566,7 +1624,8 @@ class ComicPageRenderer {
         rect: ComicLayoutEngine.PanelRectF,
         targetX: Float,
         targetY: Float,
-        strokeW: Float
+        strokeW: Float,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val cx = rect.centerX
         val cy = rect.centerY
@@ -1577,11 +1636,11 @@ class ComicPageRenderer {
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.WHITE
+            color = style.bubbleFill
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = strokeW
         }
 
@@ -1624,16 +1683,17 @@ class ComicPageRenderer {
         canvas: Canvas,
         rect: ComicLayoutEngine.PanelRectF,
         strokeW: Float,
-        monochrome: Boolean
+        monochrome: Boolean,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (monochrome) COLOR_NARRATION_MONO else COLOR_NARRATION_BG
+            color = if (monochrome) style.narrationMono else style.narrationBg
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = (strokeW * 0.8f).coerceAtLeast(2f)
         }
         canvas.drawRect(rf, fillPaint)
@@ -1649,25 +1709,27 @@ class ComicPageRenderer {
         rect: ComicLayoutEngine.PanelRectF,
         baseFontSize: Float,
         monochrome: Boolean,
-        verticalText: Boolean = false
+        verticalText: Boolean = false,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val textSize = (baseFontSize * 1.15f).coerceIn(22f, 96f)
         val maxW = rect.width.toInt().coerceAtLeast(40)
+        val sfxTypeface = style.sfxTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
 
         val outlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+            typeface = sfxTypeface
             style = Paint.Style.STROKE
-            strokeWidth = (textSize * 0.22f).coerceIn(5f, 16f)
+            strokeWidth = ((textSize * 0.22f).coerceIn(5f, 16f) * style.sfxStrokeWidthScale).coerceAtLeast(1f)
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            color = Color.WHITE
+            color = style.sfxOutlineColor
         }
         val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+            typeface = sfxTypeface
             style = Paint.Style.FILL
-            color = if (monochrome) COLOR_INK else COLOR_SFX_ACCENT
+            color = if (monochrome) style.ink else style.sfxAccent
         }
 
         if (verticalText) {
@@ -1698,7 +1760,7 @@ class ComicPageRenderer {
             canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
             canvas.translate(rect.centerX, rect.centerY)
             canvas.scale(fit, fit)
-            canvas.rotate(-11f)
+            canvas.rotate(style.sfxRotationDegrees)
             for (colIdx in visibleCols.indices) {
                 val colText = visibleCols[colIdx]
                 val colX = rightmostColCenterX - colIdx * colStepX
@@ -1752,7 +1814,7 @@ class ComicPageRenderer {
         val h = fillLayout.height + outlinePaint.strokeWidth * 2f + textSize * 0.5f
         val fit = min(1f, min(rect.width / (w + h * 0.2f), rect.height / (h + w * 0.2f)))
         canvas.scale(fit, fit)
-        canvas.rotate(-11f)
+        canvas.rotate(style.sfxRotationDegrees)
         canvas.translate(-maxW * 0.5f, -fillLayout.height * 0.5f)
         outlineLayout.draw(canvas)
         fillLayout.draw(canvas)
@@ -1772,7 +1834,8 @@ class ComicPageRenderer {
         baseFontSize: Float,
         bold: Boolean,
         textColor: Int,
-        verticalText: Boolean = false
+        verticalText: Boolean = false,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         if (verticalText) {
             drawVerticalCjkText(
@@ -1783,7 +1846,8 @@ class ComicPageRenderer {
                 insetY = insetY,
                 baseFontSize = baseFontSize,
                 bold = bold,
-                textColor = textColor
+                textColor = textColor,
+                style = style
             )
             return
         }
@@ -1795,7 +1859,7 @@ class ComicPageRenderer {
         var layout: StaticLayout? = null
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textColor
-            typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+            typeface = style.bodyTypeface ?: Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
 
         for (step in 0..5) {
@@ -1832,7 +1896,8 @@ class ComicPageRenderer {
         insetY: Float,
         baseFontSize: Float,
         bold: Boolean,
-        textColor: Int
+        textColor: Int,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val innerW = (rect.width - insetX * 2f).coerceAtLeast(24f)
         val innerH = (rect.height - insetY * 2f).coerceAtLeast(24f)
@@ -1840,7 +1905,7 @@ class ComicPageRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textColor
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+            typeface = style.bodyTypeface ?: Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
 
         var currentSize = baseFontSize
@@ -1921,7 +1986,8 @@ class ComicPageRenderer {
      */
     internal fun drawMangaToneAndSpeedlinesOverlay(
         canvas: Canvas,
-        rect: RectF
+        rect: RectF,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val w = rect.width()
         val h = rect.height()
@@ -2004,11 +2070,12 @@ class ComicPageRenderer {
         canvas: Canvas,
         rect: RectF,
         panel: ComicPanel,
-        monochrome: Boolean
+        monochrome: Boolean,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (monochrome) COLOR_PAPER_MONO else COLOR_PAPER_WARM
+            color = if (monochrome) style.paperMono else style.paperWarm
         }
         canvas.drawRect(rect, bgPaint)
 
@@ -2031,13 +2098,13 @@ class ComicPageRenderer {
         }
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             textSize = (rect.width() * 0.042f).coerceIn(22f, 44f)
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
         }
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             textSize = (rect.width() * 0.026f).coerceIn(16f, 28f)
             textAlign = Paint.Align.CENTER
         }
@@ -2054,33 +2121,34 @@ class ComicPageRenderer {
         chapter: ComicChapter,
         width: Float,
         height: Float,
-        monochrome: Boolean
+        monochrome: Boolean,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (monochrome) COLOR_PAPER_MONO else COLOR_PAPER_WARM
+            color = if (monochrome) style.paperMono else style.paperWarm
         }
         canvas.drawRect(0f, 0f, width, height, bgPaint)
 
         val chapterTagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             textSize = (width * 0.028f).coerceIn(22f, 36f)
             textAlign = Paint.Align.CENTER
             letterSpacing = 0.12f
         }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_INK
+            color = style.ink
             textSize = (width * 0.056f).coerceIn(36f, 72f)
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
         }
         val stylePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             textSize = (width * 0.024f).coerceIn(18f, 30f)
             textAlign = Paint.Align.CENTER
         }
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_INK
+            color = style.ink
             strokeWidth = 3f
         }
 
@@ -2161,7 +2229,8 @@ class ComicPageRenderer {
         authorWatermark: String,
         outputFile: File,
         compressionFormat: Bitmap.CompressFormat,
-        compressionQuality: Int
+        compressionQuality: Int,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val monochrome = chapter.artStyle.isMonochrome
         val coverBitmap = Bitmap.createBitmap(pageWidth, pageHeight, Bitmap.Config.ARGB_8888)
@@ -2171,12 +2240,12 @@ class ComicPageRenderer {
             val h = pageHeight.toFloat()
 
             // 暖纸底色 + 双重装帧细框
-            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome)
+            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome, style)
             val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
 
             // 顶部话数标签
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_MUTED_TEXT
+                color = style.mutedText
                 textSize = (w * 0.026f).coerceIn(22f, 40f)
                 textAlign = Paint.Align.CENTER
                 letterSpacing = 0.16f
@@ -2212,10 +2281,10 @@ class ComicPageRenderer {
                     if (!heroBmp.isRecycled) heroBmp.recycle()
                 }
             } else {
-                drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome)
+                drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome, style)
             }
             if (chapter.artStyle == ComicArtStyle.BW_MANGA_TONE) {
-                drawMangaToneAndSpeedlinesOverlay(canvas, artRect)
+                drawMangaToneAndSpeedlinesOverlay(canvas, artRect, style)
             }
             canvas.restore()
             canvas.drawRect(artRect, outerFramePaint)
@@ -2224,9 +2293,9 @@ class ComicPageRenderer {
             val title = chapter.title.trim().ifEmpty { "未命名漫画章节" }
             val titleMaxW = (w - frameMargin * 2f - w * 0.10f).toInt().coerceAtLeast(200)
             val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_INK
+                color = style.ink
                 textSize = (w * 0.052f).coerceIn(36f, 76f)
-                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
             val titleLayout = StaticLayout.Builder
                 .obtain(title, 0, title.length, titlePaint, titleMaxW)
@@ -2246,7 +2315,7 @@ class ComicPageRenderer {
             val styleLabel = chapter.artStyle.label.trim()
             if (styleLabel.isNotEmpty()) {
                 val stylePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     textSize = (w * 0.022f).coerceIn(18f, 32f)
                     textAlign = Paint.Align.CENTER
                 }
@@ -2261,11 +2330,11 @@ class ComicPageRenderer {
             // 底部作者水印
             if (authorWatermark.isNotBlank()) {
                 val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     alpha = 210
                     textSize = (w * 0.020f).coerceIn(18f, 30f)
                     textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.ITALIC)
                 }
                 canvas.drawText(
                     authorWatermark.trim(),
@@ -2300,7 +2369,8 @@ class ComicPageRenderer {
         publisher: String = "",
         synopsis: String = "",
         volumeNumber: Int = 1,
-        copyrightNotice: String = ""
+        copyrightNotice: String = "",
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): List<File> {
         require(chapters.isNotEmpty() && chapters.size == chapterPageCounts.size) {
             "合集封面与目录的章节列表与页数清单必须一致"
@@ -2338,11 +2408,11 @@ class ComicPageRenderer {
             val canvas = Canvas(coverBitmap)
             val w = safeW.toFloat()
             val h = safeH.toFloat()
-            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome)
+            val outerFramePaint = drawEditorialFrame(canvas, w, h, monochrome, style)
             val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
 
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_MUTED_TEXT
+                color = style.mutedText
                 textSize = (w * 0.024f).coerceIn(20f, 36f)
                 textAlign = Paint.Align.CENTER
                 letterSpacing = 0.14f
@@ -2389,21 +2459,21 @@ class ComicPageRenderer {
                     if (!heroBmp.isRecycled) heroBmp.recycle()
                 }
             } else if (heroPanel != null) {
-                drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome)
+                drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome, style)
             } else {
-                canvas.drawColor(if (monochrome) Color.LTGRAY else COLOR_STRIP_BG)
+                canvas.drawColor(if (monochrome) Color.LTGRAY else style.stripBg)
             }
             if (monochrome && firstChapter.artStyle == ComicArtStyle.BW_MANGA_TONE) {
-                drawMangaToneAndSpeedlinesOverlay(canvas, artRect)
+                drawMangaToneAndSpeedlinesOverlay(canvas, artRect, style)
             }
             canvas.restore()
             canvas.drawRect(artRect, outerFramePaint)
 
             val titleMaxW = (w - frameMargin * 2f - w * 0.10f).toInt().coerceAtLeast(200)
             val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_INK
+                color = style.ink
                 textSize = (w * 0.054f).coerceIn(36f, 78f)
-                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
             val titleLayout = StaticLayout.Builder
                 .obtain(resolvedTitle, 0, resolvedTitle.length, titlePaint, titleMaxW)
@@ -2426,7 +2496,7 @@ class ComicPageRenderer {
             }
             val directionLabel = if (rightToLeft) "日漫右→左" else "左→右阅读"
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_MUTED_TEXT
+                color = style.mutedText
                 textSize = (w * 0.022f).coerceIn(18f, 32f)
                 textAlign = Paint.Align.CENTER
             }
@@ -2442,10 +2512,10 @@ class ComicPageRenderer {
             var metaY = titleTop + titleLayout.height + h * 0.072f
             if (resolvedPublisher.isNotBlank()) {
                 val publisherPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_INK
+                    color = style.ink
                     textSize = (w * 0.022f).coerceIn(18f, 32f)
                     textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
                 }
                 val publisherText = TextUtils.ellipsize(
                     resolvedPublisher,
@@ -2458,7 +2528,7 @@ class ComicPageRenderer {
             }
             if (resolvedSynopsis.isNotBlank()) {
                 val synopsisPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     textSize = (w * 0.0185f).coerceIn(16f, 27f)
                 }
                 val synopsisLayout = StaticLayout.Builder
@@ -2477,17 +2547,17 @@ class ComicPageRenderer {
 
             if (resolvedAuthor.isNotBlank()) {
                 val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     alpha = 215
                     textSize = (w * 0.021f).coerceIn(18f, 30f)
                     textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.ITALIC)
                 }
                 canvas.drawText("作者 · $resolvedAuthor", w * 0.5f, h - frameMargin - h * 0.032f, wmPaint)
             }
             if (resolvedCopyright.isNotBlank()) {
                 val copyrightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     alpha = 200
                     textSize = (w * 0.0165f).coerceIn(14f, 24f)
                     textAlign = Paint.Align.CENTER
@@ -2524,19 +2594,19 @@ class ComicPageRenderer {
                 val canvas = Canvas(tocBitmap)
                 val w = safeW.toFloat()
                 val h = safeH.toFloat()
-                drawEditorialFrame(canvas, w, h, monochrome)
+                drawEditorialFrame(canvas, w, h, monochrome, style)
                 val frameMargin = (w * 0.045f).coerceIn(32f, 72f)
                 val contentLeft = frameMargin + w * 0.055f
                 val contentRight = w - frameMargin - w * 0.055f
 
                 val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_INK
+                    color = style.ink
                     textSize = (w * 0.044f).coerceIn(32f, 64f)
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
                     textAlign = Paint.Align.LEFT
                 }
                 val subHeadingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     textSize = (w * 0.020f).coerceIn(18f, 28f)
                     textAlign = Paint.Align.LEFT
                 }
@@ -2546,24 +2616,24 @@ class ComicPageRenderer {
                 canvas.drawText(resolvedTitle, contentLeft, headerY + h * 0.035f, subHeadingPaint)
 
                 val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_INK
+                    color = style.ink
                     strokeWidth = 2.5f
                 }
                 val listTop = headerY + h * 0.062f
                 canvas.drawLine(contentLeft, listTop, contentRight, listTop, dividerPaint)
 
                 val rowRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     alpha = 85
                     strokeWidth = 1.5f
                 }
                 val rowTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_INK
+                    color = style.ink
                     textSize = (w * 0.025f).coerceIn(22f, 36f)
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.BOLD)
                 }
                 val rowMetaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     textSize = (w * 0.020f).coerceIn(18f, 28f)
                     textAlign = Paint.Align.RIGHT
                 }
@@ -2588,7 +2658,7 @@ class ComicPageRenderer {
                 }
 
                 val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = COLOR_MUTED_TEXT
+                    color = style.mutedText
                     textSize = (w * 0.018f).coerceIn(16f, 26f)
                     textAlign = Paint.Align.CENTER
                 }
@@ -2633,19 +2703,20 @@ class ComicPageRenderer {
         canvas: Canvas,
         width: Float,
         height: Float,
-        monochrome: Boolean
+        monochrome: Boolean,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ): Paint {
-        canvas.drawColor(if (monochrome) COLOR_PAPER_MONO else COLOR_PAPER_WARM)
+        canvas.drawColor(if (monochrome) style.paperMono else style.paperWarm)
         val frameMargin = (width * 0.045f).coerceIn(32f, 72f)
         val outerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_INK
-            strokeWidth = (width * 0.0035f).coerceIn(3f, 6f)
+            color = style.ink
+            strokeWidth = ((width * 0.0035f).coerceIn(3f, 6f) * style.pageBorderWidthScale).coerceAtLeast(1f)
         }
         val innerFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = COLOR_MUTED_TEXT
-            strokeWidth = (width * 0.0018f).coerceIn(1.5f, 3f)
+            color = style.mutedText
+            strokeWidth = ((width * 0.0018f).coerceIn(1.5f, 3f) * style.pageBorderWidthScale).coerceAtLeast(1f)
         }
         canvas.drawRect(frameMargin, frameMargin, width - frameMargin, height - frameMargin, outerFramePaint)
         val innerInset = frameMargin + 12f
@@ -2658,16 +2729,17 @@ class ComicPageRenderer {
         watermark: String,
         canvasWidth: Float,
         baselineY: Float,
-        rightPadding: Float
+        rightPadding: Float,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
         val text = watermark.trim()
         if (text.isEmpty()) return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_MUTED_TEXT
+            color = style.mutedText
             alpha = 185
             textSize = (canvasWidth * 0.016f).coerceIn(15f, 26f)
             textAlign = Paint.Align.RIGHT
-            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+            typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.ITALIC)
         }
         canvas.drawText(text, canvasWidth - rightPadding, baselineY, paint)
     }
@@ -2986,7 +3058,7 @@ object ComicExporter {
         }
     }
 
-    private fun escapeXml(input: String): String {
+    internal fun escapeXml(input: String): String {
         val sb = StringBuilder(input.length + 16)
         for (code in input.codePoints().toArray()) {
             if (code in 0x10000..0x10ffff) {

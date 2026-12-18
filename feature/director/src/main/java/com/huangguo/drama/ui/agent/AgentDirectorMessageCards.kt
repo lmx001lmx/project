@@ -120,6 +120,7 @@ internal fun DirectorMessageCard(
     onOpenComicPanel: (ComicThumbnail) -> Unit,
     onExportComicPdf: (chapterId: String) -> Unit = {},
     onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
+    onJumpToApproval: (() -> Unit)? = null,
 ) {
     var thinkingExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val formattedContent = remember(message.content) { formatCleanProse(message.content) }
@@ -245,7 +246,8 @@ internal fun DirectorMessageCard(
                 message.toolInvocations.forEach { invocation ->
                     InlineToolInvocationCard(
                         invocation = invocation,
-                        onOpenDetail = { onInspectTool(invocation) }
+                        onOpenDetail = { onInspectTool(invocation) },
+                        onJumpToApproval = onJumpToApproval
                     )
                 }
             }
@@ -269,7 +271,8 @@ internal fun DirectorMessageCard(
 @Composable
 private fun InlineToolInvocationCard(
     invocation: AgentToolInvocation,
-    onOpenDetail: () -> Unit = {}
+    onOpenDetail: () -> Unit = {},
+    onJumpToApproval: (() -> Unit)? = null
 ) {
     var expanded by rememberSaveable(invocation.id) { mutableStateOf(false) }
     val hasExpandableDetails = invocation.summary.isNotBlank() || invocation.artifactPaths.isNotEmpty()
@@ -361,6 +364,20 @@ private fun InlineToolInvocationCard(
                     text = elapsedText,
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp
+                )
+            }
+
+            if (invocation.status == ToolCallStatus.WAITING_APPROVAL && onJumpToApproval != null) {
+                Text(
+                    text = "去确认",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.AccentSoftBg)
+                        .clickable { onJumpToApproval() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
 

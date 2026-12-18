@@ -642,11 +642,13 @@ object ComicPublishPreflightChecker {
     fun requireReady(
         chapters: List<ComicChapter>, allowOldImages: Boolean = false,
         requireVision: Boolean = false, completeSelection: Boolean = true,
-        customCoverPath: String = ""
+        customCoverPath: String = "",
+        requireUniformReadingDirection: Boolean = false
     ) {
         val error = checkChapters(
             chapters, allowOldImages, requireVision, completeSelection,
-            checkDuplicates = false, customCoverPath = customCoverPath
+            checkDuplicates = false, customCoverPath = customCoverPath,
+            requireUniformReadingDirection = requireUniformReadingDirection
         ).firstOrNull { it.severity == ComicPreflightSeverity.ERROR }
         if (error != null) throw IllegalStateException(error.message)
     }
@@ -657,7 +659,8 @@ object ComicPublishPreflightChecker {
         requireVision: Boolean = false,
         completeSelection: Boolean = true,
         checkDuplicates: Boolean = true,
-        customCoverPath: String = ""
+        customCoverPath: String = "",
+        requireUniformReadingDirection: Boolean = false
     ): List<ComicPreflightFinding> {
         if (chapters.isEmpty()) {
             return listOf(
@@ -692,9 +695,27 @@ object ComicPublishPreflightChecker {
                 chapterId = ordered.first().id,
                 chapterNumber = ordered.first().chapterNumber,
                 chapterTitle = ordered.first().title,
-                severity = ComicPreflightSeverity.WARNING,
+                severity = if (requireUniformReadingDirection) ComicPreflightSeverity.ERROR else ComicPreflightSeverity.WARNING,
                 code = "MIXED_READING_DIRECTION",
-                message = "所选话次同时包含左向右(LTR)与日漫右向左(RTL)，建议统一后再合并出版"
+                message = if (requireUniformReadingDirection) {
+                    "合集各话阅读方向必须一致：${
+                        ordered.joinToString("、") { "第 ${it.chapterNumber} 话 ${it.readingDirection}" }
+                    }"
+                } else {
+                    "所选话次同时包含左向右(LTR)与日漫右向左(RTL)，建议统一后再合并出版"
+                }
+            )
+        }
+        if (ordered.map { it.includeCoverPage }.distinct().size > 1) {
+            val withCover = ordered.filter { it.includeCoverPage }
+                .joinToString("、") { "第 ${it.chapterNumber} 话" }
+            findings += ComicPreflightFinding(
+                chapterId = ordered.first().id,
+                chapterNumber = ordered.first().chapterNumber,
+                chapterTitle = ordered.first().title,
+                severity = ComicPreflightSeverity.WARNING,
+                code = "MIXED_CHAPTER_COVER_PAGE",
+                message = "所选话次的单话封面设置不一致（$withCover 含单话封面页，其余不含），合集导出会按各话设置混排单话封面"
             )
         }
         val duplicateSlots = ordered
@@ -846,12 +867,7 @@ object ComicPublishExporter {
         rightToLeft: Boolean,
         isManga: Boolean
     ): String {
-        fun esc(s: String) = s
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
+        fun esc(s: String) = ComicExporter.escapeXml(s)
 
         val title = esc(config.seriesTitle.ifBlank { "Huangguo Comic Release" })
         val notes = esc(listOfNotNull(
@@ -889,7 +905,7 @@ object ComicPublishExporter {
         outputZip: File,
         config: ComicBookPublishConfig
     ): File {
-        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages, customCoverPath = config.customCoverPath)
+        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages)
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
         val tempDir = File(outputZip.parentFile, ".raw_stage_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -934,7 +950,7 @@ object ComicPublishExporter {
         outputZip: File,
         config: ComicBookPublishConfig
     ): File {
-        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages, customCoverPath = config.customCoverPath)
+        ComicPublishPreflightChecker.requireReady(chapters, config.allowOldImages)
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
         val tempDir = File(outputZip.parentFile, ".layered_stage_${System.currentTimeMillis()}").apply { mkdirs() }

@@ -3,6 +3,8 @@ package com.huangguo.drama.ui.queue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,6 +56,8 @@ private enum class QueueTaskFilter(
 ) {
     ALL("全部", "queue_filter_all"),
     RUNNING("进行中", "queue_filter_running"),
+    PAUSED("已暂停", "queue_filter_paused"),
+    SUCCEEDED("已完成", "queue_filter_succeeded"),
     FAILED("失败", "queue_filter_failed"),
     CANCELLED("已取消", "queue_filter_cancelled")
 }
@@ -116,12 +120,24 @@ fun GenerationQueueScreen(
         pausedCheckpoints.filter { isResumableCheckpoint(it, activeRunningWorkNames) }
     }
     val failedTaskCount = remember(activeTasks) { activeTasks.count { isQueueTaskFailed(it) } }
+    val pausedWorkNames = remember(pausedCheckpoints) { pausedCheckpointWorkNames(pausedCheckpoints) }
+    val pausedTaskCount = remember(activeTasks, pausedWorkNames) {
+        activeTasks.count { isQueueTaskPausedWithCheckpoint(it, pausedWorkNames) }
+    }
+    val succeededTaskCount = remember(activeTasks, pausedWorkNames) {
+        activeTasks.count { isQueueTaskSucceeded(it) && !queueTaskMatchesPausedCheckpoint(it, pausedWorkNames) }
+    }
+    val cancelledTaskCount = remember(activeTasks) { activeTasks.count { it.isCancelled } }
     val successCount = remember(taskLogs) { taskLogs.count { it.success } }
     val failedCount = remember(taskLogs) { taskLogs.count { !it.success } }
-    val filteredTasks = remember(activeTasks, selectedTaskFilter) {
+    val filteredTasks = remember(activeTasks, selectedTaskFilter, pausedWorkNames) {
         when (selectedTaskFilter) {
             QueueTaskFilter.ALL -> activeTasks
             QueueTaskFilter.RUNNING -> activeTasks.filter { it.isRunning }
+            QueueTaskFilter.PAUSED -> activeTasks.filter { isQueueTaskPausedWithCheckpoint(it, pausedWorkNames) }
+            QueueTaskFilter.SUCCEEDED -> activeTasks.filter {
+                isQueueTaskSucceeded(it) && !queueTaskMatchesPausedCheckpoint(it, pausedWorkNames)
+            }
             QueueTaskFilter.FAILED -> activeTasks.filter { isQueueTaskFailed(it) }
             QueueTaskFilter.CANCELLED -> activeTasks.filter { it.isCancelled }
         }
@@ -314,6 +330,7 @@ fun GenerationQueueScreen(
                     failedLogCount = failedCount,
                     hasRetryAllCallback = onRetryAllFailed != null
                 )
+                val hasOnlyHistoricalFailureLogs = failedTaskCount == 0 && failedCount > 0
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -342,6 +359,29 @@ fun GenerationQueueScreen(
                             Text(
                                 text = "重跑全部失败项",
                                 color = HuangguoColors.FlameOrange,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else if (hasOnlyHistoricalFailureLogs) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("queue_view_failed_logs_btn")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.WarningSoftBg)
+                                .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selectedFilter = QueueLogFilter.FAILED
+                                    queueNotice = "已筛选失败调用日志（$failedCount 条），向下查看原因"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "查看失败日志",
+                                color = HuangguoColors.WarningInk,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -386,6 +426,15 @@ fun GenerationQueueScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+
+                if (hasOnlyHistoricalFailureLogs) {
+                    Text(
+                        text = "当前没有失败的后台任务可重跑：$failedCount 条失败记录是历史调用日志，无法直接重放。" +
+                            "请打开对应项目重新提交，或在下方「失败」日志中查看原因。",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
                 }
 
                 if (!csvExportNotice.isNullOrBlank()) {
@@ -484,7 +533,9 @@ fun GenerationQueueScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     QueueTaskFilter.entries.forEach { filter ->
@@ -492,8 +543,10 @@ fun GenerationQueueScreen(
                         val count = when (filter) {
                             QueueTaskFilter.ALL -> activeTasks.size
                             QueueTaskFilter.RUNNING -> runningCount
+                            QueueTaskFilter.PAUSED -> pausedTaskCount
+                            QueueTaskFilter.SUCCEEDED -> succeededTaskCount
                             QueueTaskFilter.FAILED -> failedTaskCount
-                            QueueTaskFilter.CANCELLED -> activeTasks.count { it.isCancelled }
+                            QueueTaskFilter.CANCELLED -> cancelledTaskCount
                         }
                         Text(
                             text = "${filter.label} ($count)",
@@ -517,7 +570,7 @@ fun GenerationQueueScreen(
             }
         }
 
-        if (filteredTasks.isEmpty()) {
+        if (filteredTasks.isEmpty() && !(selectedTaskFilter == QueueTaskFilter.PAUSED && resumableCheckpoints.isNotEmpty())) {
             item(key = "empty_active_tasks") {
                 Column(
                     modifier = Modifier

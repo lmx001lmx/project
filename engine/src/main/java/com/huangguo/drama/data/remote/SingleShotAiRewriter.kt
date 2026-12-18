@@ -1,9 +1,18 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.ScriptChatProtocol
+import com.huangguo.drama.agent.anthropicMessagesEndpoint
+import com.huangguo.drama.agent.extractScriptResponseText
+import com.huangguo.drama.agent.geminiGenerateContentEndpoint
+import com.huangguo.drama.agent.inferLlmProviderKind
 import com.huangguo.drama.agent.putOpenAiGenerationOptions
+import com.huangguo.drama.agent.scriptChatProtocol
+import com.huangguo.drama.agent.scriptProviderAuthHeaders
+import com.huangguo.drama.agent.toScriptProtocolBody
 import com.huangguo.drama.data.ScriptRequestBudget
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.LlmModelConfig
@@ -20,6 +29,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
  * 单镜 AI 改写预设方向。
@@ -106,11 +116,17 @@ class SingleShotAiRewriter(
         }
 
         return try {
-            val base = support.normalizeBaseUrl(config.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
-                base
-            } else {
-                "$base/chat/completions"
+            val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
+            val execution = currentCoroutineContext()[AgentExecutionConfig]
+            val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
+            val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+            val endpoint = when (protocol) {
+                ScriptChatProtocol.OPENAI -> {
+                    val base = support.normalizeBaseUrl(config.baseUrl)
+                    if (base.endsWith("/chat/completions", ignoreCase = true)) base else "$base/chat/completions"
+                }
+                ScriptChatProtocol.ANTHROPIC -> anthropicMessagesEndpoint(config.baseUrl)
+                ScriptChatProtocol.GEMINI -> geminiGenerateContentEndpoint(config.baseUrl, model)
             }
 
             val userPrompt = buildRewritePrompt(
@@ -119,11 +135,9 @@ class SingleShotAiRewriter(
                 customInstruction = customInstruction
             )
 
-            val execution = currentCoroutineContext()[AgentExecutionConfig]
-            val profile = execution?.scriptProfile
-            val body = buildJsonObject {
-                put("model", config.modelName.ifBlank { DEFAULT_MODEL_NAME })
-                if (profile != null && execution.script == config) {
+            val openAiBody = buildJsonObject {
+                put("model", model)
+                if (profile != null) {
                     putOpenAiGenerationOptions(profile)
                 } else {
                     put("temperature", config.temperature.toDouble().coerceIn(0.0, 1.5))
@@ -140,12 +154,31 @@ class SingleShotAiRewriter(
                     })
                 })
             }.toString()
+            val body = if (protocol == ScriptChatProtocol.OPENAI) {
+                openAiBody
+            } else {
+                val parsed = JsonPathExtractor.parseOrNull(openAiBody) as? JsonObject
+                    ?: throw AdapterException(0, "单镜改写请求体无法解析为 JSON 对象，已拒绝按错误协议发送")
+                parsed.toScriptProtocolBody(protocol, profile).toString()
+            }
 
-            val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
             val estimate = estimateRewriteCostCny(body.length)
             (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单镜AI改写($model)")
+            val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
             val send: suspend () -> HttpCallResult = {
-                support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+                var resp = support.postJson(endpoint, body, headers)
+                var attempt = 0
+                while ((resp.code == 429 || resp.code == 503) && attempt < REWRITE_MAX_RETRIES) {
+                    val submission = currentCoroutineContext()[ModelSubmission]
+                    // An unresolved submission may already have been charged upstream; never replay it.
+                    if (submission?.unresolved == true) break
+                    val delayMs = rewriteBackoffDelayMs(attempt, resp.retryAfterMs)
+                    submission?.prepareRetry()
+                    delay(delayMs)
+                    attempt++
+                    resp = support.postJson(endpoint, body, headers)
+                }
+                resp
             }
             val budget = currentCoroutineContext()[ScriptRequestBudget]
             val resp = if (budget == null) send() else budget.post(estimate, model, body, send)
@@ -160,11 +193,7 @@ class SingleShotAiRewriter(
                     AdapterException(resp.code, "LLM 返回非 JSON 对象响应", SecretRedactor.redactKnown(resp.body, config.apiKey))
                 )
 
-            val content = JsonPathExtractor.firstNonBlank(
-                respJson,
-                "choices[0].message.content",
-                "output.text"
-            )
+            val content = extractScriptResponseText(respJson, protocol)
             if (content.isBlank()) {
                 return Result.failure(
                     AdapterException(resp.code, "LLM 返回空文本内容", SecretRedactor.redactKnown(resp.body, config.apiKey))
@@ -176,6 +205,8 @@ class SingleShotAiRewriter(
             throw ce
         } catch (be: BudgetExceededException) {
             Result.failure(be)
+        } catch (ae: AdapterException) {
+            Result.failure(ae)
         } catch (err: Exception) {
             val safeMsg = SecretRedactor.redactKnown(err.message ?: err.javaClass.simpleName, config.apiKey)
             Result.failure(
@@ -184,9 +215,19 @@ class SingleShotAiRewriter(
         }
     }
 
+    private fun rewriteBackoffDelayMs(attempt: Int, retryAfterMs: Long?): Long {
+        val retryAfter = retryAfterMs?.takeIf { it > 0 }
+        if (retryAfter != null) return retryAfter.coerceAtMost(REWRITE_MAX_BACKOFF_MS)
+        val exponential = REWRITE_BASE_BACKOFF_MS * (1L shl attempt)
+        return (exponential + Random.nextLong(100, 450)).coerceAtMost(REWRITE_MAX_BACKOFF_MS)
+    }
+
     companion object {
         private const val DEFAULT_MODEL_NAME = "deepseek-chat"
         private const val DEFAULT_MAX_TOKENS = 2048
+        private const val REWRITE_MAX_RETRIES = 2
+        private const val REWRITE_BASE_BACKOFF_MS = 800L
+        private const val REWRITE_MAX_BACKOFF_MS = 20_000L
         private const val DEFAULT_RATIONALE = "已结合前后镜上下文完成单格画面与台词优化。"
 
         private val THINK_BLOCK_REGEX = Regex(

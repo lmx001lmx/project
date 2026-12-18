@@ -27,7 +27,9 @@ suspend fun DramaRepository.loadComicSearchPanels(projectId: String) = withConte
                     pending -> "待生成"
                     panel.status == ComicPanelStatus.RENDERING -> "生成中"
                     else -> "已生成"
-                }
+                },
+                cameraAngle = panel.cameraAngle,
+                failureReason = panel.failureReason.ifBlank { panel.errorMessage }
             )
         }
     }

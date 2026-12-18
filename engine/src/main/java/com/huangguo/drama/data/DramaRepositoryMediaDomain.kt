@@ -12,7 +12,6 @@ import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
-import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
@@ -351,14 +350,8 @@ internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: Stri
 }
 
 
-fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double {
-    if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) return 0.0
-    return when (config.providerType) {
-        ImageProviderType.LOCAL_KEYFRAME -> 0.0
-        ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
-        ImageProviderType.OPENAI_COMPAT -> 0.15
-    }
-}
+fun DramaRepository.estimateImageCallCostCny(config: ImageModelConfig): Double =
+    ProductionCostEstimator.imagePricePerCallCny(config)
 
 
 
