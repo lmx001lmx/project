@@ -10,7 +10,7 @@ import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.comicRouteDigest
 import com.huangguo.drama.comic.normalizeComicBatchId
-import com.huangguo.drama.data.BatchCostLimit
+import com.huangguo.drama.data.BatchCostContext
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
@@ -52,18 +52,18 @@ internal fun AgentComicRuntime.launchForegroundComicBatch(
         val batchId = normalizeComicBatchId(savedMeta.batchId)
             ?: error("漫画批次身份无效")
         val checkpoints = WorkerCheckpointStore(context)
-        val (workerCheckpoint, carried, effectiveMeta) = withContext(Dispatchers.IO) {
+        val (workerCheckpoint, effectiveMeta) = withContext(Dispatchers.IO) {
             val checkpoint = checkpoints.comicCheckpoint(manifestFile, savedMeta)
             val recorded = repository.batchCostCny(batchId)
             val balance = checkpoint?.carriedCostCny ?: ((checkpoint?.accumulatedCostCny ?: 0.0) - recorded).coerceAtLeast(0.0)
-            val (approved, frozen) = ComicBatchCoordinator.admitBudget(manifestFile, savedMeta,
+            val (admitted, _) = ComicBatchCoordinator.admitBudget(manifestFile, savedMeta,
                 meta.maxBudgetCny, recorded, balance, loadChapter = { store.loadChapter(pid, it) }) { spent ->
                 check(checkpoints.comicCheckpoint(manifestFile, savedMeta) == checkpoint) { "漫画队列断点已变化，请重新确认" }
                 checkpoint?.requireComicResumeBudget(meta.maxBudgetCny, spent)
             }
-            Triple(checkpoint, frozen, approved)
+            checkpoint to admitted
         }
-        val batchLimit = BatchCostLimit(batchId, effectiveMeta.maxBudgetCny, carried)
+        val batchContext = BatchCostContext(batchId)
         val batchCosts = OperationCosts(batchId)
         val coordinator = ComicBatchCoordinator(
             manifestFile = manifestFile,
@@ -80,7 +80,7 @@ internal fun AgentComicRuntime.launchForegroundComicBatch(
         batchCoordinators[pid] = coordinator
         var previousContinuity = ""
         val batchResult = try {
-            withContext(Dispatchers.IO + batchCosts + batchLimit) {
+            withContext(Dispatchers.IO + batchCosts + batchContext) {
                 coordinator.runBatchChapters(
                     chapters = inputs,
                     metadata = effectiveMeta,

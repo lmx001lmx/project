@@ -1,17 +1,12 @@
 package com.huangguo.drama.data
 
-import com.huangguo.drama.data.local.toDomain
-import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.data.remote.HttpCallResult
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
-import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -51,14 +46,9 @@ internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConf
 
 
 /** Child calls inherit this operation; unrelated work against the same ledger does not. */
-class OperationCosts(
-    val id: String = UUID.randomUUID().toString(),
-    val maxCostCny: Double? = null,
-    val projectCapCny: Double? = null
-) : AbstractCoroutineContextElement(Key) {
+class OperationCosts(val id: String = UUID.randomUUID().toString()) : AbstractCoroutineContextElement(Key) {
     init {
-        require(id.isNotBlank() && (maxCostCny == null || (maxCostCny.isFinite() && maxCostCny >= 0.0)))
-        require(projectCapCny == null || (projectCapCny.isFinite() && projectCapCny >= 0.0))
+        require(id.isNotBlank())
     }
     companion object Key : CoroutineContext.Key<OperationCosts>
 
@@ -72,14 +62,11 @@ class OperationCosts(
 }
 
 /** A resumed worker retains the batch's ledger identity, including unsettled requests. */
-class BatchCostLimit(val operationId: String, val cap: Double, val carriedCost: Double = 0.0) :
-    AbstractCoroutineContextElement(Key) {
+class BatchCostContext(val operationId: String) : AbstractCoroutineContextElement(Key) {
     init {
-        require(operationId.isNotBlank() && cap.isFinite() && cap >= 0 && carriedCost.isFinite() && carriedCost >= 0) {
-            "批次预算或累计费用无效"
-        }
+        require(operationId.isNotBlank()) { "漫画批次身份无效" }
     }
-    companion object Key : CoroutineContext.Key<BatchCostLimit>
+    companion object Key : CoroutineContext.Key<BatchCostContext>
 }
 
 internal fun List<BudgetReservation>.outstandingAfter(entries: List<ActualCostLedgerEntry>): List<BudgetReservation> {

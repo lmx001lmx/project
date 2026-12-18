@@ -918,10 +918,10 @@ class ComicPipelineConsistencyTest {
     }
 
     @Test
-    fun concurrentAttemptsBothCountPastLegacyOperationLimit() = runTest {
+    fun concurrentSuccessfulAttemptsBothCountTowardsOperationCost() = runTest {
         val store = ComicBookStore(tempFolder.root)
         val chapter = createChapterWithPanels(store, panels = List(2) { ComicPanel("p$it", it, visualPrompt = "rain") })
-        val operation = OperationCosts(maxCostCny = 0.15)
+        val operation = OperationCosts()
         val calls = mutableListOf<String>()
         val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { panel, _, _, out ->
             calls += panel.id
@@ -945,8 +945,8 @@ class ComicPipelineConsistencyTest {
             attempts++
             if (attempts == 1) Result.failure(java.io.IOException("retry")) else Result.success(writeValidPng(out))
         }, actualCostRecorder = { receipts.add(it.amountCny) })
-        val operation = OperationCosts(maxCostCny = 0.15)
-            withContext(operation) { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 1) }
+        val operation = OperationCosts()
+        withContext(operation) { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 1) }
         assertEquals(3, attempts)
         assertEquals(listOf(0.15, 0.15), receipts)
         assertEquals(0.30, operation.amountCny(), 0.00001)

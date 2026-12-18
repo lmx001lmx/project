@@ -9,7 +9,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
-import com.huangguo.drama.data.BatchCostLimit
+import com.huangguo.drama.data.BatchCostContext
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.outstandingAfter
 import kotlinx.coroutines.CancellationException
@@ -134,7 +134,7 @@ object BudgetLedgerCoordinator {
             label = label,
             processId = processId,
             operationId = coroutineContext[OperationCosts]?.id.orEmpty(),
-            batchOperationId = coroutineContext[BatchCostLimit]?.operationId.orEmpty(),
+            batchOperationId = coroutineContext[BatchCostContext]?.operationId.orEmpty(),
             videoShotId = videoShotId,
             videoProviderId = videoProviderId,
             videoModel = videoModel,

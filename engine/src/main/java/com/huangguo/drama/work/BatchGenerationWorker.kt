@@ -42,7 +42,7 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.remote.BudgetExceededException
-import com.huangguo.drama.data.BatchCostLimit
+import com.huangguo.drama.data.BatchCostContext
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.batchCostCny
@@ -1782,12 +1782,12 @@ class BatchGenerationWorker(
             lastRecordedCost = recorded
             return carriedCost + recorded
         }
-        val batchLimit = BatchCostLimit(batchId, maxBudgetCny, carriedCost)
+        val batchContext = BatchCostContext(batchId)
         var previousContinuity = ""
 
         return try {
             val budget = ComicCallBudget(repository, projectId, { !isStopped })
-            withContext(budget + costs + batchLimit) {
+            withContext(budget + costs + batchContext) {
                     budget.verify()
                     repository.requireProductionAllowed(projectId)
                     val allChars = repository.observeCharacters(projectId).first().filter { it.projectId == projectId }

@@ -200,7 +200,7 @@ class ActualCostLedgerWriter(
      */
     suspend fun appendWithStatus(entry: ActualCostLedgerEntry): Boolean {
         val operation = currentCoroutineContext()[OperationCosts]
-        val batchId = currentCoroutineContext()[BatchCostLimit]?.operationId?.takeIf { it.isNotBlank() }
+        val batchId = currentCoroutineContext()[BatchCostContext]?.operationId
             ?: entry.batchOperationId
         val linked = entry.copy(
             operationId = operation?.id ?: entry.operationId,

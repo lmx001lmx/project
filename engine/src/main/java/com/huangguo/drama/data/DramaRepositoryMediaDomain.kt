@@ -405,7 +405,7 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
             val linkedEntry = entry.copy(
                 reservationId = reservation?.id.orEmpty(),
                 operationId = currentCoroutineContext()[OperationCosts]?.id ?: entry.operationId,
-                batchOperationId = currentCoroutineContext()[BatchCostLimit]?.operationId?.takeIf { it.isNotBlank() }
+                batchOperationId = currentCoroutineContext()[BatchCostContext]?.operationId
                     ?: entry.batchOperationId
             )
             if (!actualCostLedger.appendWithStatus(linkedEntry)) appendFailed = true
