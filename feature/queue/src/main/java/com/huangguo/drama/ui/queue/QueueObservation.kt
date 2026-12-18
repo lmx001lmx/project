@@ -135,7 +135,8 @@ private fun WorkInfo.toQueueTaskItem(
             ?: targetId.takeIf { it in episodeTitleById }.orEmpty(),
         isCancelled = state == WorkInfo.State.CANCELLED,
         isPaused = state == WorkInfo.State.SUCCEEDED && paused,
-        isSucceeded = state == WorkInfo.State.SUCCEEDED && !paused
+        isSucceeded = state == WorkInfo.State.SUCCEEDED && !paused,
+        isFailed = state == WorkInfo.State.FAILED
     )
 }
 

@@ -23,6 +23,7 @@ data class QueueTaskItem(
     val isCancelled: Boolean = false,
     val isPaused: Boolean = false,
     val isSucceeded: Boolean = false,
+    val isFailed: Boolean = false,
 )
 
 data class BatchCheckpointUiItem(
@@ -205,12 +206,4 @@ fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
     }
 }
 
-internal fun isQueueTaskFailed(task: QueueTaskItem): Boolean {
-    if (task.isRunning) return false
-    val label = task.stateLabel.trim()
-    return label.contains("失败") ||
-        label.contains("错误") ||
-        label.contains("异常") ||
-        label.contains("fail", ignoreCase = true) ||
-        label.contains("error", ignoreCase = true)
-}
+internal fun isQueueTaskFailed(task: QueueTaskItem): Boolean = task.isFailed && !task.isRunning

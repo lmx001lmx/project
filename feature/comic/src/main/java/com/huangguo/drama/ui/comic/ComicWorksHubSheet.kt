@@ -242,7 +242,8 @@ internal fun ComicWorksHubSheet(
                     if (!selectionMode) {
                         ComicWorksCompactAction(
                             text = "＋ 新建话次",
-                            onClick = onCreateNew,
+                            enabled = !isBusy,
+                                                onClick = onCreateNew,
                             textColor = Color.White,
                             background = HuangguoColors.MangoGold,
                             borderColor = null
@@ -428,7 +429,7 @@ internal fun ComicWorksHubSheet(
                                                 showManageSection = false
                                                 selectionMode = true
                                             },
-                                            enabled = chapters.isNotEmpty(),
+                                            enabled = !isBusy && chapters.isNotEmpty(),
                                             textColor = HuangguoColors.MangoGold,
                                             background = HuangguoColors.SurfaceCard,
                                             borderColor = HuangguoColors.BorderSubtle
@@ -467,6 +468,7 @@ internal fun ComicWorksHubSheet(
                                                 textAlign = TextAlign.Center
                                             )
                                             Button(
+                                                enabled = !isBusy,
                                                 onClick = onCreateNew,
                                                 colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                                             ) {
@@ -506,6 +508,7 @@ internal fun ComicWorksHubSheet(
                                         selected = selected,
                                         selectionMode = selectionMode,
                                         onClick = {
+                                            if (isBusy) return@ComicWorksChapterCard
                                             if (selectionMode) {
                                                 selectedIds[ch.id] = selectedIds[ch.id] != true
                                             } else {
@@ -776,6 +779,7 @@ internal fun ComicWorksHubSheet(
                                             fontSize = 11.5.sp
                                         )
                                         Button(
+                                            enabled = !isBusy,
                                             onClick = { retryConfirmPlan = retryPlan },
                                             shape = RoundedCornerShape(999.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
@@ -928,7 +932,7 @@ internal fun ComicWorksHubSheet(
                         ) {
                             OutlinedButton(
                                 onClick = { deleteSelection = chosenChapters },
-                                enabled = chosenChapters.isNotEmpty(),
+                                enabled = !isBusy && chosenChapters.isNotEmpty(),
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -945,7 +949,7 @@ internal fun ComicWorksHubSheet(
                                         publishScope = comicWorksPublishScopeForSelected(chosenChapters)
                                     }
                                 },
-                                enabled = chosenChapters.isNotEmpty(),
+                                enabled = !isBusy && chosenChapters.isNotEmpty(),
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold),
@@ -975,7 +979,7 @@ internal fun ComicWorksHubSheet(
                                     showManageSection = false
                                     selectionMode = true
                                 },
-                                enabled = chapters.isNotEmpty(),
+                                enabled = !isBusy && chapters.isNotEmpty(),
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -989,6 +993,7 @@ internal fun ComicWorksHubSheet(
                             Spacer(modifier = Modifier.weight(1f))
                             Button(
                                 onClick = {
+                                    if (isBusy) return@Button
                                     if (chapters.isEmpty()) {
                                         onCreateNew()
                                     } else {
@@ -1037,6 +1042,7 @@ internal fun ComicWorksHubSheet(
             selected = selected,
             onDismiss = { deleteSelection = null },
             onConfirm = { ids, expected ->
+                if (isBusy) return@ComicWorksDeleteConfirmDialog
                 deleteSelection = null
                 selectionMode = false
                 selectedIds.clear()
@@ -1064,8 +1070,10 @@ internal fun ComicWorksHubSheet(
             trashBatches = trashBatches,
             onDismiss = { showTrashDialog = false },
             onRestore = { batchId ->
-                showTrashDialog = false
-                onRestoreDeletedChapters(batchId)
+                if (!isBusy) {
+                    showTrashDialog = false
+                    onRestoreDeletedChapters(batchId)
+                }
             }
         )
     }

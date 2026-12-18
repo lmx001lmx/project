@@ -58,7 +58,7 @@ internal fun queueTaskProgressColor(task: QueueTaskItem): Color = when {
     task.isRunning -> HuangguoColors.MangoGold
     isQueueTaskFailed(task) -> HuangguoColors.CrimsonHot
     isQueueTaskPaused(task) -> HuangguoColors.FlameOrange
-    task.stateLabel.contains("取消") || task.stateLabel.contains("cancel", ignoreCase = true) -> HuangguoColors.TextMuted
+    task.isCancelled -> HuangguoColors.TextMuted
     else -> HuangguoColors.EmeraldDone
 }
 

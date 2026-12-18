@@ -49,6 +49,7 @@ class GenerationQueueWave4Test {
                 id = "task_fail_3",
                 title = "第3集 · 古寺对决",
                 stateLabel = "生成失败 · 429限流",
+                isFailed = true,
                 progressPercent = 20,
                 isRunning = false
             )
@@ -117,6 +118,7 @@ class GenerationQueueWave4Test {
                 id = "task_fail_a",
                 title = "第4集 · 绝境反击",
                 stateLabel = "失败 · 超时",
+                isFailed = true,
                 progressPercent = 10,
                 isRunning = false
             )
@@ -314,6 +316,7 @@ class GenerationQueueWave4Test {
                 id = "task_fail_4",
                 title = "失败任务D",
                 stateLabel = "生成失败 · 超时",
+                isFailed = true,
                 progressPercent = 10,
                 isRunning = false
             )

@@ -25,7 +25,7 @@
 - Room 外键需要 REPLACE/UPSERT 与迁移共同改造；v1-v7 Schema 不能凭当前表结构补造。保留数据库 v8。
 - PromptSafetyLintChecker 当前明确是长度检查；未凭“仅检长度”添加无规则来源的内容过滤。
 - StudioSessionViewModel/StudioWindowClass/DramaPosterArtwork 及 ExportDeliveryHelper 的接入或删除、平板多栏、列表中未列名的 35+ 死方法，尚未逐符号改造，不能宣称全部清理。
-- 发行中心/作品库的全链路 busy 状态与真机取消/缩放/拖拽仍需设备验证；本轮未假称已完成。
+- 发行中心/作品库补齐导出尺寸/格式/切片高度、批量删除/发布/重试的忙碌守卫；真机取消/缩放/拖拽仍需设备验证。
 
 ## 验证
 
@@ -33,3 +33,10 @@
 - 账本汇总回归 7 项独立 JVM 通过，包含导入历史不重复计费。
 - 另新增配置恢复、技能保存失败保留草稿、长对白与资产误注的 Android/Compose 回归，等待远端执行。
 - Kotlin PSI 全仓语法/命名参数检查及 git diff --check；本机无 SDK，不运行本地 Gradle。
+
+## 提交前补充验收
+
+- core:model、core:comic 全源码和 KeystoreCrypto 使用 Android 35 API 与 AndroidX Core 签名独立类型编译通过；未运行本地 Gradle。
+- 长对白和资产误注的 2 项 JVM 回归通过，与网络/解析 11 项、账本 7 项合计 20 项通过。
+- 队列失败/取消判断改读 WorkManager 结构化状态，更新对应 UI 回归数据，避免依赖翻译文案。
+- 漫画工坊定位校验允许只指定章节而不指定分格；保留分格 ID 存在时的失效保护。

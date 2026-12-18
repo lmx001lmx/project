@@ -148,7 +148,7 @@ fun ComicPublishCenterDialog(
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
-    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!importInProgress) onDismiss() }, load = {
+    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!busy) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
             allowOldImages = allowOldImages,
@@ -227,7 +227,7 @@ private fun ComicPublicationOptions(
     val hasBlockingErrors = findings.any { it.severity == ComicPreflightSeverity.ERROR }
     val publishConfig = formState.publishConfig()
 
-    StudioBottomSheet(onDismiss = { if (!importInProgress) onDismiss() }) {
+    StudioBottomSheet(onDismiss = { if (!busy) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,7 +258,7 @@ private fun ComicPublicationOptions(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(enabled = !importInProgress, onClick = onDismiss) {
+                    IconButton(enabled = !busy, onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -296,8 +296,8 @@ private fun ComicPublicationOptions(
                                 exportState.files.forEach { path ->
                                     Text(File(path).name, color = HuangguoColors.TextPrimary, fontSize = 12.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = { onOpenExport(path) }) { Text("打开产物") }
-                                        OutlinedButton(onClick = { onShareExport(path) }) { Text("分享产物") }
+                                        OutlinedButton(enabled = !busy, onClick = { onOpenExport(path) }) { Text("打开产物") }
+                                        OutlinedButton(enabled = !busy, onClick = { onShareExport(path) }) { Text("分享产物") }
                                     }
                                 }
                             }
@@ -452,7 +452,7 @@ private fun ComicPublicationOptions(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                                            .clickable { formState.exportWidthPx = w }
+                                            .clickable(enabled = !busy) { formState.exportWidthPx = w }
                                             .padding(horizontal = 9.dp, vertical = 4.dp)
                                     ) {
                                         Text("${w}px", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -465,7 +465,7 @@ private fun ComicPublicationOptions(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                                            .clickable { formState.exportFormat = fmt }
+                                            .clickable(enabled = !busy) { formState.exportFormat = fmt }
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
                                         Text(fmt.extension.uppercase(), color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -480,7 +480,7 @@ private fun ComicPublicationOptions(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                                            .clickable { formState.maxStripHeightPx = h }
+                                            .clickable(enabled = !busy) { formState.maxStripHeightPx = h }
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
                                         Text("${h}px", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -634,7 +634,7 @@ private fun ComicPublicationOptions(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(enabled = !importInProgress, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
                 }
             }
         }

@@ -170,7 +170,7 @@ class AgentThinkingAndProviderCatalogTest {
             assertNotNull(regular["temperature"])
             assertNotNull(regular["max_tokens"])
             assertNull(regular["max_completion_tokens"])
-            assertEquals("high", regular["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+            assertEquals("max", regular["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
         }
         for (model in listOf("o4-mini", "o3", "gpt-5-mini", "openai/gpt-5")) {
             val reasoning = client.buildChatPayload(officialMax.copy(modelName = model), sampleMessages, emptyList())

@@ -240,7 +240,7 @@ fun rememberAgentDirectorRoute(
             runtime.comicReloadJob?.join()
             val chapter = runtime.activeComicChapter
             if (pendingComicChapter != null && (chapter == null || chapter.id != pendingComicChapter ||
-                    chapter.panels.none { it.id == pendingComicPanel })) {
+                    (pendingComicPanel != null && chapter.panels.none { it.id == pendingComicPanel }))) {
                 Toast.makeText(context, "分格已删除或无法加载，请重新搜索", Toast.LENGTH_LONG).show()
                 onComicProjectOpened()
             } else {

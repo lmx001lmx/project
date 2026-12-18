@@ -67,8 +67,8 @@ class ComicScriptAdapterTest {
 
     @Test
     fun unmatchedSceneAndShortCharacterNameAreNotInjected() {
-        val character = CharacterAsset(id = "c", projectId = "p", name = "天")
-        val scene = SceneAsset(id = "s", projectId = "p", name = "宫殿")
+        val character = CharacterAsset(id = "c", projectId = "p", name = "天", roleTag = "", appearancePrompt = "", wardrobePrompt = "")
+        val scene = SceneAsset(id = "s", projectId = "p", name = "宫殿", environmentPrompt = "")
         val chapter = ComicScriptAdapter.buildFallbackComicChapter(
             projectId = "p", chapterId = "ch", chapterTitle = "开篇", chapterText = "天色已晚，雨落在空旷的街头。",
             characters = listOf(character), scenes = listOf(scene)
