@@ -218,7 +218,7 @@ internal fun ComicPanelLightboxDialog(
                     val subtitle = buildList {
                         if (panel.cameraAngle.isNotBlank()) add(panel.cameraAngle)
                         add(panel.aspect.ratioLabel)
-                        add(String.format(Locale.US, "%.1fx", zoomScale))
+                        add(String.format(Locale.US, "%.1fx", zoomState.scale))
                     }.joinToString(" · ")
                     Text(
                         text = subtitle,
@@ -227,14 +227,13 @@ internal fun ComicPanelLightboxDialog(
                     )
                 }
 
-                if (zoomScale > ZOOM_THRESHOLD) {
+                if (zoomState.scale > ZOOM_THRESHOLD) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color.White.copy(alpha = 0.16f))
                             .clickable {
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
+                                zoomState.reset()
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {

@@ -1,6 +1,8 @@
 package com.huangguo.drama.ui.comic
 
 import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -853,16 +855,15 @@ private fun ComicCandidateLightboxDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${comicCandidateQualityLabel(candidate.qualityStatus, candidate.qualityScore)} · ${(zoomScale * 10).roundToInt() / 10f}x",
+                        text = "${comicCandidateQualityLabel(candidate.qualityStatus, candidate.qualityScore)} · ${(zoomState.scale * 10).roundToInt() / 10f}x",
                         color = Color.White.copy(alpha = 0.72f),
                         fontSize = 11.5.sp
                     )
                 }
-                if (zoomScale > 1.01f) {
+                if (zoomState.scale > 1.01f) {
                     TextButton(
                         onClick = {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
+                            zoomState.reset()
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
                     ) {

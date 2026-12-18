@@ -148,6 +148,7 @@ fun ComicPublishCenterDialog(
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
     val visionRequired = requireVision()
+    val busy = isBusy || importInProgress || exportState.running
     ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!busy) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
