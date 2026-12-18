@@ -1328,8 +1328,9 @@ private fun isWithinComicDeliverableDir(file: File, agentComicsDir: File): Boole
 }
 
 suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<File> = runSuspendCatching {
-    require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+    require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
+    val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
+    val chapterLabel = escapeHtml(chapterDisplayLabel(episode.episodeNumber, episode.title))
     val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
     val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
     val charactersById = dao.getCharacters(project.id).map { it.toDomain() }.associateBy { it.id }
@@ -1353,7 +1354,7 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                     writeLine("<head>")
                     writeLine("<meta charset=\"UTF-8\" />")
                     writeLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />")
-                    writeLine("<title>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 图文分镜导演表</title>")
+                    writeLine("<title>${escapeHtml(project.title)} · $chapterLabel 图文分镜表</title>")
                     writeLine("<style>")
                     writeLine("body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0;line-height:1.6;}")
                     writeLine(".header{border-bottom:2px solid #f59e0b;padding-bottom:16px;margin-bottom:24px;}")
@@ -1361,7 +1362,7 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                     writeLine(".meta{font-size:13px;color:#94a3b8;display:flex;flex-wrap:wrap;gap:14px;}")
                     writeLine(".shot-card{display:flex;gap:16px;background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:16px;page-break-inside:avoid;}")
                     writeLine(".thumb{width:220px;min-width:220px;height:132px;border-radius:8px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;border:1px solid #334155;}")
-                    writeLine(".thumb img{width:100%;height:100%;object-fit:cover;}")
+                    writeLine(".thumb img{width:100%;height:100%;object-fit:contain;}")
                     writeLine(".body{flex:1;min-width:0;}")
                     writeLine(".shot-title{font-weight:700;color:#f8fafc;margin-bottom:6px;font-size:15px;}")
                     writeLine(".badges{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}")
@@ -1373,11 +1374,11 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                     writeLine("</head>")
                     writeLine("<body>")
                     writeLine("<div class=\"header\">")
-                    writeLine("<h1>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 ${escapeHtml(episode.title)}</h1>")
+                    writeLine("<h1>${escapeHtml(project.title)} · $chapterLabel</h1>")
                     writeLine("<div class=\"meta\">")
                     writeLine("<span>题材：${escapeHtml(project.genre.label)}</span>")
                     writeLine("<span>画幅：${escapeHtml(project.aspectRatio)}</span>")
-                    writeLine("<span>总镜数：${shots.size} 镜</span>")
+                    writeLine("<span>共 ${shots.size} 格</span>")
                     writeLine("</div>")
                     if (episode.synopsis.isNotBlank()) {
                         writeLine("<p class=\"field\"><span class=\"label\">剧情梗概：</span>${escapeHtml(episode.synopsis)}</p>")
@@ -1404,15 +1405,15 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                                 val mime = resolveInlineImageMimeType(kfFile)
                                 writer.write("<img src=\"data:$mime;base64,")
                                 streamFileAsBase64(kfFile, writer)
-                                writeLine("\" alt=\"镜#${shot.shotIndex}\" />")
+                                writeLine("\" alt=\"格#${shot.shotIndex}\" />")
                             } else {
-                                writeLine("<span>镜 #${shot.shotIndex} 暂无关键帧</span>")
+                                writeLine("<span>格 #${shot.shotIndex} 暂无分镜图</span>")
                             }
                             writeLine("</div>")
                             writeLine("<div class=\"body\">")
                             writeLine("<div class=\"shot-title\">格 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)}</div>")
                             writeLine("<div class=\"badges\">")
-                                                        writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
+                            writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
                             writeLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
                             writeLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
                             writeLine("</div>")
@@ -1429,7 +1430,7 @@ suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result<
                                     val statusText = if (note.resolved) "已解决" else "待返修"
                                     "[${note.tag.label}/$statusText] ${note.comment}"
                                 }
-                                writeLine("<div class=\"field\"><span class=\"label\">导演审片批注：</span>${escapeHtml(notesSummary)}</div>")
+                                writeLine("<div class=\"field\"><span class=\"label\">分镜批注：</span>${escapeHtml(notesSummary)}</div>")
                             }
                             writeLine("</div>")
                             writeLine("</div>")
