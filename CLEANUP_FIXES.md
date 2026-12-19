@@ -63,3 +63,9 @@ CI #272：全模块源码编译完成，共 846 项测试，2 项失败。视觉
 - 预检中的历史服务错误仅为 WARN，不再因活动模型历史熔断而产生 ERROR；模型设置页改为请求记录与清除记录，不再显示冷却倒计时或重置熔断。
 - 本地独立 Kotlin 类型编译及 18 项 JVM 回归通过；覆盖历史熔断迁移、连续失败后请求、并发相同请求、待核销后重试与独立费用凭据。422 个 Kotlin 文件 PSI 检查无语法/命名参数问题，git diff --check 通过。
 - 完整 Android/Compose、Lint、APK 构建以本轮后续 CI 结果为准；以上本地结果不代表真机验收。
+
+### 取消请求限制的远端验收
+
+应用源码 `290bb6e` 对应 [Actions #275](https://github.com/lmx001lmx/project/actions/runs/50416879280) 最终 success。117 份 JUnit XML 共 850 项测试，0 失败、0 错误、0 跳过；Debug、Debug/Release Lint、Release 构建及全部工件上传成功。
+
+[Debug APK 工件](https://github.com/lmx001lmx/project/actions/runs/50416879280/artifacts/17279099948)。旧熔断记录在新版本中自动降为诊断，不需用户清空；相同请求可再次提交并各自记账。尚未进行真机实际生图验证。
