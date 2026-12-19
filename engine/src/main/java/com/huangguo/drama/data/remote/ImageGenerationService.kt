@@ -2135,8 +2135,8 @@ class ImageHostUploader(
     }
 
     /**
-     * 图床上传按上传主机分键熔断，并只对限流/网关类瞬时错误做有界重试。
-     * 熔断只统计一次逻辑上传的最终结果，避免单次故障的多次重试直接打开熔断。
+     * 图床上传按主机记录请求健康状态，并对限流/网关类瞬时错误做有界重试。
+     * 诊断记录保留最终请求结果，不以历史失败阻止后续上传。
      */
     private suspend fun executeUploadCall(
         request: Request,
@@ -2150,7 +2150,6 @@ class ImageHostUploader(
             coroutineContext.ensureActive()
             val permit = if (breaker != null) {
                 breaker.tryAcquireRequest(providerId)
-                    ?: throw AdapterException(503, "图床服务熔断中，请稍后重试（$providerId）")
             } else {
                 null
             }

@@ -882,7 +882,6 @@ class NovelAgentClient(
         val breaker = circuitBreaker ?: return block()
         val provider = endpoint.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" } ?: "agent"
         val permit = breaker.tryAcquireRequest(provider)
-            ?: throw AgentTransportExhaustedException("模型服务熔断中，请稍后重试")
         var success = false
         var fatalReason: String? = null
         try {

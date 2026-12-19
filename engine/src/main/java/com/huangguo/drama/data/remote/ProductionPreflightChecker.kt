@@ -36,7 +36,6 @@ import kotlin.coroutines.coroutineContext
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.UnknownServiceException
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -80,7 +79,7 @@ data class PreflightReport(
 
 /**
  * 真实 API 全链路联调体检引擎：
- * 依次诊断核心生产环节（编剧模型、漫画绘图、熔断健康度、图床外链），
+ * 依次诊断核心生产环节（编剧模型、漫画绘图、服务健康记录、图床外链），
  * 并支持针对漫改项目执行画幅、全书故事圣经与忠实拆章就绪度检查。
  */
 class ProductionPreflightChecker(
@@ -140,10 +139,7 @@ class ProductionPreflightChecker(
         } else {
             emptyList()
         }
-        val circuitBreakerItems = buildCircuitBreakerPreflightItems(
-            circuitBreakerHealths,
-            activeProviderIds(llmConfig, imageConfig, imageHostConfig, agentSlots)
-        )
+        val circuitBreakerItems = buildCircuitBreakerPreflightItems(circuitBreakerHealths)
         val allCloudKeysBlank = llmConfig.apiKey.isBlank() &&
             (imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isBlank())
         val cloudAuthItems = if (allCloudKeysBlank) {
@@ -400,83 +396,24 @@ class ProductionPreflightChecker(
         )
     }
 
-    private fun activeProviderIds(
-        llmConfig: LlmModelConfig,
-        imageConfig: ImageModelConfig,
-        imageHostConfig: ImageHostConfig,
-        agentSlots: PreflightAgentSlots?
-    ): Set<String> = buildSet {
-        if (llmConfig.apiKey.isNotBlank()) {
-            add(
-                llmConfig.providerLabel.trim().ifEmpty {
-                    llmConfig.modelName.trim().ifBlank { "deepseek-chat" }
-                }
-            )
-        }
-        if (imageConfig.providerType != ImageProviderType.LOCAL_KEYFRAME && imageConfig.apiKey.isNotBlank()) {
-            add(imageConfig.providerType.id)
-        }
-        val uploadUrl = when {
-            imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE ->
-                imageHostConfig.uploadUrl.trim().ifBlank { ImageHostUploader.DEFAULT_LITTERBOX_UPLOAD_URL }
-            else -> imageHostConfig.uploadUrl.trim()
-        }
-        uploadUrl.toHttpUrlOrNull()?.host?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let {
-            add("image_host:$it")
-        }
-        listOfNotNull(
-            agentSlots?.director?.profile,
-            agentSlots?.script?.profile,
-            agentSlots?.vision?.profile,
-            agentSlots?.image?.profile
-        ).forEach { profile ->
-            profile.baseUrl.toHttpUrlOrNull()?.let { add("${it.host}:${it.port}") }
-            profile.name.trim().takeIf { it.isNotEmpty() }?.let(::add)
-            profile.modelName.trim().takeIf { it.isNotEmpty() }?.let(::add)
-        }
-    }
-
     private fun buildCircuitBreakerPreflightItems(
-        circuitBreakerHealths: List<ProviderHealthStatus>,
-        activeProviderIds: Set<String> = emptySet()
+        circuitBreakerHealths: List<ProviderHealthStatus>
     ): List<PreflightCheckItem> {
-        val openCircuits = circuitBreakerHealths.filter { it.state == CircuitState.OPEN }
-        if (openCircuits.isEmpty()) return emptyList()
-
-        val providerNames = openCircuits.joinToString("、") { health ->
-            health.providerId.trim().ifBlank { "未知引擎" }
+        val failedProviders = circuitBreakerHealths.filter {
+            it.consecutiveFailures > 0 || it.lastError.isNotBlank() || it.state != CircuitState.CLOSED
         }
-        fun describe(health: ProviderHealthStatus): String {
-            val name = health.providerId.trim().ifBlank { "未知引擎" }
-            val cooldownSec = ((health.remainingCooldownMs + 999L) / 1000L).coerceAtLeast(0L)
-            val errorSuffix = health.lastError.trim()
-                .takeIf { it.isNotEmpty() }
-                ?.let { "，最近错误：$it" }
-                .orEmpty()
-            return "$name（连续失败 ${health.consecutiveFailures} 次，剩余冷却 ${cooldownSec}s$errorSuffix）"
-        }
-        val circuitDetails = openCircuits.joinToString("；") { describe(it) }
-        val normalizedActive = activeProviderIds.map { it.lowercase(Locale.ROOT) }.toSet()
-        val activeOpen = openCircuits.filter { health ->
-            health.providerId.trim().lowercase(Locale.ROOT) in normalizedActive
-        }
-        val activePrefix = if (activeOpen.isNotEmpty()) {
-            "当前配置正在使用且处于冷却熔断态的服务：${activeOpen.joinToString("；") { describe(it) }}；"
-        } else {
-            ""
-        }
-        val blocked = activeOpen.isNotEmpty()
+        if (failedProviders.isEmpty()) return emptyList()
         return listOf(
             PreflightCheckItem(
                 stage = STAGE_CIRCUIT,
-                providerName = providerNames,
-                status = if (blocked) PreflightStatus.ERROR else PreflightStatus.WARN,
-                detail = "${activePrefix}检测到 ${openCircuits.size} 个模型服务处于冷却熔断态（OPEN）：$circuitDetails",
-                actionHint = if (blocked) {
-                    "当前配置命中的服务仍在熔断冷却中，请求会被立即拒绝；请等待冷却结束、检查限流与账户状态，或在熔断面板重置后再批量生成"
-                } else {
-                    "请检查服务限流和账户状态，或等待冷却后重试"
-                }
+                providerName = failedProviders.joinToString("、") { it.providerId.trim().ifBlank { "未知引擎" } },
+                status = PreflightStatus.WARN,
+                detail = failedProviders.joinToString("；") { health ->
+                    val name = health.providerId.trim().ifBlank { "未知引擎" }
+                    val lastError = health.lastError.trim().takeIf { it.isNotEmpty() }?.let { "，最近错误：$it" }.orEmpty()
+                    "$name（连续失败 ${health.consecutiveFailures} 次$lastError）"
+                },
+                actionHint = "仅展示历史请求错误，可直接重试；请根据本次服务响应检查接口配置与账户状态。"
             )
         )
     }
@@ -983,7 +920,7 @@ class ProductionPreflightChecker(
 
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "漫画绘图/参考图"
-        const val STAGE_CIRCUIT = "模型服务熔断"
+        const val STAGE_CIRCUIT = "模型服务健康"
         const val STAGE_IMAGE_HOST = "图床外链"
 
         const val STAGE_LONGFORM_ASPECT = "漫画画幅"

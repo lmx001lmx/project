@@ -178,7 +178,7 @@ class Wave8ModelHubPanelsTest {
 
 
     @Test
-    fun breakerCardOnlyShowsServiceHealthAndResetsCircuitBreaker() {
+    fun serviceRequestCardShowsFailuresWithoutCooldownAndClearsHistory() {
         var resetProviderId: String? = null
 
         val statuses = listOf(
@@ -214,16 +214,16 @@ class Wave8ModelHubPanelsTest {
             }
         }
 
-        composeRule.onNodeWithText("供应商熔断器状态").assertIsDisplayed()
-        composeRule.onNodeWithText("健康 1 · 半开 1 · 熔断 1").assertIsDisplayed()
+        composeRule.onNodeWithText("模型服务请求记录").assertIsDisplayed()
+        composeRule.onNodeWithText("正常记录 1 · 最近失败 2").assertIsDisplayed()
         composeRule.onNodeWithText("seedance").assertIsDisplayed()
-        composeRule.onNodeWithText("冷却熔断").assertIsDisplayed()
-        composeRule.onNodeWithText("半开试探").assertIsDisplayed()
+        composeRule.onNodeWithText("冷却熔断").assertDoesNotExist()
+        composeRule.onNodeWithText("半开试探").assertDoesNotExist()
         composeRule.onNodeWithText("HTTP 429", substring = true).assertIsDisplayed()
 
         composeRule.onNodeWithText("预算", substring = true).assertDoesNotExist()
 
-        composeRule.onAllNodesWithText("重置熔断")[0].performClick()
+        composeRule.onAllNodesWithText("清除记录")[0].performClick()
         composeRule.waitForIdle()
         assertEquals("seedance", resetProviderId)
     }

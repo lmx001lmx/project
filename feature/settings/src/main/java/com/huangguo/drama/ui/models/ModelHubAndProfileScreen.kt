@@ -291,11 +291,11 @@ fun ModelHubAndProfileScreen(
                             providerStatuses = providerHealthStatuses,
                             onResetCircuitBreaker = { providerId ->
                                 onResetProviderCircuit(providerId)
-                                testNotice = "已重置厂商熔断状态：$providerId"
+                                testNotice = "已清除服务请求记录：$providerId"
                             },
                             onResetAllCircuitBreakers = {
                                 onResetProviderCircuit(null)
-                                testNotice = "已重置全部厂商熔断状态"
+                                testNotice = "已清空全部服务请求记录"
                             }
                         )
                     }

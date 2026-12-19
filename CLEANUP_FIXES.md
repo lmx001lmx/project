@@ -54,3 +54,12 @@ CI #272：全模块源码编译完成，共 846 项测试，2 项失败。视觉
 生产源码 `c63f90d` 对应 [Actions #273](https://github.com/lmx001lmx/project/actions/runs/50406837766) 最终 success。
 116 份 JUnit XML 共 846 项测试，0 失败、0 错误、0 跳过；Debug 构建、Debug/Release Lint、Release 构建和 APK/测试/Schema/Lint 工件上传均成功。
 本次经 Git Data API 保留本地原始 commit/tree SHA，使用 force=false 快进 main。设备交互仍未执行；不能将构建通过当作真机验收。
+
+## 取消模型请求熔断与未核销重复提交拦截
+
+- 按用户要求取消本地模型请求熔断：连续失败不再开启冷却，取消半开探针占位；生图、LLM、Agent 与图床的公共请求入口均可继续提交。保留最近错误与连续失败次数作为诊断。
+- 兼容旧持久化 OPEN/HALF_OPEN 状态：只读取失败记录，不恢复冷却或准入限制；无需用户手动重置。
+- 取消 beginDispatch 中相同请求指纹/相同标签的未核销冲突拦截；每次提交持有独立 reservation，历史待核销记录继续可查，未删除账本或伪造已核销状态。
+- 预检中的历史服务错误仅为 WARN，不再因活动模型历史熔断而产生 ERROR；模型设置页改为请求记录与清除记录，不再显示冷却倒计时或重置熔断。
+- 本地独立 Kotlin 类型编译及 18 项 JVM 回归通过；覆盖历史熔断迁移、连续失败后请求、并发相同请求、待核销后重试与独立费用凭据。422 个 Kotlin 文件 PSI 检查无语法/命名参数问题，git diff --check 通过。
+- 完整 Android/Compose、Lint、APK 构建以本轮后续 CI 结果为准；以上本地结果不代表真机验收。

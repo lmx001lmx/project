@@ -19,7 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.data.remote.CircuitState
 import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -31,11 +30,9 @@ fun Wave8CircuitBreakerCard(
     onResetAllCircuitBreakers: (() -> Unit)? = null,
     statusMessage: String? = null
 ) {
-    val openCount = providerStatuses.count { it.state == CircuitState.OPEN }
-    val halfOpenCount = providerStatuses.count { it.state == CircuitState.HALF_OPEN }
-    val closedCount = providerStatuses.count { it.state == CircuitState.CLOSED }
-    val hasTrippedBreaker = openCount > 0 || halfOpenCount > 0 ||
-        providerStatuses.any { it.consecutiveFailures > 0 }
+    val failedCount = providerStatuses.count { it.consecutiveFailures > 0 || it.lastError.isNotBlank() }
+    val healthyCount = providerStatuses.size - failedCount
+    val hasFailureRecords = failedCount > 0
 
     Wave8StudioCard(modifier = modifier) {
         Row(
@@ -45,21 +42,21 @@ fun Wave8CircuitBreakerCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "供应商熔断器状态",
+                    text = "模型服务请求记录",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "健康 $closedCount · 半开 $halfOpenCount · 熔断 $openCount",
+                    text = "正常记录 $healthyCount · 最近失败 $failedCount",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp
                 )
             }
-            if (onResetAllCircuitBreakers != null && hasTrippedBreaker) {
+            if (onResetAllCircuitBreakers != null && hasFailureRecords) {
                 TextButton(onClick = onResetAllCircuitBreakers) {
                     Text(
-                        text = "全部重置",
+                        text = "清空记录",
                         color = Wave8AccentBlue,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -70,7 +67,7 @@ fun Wave8CircuitBreakerCard(
 
         if (providerStatuses.isEmpty()) {
             Text(
-                text = "暂无供应商熔断记录，所有引擎当前处于健康可用状态。",
+                text = "暂无服务请求记录，可以直接发起请求。",
                 color = HuangguoColors.TextMuted,
                 fontSize = 12.sp
             )
@@ -96,12 +93,13 @@ private fun Wave8CircuitBreakerRow(
     status: ProviderHealthStatus,
     onReset: () -> Unit
 ) {
-    val (badgeBg, badgeFg) = when (status.state) {
-        CircuitState.CLOSED -> HuangguoColors.SuccessSoftBg to HuangguoColors.EmeraldDone
-        CircuitState.HALF_OPEN -> HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
-        CircuitState.OPEN -> HuangguoColors.ErrorSoftBg to HuangguoColors.ErrorInk
+    val hasFailures = status.consecutiveFailures > 0 || status.lastError.isNotBlank()
+    val (badgeBg, badgeFg) = if (hasFailures) {
+        HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
+    } else {
+        HuangguoColors.SuccessSoftBg to HuangguoColors.EmeraldDone
     }
-    val canReset = status.state != CircuitState.CLOSED || status.consecutiveFailures > 0
+    val canReset = hasFailures
 
     Column(
         modifier = Modifier
@@ -131,14 +129,14 @@ private fun Wave8CircuitBreakerRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Wave8Badge(
-                    text = status.state.label,
+                    text = if (hasFailures) "最近失败" else "正常记录",
                     background = badgeBg,
                     contentColor = badgeFg
                 )
             }
             if (canReset) {
                 Text(
-                    text = "重置熔断",
+                    text = "清除记录",
                     color = Wave8AccentBlue,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -152,14 +150,8 @@ private fun Wave8CircuitBreakerRow(
             }
         }
 
-        val detailParts = buildList {
-            add("连续失败 ${status.consecutiveFailures} 次")
-            if (status.remainingCooldownMs > 0L) {
-                add("剩余冷却 ${formatCooldownDuration(status.remainingCooldownMs)}")
-            }
-        }
         Text(
-            text = detailParts.joinToString(" · "),
+            text = "连续失败 ${status.consecutiveFailures} 次 · 可直接重试",
             color = HuangguoColors.TextSecondary,
             fontSize = 11.sp
         )

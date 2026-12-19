@@ -1,13 +1,11 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
 
 import com.huangguo.drama.data.BatchCostContext
 import com.huangguo.drama.data.OperationCosts
@@ -25,7 +23,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okio.ByteString.Companion.encodeUtf8
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
@@ -192,25 +189,8 @@ object BudgetLedgerCoordinator {
             requestFingerprint = submission?.requestFingerprint ?: reservation.requestFingerprint,
             attemptFingerprint = submission?.attemptFingerprint ?: reservation.attemptFingerprint)
         withLedgerLock {
-            if (dispatch.requestFingerprint.isNotBlank()) {
-                val fingerprints = setOf(dispatch.requestFingerprint, dispatch.attemptFingerprint) - ""
-                val pending = try {
-                    pendingReservations(File(dispatch.ledgerKey))
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    throw BudgetExceededException("无法核对待核销的模型请求，为避免重复扣费，本次未提交")
-                }
-                val conflict = pending.firstOrNull { item ->
-                    item.id != dispatch.id && item.projectId == dispatch.projectId &&
-                        (item.dispatchStarted || (item.processId == processId && item.requestFingerprint.isNotEmpty())) &&
-                        item.videoShotId.isBlank() && (item.requestFingerprint in fingerprints ||
-                        item.attemptFingerprint in fingerprints || (item.requestFingerprint.isBlank() && item.label == dispatch.label))
-                }
-                if (conflict != null) {
-                    throw BudgetExceededException("同一模型请求正在执行或费用待核实，已阻止重复提交。请稍后查看费用账本（${conflict.id}）")
-                }
-            }
+            // Each explicit submission keeps its own receipt, including identical requests.
+            // Unsettled receipts remain available for reconciliation without blocking retries.
             persist(dispatch)
         }
     }

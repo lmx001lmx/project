@@ -184,10 +184,10 @@ class Wave6PreflightAndReviewNoteTest {
     }
 
     @Test
-    fun `runPreflightCheck emits STAGE_CIRCUIT WARN when circuit breaker has OPEN providers`() = runTest {
+    fun `runPreflightCheck reports historical failures without blocking production`() = runTest {
         val healths = listOf(
             ProviderHealthStatus(
-                providerId = "seedance",
+                providerId = readyImageConfig().providerType.id,
                 state = CircuitState.OPEN,
                 consecutiveFailures = 3,
                 remainingCooldownMs = 45_000L,
@@ -214,15 +214,15 @@ class Wave6PreflightAndReviewNoteTest {
             it.stage == ProductionPreflightChecker.STAGE_CIRCUIT && it.status == PreflightStatus.WARN
         }
         assertTrue(circuitWarnItem != null)
-        assertTrue(circuitWarnItem!!.providerName.contains("seedance"))
-        assertTrue(circuitWarnItem.detail.contains("OPEN"))
-        assertTrue(circuitWarnItem.detail.contains("45s"))
+        assertTrue(circuitWarnItem!!.providerName.contains(readyImageConfig().providerType.id))
+        assertTrue(circuitWarnItem.actionHint.contains("可直接重试"))
+        assertFalse(circuitWarnItem.detail.contains("45s"))
         assertTrue(circuitWarnItem.detail.contains("HTTP 429 rate limit"))
         assertTrue(report.readyForCloudProduction)
     }
 
     @Test
-    fun `runPreflightCheck ignores non-OPEN circuit breaker states and combines length warning with OPEN warn`() = runTest {
+    fun `runPreflightCheck keeps historical failures as warnings alongside length warning`() = runTest {
         val nonOpenHealths = listOf(
             ProviderHealthStatus(
                 providerId = "kling",
@@ -239,7 +239,8 @@ class Wave6PreflightAndReviewNoteTest {
             probeRemote = false,
             circuitBreakerHealths = nonOpenHealths
         )
-        assertEquals(3, cleanReport.items.size)
+        assertEquals(4, cleanReport.items.size)
+        assertTrue(cleanReport.readyForCloudProduction)
 
         val combinedReport = checker.runPreflightCheck(
             imageConfig = readyImageConfig(),

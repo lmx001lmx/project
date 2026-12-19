@@ -2,6 +2,10 @@
 
 > 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」使用远端 GitHub Actions 验证单元测试、Debug 构建、Debug/Release Lint 与 Release 构建。源码提交 `f017bb7` 的 801 项单元测试、Debug 构建、Debug/Release Lint 与 Release 构建已通过远端验收；具体结果见下文。真实生成的 Room v8 Schema 已纳入仓库，v1–v7 历史 Schema 尚未取得，未手写补造。
 
+## 取消模型请求限制（当前改动）
+
+已取消本地熔断冷却和未核销请求指纹冲突拦截，旧熔断快照只保留诊断信息。账本与未核销记录保留，每次请求独立记账；设置页、预检及回归测试同步更新。本地 18 项相关 JVM 测试与 422 个 Kotlin 文件 PSI 检查通过。完整构建结果见 CLEANUP_FIXES.md 本轮验收记录。
+
 ## 最新验收与附件修复
 
 去重与合集顺序修复已推送至 `05e4a24`，对应 [Actions #263](https://github.com/lmx001lmx/project/actions/runs/50372943299) 最终 success：单测/Debug、Lint/Release 和上传步骤均完成。去重细节见 [DEDUPLICATION.md](DEDUPLICATION.md)。

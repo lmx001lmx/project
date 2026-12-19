@@ -15,7 +15,6 @@ internal suspend fun ProviderCircuitBreaker?.withProviderRequest(
 ): HttpCallResult {
     val breaker = this ?: return request()
     val permit = breaker.tryAcquireRequest(providerId)
-        ?: throw AdapterException(503, "模型服务熔断中，请稍后重试 ($providerId)")
     var success = false
     var fatalReason: String? = null
     try {
@@ -51,24 +50,16 @@ data class ProviderHealthStatus(
     val lastError: String
 )
 
+/** Records provider failures for diagnostics without blocking requests. */
 class ProviderCircuitBreaker(
-    private val failureThreshold: Int = DEFAULT_FAILURE_THRESHOLD,
-    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val halfOpenProbeTimeoutMs: Long = DEFAULT_HALF_OPEN_PROBE_TIMEOUT_MS
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
-
     private data class CircuitEntry(
-        var state: CircuitState = CircuitState.CLOSED,
-        var consecutiveFailures: Int = 0,
-        var openUntilMs: Long = 0L,
-        var lastError: String = "",
-        var halfOpenProbeInFlight: Boolean = false,
-        var halfOpenProbeStartedAtMs: Long = 0L,
-        var probeOwner: RequestPermit? = null
+        val consecutiveFailures: Int = 0,
+        val lastError: String = ""
     )
 
-    class RequestPermit(val providerId: String, val probe: Boolean)
+    class RequestPermit(val providerId: String)
 
     @Serializable
     private data class PersistedCircuitEntry(
@@ -103,15 +94,6 @@ class ProviderCircuitBreaker(
         encodeDefaults = true
     }
 
-    private val effectiveFailureThreshold: Int
-        get() = failureThreshold.coerceAtLeast(1)
-
-    private val effectiveCooldownMs: Long
-        get() = cooldownMs.coerceAtLeast(0L)
-
-    private val effectiveHalfOpenProbeTimeoutMs: Long
-        get() = halfOpenProbeTimeoutMs.coerceAtLeast(1L)
-
     fun attachPersistenceFile(file: File) {
         val snapshot = readPersistedSnapshot(file)
         synchronized(lock) {
@@ -122,118 +104,13 @@ class ProviderCircuitBreaker(
         }
     }
 
-    // Keep the slot until the owning attempt finishes or expires, even across dispatcher changes.
-    fun tryAcquireRequest(providerId: String): RequestPermit? {
-        val key = providerId.trim()
-        var persistSnapshot: PersistSnapshot? = null
-        val permit = synchronized(lock) {
-            val (allowed, snapshot) = if (key.isEmpty()) {
-                true to null
-            } else {
-                isAllowingRequestLocked(key)
-            }
-            persistSnapshot = snapshot
-            if (!allowed) return@synchronized null
-            val entry = entries[key]
-            val acquired = RequestPermit(key, entry?.state == CircuitState.HALF_OPEN)
-            if (acquired.probe && entry != null) {
-                entry.probeOwner = acquired
-                entry.halfOpenProbeInFlight = true
-                entry.halfOpenProbeStartedAtMs = clockMs()
-            }
-            acquired
-        }
-        writePersistSnapshot(persistSnapshot)
-        return permit
-    }
+    // A permit is a diagnostic handle, never a concurrency or cooldown gate.
+    fun tryAcquireRequest(providerId: String): RequestPermit = RequestPermit(providerId.trim())
 
     fun finishRequest(permit: RequestPermit, success: Boolean, fatalReason: String? = null) {
-        val persistSnapshot = synchronized(lock) {
-            val entry = entries[permit.providerId]
-            if (permit.probe) {
-                if (entry == null || entry.probeOwner !== permit) return
-                entry.probeOwner = null
-                if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight) {
-                    entry.halfOpenProbeInFlight = false
-                    entry.halfOpenProbeStartedAtMs = 0L
-                }
-            } else if (entry != null && entry.state != CircuitState.CLOSED) {
-                // An older concurrent request cannot settle a newer circuit or probe.
-                return
-            }
-            when {
-                success -> recordSuccessLocked(permit.providerId)
-                fatalReason != null -> recordFatalFailureLocked(permit.providerId, fatalReason)
-                else -> null
-            }
-        }
-        writePersistSnapshot(persistSnapshot)
-    }
-
-    fun isAllowingRequest(providerId: String): Boolean {
-        val key = providerId.trim()
-        if (key.isEmpty()) return true
-        val (allowed, persistSnapshot) = synchronized(lock) {
-            isAllowingRequestLocked(key)
-        }
-        writePersistSnapshot(persistSnapshot)
-        return allowed
-    }
-
-    private fun isAllowingRequestLocked(key: String): Pair<Boolean, PersistSnapshot?> {
-        val entry = entries[key] ?: return true to null
-        val now = clockMs()
-        return when (entry.state) {
-            CircuitState.CLOSED -> true to null
-            CircuitState.OPEN -> {
-                if (now >= entry.openUntilMs) {
-                    entry.state = CircuitState.HALF_OPEN
-                    entry.openUntilMs = 0L
-                    entry.probeOwner = null
-                    entry.halfOpenProbeInFlight = true
-                    entry.halfOpenProbeStartedAtMs = now
-                    true to preparePersistSnapshotLocked(now)
-                } else {
-                    false to null
-                }
-            }
-            CircuitState.HALF_OPEN -> {
-                if (entry.probeOwner != null) {
-                    val elapsed = now - entry.halfOpenProbeStartedAtMs
-                    if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
-                        entry.probeOwner = null
-                        entry.halfOpenProbeInFlight = true
-                        entry.halfOpenProbeStartedAtMs = now
-                        true to null
-                    } else {
-                        false to null
-                    }
-                } else if (entry.halfOpenProbeInFlight) {
-                    val elapsed = now - entry.halfOpenProbeStartedAtMs
-                    if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
-                        entry.halfOpenProbeStartedAtMs = now
-                        true to null
-                    } else {
-                        false to null
-                    }
-                } else {
-                    entry.halfOpenProbeInFlight = true
-                    entry.halfOpenProbeStartedAtMs = now
-                    true to null
-                }
-            }
-        }
-    }
-
-    fun releaseHalfOpenProbe(providerId: String) {
-        val key = providerId.trim()
-        if (key.isEmpty()) return
-        synchronized(lock) {
-            val entry = entries[key] ?: return
-            if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight && entry.probeOwner == null) {
-                entry.halfOpenProbeInFlight = false
-                entry.halfOpenProbeStartedAtMs = 0L
-            }
+        when {
+            success -> recordSuccess(permit.providerId)
+            fatalReason != null -> recordFatalFailure(permit.providerId, fatalReason)
         }
     }
 
@@ -248,14 +125,7 @@ class ProviderCircuitBreaker(
 
     private fun recordSuccessLocked(key: String): PersistSnapshot? {
         if (key.isEmpty()) return null
-        entries[key] = CircuitEntry(
-            state = CircuitState.CLOSED,
-            consecutiveFailures = 0,
-            openUntilMs = 0L,
-            lastError = "",
-            halfOpenProbeInFlight = false,
-            halfOpenProbeStartedAtMs = 0L
-        )
+        entries[key] = CircuitEntry()
         return preparePersistSnapshotLocked(clockMs())
     }
 
@@ -272,19 +142,10 @@ class ProviderCircuitBreaker(
         if (key.isEmpty()) return null
         val now = clockMs()
         val entry = entries.getOrPut(key) { CircuitEntry() }
-        if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
-            entry.state = CircuitState.HALF_OPEN
-            entry.openUntilMs = 0L
-        }
-        entry.consecutiveFailures += 1
-        entry.lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
-        entry.probeOwner = null
-        entry.halfOpenProbeInFlight = false
-        entry.halfOpenProbeStartedAtMs = 0L
-        if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {
-            entry.state = CircuitState.OPEN
-            entry.openUntilMs = now + effectiveCooldownMs
-        }
+        entries[key] = CircuitEntry(
+            consecutiveFailures = (entry.consecutiveFailures.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
+        )
         return preparePersistSnapshotLocked(now)
     }
 
@@ -300,24 +161,22 @@ class ProviderCircuitBreaker(
     fun getStatus(providerId: String): ProviderHealthStatus {
         val key = providerId.trim()
         synchronized(lock) {
-            return readStatusLocked(providerId, key, clockMs())
+            return readStatusLocked(providerId, key)
         }
     }
 
     fun snapshotAllStatuses(providerIds: Collection<String>): List<ProviderHealthStatus> {
         synchronized(lock) {
-            val now = clockMs()
             return providerIds.distinct().map { id ->
-                readStatusLocked(id, id.trim(), now)
+                readStatusLocked(id, id.trim())
             }
         }
     }
 
     fun snapshotTrackedStatuses(): List<ProviderHealthStatus> {
         synchronized(lock) {
-            val now = clockMs()
             return entries.keys.sorted().map { key ->
-                readStatusLocked(key, key, now)
+                readStatusLocked(key, key)
             }
         }
     }
@@ -340,35 +199,14 @@ class ProviderCircuitBreaker(
         writePersistSnapshot(persistSnapshot)
     }
 
-    private fun readStatusLocked(
-        rawProviderId: String,
-        key: String,
-        now: Long
-    ): ProviderHealthStatus {
+    private fun readStatusLocked(rawProviderId: String, key: String): ProviderHealthStatus {
         val entry = entries[key]
-            ?: return ProviderHealthStatus(
-                providerId = rawProviderId,
-                state = CircuitState.CLOSED,
-                consecutiveFailures = 0,
-                remainingCooldownMs = 0L,
-                lastError = ""
-            )
-        val effectiveState = if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
-            CircuitState.HALF_OPEN
-        } else {
-            entry.state
-        }
-        val remaining = if (effectiveState == CircuitState.OPEN) {
-            (entry.openUntilMs - now).coerceAtLeast(0L)
-        } else {
-            0L
-        }
         return ProviderHealthStatus(
             providerId = rawProviderId,
-            state = effectiveState,
-            consecutiveFailures = entry.consecutiveFailures,
-            remainingCooldownMs = remaining,
-            lastError = entry.lastError
+            state = CircuitState.CLOSED,
+            consecutiveFailures = entry?.consecutiveFailures ?: 0,
+            remainingCooldownMs = 0L,
+            lastError = entry?.lastError.orEmpty()
         )
     }
 
@@ -380,90 +218,28 @@ class ProviderCircuitBreaker(
     }
 
     private fun applyPersistedSnapshotLocked(snapshot: PersistedCircuitSnapshot) {
-        val now = clockMs()
         for (item in snapshot.entries) {
             val key = item.providerId.trim()
             if (key.isEmpty() || entries.containsKey(key)) continue
-            val parsedState = runCatching { CircuitState.valueOf(item.state) }.getOrNull() ?: continue
-            when (parsedState) {
-                CircuitState.OPEN -> {
-                    if (item.openUntilMs > now) {
-                        entries[key] = CircuitEntry(
-                            state = CircuitState.OPEN,
-                            consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
-                            openUntilMs = item.openUntilMs,
-                            lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
-                            halfOpenProbeInFlight = false,
-                            halfOpenProbeStartedAtMs = 0L
-                        )
-                    }
-                }
-                CircuitState.HALF_OPEN -> {
-                    entries[key] = CircuitEntry(
-                        state = CircuitState.HALF_OPEN,
-                        consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
-                        openUntilMs = 0L,
-                        lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
-                        halfOpenProbeInFlight = false,
-                        halfOpenProbeStartedAtMs = 0L
-                    )
-                }
-                CircuitState.CLOSED -> {
-                    if (item.consecutiveFailures > 0) {
-                        entries[key] = CircuitEntry(
-                            state = CircuitState.CLOSED,
-                            consecutiveFailures = item.consecutiveFailures,
-                            openUntilMs = 0L,
-                            lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
-                            halfOpenProbeInFlight = false,
-                            halfOpenProbeStartedAtMs = 0L
-                        )
-                    }
-                }
-            }
+            // Import old OPEN/HALF_OPEN snapshots as diagnostics; their cooldown is retired.
+            entries[key] = CircuitEntry(
+                consecutiveFailures = item.consecutiveFailures.coerceAtLeast(0),
+                lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH)
+            )
         }
     }
 
     private fun preparePersistSnapshotLocked(now: Long): PersistSnapshot? {
         val target = persistenceFile ?: return null
         val persistedEntries = entries.entries.mapNotNull { (key, entry) ->
-            when (entry.state) {
-                CircuitState.OPEN -> {
-                    if (entry.openUntilMs <= now) {
-                        null
-                    } else {
-                        PersistedCircuitEntry(
-                            providerId = key,
-                            state = CircuitState.OPEN.name,
-                            consecutiveFailures = entry.consecutiveFailures,
-                            openUntilMs = entry.openUntilMs,
-                            lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
-                        )
-                    }
-                }
-                CircuitState.HALF_OPEN -> {
-                    PersistedCircuitEntry(
-                        providerId = key,
-                        state = CircuitState.HALF_OPEN.name,
-                        consecutiveFailures = entry.consecutiveFailures,
-                        openUntilMs = 0L,
-                        lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
-                    )
-                }
-                CircuitState.CLOSED -> {
-                    if (entry.consecutiveFailures <= 0 && entry.lastError.isEmpty()) {
-                        null
-                    } else {
-                        PersistedCircuitEntry(
-                            providerId = key,
-                            state = CircuitState.CLOSED.name,
-                            consecutiveFailures = entry.consecutiveFailures,
-                            openUntilMs = 0L,
-                            lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
-                        )
-                    }
-                }
-            }
+            if (entry.consecutiveFailures <= 0 && entry.lastError.isEmpty()) null
+            else PersistedCircuitEntry(
+                providerId = key,
+                state = CircuitState.CLOSED.name,
+                consecutiveFailures = entry.consecutiveFailures,
+                openUntilMs = 0L,
+                lastError = entry.lastError
+            )
         }
         val payload = persistenceJson.encodeToString(
             PersistedCircuitSnapshot(
@@ -514,9 +290,6 @@ class ProviderCircuitBreaker(
     }
 
     companion object {
-        const val DEFAULT_FAILURE_THRESHOLD = 3
-        const val DEFAULT_COOLDOWN_MS = 10 * 60_000L
-        const val DEFAULT_HALF_OPEN_PROBE_TIMEOUT_MS = 60_000L
         private const val MAX_ERROR_LENGTH = 240
 
         private val FATAL_ERROR_KEYWORDS = listOf(
