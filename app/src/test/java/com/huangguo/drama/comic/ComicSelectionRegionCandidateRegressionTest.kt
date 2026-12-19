@@ -1140,6 +1140,32 @@ class ComicRegionEditServiceRegressionTest {
     }
 
     @Test
+    fun seedream55NativeEditSendsValidPortraitDimensions() = runBlocking {
+        val (original, mask, generatedB64) = regionFixtures("seedream_native")
+        server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$generatedB64"}]}"""))
+        val service = ImageGenerationService(support, tempFolder.newFolder("seedream_native_out"))
+        val result = service.editPanelRegion(
+            config = config().copy(modelName = "doubao-seedream-5-5-261028", size = "768x1024"),
+            originalReferenceUrl = "https://img.example.invalid/original.png",
+            maskReferenceUrl = null,
+            editInstruction = "修复左上角手部",
+            outputName = "seedream_native_edit",
+            aspectRatio = "3:4",
+            originalImageFile = original,
+            maskImageFile = mask
+        )
+        val request = server.takeRequest()
+        assertEquals("/api/v3/images/edits", request.path)
+        val body = request.body.readUtf8()
+        assertTrue(body.contains("960x1280"))
+        assertFalse(body.contains("768x1024"))
+        assertEquals("MASK_NATIVE", result.editMode)
+        assertTrue(result.outsideMaskPreserved)
+        assertEquals(REGRESSION_RED, readRegressionPng(result.localFile).pixel(15, 15))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun editPanelRegionFallsBackToReferenceRedrawWhenNativeEndpointIsUnsupported() = runBlocking {
         val (original, mask, generatedB64) = regionFixtures("fallback")
         server.enqueue(

@@ -392,14 +392,13 @@ class ImageGenerationService(
             rawSize.equals("960*1280", ignoreCase = true) ||
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
-        if (ratioTrimmed.isEmpty()) {
-            return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
+        val requestedSize = when {
+            comicStaging -> comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
+            ratioTrimmed.isEmpty() -> rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
+            isDefaultOrBlank -> comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
+            else -> rawSize
         }
-        return if (isDefaultOrBlank) {
-            comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
-        } else {
-            rawSize
-        }
+        return modelCompatibleImageSize(config, requestedSize)
     }
 
     // A comic candidate belongs to a task-specific staging directory, never the shared video cache.
@@ -431,8 +430,7 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
-        val effectiveSize = if (comicStaging) (comicImageSize(aspectRatio.orEmpty()) ?: ComicAspectRatio.fromRatio(aspectRatio.orEmpty()).imageSize)
-            else resolveEffectiveSize(config, aspectRatio)
+        val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
             ?.let { ratio -> comicImageSize(ratio)?.let { !isSquareOrPortraitSize(it) }
@@ -510,7 +508,7 @@ class ImageGenerationService(
         val cleanInstruction = editInstruction.trim()
         require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
         val outputFile = keyframeOutputFile(outputName)
-        val effectiveSize = editRegionEffectiveSize(config, aspectRatio)
+        val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val localOriginal = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
         val localMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
@@ -615,13 +613,6 @@ class ImageGenerationService(
             fullFrame = fullFrame,
             fallbackReason = maskNativeFallbackReason
         )
-    }
-
-    private fun editRegionEffectiveSize(config: ImageModelConfig, aspectRatio: String?): String {
-        if (comicStaging) {
-            comicImageSize(aspectRatio.orEmpty())?.let { return it }
-        }
-        return resolveEffectiveSize(config, aspectRatio)
     }
 
     private fun finishRegionEdit(

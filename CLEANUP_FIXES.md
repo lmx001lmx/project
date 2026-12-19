@@ -69,3 +69,11 @@ CI #272：全模块源码编译完成，共 846 项测试，2 项失败。视觉
 应用源码 `290bb6e` 对应 [Actions #275](https://github.com/lmx001lmx/project/actions/runs/50416879280) 最终 success。117 份 JUnit XML 共 850 项测试，0 失败、0 错误、0 跳过；Debug、Debug/Release Lint、Release 构建及全部工件上传成功。
 
 [Debug APK 工件](https://github.com/lmx001lmx/project/actions/runs/50416879280/artifacts/17279099948)。旧熔断记录在新版本中自动降为诊断，不需用户清空；相同请求可再次提交并各自记账。尚未进行真机实际生图验证。
+
+## Seedream 5.5 漫画生图尺寸适配
+
+- 用户模型 `doubao-seedream-5-5-261028` 在 3:4 漫画分格中收到 ShareLLM HTTP 400：旧映射 `768x1024` 共 786432 像素，低于官方自定义尺寸下限 921600 像素。依据：https://docs.volcengine.com/docs/ark/seedream-5-5?lang=zh 。
+- 新增仅匹配 OpenAI 兼容 Seedream 5.5 模型的尺寸策略：把低于下限的旧尺寸按原比例提升到合法像素量，3:4 为 `960x1280`、4:3 为 `1280x960`、21:9 为 `1736x744`；保留已达下限的自定义尺寸与分辨率档位，其他模型保持原行为。
+- 普通生图、漫画暂存分格、局部蒙版编辑和参考重绘统一调用尺寸解析，避免漫画路径直接使用低像素比例表而绕过适配。漫画仍按当前分格比例构图。
+- 本地独立编译实际 ImageGenerationService 与尺寸策略通过，10 项 JVM 回归通过，含普通/暂存生图与参考局绘 HTTP 请求体、全部漫画比例、合法自定义尺寸、模型作用域和互质尺寸上界。另补充 Android 蒙版原生编辑请求体/选区外像素回归，待完整 CI 验证。425 个 Kotlin 文件 PSI 检查无问题，git diff --check 通过。
+- 完整 Android 单测、Lint、APK 构建结果以本轮后续 CI 为准；未向 ShareLLM 发起付费生图，真机实际生成尚未验证。
