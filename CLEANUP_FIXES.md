@@ -77,3 +77,9 @@ CI #272：全模块源码编译完成，共 846 项测试，2 项失败。视觉
 - 普通生图、漫画暂存分格、局部蒙版编辑和参考重绘统一调用尺寸解析，避免漫画路径直接使用低像素比例表而绕过适配。漫画仍按当前分格比例构图。
 - 本地独立编译实际 ImageGenerationService 与尺寸策略通过，10 项 JVM 回归通过，含普通/暂存生图与参考局绘 HTTP 请求体、全部漫画比例、合法自定义尺寸、模型作用域和互质尺寸上界。另补充 Android 蒙版原生编辑请求体/选区外像素回归，待完整 CI 验证。425 个 Kotlin 文件 PSI 检查无问题，git diff --check 通过。
 - 完整 Android 单测、Lint、APK 构建结果以本轮后续 CI 为准；未向 ShareLLM 发起付费生图，真机实际生成尚未验证。
+
+### Seedream 5.5 尺寸适配远端验收
+
+源码 `01268af` 对应 [Actions #277](https://github.com/lmx001lmx/project/actions/runs/50424467118) 最终 success。119 份 JUnit XML 共 861 项测试，0 失败、0 错误、0 跳过；Debug、Debug/Release Lint、Release 构建及全部工件上传成功。新增实际请求体与 Android 蒙版编辑回归已在完整 CI 中通过。
+
+[Debug APK 工件](https://github.com/lmx001lmx/project/actions/runs/50424467118/artifacts/17284181224)。更新后现有 Seedream 5.5 / 3:4 工程无需重新创建，重试分格将请求 `960x1280`。本轮未执行 ShareLLM 付费生图或真机交互验证。

@@ -2,9 +2,9 @@
 
 > 2026-12-18 · 分支 `main` · 「小说 AI 漫画工作台」使用远端 GitHub Actions 验证单元测试、Debug 构建、Debug/Release Lint 与 Release 构建。源码提交 `f017bb7` 的 801 项单元测试、Debug 构建、Debug/Release Lint 与 Release 构建已通过远端验收；具体结果见下文。真实生成的 Room v8 Schema 已纳入仓库，v1–v7 历史 Schema 尚未取得，未手写补造。
 
-## Seedream 5.5 尺寸适配（当前改动）
+## Seedream 5.5 尺寸适配（已验收）
 
-修复 3:4 漫画分格 `768x1024` 低于 Seedream 5.5 像素下限导致的 HTTP 400。普通生图、漫画分格及局绘统一按模型解析尺寸，3:4 调整为 `960x1280`，保持构图比例。其他模型尺寸策略不变。本地 10 项相关 JVM 回归与 425 个 Kotlin 文件 PSI 检查通过，完整验收见 CLEANUP_FIXES.md。
+修复 3:4 漫画分格 `768x1024` 低于 Seedream 5.5 像素下限导致的 HTTP 400。普通生图、漫画分格及局绘统一按模型解析尺寸，3:4 调整为 `960x1280`，保持构图比例。其他模型尺寸策略不变。本地 10 项相关 JVM 回归与 425 个 Kotlin 文件 PSI 检查通过。源码 `01268af` 对应 [Actions #277](https://github.com/lmx001lmx/project/actions/runs/50424467118) 最终 success：861 项测试全部通过，Debug、Debug/Release Lint、Release 及工件上传成功。未执行 ShareLLM 付费生图或真机验证。
 
 ## 取消模型请求限制（已验收）
 
