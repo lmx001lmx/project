@@ -503,6 +503,7 @@ class ComicGenerationPipeline(
         reportStage: suspend (String) -> Unit,
         onRenderProgress: ((done: Int, total: Int) -> Unit)? = null,
         onChapterUpdated: suspend (ComicChapter) -> Unit = {},
+        onRenderedPanel: (String, ComicPanel, Boolean) -> Unit = { _, _, _ -> },
         runPaidChapterStep: suspend (
             tool: String,
             label: String,
@@ -639,7 +640,8 @@ class ComicGenerationPipeline(
                     expectedChapter = checked,
                     panelIds = pendingPanels.mapTo(mutableSetOf()) { it.id },
                     referenceContext = ComicRenderReferenceContext.from(creationCtx),
-                    onProgress = { done, total, _ ->
+                    onProgress = { done, total, panel ->
+                        onRenderedPanel(adapted.id, panel, done == total)
                         onRenderProgress?.invoke(done, total)
                     }
                 )

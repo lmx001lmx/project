@@ -95,6 +95,11 @@ fun QueueRoute(
         taskLogs = taskLogs,
         projects = projects,
         onCancelTask = queue::cancelTask,
+        onRemoveHistory = queue.removeHistory,
+        onRetryGroup = { ids ->
+            retryTasks(batchWorkInfos.filter { it.state == WorkInfo.State.FAILED && it.id.toString() in ids },
+                "任务状态已变化，请刷新队列")
+        },
         onOpenProject = onOpenProject,
         onGoToModelHub = onGoToModelHub,
         onGoToWorkbench = onGoToWorkbench,

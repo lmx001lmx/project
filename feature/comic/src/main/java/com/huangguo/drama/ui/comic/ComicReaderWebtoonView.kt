@@ -78,6 +78,7 @@ internal fun WebtoonStripReaderView(
     initialPanelIndex: Int?,
     initialPageIndex: Int,
     initialOffsetPx: Int,
+    affectedIds: Set<String>,
     markedIds: Set<String>,
     onMark: (ComicPanel) -> Unit,
     bookmarkedPages: Set<Int> = emptySet(),
@@ -288,7 +289,7 @@ internal fun WebtoonStripReaderView(
                     panel = panel,
                     isBusy = isBusy,
                     isBookmarked = panel.panelIndex in bookmarkedPages,
-                    marked = panel.id in markedIds,
+                    affected = panel.id in affectedIds, marked = panel.id in markedIds,
                     onMark = { onMark(panel) },
                     zoom = zoom,
                     onImageClick = {
@@ -331,6 +332,7 @@ private fun WebtoonPanelCard(
     panel: ComicPanel,
     isBusy: Boolean,
     isBookmarked: Boolean,
+    affected: Boolean,
     marked: Boolean,
     onMark: () -> Unit,
     zoom: ComicZoomState,
@@ -424,7 +426,7 @@ private fun WebtoonPanelCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "#${panel.panelIndex + 1}",
+                    text = "#${panel.panelIndex + 1}" + if (affected) " · 分镜差异" else "",
                     color = Color.White,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold

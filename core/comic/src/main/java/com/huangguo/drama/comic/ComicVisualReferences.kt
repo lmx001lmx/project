@@ -68,12 +68,8 @@ data class ComicPanelReferences(
     )
 }
 
-fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, precedingImages: Int = 0): ComicPanelReferences {
-    if (this == null) return ComicPanelReferences(null)
-    val chapterNo = chapter.parentChapterNumber ?: chapter.chapterNumber
-    val panelNo = panel.panelIndex + 1
-    // Panel rules outrank chapter rules. For equal specificity the first listed preset wins.
-    fun rank(scope: String): Int = scope.visualRanges().maxOfOrNull {
+// Panel rules outrank chapter rules. For equal specificity the first listed preset wins.
+private fun String.visualRank(chapterNo: Int, panelNo: Int): Int = visualRanges().maxOfOrNull {
         when {
             chapterNo !in it.chapters -> -1
             it.panels == null -> 1
@@ -81,10 +77,20 @@ fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, pre
             else -> -1
         }
     } ?: 0
+fun ComicCharacterBibleEntry.outfitAt(chapterNo: Int, panelNo: Int): ComicCharacterOutfit? {
+    if (!locked) return null
+    return outfits.filter { it.scope.visualRank(chapterNo, panelNo) > 0 }
+        .maxByOrNull { it.scope.visualRank(chapterNo, panelNo) } ?: defaultOutfit()
+}
+
+fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, precedingImages: Int = 0): ComicPanelReferences {
+    if (this == null) return ComicPanelReferences(null)
+    val chapterNo = chapter.parentChapterNumber ?: chapter.chapterNumber
+    val panelNo = panel.panelIndex + 1
+    fun rank(scope: String) = scope.visualRank(chapterNo, panelNo)
     val resolved = characters.map { entry ->
         if (!entry.locked || entry.outfits.none { it.scope.isNotBlank() }) return@map entry
-        val chosen = entry.outfits.filter { rank(it.scope) > 0 }.maxByOrNull { rank(it.scope) }
-            ?: entry.defaultOutfit()
+        val chosen = entry.outfitAt(chapterNo, panelNo)
         // A seeded portrait often doubles as the default outfit. Don't supply it as a second look.
         val otherLooks = entry.outfits.filter { it != chosen }.map { it.referenceImagePath.trim() }
         fun portrait(path: String) = if (!chosen?.referenceImagePath.isNullOrBlank() && path.trim() in otherLooks) "" else path

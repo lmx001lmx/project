@@ -3,6 +3,9 @@ package com.huangguo.drama.ui.agent
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
+import com.huangguo.drama.data.observeComicShots
+import kotlinx.coroutines.flow.first
+import com.huangguo.drama.data.syncComicShot
 
 /** 将漫画三阶段工作台的回调装配到当前会话的运行时方法上。 */
 internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks = ComicStudioCallbacks(
@@ -25,6 +28,15 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     canUndo = { cid -> comicBookStore?.canUndo(pid, cid) == true },
     canRedo = { cid -> comicBookStore?.canRedo(pid, cid) == true },
     loadSnapshots = { cid -> comicBookStore?.listSnapshots(pid, cid).orEmpty() },
+    loadProjectShots = { repository.observeProjectShots(pid).first() },
+    observeShots = repository::observeComicShots,
+    syncShot = { expected, report, request ->
+        fun current() = isCurrent() && pid == expected.projectId && !isComicBusy &&
+            activeComicChapter?.let { it.id == expected.id && it.createdAtMs == expected.createdAtMs } == true
+        check(current()) { "作品已切换或正在执行任务" }
+        repository.syncComicShot(expected, report, request)
+        if (current()) reloadComicChapters(expected.id)
+    },
     onSaveRepairNote = { chapter, id, note -> saveRepairNote(chapter, id, note) },
     onPlaceBubbles = { placeChapterBubbles(it) },
     onUndo = { undoComic() },

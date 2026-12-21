@@ -76,6 +76,8 @@ fun HuangguoRootApp(
     agentSkillStore: AgentSkillStore? = null,
     pendingSharedText: String? = null,
     onSharedTextConsumed: (String) -> Unit = {},
+    comicLink: com.huangguo.drama.comic.ComicLink? = null,
+    onComicLinkConsumed: (com.huangguo.drama.comic.ComicLink) -> Unit = {},
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -241,6 +243,30 @@ fun HuangguoRootApp(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    LaunchedEffect(comicLink) {
+        val link = comicLink ?: return@LaunchedEffect
+        runCatchingCancellable {
+            val core = checkNotNull(agentCore) { "漫画工坊未初始化" }
+            val project = withContext(Dispatchers.IO) {
+                val target = checkNotNull(repository.observeProject(link.project).first()) { "作品不存在" }
+                check(!repository.isProjectTrashed(link.project)) { "作品已移入回收站" }
+                val chapter = checkNotNull(comicBookStore?.loadChapter(link.project, link.chapter)) { "漫画话次不存在" }
+                check(link.panel == null || chapter.panels.any { it.id == link.panel }) { "分格不存在" }
+                target
+            }
+            if (core.sessionState.value.projectId != project.id) {
+                check(!core.sessionState.value.isRunning) { "请先暂停导演任务再切换作品" }
+                core.switchProjectSession(project.id, project.title)
+            }
+            check(core.sessionState.value.projectId == project.id) { "无法切换作品" }
+            pendingComicProject = project.id
+            pendingComicChapter = link.chapter
+            pendingComicPanel = link.panel
+            navigateTopTab(TopTab.DIRECTOR.route)
+        }.onFailure { backgroundNotice = it.message ?: "无法打开漫画链接" }
+        onComicLinkConsumed(link)
     }
 
     @Composable

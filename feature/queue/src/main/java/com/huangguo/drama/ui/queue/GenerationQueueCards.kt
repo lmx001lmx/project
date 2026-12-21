@@ -68,6 +68,7 @@ internal fun QueueActiveTaskCard(
     onPauseActiveBatch: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: ((String) -> Unit)?,
+    onRemoveHistory: ((String) -> Unit)?,
     onOpenProject: (String) -> Unit
 ) {
     val clamped = task.progressPercent.coerceIn(0, 100)
@@ -251,8 +252,14 @@ internal fun QueueActiveTaskCard(
             }
         }
 
-        if (task.projectId.isNotBlank()) {
-            Text("打开项目", modifier = Modifier.clickable { onOpenProject(task.projectId) }.padding(vertical = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (task.projectId.isNotBlank()) {
+                Text("打开项目", modifier = Modifier.clickable { onOpenProject(task.projectId) }.padding(vertical = 8.dp))
+            }
+            if (onRemoveHistory != null && task.canRemoveHistory()) {
+                Text("移除本条历史", modifier = Modifier.testTag("queue_remove_${task.id}")
+                    .clickable { onRemoveHistory(task.id) }.padding(vertical = 8.dp))
+            }
         }
         LinearProgressIndicator(
             progress = { clamped / 100f },

@@ -165,6 +165,7 @@ fun AgentDirectorScreen(
     isComicBusy: Boolean = false,
     openComicExport: Boolean = false,
     openComicPanel: String? = null,
+    openComicChapter: String? = null,
     onComicProjectOpened: () -> Unit = {},
     comicStatusMessage: String = "",
     onCreateComicRequest: suspend (ComicCreationRequest) -> Unit,
@@ -377,14 +378,14 @@ fun AgentDirectorScreen(
             }
         }
     }
-    LaunchedEffect(openComicExport, openComicPanel, isComicBusy) {
-        if ((openComicExport || openComicPanel != null) && !isComicBusy) {
+    LaunchedEffect(openComicExport, openComicPanel, openComicChapter, isComicBusy) {
+        if ((openComicExport || openComicPanel != null || openComicChapter != null) && !isComicBusy) {
             if (activeComic == null && comicStatusMessage.isNotBlank()) {
                 Toast.makeText(context, comicStatusMessage, Toast.LENGTH_LONG).show()
                 onComicProjectOpened()
             } else {
                 openComicEntry()
-                if (currentChapters.isEmpty() && activeComic == null) onComicProjectOpened()
+                if (openComicChapter != null || (currentChapters.isEmpty() && activeComic == null)) onComicProjectOpened()
             }
         }
     }
@@ -681,11 +682,29 @@ fun AgentDirectorScreen(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
+                    com.huangguo.drama.ui.components.StudioColumns(Modifier.fillMaxSize().padding(innerPadding), rail = {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp)) {
+                            item {
+                                Text("导演工作台", fontWeight = FontWeight.Bold)
+                                TextButton(onClick = { showBibleSheet = true }) { Text("设定集与人物图谱") }
+                                TextButton(enabled = !busy, onClick = openComicEntry) { Text("漫画作品") }
+                            }
+                            items(currentChapters, key = { "chapter:${it.id}" }) { chapter ->
+                                TextButton(enabled = !busy, onClick = {
+                                    focusManager.clearFocus()
+                                    initialComicTarget = null
+                                    onSelectComicChapter(chapter.id)
+                                    activeSubPage = AgentSubPage.COMIC_READER
+                                }) { Text("第${chapter.chapterNumber}话 · ${chapter.title}", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            }
+                            item { Text("项目", fontWeight = FontWeight.Bold) }
+                            items(projects, key = { "project:${it.id}" }) { project ->
+                                TextButton(enabled = !busy && project.id != sessionState.projectId,
+                                    onClick = { onSelectProject(project.id) }) { Text(project.title) }
+                            }
+                        }
+                    }) {
+                    Box(Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -812,6 +831,7 @@ fun AgentDirectorScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1004,6 +1024,8 @@ fun AgentDirectorScreen(
 
     if (showBibleSheet) {
         AgentNovelBibleSheet(
+            studio = comicStudioCallbacks,
+            onEditOutfits = { showBibleSheet = false; showComicBibleFromDirector = true },
             activeProject = activeProject,
             characters = characters,
             scenes = scenes,

@@ -102,6 +102,7 @@ internal fun MangaPageReaderView(
     onChangePageLayout: (Int, ComicPageLayoutTemplate) -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    affectedIds: Set<String>,
     markedIds: Set<String>,
     onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
@@ -242,6 +243,7 @@ internal fun MangaPageReaderView(
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
+                affectedIds = affectedIds,
                 markedIds = markedIds,
                 onMark = onMark,
                 onReviewPanel = onReviewPanel,
@@ -403,6 +405,7 @@ private fun MangaSinglePageContent(
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    affectedIds: Set<String>,
     markedIds: Set<String>,
     onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
@@ -529,7 +532,7 @@ private fun MangaSinglePageContent(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "第 ${panel.panelIndex + 1} 格（${panel.bubbles.size} 气泡）",
+                                text = "第 ${panel.panelIndex + 1} 格（${panel.bubbles.size} 气泡）" + if (panel.id in affectedIds) " · 分镜差异" else "",
                                 color = HuangguoColors.TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
@@ -635,7 +638,7 @@ private fun MangaSinglePageContent(
                             )
                         },
                         onEditClick = { onPanelEditClick(panel) },
-                        marked = panel.id in markedIds, onMark = { onMark(panel) },
+                        affected = panel.id in affectedIds, marked = panel.id in markedIds, onMark = { onMark(panel) },
                         modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
                             .size(maxWidth * (rect.width / 1080f), maxHeight * (rect.height / 1500f))
                     )
@@ -668,7 +671,7 @@ private fun MangaSinglePageContent(
                                 )
                             },
                             onEditClick = { onPanelEditClick(panel) },
-                            marked = panel.id in markedIds, onMark = { onMark(panel) },
+                            affected = panel.id in affectedIds, marked = panel.id in markedIds, onMark = { onMark(panel) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(180.dp)
@@ -692,6 +695,7 @@ private fun MangaGridPreviewCell(
     zoom: ComicZoomState,
     onImageTap: (Offset) -> Unit,
     onEditClick: () -> Unit,
+    affected: Boolean,
     marked: Boolean,
     onMark: () -> Unit,
     modifier: Modifier = Modifier,
@@ -754,7 +758,7 @@ private fun MangaGridPreviewCell(
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "#${panel.panelIndex + 1}",
+                    text = "#${panel.panelIndex + 1}" + if (affected) " · 分镜差异" else "",
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold

@@ -63,6 +63,8 @@ internal fun ComicReaderTopBar(
     isCurrentPageBookmarked: Boolean,
     activePageIndex: Int,
     onOpenStoryboard: () -> Unit,
+    differenceCount: Int?,
+    onOpenDifferences: () -> Unit,
     onOpenRepairs: () -> Unit,
     onOpenWorks: () -> Unit,
     onOpenExport: () -> Unit,
@@ -259,6 +261,7 @@ internal fun ComicReaderTopBar(
                     label = "待修 ${chapter.repairNotes.size}", enabled = true,
                     filled = chapter.repairNotes.isNotEmpty(), onClick = onOpenRepairs
                 )
+                if (differenceCount != null) ReaderActionPill("分镜差异 $differenceCount", true, differenceCount > 0, onOpenDifferences)
                 if (missingCount != null && missingCount > 0) {
                     ReaderActionPill(
                         label = "继续出图 $missingCount 格",

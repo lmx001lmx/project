@@ -1259,6 +1259,26 @@ class ComicBookStore(
         writeChapterLocked(targetFile, updated, invalidate = true)
     }
 
+    fun applyStoryboardPanel(expected: ComicChapter, draft: ComicPanel): ComicChapter = lock.withLock {
+        val live = checkNotNull(loadChapter(expected.projectId, expected.id)) { "漫画已删除" }
+        check(matchesExpectedChapter(live, expected) && live.shotLinks == expected.shotLinks && draft.id in live.shotLinks) {
+            "分格或关联已变化，请重新核对"
+        }
+        checkNotNull(updatePanel(live.projectId, live.id, draft.id, live.createdAtMs) { it.mergeEditorDraft(it, draft) })
+    }
+
+    fun bindStoryboardShot(expected: ComicChapter, panelId: String, shotId: String?): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画已删除" }
+        check(matchesExpectedChapter(live, expected) && live.shotLinks == expected.shotLinks) { "分镜关联已变化，请重新核对" }
+        require(live.panels.count { it.id == panelId } == 1)
+        val links = live.shotLinks - panelId
+        if (shotId != null) require(shotId.isNotBlank() && shotId !in links.values) { "分镜已关联其他格" }
+        val bound = live.copy(shotLinks = if (shotId == null) links else links + (panelId to shotId))
+        writeFileAtomically(file, json.encodeToString(ComicChapter.serializer(), bound), task = null)
+        bound
+    }
+
     /** Reader annotations are independent of image approval, rendered media and edit history. */
     fun updateRepairNote(expected: ComicChapter, panelId: String, note: String?): ComicChapter = lock.withLock {
         val file = chapterJsonFile(expected.projectId, expected.id)
@@ -2198,7 +2218,7 @@ class ComicBookStore(
             pages = this.pages.map { it.copy(renderedPagePath = "") }, exportedStripPaths = emptyList(), exportOptionsKey = "",
             exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", createdAtMs = 0, updatedAtMs = 0, exportedVersion = null,
             lastReadPageIndex = 0, lastReadPanelOffsetPx = 0, bookmarkedPageIndices = emptyList(),
-            repairNotes = emptyMap(), contentVersion = 0, lastProductionBatchId = "")
+            repairNotes = emptyMap(), shotLinks = emptyMap(), contentVersion = 0, lastProductionBatchId = "")
         val changed = invalidate || overflow || (!publishing && prior != null && prior.content() != chapter.content())
         val version = (prior?.contentVersion ?: chapter.contentVersion) + if (changed) 1 else 0
         val basePanels = if (overflow) syncPanelIndices(chapter.panels, pages) else chapter.panels
@@ -2224,6 +2244,9 @@ class ComicBookStore(
                 saved = saved.copy(fidelityReport = null)
             }
             saved = saved.withReadingProgressFrom(prior)
+        } else if (prior != null) {
+            // A stale export or metadata-only save cannot undo an explicit association.
+            saved = saved.copy(shotLinks = prior.shotLinks)
         }
         return saved.copy(lastProductionBatchId = task?.batch?.batchId
             ?: if (changed) "" else prior?.lastProductionBatchId.orEmpty())

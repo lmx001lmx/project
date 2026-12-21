@@ -1,0 +1,154 @@
+package com.huangguo.drama.data
+
+import com.huangguo.drama.comic.*
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.domain.model.StoryboardShot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+enum class SyncField(val label: String) { DIALOGUE("台词"), NARRATION("旁白"), CAST("角色绑定") }
+enum class SyncDirection { BIND, UNBIND, TO_COMIC, TO_ROOM }
+
+data class ShotDifference(val field: SyncField, val room: String, val comic: String)
+data class PanelComparison(val panel: ComicPanel, val shot: StoryboardShot?, val linked: Boolean,
+    val differences: List<ShotDifference>, val warning: String = "") {
+    val affected get() = differences.isNotEmpty() || warning.isNotBlank()
+}
+data class SyncRequest(val panelId: String, val shotId: String?, val direction: SyncDirection, val field: SyncField? = null)
+
+private fun ComicSpeechBubble.belongsTo(field: SyncField) = when (field) {
+    SyncField.DIALOGUE -> type != ComicBubbleType.NARRATION && type != ComicBubbleType.SFX
+    SyncField.NARRATION -> type == ComicBubbleType.NARRATION
+    SyncField.CAST -> false
+}
+
+private fun ComicPanel.lettering(field: SyncField) = bubbles.filter { it.belongsTo(field) }.joinToString("\n") { it.text }
+
+/** Update text in place where possible, keeping IDs, speakers, tails, lettering and unrelated layers. */
+private fun ComicPanel.replaceText(field: SyncField, text: String): List<ComicSpeechBubble> {
+    val lines = if (text.isEmpty()) emptyList() else text.split('\n')
+    val count = bubbles.count { it.belongsTo(field) }
+    var index = 0
+    return buildList {
+        for (bubble in bubbles) {
+            if (!bubble.belongsTo(field)) add(bubble)
+            else if (index < lines.size) {
+                // Keep additional lines in the final bubble rather than inventing new speakers.
+                add(bubble.copy(text = if (index == count - 1) lines.drop(index).joinToString("\n") else lines[index]))
+                index++
+            }
+        }
+        if (count == 0 && text.isNotEmpty()) add(ComicSpeechBubble("sync_${UUID.randomUUID()}", text = text,
+            type = if (field == SyncField.NARRATION) ComicBubbleType.NARRATION else ComicBubbleType.SPEECH))
+    }
+}
+
+data class ComicShotReport(
+    val episodeId: String?, val shots: List<StoryboardShot>, val names: Map<String, String>, val error: String = ""
+) {
+    private val byName = names.keys.groupBy { names.getValue(it).trim() }
+    private val byId = shots.associateBy { it.id }
+    private fun cast(shot: StoryboardShot) = shot.characterIds.map { names[it]?.trim() ?: "未知角色[$it]" }
+    private fun ids(values: List<String>) = values.map { name ->
+        checkNotNull(byName[name.trim()]?.singleOrNull()?.takeIf { name.isNotBlank() }) { "角色「$name」缺失或重名，请先核对设定" }
+    }.distinct()
+
+    fun compare(chapter: ComicChapter): List<PanelComparison> {
+        val linkedIds = chapter.shotLinks.values.toSet()
+        return chapter.panels.sortedBy { it.panelIndex }.mapIndexed { index, panel ->
+            val link = chapter.shotLinks[panel.id]
+            val shot = if (link != null) byId[link] else shots.getOrNull(index)?.takeIf {
+                chapter.subEpisodeIndex == null && it.id !in linkedIds
+            }
+            val changes = buildList {
+                if (shot != null) {
+                    fun diff(field: SyncField, value: String) {
+                        val local = panel.lettering(field)
+                        if (value != local) add(ShotDifference(field, value, local))
+                    }
+                    diff(SyncField.DIALOGUE, shot.dialogue)
+                    diff(SyncField.NARRATION, shot.narration)
+                    val room = cast(shot)
+                    if (room.toSet() != panel.characterNames.map { it.trim() }.toSet())
+                        add(ShotDifference(SyncField.CAST, room.joinToString("、"), panel.characterNames.joinToString("、")))
+                }
+            }
+            val warning = when {
+                link != null && shot == null -> "原分镜已删除或移出本章"
+                shot == null && shots.isEmpty() -> ""
+                shot == null -> "没有对应分镜，请手动关联"
+                shot.characterIds.any { names[it].isNullOrBlank() || byName[names[it]?.trim()]?.size != 1 } -> "角色缺失或重名"
+                else -> ""
+            }
+            PanelComparison(panel, shot, link != null, changes, warning)
+        }
+    }
+
+    fun applyToComic(panel: ComicPanel, shot: StoryboardShot, field: SyncField): ComicPanel {
+        val draft = when (field) {
+            SyncField.CAST -> {
+                val values = cast(shot)
+                check(ids(values) == shot.characterIds.distinct()) { "无法唯一解析角色" }
+                panel.copy(characterNames = values.distinct())
+            }
+            else -> panel.copy(bubbles = panel.replaceText(field, if (field == SyncField.DIALOGUE) shot.dialogue else shot.narration))
+        }
+        return panel.mergeEditorDraft(panel, draft)
+    }
+
+    fun applyToRoom(panel: ComicPanel, shot: StoryboardShot, field: SyncField) = when (field) {
+        SyncField.CAST -> shot.copy(characterIds = ids(panel.characterNames))
+        SyncField.DIALOGUE -> shot.copy(dialogue = panel.lettering(field))
+        SyncField.NARRATION -> shot.copy(narration = panel.lettering(field))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+fun DramaRepository.observeComicShots(chapter: ComicChapter): Flow<ComicShotReport> {
+    val pid = chapter.projectId
+    val number = chapter.parentChapterNumber ?: chapter.chapterNumber
+    return dao.observeEpisodeSummaries(pid).map { rows -> rows.singleOrNull { it.episodeNumber == number }?.id }
+        .distinctUntilChanged().flatMapLatest { eid ->
+            if (eid == null) flowOf(ComicShotReport(null, emptyList(), emptyMap(), "第 $number 章不存在或章号重复"))
+            else combine(observeEpisodeShots(eid), observeCharacters(pid)) { shots, cast ->
+                ComicShotReport(eid, shots.filter { it.projectId == pid }.sortedBy { it.shotIndex }, cast.associate { it.id to it.name })
+            }
+        }.catch { emit(ComicShotReport(null, emptyList(), emptyMap(), "读取分镜失败：${it.message}")) }
+        .flowOn(Dispatchers.IO)
+}
+
+/** Only one side is written per action. Never hold a file lock while suspending on Room. */
+suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicShotReport, request: SyncRequest): ComicChapter =
+    withContext(Dispatchers.IO) {
+        val pid = expected.projectId
+        requireRoomTransaction {
+            requireProductionAllowed(pid)
+            val live = checkNotNull(comicBookStore.loadChapter(pid, expected.id)) { "漫画已删除" }
+            check(live.createdAtMs == expected.createdAtMs && live.contentVersion == expected.contentVersion &&
+                live.shotLinks == expected.shotLinks && live.panels == expected.panels) { "漫画已变化，请重新核对" }
+            val panel = live.panels.single { it.id == request.panelId }
+            if (request.direction == SyncDirection.UNBIND) return@requireRoomTransaction comicBookStore.bindStoryboardShot(live, panel.id, null)
+            val eid = checkNotNull(dao.getEpisodeSummaries(pid).singleOrNull {
+                it.episodeNumber == (live.parentChapterNumber ?: live.chapterNumber)
+            }?.id) { "原著章节已变化" }
+            val shot = checkNotNull(request.shotId?.let { dao.getShot(it)?.toDomain() }) { "分镜已删除" }
+            check(eid == report.episodeId && shot.episodeId == eid && shot.projectId == pid &&
+                report.shots.singleOrNull { it.id == shot.id } == shot &&
+                dao.getCharacters(pid).associate { it.id to it.name } == report.names) { "分镜或角色已变化，请重新核对" }
+            if (request.direction == SyncDirection.BIND) return@requireRoomTransaction comicBookStore.bindStoryboardShot(live, panel.id, shot.id)
+            check(live.shotLinks[panel.id] == shot.id) { "请先确认关联" }
+            val field = requireNotNull(request.field)
+            if (request.direction == SyncDirection.TO_ROOM) {
+                checkNotNull(saveShotEditableFields(report.applyToRoom(panel, shot, field)))
+                val latest = checkNotNull(comicBookStore.loadChapter(pid, expected.id)) { "漫画已删除" }
+                check(latest.createdAtMs == live.createdAtMs && latest.contentVersion == live.contentVersion &&
+                    latest.panels == live.panels && latest.shotLinks == live.shotLinks) { "漫画已变化，已撤销剧本写入" }
+                latest
+            } else {
+                comicBookStore.applyStoryboardPanel(live, report.applyToComic(panel, shot, field))
+            }
+        }
+    }

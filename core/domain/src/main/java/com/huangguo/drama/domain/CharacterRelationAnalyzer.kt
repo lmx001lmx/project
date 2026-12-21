@@ -15,7 +15,9 @@ data class CharacterFrequencyStat(
     val characterName: String,
     val shotCount: Int,
     val episodeCount: Int,
-    val topPartners: List<CharacterCoOccurrence>
+    val topPartners: List<CharacterCoOccurrence>,
+    val partners: List<CharacterCoOccurrence> = topPartners,
+    val shotsByEpisode: Map<String, Int> = emptyMap()
 )
 
 data class CharacterCastAnalytics(
@@ -26,7 +28,7 @@ data class CharacterCastAnalytics(
     val summaryText: String
 )
 
-data class ComicPanelCast(val chapterId: String, val names: List<String>)
+data class ComicPanelCast(val chapterId: String, val names: List<String>, val characterIds: List<String> = emptyList())
 
 object CharacterRelationAnalyzer {
     private data class Appearance(val episodeId: String, val characterIds: List<String>)
@@ -57,7 +59,7 @@ object CharacterRelationAnalyzer {
                     id
                 }
             }
-            Appearance(panel.chapterId, ids)
+            Appearance(panel.chapterId, ids + panel.characterIds)
         }
         return aggregate(characters, appearances, emptySet(), extraIds.entries.associate { it.value to it.key }, "格")
     }
@@ -73,7 +75,7 @@ object CharacterRelationAnalyzer {
         val nameById = uniqueCharacters.associate { it.id to it.name.ifBlank { it.id } }
 
         val shotCounts = mutableMapOf<String, Int>()
-        val episodeSets = mutableMapOf<String, MutableSet<String>>()
+        val episodeCounts = mutableMapOf<String, MutableMap<String, Int>>()
         val coOccurrences = mutableMapOf<String, MutableMap<String, Int>>()
 
         for (shot in shots) {
@@ -93,7 +95,8 @@ object CharacterRelationAnalyzer {
             for (charId in distinctCharacterIds) {
                 shotCounts[charId] = (shotCounts[charId] ?: 0) + 1
                 if (episodeKey != null) {
-                    episodeSets.getOrPut(charId) { mutableSetOf() }.add(episodeKey)
+                    val counts = episodeCounts.getOrPut(charId) { mutableMapOf() }
+                    counts[episodeKey] = (counts[episodeKey] ?: 0) + 1
                 }
             }
 
@@ -117,7 +120,7 @@ object CharacterRelationAnalyzer {
             .map { charId ->
                 val charName = displayName(charId)
                 val partnerCounts = coOccurrences[charId].orEmpty()
-                val topPartners = partnerCounts.entries
+                val partners = partnerCounts.entries
                     .map { (partnerId, sharedCount) ->
                         CharacterCoOccurrence(
                             partnerId = partnerId,
@@ -130,14 +133,15 @@ object CharacterRelationAnalyzer {
                             .thenBy { it.partnerId }
                             .thenBy { it.partnerName }
                     )
-                    .take(MAX_TOP_PARTNERS)
 
                 CharacterFrequencyStat(
                     characterId = charId,
                     characterName = charName,
                     shotCount = shotCounts[charId] ?: 0,
-                    episodeCount = episodeSets[charId]?.size ?: 0,
-                    topPartners = topPartners
+                    episodeCount = episodeCounts[charId]?.size ?: 0,
+                    topPartners = partners.take(MAX_TOP_PARTNERS),
+                    partners = partners,
+                    shotsByEpisode = episodeCounts[charId].orEmpty()
                 )
             }
             .sortedWith(

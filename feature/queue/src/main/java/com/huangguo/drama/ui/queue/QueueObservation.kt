@@ -197,7 +197,8 @@ class QueueState internal constructor(
     internal val scope: CoroutineScope,
     internal val notices: MutableState<String?>,
     private val context: Context,
-    private val pendingPauses: MutableSet<String>
+    private val pendingPauses: MutableSet<String>,
+    val removeHistory: (String) -> Unit
 ) {
     private var backgroundNotice by notices
 
@@ -277,13 +278,19 @@ fun rememberQueueState(
 ): QueueState {
     val context = LocalContext.current
 
-    val batchWorkInfos by remember(context) {
+    val allWork by remember(context) {
         runCatchingCancellable {
             WorkManager.getInstance(context)
                 .getWorkInfosByTagFlow(BatchGenerationWorker::class.java.name)
         }.getOrElse { flowOf(emptyList()) }
     }.collectAsState(initial = emptyList())
 
+    // WorkManager cannot prune by ID. Hide the exact UUID, not the reusable batch name.
+    val history = remember(context) { QueueHistory(context) }
+    var removed by remember(history) { mutableStateOf(history.removed()) }
+    val batchWorkInfos = remember(allWork, removed) {
+        allWork.filterNot { it.state.isFinished && it.id.toString() in removed }
+    }
     val episodeTitleById by repository.queueEpisodeTitles.collectAsState(initial = emptyMap())
     val projectTitleById = remember(projects) {
         projects.associate { it.id to it.title }
@@ -331,7 +338,26 @@ fun rememberQueueState(
     }
 
     val pendingPauses = remember { mutableSetOf<String>() }
-    return remember(queueTasks, batchWorkInfos, backgroundPolicy, scope, notices, context) {
-        QueueState(queueTasks, batchWorkInfos, backgroundPolicy, scope, notices, context, pendingPauses)
+    return remember(queueTasks, allWork, removed, backgroundPolicy, scope, notices, context) {
+        QueueState(queueTasks, batchWorkInfos, backgroundPolicy, scope, notices, context, pendingPauses) { id ->
+            val task = queueTasks.singleOrNull { it.id == id && it.canRemoveHistory() }
+            if (task != null) {
+                removed = history.remove(task, allWork.mapTo(hashSetOf()) { it.id.toString() })
+                notices.value = "已移除这条本地历史，断点和费用日志不变"
+            }
+        }
+    }
+}
+
+
+class QueueHistory(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("queue_history", Context.MODE_PRIVATE)
+    fun removed(): Set<String> = prefs.getStringSet("removed", emptySet()).orEmpty().toSet()
+
+    fun remove(task: QueueTaskItem, knownIds: Set<String>): Set<String> {
+        require(task.canRemoveHistory() && task.id in knownIds)
+        val ids = removed().intersect(knownIds) + task.id
+        prefs.edit().putStringSet("removed", ids).apply()
+        return ids
     }
 }

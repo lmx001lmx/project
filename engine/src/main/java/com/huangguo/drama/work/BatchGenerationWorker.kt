@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.app.PendingIntent
+import com.huangguo.drama.comic.ComicLink
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
@@ -667,6 +669,7 @@ class BatchGenerationWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    @Volatile private var comicTarget: ComicLink? = null
     private val foregroundThrottle = ForegroundUpdateThrottle(FOREGROUND_UPDATE_MIN_INTERVAL_MS)
 
     private fun resolveCurrentNotificationKey(mode: String?): String {
@@ -715,6 +718,13 @@ class BatchGenerationWorker(
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(100, clampedProgress, clampedProgress <= 0)
+        comicTarget?.let { target ->
+            val intent = Intent(Intent.ACTION_VIEW, target.uri())
+                .setClassName(applicationContext, "com.huangguo.drama.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            notificationBuilder.setContentIntent(PendingIntent.getActivity(applicationContext, id.hashCode(), intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
         if (cancelPendingIntent != null) {
             notificationBuilder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
@@ -1894,6 +1904,7 @@ class BatchGenerationWorker(
                             budget.verify()
                             repository.requireProductionAllowed(projectId)
 
+                            comicTarget = null
                             val resultChapter = pipeline.executeBatchChapterLifecycle(
                                 projectId = projectId,
                                 input = input,
@@ -1907,7 +1918,21 @@ class BatchGenerationWorker(
                                 imageCostCny = imageCost,
                                 modelDisplayLabel = imageConfig.modelName,
                                 previousContinuity = previousContinuity,
-                                reportStage = reportStage
+                                reportStage = reportStage,
+                                onChapterUpdated = { chapter ->
+                                    if (comicTarget?.chapter != chapter.id) {
+                                        comicTarget = ComicLink(projectId, chapter.id)
+                                        tryPromoteForeground("第${input.chapterNumber}话 · 查看分镜", doneNow * 100 / total, MODE_BATCH_COMIC, force = true)
+                                    }
+                                },
+                                onRenderedPanel = { cid, panel, last ->
+                                    comicTarget = ComicLink(projectId, cid, panel.id)
+                                    val label = "第${input.chapterNumber}话 · 查看第${panel.panelIndex + 1}格"
+                                    val pct = doneNow * 100 / total
+                                    if (foregroundThrottle.shouldUpdate(label, pct, force = last)) {
+                                        runCatching { setForegroundAsync(buildForegroundInfo(label, pct, MODE_BATCH_COMIC)) }
+                                    }
+                                }
                             ) { _, _, estimateCny, _, block ->
                                 currentCoroutineContext().ensureActive()
                                 if (isStopped) throw CancellationException("后台漫画任务已停止")

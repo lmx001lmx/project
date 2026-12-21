@@ -27,6 +27,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -135,6 +136,16 @@ fun ComicReaderScreen(
             onReadingProgress(chapter.id, index, offset)
         }
     }
+    val shotFlow = remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.chapterNumber, chapter.parentChapterNumber) {
+        studioCallbacks.observeShots?.invoke(chapter)
+    }
+    val report = androidx.compose.runtime.key(shotFlow) { shotFlow?.collectAsState(initial = null)?.value }
+    val comparisons = remember(report, chapter.panels, chapter.shotLinks, chapter.subEpisodeIndex) {
+        report?.compare(chapter).orEmpty()
+    }
+    val affectedIds = remember(comparisons) { comparisons.filter { it.affected }.mapTo(hashSetOf()) { it.panel.id } }
+    var showShots by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    if (showShots && report != null) ComicShotReportDialog(chapter, report, comparisons, isBusy, studioCallbacks.syncShot) { showShots = false }
     var repairPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<String?>(null) }
     var showRepairs by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
     var redrawTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<String?>(null) }
@@ -264,6 +275,8 @@ fun ComicReaderScreen(
                 isCurrentPageBookmarked = isCurrentPageBookmarked,
                 activePageIndex = activePageIndex,
                 onOpenStoryboard = { showDraftWorkbench = true },
+                differenceCount = report?.let { affectedIds.size },
+                onOpenDifferences = { showShots = true },
                 onOpenRepairs = { showRepairs = true },
                 onOpenWorks = { showWorksHub = true },
                 onOpenExport = { publicationSelection = ComicPublicationSelection(listOf(chapter)) },
@@ -312,6 +325,7 @@ fun ComicReaderScreen(
                             onToggleImmersive = { isImmersive = !isImmersive },
                             onPanelPreviewClick = { viewingPanelId = it.id },
                             onPanelEditClick = { editingPanelId = it.id },
+                            affectedIds = affectedIds,
                             markedIds = chapter.repairNotes.keys,
                             onMark = { repairPanelId = it.id },
                             onReviewPanel = { onInspectChapterQuality(false, it) },
@@ -341,6 +355,7 @@ fun ComicReaderScreen(
                             onChangePageLayout = onChangePageLayout,
                             onPanelPreviewClick = { viewingPanelId = it.id },
                             onPanelEditClick = { editingPanelId = it.id },
+                            affectedIds = affectedIds,
                             markedIds = chapter.repairNotes.keys,
                             onMark = { repairPanelId = it.id },
                             onReviewPanel = { onInspectChapterQuality(false, it) },

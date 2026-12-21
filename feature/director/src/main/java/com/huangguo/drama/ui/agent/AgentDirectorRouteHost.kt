@@ -386,6 +386,7 @@ fun rememberAgentDirectorRoute(
         AgentDirectorScreen(
             sessionState = sessionState,
             openComicExport = openComicTarget && pendingComicChapter == null,
+            openComicChapter = pendingComicChapter.takeIf { openComicTarget && pendingComicPanel == null && runtime.activeComicChapter?.id == it },
             openComicPanel = pendingComicPanel.takeIf { openComicTarget && runtime.activeComicChapter?.id == pendingComicChapter },
             onComicProjectOpened = onComicProjectOpened,
             projects = projects,

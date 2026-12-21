@@ -28,6 +28,13 @@
 | MainActivity / 多文件分享 | singleTop；SEND_MULTIPLE 最多 50 个授权 content URI 去重、限量暂存后逐个审阅；队列随 Activity 状态恢复，新文件不覆盖当前审阅。 |
 | 其他前端状态 | 复制正文有反馈；忠实度弹窗展示任务进度与状态；条漫保存当前像素偏移的界面状态；三视图路径提升到工作台 session，切 Tab 后保留。 |
 
+### 漫画工作台后续改造
+
+- Room 与 Comic 通过话次中的分格 ID 和分镜 ID 关联，阅读器观察剧本变化，提供逐字段差异报告与双向确认写入。
+- 条漫续读保存分格索引和像素偏移，应用转入后台时刷新待写进度。
+- 书架、导演对话、设定集与视觉设定按 760 dp 切换多栏。支持 `huangguo://comic/<项目ID>/<话次ID>[/<分格ID>]` 和后台漫画通知跳转。
+- 按 WorkManager UUID 在本机隐藏单条已结束任务，支持按失败原因分组重试。单条清理不会取消任务或清空断点。
+
 ## 核对后不按报告直接修改
 
 - “删除角色未清分镜引用”不成立：DramaRepository.deleteCharacter 已在 withCharacterRemoval 事务内执行 rewriteCharacterBindings，同时失效有关导出，保留锁定分镜保护。
@@ -37,13 +44,9 @@
 
 ## 尚未完成的增强/改造
 
-- Room 与 Comic 双向重同步及差异报告。
-- 真正持久到应用重启后的条漫像素位置（本轮仅保存 Compose/Activity 界面状态，项目阅读进度仍使用原有分格索引）。
-- 平板/折叠屏多列布局与 huangguo:// 深链接。
-- 非运行态队列的单条移除（不能把 cancelTask 当删除；现有取消器明确拒绝已终结任务，WorkManager 没有单条 prune API）。
 - 设备上的矩形/套索坐标、取消后的任务结算、气泡拖拽撤销、外部多文件分享需真机验证。
 
-## 验证
+## 原审计验证记录
 
 - 使用 Kotlin 2.0.21、序列化插件及真实 OkHttp/MockWebServer，独立编译网络/会话模型/技能存储；技能工具以生产逻辑抽取后独立编译，排除 Android 仓库适配层。
 - `FollowupNetworkReliabilityTest` 7 项通过；与现有 `NovelAgentSkillAndCheckToolsTest` 合计 16 项通过，含覆盖审批与陈旧审批拒绝。

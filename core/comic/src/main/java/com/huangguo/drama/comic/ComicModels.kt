@@ -375,7 +375,9 @@ data class ComicChapter(
     val mixedAspectRequested: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lastReadPanelOffsetPx: Int = 0,
     // Key presence means marked, even if the optional annotation is empty. Not a quality verdict.
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val repairNotes: Map<String, String> = emptyMap()
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val repairNotes: Map<String, String> = emptyMap(),
+    // Explicit panel ID -> Room shot ID; never infer a permanent link from position.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val shotLinks: Map<String, String> = emptyMap()
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 

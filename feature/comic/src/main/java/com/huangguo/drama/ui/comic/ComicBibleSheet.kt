@@ -124,7 +124,7 @@ fun ComicBibleSheet(
             dismissLabel = "继续编辑"
         )
     }
-    StudioBottomSheet(onDismiss = { requestDismiss() }) {
+    StudioBottomSheet(onDismiss = { requestDismiss() }, expandedWidth = true) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -193,10 +193,29 @@ fun ComicBibleSheet(
                     }
                 }
 
+                val editorList = androidx.compose.foundation.lazy.rememberLazyListState()
+                androidx.compose.runtime.LaunchedEffect(tabIndex) { editorList.scrollToItem(0) }
+                com.huangguo.drama.ui.components.StudioColumns(Modifier.weight(1f, fill = false), rail = {
+                    val labels = when (tabIndex) {
+                        0 -> state.characters.map { it.characterName }
+                        1 -> state.scenes.map { it.sceneName }
+                        2 -> state.props.map { it.name }
+                        else -> state.stylePacks.map { it.name }
+                    }
+                    LazyColumn(contentPadding = PaddingValues(10.dp)) {
+                        item {
+                            TextButton(onClick = { scope.launch { editorList.scrollToItem(0) } }) { Text("全书设置与新增") }
+                        }
+                        items(labels.size) { index ->
+                            TextButton(onClick = {
+                                scope.launch { editorList.scrollToItem(index + if (tabIndex == 3) 4 else 3) }
+                            }, modifier = Modifier.fillMaxWidth()) { Text(labels[index]) }
+                        }
+                    }
+                }) {
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
+                    state = editorList,
+                    modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -566,6 +585,7 @@ fun ComicBibleSheet(
                             }
                         }
                     }
+                }
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)

@@ -60,6 +60,8 @@ fun AgentNovelBibleSheet(
     scenes: List<SceneAsset>,
     episodes: List<Episode>,
     onOpenComicFile: (String) -> Unit,
+    studio: com.huangguo.drama.ui.comic.ComicStudioCallbacks,
+    onEditOutfits: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -68,19 +70,19 @@ fun AgentNovelBibleSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
         containerColor = HuangguoColors.ObsidianBg,
         dragHandle = { BottomSheetDefaults.DragHandle(color = HuangguoColors.BorderSubtle) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Sheet header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -111,106 +113,114 @@ fun AgentNovelBibleSheet(
                 }
             }
 
-            // 3-tab segmented switcher
-            val tabs = listOf(
-                "角色定妆 (${characters.size})",
-                "场景设定 (${scenes.size})",
-                "章节进度 (${episodes.size})"
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(HuangguoColors.SurfaceElevated)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                tabs.forEachIndexed { index, label ->
-                    val active = selectedTab == index
-                    Box(
+            val cards: @Composable (Boolean) -> Unit = { wide ->
+                Column(Modifier.padding(horizontal = 10.dp)) {
+                    val tabs = listOf(
+                        "角色定妆 (${characters.size})",
+                        "场景设定 (${scenes.size})",
+                        "章节进度 (${episodes.size})"
+                    ) + if (wide) emptyList() else listOf("人物图谱")
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (active) HuangguoColors.SurfaceCard else Color.Transparent)
-                            .clickable { selectedTab = index }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = label,
-                            color = if (active) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        tabs.forEachIndexed { index, label ->
+                            val active = selectedTab.coerceAtMost(tabs.lastIndex) == index
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) HuangguoColors.SurfaceCard else Color.Transparent)
+                                    .clickable { selectedTab = index }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (!wide && selectedTab == 3) {
+                        ProjectTimeline(activeProject?.id, characters, episodes, studio, onEditOutfits)
+                    } else LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 280.dp, max = 520.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp)
+                    ) {
+                        when (selectedTab) {
+                            0 -> {
+                                if (characters.isEmpty()) {
+                                    item(key = "empty_chars") {
+                                        BibleEmptyPlaceholder(
+                                            title = "暂未提取角色定妆",
+                                            subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与画风设定。"
+                                        )
+                                    }
+                                } else {
+                                    items(characters, key = { it.id }) { character ->
+                                        CharacterBibleCard(character = character)
+                                    }
+                                }
+                            }
+
+                            1 -> {
+                                if (scenes.isEmpty()) {
+                                    item(key = "empty_scenes") {
+                                        BibleEmptyPlaceholder(
+                                            title = "暂未建立场景资产",
+                                            subtitle = "总导演在拆解章节时会自动沉淀核心场景的光影与环境锚点。"
+                                        )
+                                    }
+                                } else {
+                                    items(scenes, key = { it.id }) { scene ->
+                                        SceneBibleCard(scene = scene)
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                if (episodes.isEmpty()) {
+                                    item(key = "empty_episodes") {
+                                        BibleEmptyPlaceholder(
+                                            title = "暂无章节进度",
+                                            subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与漫画导出状态。"
+                                        )
+                                    }
+                                } else {
+                                    items(
+                                        episodes.sortedBy { it.episodeNumber },
+                                        key = { it.id }
+                                    ) { episode ->
+                                        EpisodeBibleCard(
+                                            episode = episode,
+                                            onOpenComicFile = { path ->
+                                                onDismiss()
+                                                onOpenComicFile(path)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-
-            // Tab body
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 280.dp, max = 520.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 8.dp)
-            ) {
-                when (selectedTab) {
-                    0 -> {
-                        if (characters.isEmpty()) {
-                            item(key = "empty_chars") {
-                                BibleEmptyPlaceholder(
-                                    title = "暂未提取角色定妆",
-                                    subtitle = "可在对话中让总导演“提取全书角色并出定妆照”，锁定主角外貌与画风设定。"
-                                )
-                            }
-                        } else {
-                            items(characters, key = { it.id }) { character ->
-                                CharacterBibleCard(character = character)
-                            }
-                        }
-                    }
-
-                    1 -> {
-                        if (scenes.isEmpty()) {
-                            item(key = "empty_scenes") {
-                                BibleEmptyPlaceholder(
-                                    title = "暂未建立场景资产",
-                                    subtitle = "总导演在拆解章节时会自动沉淀核心场景的光影与环境锚点。"
-                                )
-                            }
-                        } else {
-                            items(scenes, key = { it.id }) { scene ->
-                                SceneBibleCard(scene = scene)
-                            }
-                        }
-                    }
-
-                    else -> {
-                        if (episodes.isEmpty()) {
-                            item(key = "empty_episodes") {
-                                BibleEmptyPlaceholder(
-                                    title = "暂无章节进度",
-                                    subtitle = "导入小说 TXT / EPUB 后，这里会展示每章的原著字数与漫画导出状态。"
-                                )
-                            }
-                        } else {
-                            items(
-                                episodes.sortedBy { it.episodeNumber },
-                                key = { it.id }
-                            ) { episode ->
-                                EpisodeBibleCard(
-                                    episode = episode,
-                                    onOpenComicFile = { path ->
-                                        onDismiss()
-                                        onOpenComicFile(path)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+            com.huangguo.drama.ui.components.StudioColumns(rail = { cards(true) }) { wide ->
+                if (wide) ProjectTimeline(activeProject?.id, characters, episodes, studio, onEditOutfits)
+                else cards(false)
             }
         }
     }

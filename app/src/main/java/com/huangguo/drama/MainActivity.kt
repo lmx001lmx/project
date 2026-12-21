@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.huangguo.drama.comic.ComicLink
 import com.huangguo.drama.ui.theme.HuangguoTheme
 
 class MainActivity : ComponentActivity() {
@@ -43,6 +44,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    private var pendingComicLink by mutableStateOf<ComicLink?>(null)
     private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
     private val pendingExternalQueue = java.util.ArrayDeque<Uri>()
@@ -79,6 +81,7 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.getString(STATE_RECEIVING_EXTERNAL_URI)?.let { raw ->
             retainExternalUri(Uri.parse(raw))
         }
+        pendingComicLink = ComicLink.parse(savedInstanceState?.getString(STATE_COMIC_LINK)?.let(Uri::parse))
         receiveExternalImport(intent, savedInstanceState != null)
         val app = application as HuangguoApp
         setContent {
@@ -91,6 +94,8 @@ class MainActivity : ComponentActivity() {
                     comicGenerationPipeline = app.comicGenerationPipeline,
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
+                    comicLink = pendingComicLink,
+                    onComicLinkConsumed = { if (it == pendingComicLink) pendingComicLink = null },
                     pendingExternalUri = pendingExternalUri,
                     pendingSharedText = pendingSharedText,
                     onSharedTextConsumed = {
@@ -122,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        pendingComicLink?.let { outState.putString(STATE_COMIC_LINK, it.uri().toString()) }
         outState.putStringArrayList("pending_external_queue", ArrayList(pendingExternalQueue.map { it.toString() }))
         receivingExternalUri?.let { outState.putString(STATE_RECEIVING_EXTERNAL_URI, it.toString()) }
         outState.putBoolean("pending_shared_text", pendingSharedText != null)
@@ -164,6 +170,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveExternalImport(intent: Intent?, restored: Boolean) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "huangguo") {
+            if (!restored) pendingComicLink = ComicLink.parse(intent.data)
+            return
+        }
         if (intent == null || !shouldProcessExternalImportIntent(intent, restored)) return
         if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
             val uris = extractExternalImportUris(intent)
@@ -238,6 +248,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private var recreatingActivity = false
+        private const val STATE_COMIC_LINK = "huangguo.state.COMIC_LINK"
         private const val STATE_RECEIVING_EXTERNAL_URI = "huangguo.state.RECEIVING_EXTERNAL_URI"
         internal const val STATE_PENDING_EXTERNAL_URI = "huangguo.state.PENDING_EXTERNAL_URI"
         internal const val STATE_PENDING_SHARED_TEXT_KEY = "huangguo.state.PENDING_SHARED_TEXT_KEY"

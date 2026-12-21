@@ -87,8 +87,19 @@ fun GenerationQueueScreen(
     onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit = {},
     onDiscardCheckpoint: (String) -> Unit = {},
     onRetryTask: ((String) -> Unit)? = null,
-    onBackToStudio: (() -> Unit)? = null
+    onBackToStudio: (() -> Unit)? = null,
+    onRemoveHistory: ((String) -> Unit)? = null,
+    onRetryGroup: ((Set<String>) -> Unit)? = null
 ) {
+    var retryGroup by remember { mutableStateOf<Pair<String, Set<String>>?>(null) }
+    retryGroup?.let { (reason, ids) ->
+        DestructiveActionDialog(
+            title = "重试${reason}失败任务？",
+            message = "将重新提交 ${ids.size} 条任务，可能产生模型费用。请先处理鉴权、额度或参数问题。",
+            confirmLabel = "确认重试", dismissLabel = "取消", onDismiss = { retryGroup = null },
+            onConfirm = { retryGroup = null; onRetryGroup?.invoke(ids) }
+        )
+    }
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
@@ -325,6 +336,17 @@ fun GenerationQueueScreen(
                     }
                 }
 
+                if (onRetryGroup != null && failedTaskCount > 0) {
+                    val groups = remember(activeTasks, pausedWorkNames) {
+                        activeTasks.filter { isQueueTaskFailed(it) && !isQueueTaskPausedWithCheckpoint(it, pausedWorkNames) }
+                            .groupBy { it.failureGroup() }
+                    }
+                    groups.forEach { (reason, tasks) ->
+                        Text("重试 · $reason (${tasks.size})", color = HuangguoColors.MangoGold,
+                            modifier = Modifier.clickable { retryGroup = reason to tasks.mapTo(mutableSetOf()) { it.id } }
+                                .padding(vertical = 8.dp))
+                    }
+                }
                 val showRetryAllFailed = shouldShowRetryAllFailedButton(
                     failedTaskCount = failedTaskCount,
                     failedLogCount = failedCount,
@@ -606,6 +628,7 @@ fun GenerationQueueScreen(
                     onPauseActiveBatch = onPauseActiveBatch,
                     onCancelTask = onCancelTask,
                     onRetryTask = onRetryTask,
+                    onRemoveHistory = onRemoveHistory.takeUnless { isQueueTaskPausedWithCheckpoint(task, pausedWorkNames) },
                     onOpenProject = onOpenProject
                 )
             }

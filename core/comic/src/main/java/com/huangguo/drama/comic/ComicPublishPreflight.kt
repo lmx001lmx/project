@@ -1741,6 +1741,7 @@ object ComicPublishExporter {
                 val rewritten = rawCh.copy(
                     id = finalId,
                     projectId = targetProjectId,
+                    shotLinks = if (targetProjectId == rawCh.projectId) rawCh.shotLinks else emptyMap(),
                     lastProductionBatchId = "",
                     isPrimaryEdition = primary,
                     panels = panels,

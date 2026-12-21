@@ -207,3 +207,21 @@ fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
 }
 
 internal fun isQueueTaskFailed(task: QueueTaskItem): Boolean = task.isFailed && !task.isRunning
+
+/** Only terminal WorkManager records, never a resumable pause or a billing log. */
+fun QueueTaskItem.canRemoveHistory() = !isRunning && !isQueueTaskPaused(this) &&
+    (isFailed || isCancelled || isSucceeded)
+
+fun QueueTaskItem.failureGroup(): String = when (errorCategory.ifBlank {
+    BatchGenerationWorker.classifyWorkerError(IllegalStateException(errorMessage)).first
+}) {
+    BatchGenerationWorker.ERROR_CATEGORY_NETWORK -> "网络"
+    BatchGenerationWorker.ERROR_CATEGORY_TIMEOUT -> "超时"
+    BatchGenerationWorker.ERROR_CATEGORY_SERVER -> "服务端"
+    BatchGenerationWorker.ERROR_CATEGORY_RATE_LIMIT -> "限流"
+    BatchGenerationWorker.ERROR_CATEGORY_AUTH -> "鉴权"
+    BatchGenerationWorker.ERROR_CATEGORY_QUOTA -> "额度"
+    BatchGenerationWorker.ERROR_CATEGORY_BUDGET -> "预算"
+    BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT -> "输入参数"
+    else -> "其他"
+}

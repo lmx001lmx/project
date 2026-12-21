@@ -9,6 +9,9 @@ import com.huangguo.drama.comic.ComicBookRetryPlan
 import com.huangguo.drama.comic.ComicBookRetryReport
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.data.ComicShotReport
+import com.huangguo.drama.data.SyncRequest
+import kotlinx.coroutines.flow.Flow
 import com.huangguo.drama.comic.ComicFidelityIssue
 import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
@@ -55,6 +58,9 @@ data class ComicStudioCallbacks(
     val canUndo: (chapterId: String) -> Boolean = { false },
     val canRedo: (chapterId: String) -> Boolean = { false },
     val loadSnapshots: (chapterId: String) -> List<ComicBookStore.ComicSnapshotEntry> = { emptyList() },
+    val loadProjectShots: suspend () -> List<com.huangguo.drama.domain.model.StoryboardShot> = { emptyList() },
+    val observeShots: ((ComicChapter) -> Flow<ComicShotReport>)? = null,
+    val syncShot: suspend (ComicChapter, ComicShotReport, SyncRequest) -> Unit = { _, _, _ -> error("分镜同步不可用") },
     val onSaveRepairNote: suspend (ComicChapter, String, String?) -> Unit = { _, _, _ -> error("待修清单暂不可用") },
     val onPlaceBubbles: (ComicChapter) -> Unit = {},
     val onUndo: () -> Unit = {},

@@ -9,9 +9,10 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudioBottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun StudioBottomSheet(onDismiss: () -> Unit, expandedWidth: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetMaxWidth = if (expandedWidth) androidx.compose.ui.unit.Dp.Unspecified else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = HuangguoColors.SurfaceCard,
         contentColor = HuangguoColors.TextPrimary,

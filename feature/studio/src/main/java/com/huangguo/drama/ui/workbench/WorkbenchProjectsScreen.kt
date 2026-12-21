@@ -241,10 +241,7 @@ fun WorkbenchProjectsScreen(
 
 
     Box(modifier = modifier.fillMaxSize().background(HuangguoColors.ObsidianBg)) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 28.dp)
-        ) {
+        val shortcuts: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             // Header & Quick Entry Bar
             item {
                 Column(
@@ -311,6 +308,15 @@ fun WorkbenchProjectsScreen(
                 )
             }
 
+        }
+        com.huangguo.drama.ui.components.StudioColumns(Modifier.fillMaxSize(), rail = {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp), content = shortcuts)
+        }) { wide ->
+            LazyColumn(
+                modifier = if (wide) Modifier.fillMaxSize().statusBarsPadding() else Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 28.dp)
+            ) {
+                if (!wide) shortcuts()
             // Projects Section Header (Search + Sort + Collapsible Library Maintenance)
             item(key = "projects_section_header") {
                 Column(
@@ -585,6 +591,7 @@ fun WorkbenchProjectsScreen(
                         }
                     }
                 )
+            }
             }
         }
 
