@@ -6,7 +6,8 @@ import androidx.compose.runtime.setValue
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.runCatchingCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,8 +35,13 @@ class ComicFormSubmission {
 
 /** Called on the UI dispatcher. Coalesce fast page turns independently for each chapter. */
 class ComicReadingProgressWriter {
-    private val pending = mutableMapOf<String, Any>()
+    private val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
     private val lock = Mutex()
+
+    /** On pause, wake the latest waiting write for each chapter without blocking the UI. */
+    fun flushPending() {
+        pending.values.toList().forEach { it.complete(Unit) }
+    }
 
     suspend fun save(
         chapter: ComicChapter,
@@ -43,10 +49,11 @@ class ComicReadingProgressWriter {
         onSaved: (ComicChapter) -> Unit,
         onFailure: (Throwable) -> Unit
     ) {
-        val token = Any()
-        pending[chapter.id] = token
+        val token = CompletableDeferred<Unit>()
+        pending.put(chapter.id, token)?.complete(Unit)
         try {
-            delay(250)
+            withTimeoutOrNull(250) { token.await() }
+            if (pending[chapter.id] !== token) return
             lock.withLock {
                 if (pending[chapter.id] !== token) return
                 val result = runCatchingCancellable { checkNotNull(write()) { "章节已变化，请刷新后重试" } }

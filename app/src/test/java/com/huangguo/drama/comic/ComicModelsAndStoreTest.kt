@@ -646,6 +646,57 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun stripPixelOffsetFollowsPanelAcrossReloadBookmarksAndReorder() {
+        val store = ComicBookStore(tempFolder.root)
+        val saved = store.saveChapter(sampleChapter("strip", "book", 1, "像素续读"))
+        val reading = checkNotNull(store.updateReadingProgress("book", "strip", 1, expectedChapter = saved, panelOffsetPx = 387))
+        assertEquals(387, ComicBookStore(tempFolder.root).loadChapter("book", "strip")?.lastReadPanelOffsetPx)
+        val bookmarked = checkNotNull(store.updateReadingProgress("book", "strip", 1, listOf(1), reading))
+        assertEquals(387, bookmarked.lastReadPanelOffsetPx)
+        val reordered = store.saveChapter(bookmarked.copy(
+            panels = bookmarked.panels.reversed().mapIndexed { index, panel -> panel.copy(panelIndex = index) }
+        ))
+        assertEquals(0, reordered.lastReadPageIndex)
+        assertEquals(387, reordered.lastReadPanelOffsetPx)
+        assertNull(store.updateReadingProgress("book", "strip", 1, expectedChapter = reading, panelOffsetPx = 30))
+        val deleted = checkNotNull(store.deletePanel("book", "strip", "p2"))
+        assertEquals(0, deleted.lastReadPanelOffsetPx)
+        assertEquals(0, store.updateReadingProgress("book", "strip", 0, panelOffsetPx = -1)?.lastReadPanelOffsetPx)
+        assertEquals(0, store.updateReadingProgress("book", "strip", 10, panelOffsetPx = 82)?.lastReadPanelOffsetPx)
+        val strip = checkNotNull(store.updateReadingProgress("book", "strip", 0, panelOffsetPx = 123))
+        assertEquals(0, store.saveChapter(strip.copy(format = ComicFormat.MANGA_PAGE)).lastReadPanelOffsetPx)
+        assertEquals(0, store.updateReadingProgress("book", "strip", 0, panelOffsetPx = 65)?.lastReadPanelOffsetPx)
+    }
+
+    @Test
+    fun repairMarksAreIndependentOfArtworkAndRejectObsoleteEdits() {
+        val store = ComicBookStore(tempFolder.root)
+        val saved = store.saveChapter(sampleChapter("strip", "book", 1, "批注").copy(
+            exportedPdfPath = "published.pdf", exportedVersion = 0,
+            pages = listOf(ComicPage(0, panelIds = listOf("p1", "p2"), renderedPagePath = "page.png"))
+        ))
+        val marked = store.updateRepairNote(saved, "p1", "")
+        assertEquals(saved.copy(repairNotes = mapOf("p1" to "")), marked)
+        val annotated = store.updateRepairNote(marked, "p1", "  左手  ")
+        assertEquals(saved.copy(repairNotes = mapOf("p1" to "左手")), annotated)
+        assertEquals(annotated, ComicBookStore(tempFolder.root).loadChapter("book", "strip"))
+        assertThrowsIllegalState { store.updateRepairNote(marked, "p1", null) }
+        assertThrowsIllegalState { store.updateRepairNote(annotated, "missing", "") }
+        assertThrowsIllegalArgument { store.updateRepairNote(annotated, "p1", "a".repeat(501)) }
+        val edited = checkNotNull(store.updatePanel("book", "strip", "p1") { it.copy(cameraAngle = "俯拍") })
+        assertEquals(annotated.repairNotes, edited.repairNotes)
+        assertThrowsIllegalState { store.updateRepairNote(annotated, "p1", null) }
+        store.updateRepairNote(edited, "p1", null)
+        store.updateReadingProgress("book", "strip", 1, panelOffsetPx = 92)
+        val undone = checkNotNull(store.undoChapter("book", "strip"))
+        assertTrue(undone.repairNotes.isEmpty())
+        assertEquals(92, undone.lastReadPanelOffsetPx)
+        store.updateRepairNote(undone, "p2", "背景")
+        assertTrue(checkNotNull(store.deletePanel("book", "strip", "p2")).repairNotes.isEmpty())
+        assertEquals(mapOf("p2" to "背景"), store.undoChapter("book", "strip")?.repairNotes)
+    }
+
+    @Test
     fun readingAnchorsSurviveStripToSparseMangaAndBack() {
         val store = ComicBookStore(tempFolder.root)
         val original = sampleChapter("formats", "book", 1, "格式切换", List(3) { ComicPanelStatus.PENDING })

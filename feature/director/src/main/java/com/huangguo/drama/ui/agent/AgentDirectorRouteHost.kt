@@ -148,6 +148,9 @@ fun rememberAgentDirectorRoute(
     val tasks = remember { mutableStateMapOf<String, ComicUiTask>() }
     val batchCoordinators = remember { mutableStateMapOf<String, ComicBatchCoordinator>() }
     val comicState = remember(pid, sessionId) { AgentComicRouteState() }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        comicState.progressWriter.flushPending()
+    }
     val legacyStorageState = remember(pid, sessionId, sessionEpoch) { AgentLegacyStorageState() }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
@@ -624,7 +627,7 @@ fun rememberAgentDirectorRoute(
             onCreateComicRequest = { request -> runtime.createComicRequest(request) },
             onSelectComicChapter = { chapterId -> runtime.selectComicChapter(chapterId) },
             onSaveComicPanel = { expected, draft -> runtime.saveComicPanel(expected, draft) },
-            onComicReadingProgress = { chapterId, index -> runtime.onComicReadingProgress(chapterId, index) },
+            onComicReadingProgress = runtime::onComicReadingProgress,
             onMoveComicPanelUp = { panelId -> runtime.moveComicPanelUp(panelId) },
             onMoveComicPanelDown = { panelId -> runtime.moveComicPanelDown(panelId) },
             onDeleteComicPanel = { current, panelId -> runtime.deleteComicPanel(current, panelId) },

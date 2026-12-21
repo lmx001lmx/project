@@ -77,11 +77,14 @@ internal fun WebtoonStripReaderView(
     isBusy: Boolean,
     initialPanelIndex: Int?,
     initialPageIndex: Int,
+    initialOffsetPx: Int,
+    markedIds: Set<String>,
+    onMark: (ComicPanel) -> Unit,
     bookmarkedPages: Set<Int> = emptySet(),
     previousChapter: ComicChapterSummary? = null,
     nextChapter: ComicChapterSummary? = null,
     onSelectChapter: (String) -> Unit = {},
-    onActivePageChanged: (Int) -> Unit,
+    onActivePageChanged: (Int, Int) -> Unit,
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
@@ -122,39 +125,28 @@ internal fun WebtoonStripReaderView(
 
     val bannerOffset = if (missingCount > 0) 1 else 0
     val orderedPanels = remember(panels) { panels.sortedBy { it.panelIndex } }
+    val indexById = remember(orderedPanels) { orderedPanels.associate { it.id to it.panelIndex } }
     val firstIndex = remember(chapterId, orderedPanels, initialPanelIndex, initialPageIndex) {
         val target = initialPanelIndex ?: initialPageIndex
         orderedPanels.indexOfFirst { it.panelIndex == target }.takeIf { it >= 0 }
             ?: orderedPanels.indexOfLast { it.panelIndex <= target }.coerceAtLeast(0)
     }
-    val initialListIndex = firstIndex + bannerOffset
-    var savedIndex by androidx.compose.runtime.saveable.rememberSaveable(chapterId) {
-        androidx.compose.runtime.mutableIntStateOf(initialListIndex)
-    }
-    var savedOffset by androidx.compose.runtime.saveable.rememberSaveable(chapterId) {
-        androidx.compose.runtime.mutableIntStateOf(0)
-    }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedIndex, initialFirstVisibleItemScrollOffset = savedOffset)
+    // Anchor the list to a real panel, never to the asynchronous missing-art banner.
+    val initialOffset = if (initialPanelIndex == null && orderedPanels[firstIndex].panelIndex == initialPageIndex) {
+        initialOffsetPx.coerceAtLeast(0)
+    } else 0
+    val listState = rememberLazyListState(firstIndex + bannerOffset, initialOffset)
     val zoom = remember(chapterId) { ComicZoomState() }
     val scope = rememberCoroutineScope()
-
-    // 支持从聊天缩略图直达指定分格，以及切换章节时恢复上次阅读位置
+    val reportProgress by androidx.compose.runtime.rememberUpdatedState(onActivePageChanged)
     LaunchedEffect(chapterId, initialPanelIndex) {
-        if (orderedPanels.isEmpty()) return@LaunchedEffect
-        if (initialPanelIndex != null) {
-            val matchedIdx = orderedPanels.indexOfFirst { it.panelIndex == initialPanelIndex }
-                .takeIf { it >= 0 }
-                ?: initialPanelIndex.coerceIn(0, orderedPanels.lastIndex)
-            listState.scrollToItem(matchedIdx + bannerOffset)
-        } else {
-            listState.scrollToItem(savedIndex, savedOffset)
-        }
+        if (initialPanelIndex != null) listState.scrollToItem(firstIndex + bannerOffset)
     }
 
     val rawVisiblePanelIdx by remember(bannerOffset) {
         derivedStateOf { listState.firstVisibleItemIndex - bannerOffset }
     }
-    val readingProgress by remember(orderedPanels.size) {
+    val readingProgress by remember(orderedPanels.size, bannerOffset) {
         derivedStateOf {
             if (rawVisiblePanelIdx < 0 || orderedPanels.isEmpty()) {
                 0f
@@ -166,15 +158,19 @@ internal fun WebtoonStripReaderView(
     }
 
     LaunchedEffect(chapterId, orderedPanels, bannerOffset) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .distinctUntilChanged()
-            .collect { (firstVisible, offset) ->
-                savedIndex = firstVisible
-                savedOffset = offset
-                if (orderedPanels.isEmpty()) return@collect
-                val panelIdx = (firstVisible - bannerOffset).coerceIn(0, orderedPanels.lastIndex)
-                onActivePageChanged(orderedPanels[panelIdx].panelIndex)
+        snapshotFlow {
+            val info = listState.layoutInfo
+            // The list may still report the previous layout on the frame a banner appears.
+            val first = info.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+            when (val key = first?.key) {
+                null -> null
+                "missing_panels_banner" -> orderedPanels.first().panelIndex to 0
+                is String -> indexById[key]?.let { it to listState.firstVisibleItemScrollOffset }
+                else -> null
             }
+        }.distinctUntilChanged().collect { position ->
+            if (position != null) reportProgress(position.first, position.second)
+        }
     }
 
     // 左右 18% 边缘翻页：上一格可回到顶部 Banner（原始索引 -1）
@@ -292,6 +288,8 @@ internal fun WebtoonStripReaderView(
                     panel = panel,
                     isBusy = isBusy,
                     isBookmarked = panel.panelIndex in bookmarkedPages,
+                    marked = panel.id in markedIds,
+                    onMark = { onMark(panel) },
                     zoom = zoom,
                     onImageClick = {
                         if (panel.imagePath.isNotBlank()) {
@@ -333,6 +331,8 @@ private fun WebtoonPanelCard(
     panel: ComicPanel,
     isBusy: Boolean,
     isBookmarked: Boolean,
+    marked: Boolean,
+    onMark: () -> Unit,
     zoom: ComicZoomState,
     onImageClick: () -> Unit,
     onLeftEdgeClick: () -> Unit,
@@ -524,6 +524,7 @@ private fun WebtoonPanelCard(
                 modifier = Modifier.weight(1f)
             )
 
+            RepairMarkButton(marked, onMark)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))

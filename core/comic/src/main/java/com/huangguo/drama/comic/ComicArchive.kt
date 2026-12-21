@@ -23,6 +23,8 @@ internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): 
 internal fun ComicBibleState.mapArchiveMedia(resolve: (String) -> String): ComicBibleState {
     fun ref(path: String) = if (path.isBlank()) "" else resolve(path)
     return copy(
+        props = props.map { it.copy(referenceImagePath = ref(it.referenceImagePath)) },
+        stylePacks = stylePacks.map { it.copy(images = it.images.map(::ref)) },
         characters = characters.map { entry ->
             entry.copy(
                 outfits = entry.outfits.map { it.copy(referenceImagePath = ref(it.referenceImagePath)) },

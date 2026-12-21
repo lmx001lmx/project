@@ -171,7 +171,7 @@ fun AgentDirectorScreen(
     onSelectComicChapter: (String) -> Unit = {},
     onToggleComicFormat: (ComicFormat) -> Unit = {},
     onSaveComicPanel: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
-    onComicReadingProgress: (String, Int) -> Unit = { _, _ -> },
+    onComicReadingProgress: (String, Int, Int) -> Unit = { _, _, _ -> },
     onMoveComicPanelUp: (panelId: String) -> Unit = {},
     onMoveComicPanelDown: (panelId: String) -> Unit = {},
     onDeleteComicPanel: (ComicChapter, String) -> Unit = { _, _ -> },

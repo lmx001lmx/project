@@ -72,6 +72,7 @@ internal fun ComicReaderChapterMenu(
     onRetryHistory: () -> Unit,
     hasUndo: Boolean,
     hasRedo: Boolean,
+    onPlaceBubbles: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onDismiss: () -> Unit,
@@ -306,6 +307,12 @@ internal fun ComicReaderChapterMenu(
                                 onClick = { onOpen(ReaderDialog.Draft) }
                             )
                             ReaderMenuOption(
+                                title = "整话气泡智能避让",
+                                subtitle = "本地分析人脸与画面细节，重排已有气泡（保留拟声词和尾针，可撤销）",
+                                enabled = !isBusy && chapter.panels.any { it.imagePath.isNotBlank() && it.bubbles.isNotEmpty() },
+                                onClick = { onDismiss(); onPlaceBubbles() }
+                            )
+                            ReaderMenuOption(
                                 title = "整页校样与切条预览",
                                 subtitle = "检查整页排版与切条效果",
                                 enabled = !isBusy && panelCount > 0,
@@ -377,7 +384,7 @@ internal fun ComicReaderChapterMenu(
                             )
                             ReaderMenuOption(
                                 title = "角色与场景视觉圣经",
-                                subtitle = "统一角色与场景设定，保持跨格一致性",
+                                subtitle = "角色变体、道具、画风锁与上一格参考",
                                 onClick = { onOpen(ReaderDialog.Bible) }
                             )
                             ReaderMenuOption(

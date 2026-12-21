@@ -64,6 +64,9 @@ import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicCharacterBibleEntry
 import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicSceneBibleEntry
+import com.huangguo.drama.comic.ComicProp
+import com.huangguo.drama.comic.ComicStylePack
+import com.huangguo.drama.comic.validVisualScope
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.workbench.DestructiveActionDialog
@@ -83,7 +86,7 @@ fun ComicBibleSheet(
     onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
-    var tabIndex by remember { mutableIntStateOf(0) } // 0: 角色档案, 1: 场景档案
+    var tabIndex by remember { mutableIntStateOf(0) }
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
     val newOutfitNames = remember(initialState) { mutableStateMapOf<String, String>() }
     val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<String, String>() }
@@ -148,7 +151,7 @@ fun ComicBibleSheet(
                             Text("角色与场景视觉圣经", color = HuangguoColors.MangoGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            text = "跨章节三视图 · 多服装态 · 统一种子锁定",
+                            text = "角色变体 · 场景道具 · 画风与跨格参考",
                             color = HuangguoColors.TextPrimary,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold
@@ -169,7 +172,7 @@ fun ComicBibleSheet(
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("角色圣经 (${state.characters.size})", "场景圣经 (${state.scenes.size})").forEachIndexed { idx, label ->
+                    listOf("角色 (${state.characters.size})", "场景 (${state.scenes.size})", "道具 (${state.props.size})", "画风锁").forEachIndexed { idx, label ->
                         val active = tabIndex == idx
                         Box(
                             modifier = Modifier
@@ -228,14 +231,25 @@ fun ComicBibleSheet(
                         )
                     }
 
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("携带上一格成图作为参考", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Switch(checked = state.usePreviousPanel, onCheckedChange = { state = state.copy(usePreviousPanel = it) })
+                        }
+                        Text("全书生图时按格顺序绘制，向生图服务提供同话上一格的底图。首格或上一格不可用时跳过。",
+                            fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
                     item(key = "new_entry_$tabIndex") {
-                        val isCharacter = tabIndex == 0
-                        val type = if (isCharacter) "角色" else "场景"
+                        val type = listOf("角色", "场景", "道具", "画风包")[tabIndex]
                         val raw = newNames[tabIndex].orEmpty()
                         val name = raw.trim()
                         val key = name.lowercase()
-                        val duplicate = if (isCharacter) state.characters.any { it.characterName.trim().lowercase() == key }
-                            else state.scenes.any { it.sceneName.trim().lowercase() == key }
+                        val duplicate = when (tabIndex) {
+                            0 -> state.characters.any { it.characterName.trim().lowercase() == key }
+                            1 -> state.scenes.any { it.sceneName.trim().lowercase() == key }
+                            2 -> state.props.any { it.name.lowercase() == key }
+                            else -> state.stylePacks.any { it.name.lowercase() == key }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = raw, onValueChange = { newNames[tabIndex] = it },
@@ -243,13 +257,14 @@ fun ComicBibleSheet(
                                 singleLine = true, isError = duplicate, modifier = Modifier.weight(1f)
                             )
                             TextButton(enabled = !submission.busy && name.isNotEmpty() && !duplicate, onClick = {
-                                state = if (isCharacter) state.copy(
-                                    characters = listOf(ComicCharacterBibleEntry(name)) + state.characters,
-                                    excludedCharacterNames = state.excludedCharacterNames - key
-                                ) else state.copy(
-                                    scenes = listOf(ComicSceneBibleEntry(name)) + state.scenes,
-                                    excludedSceneNames = state.excludedSceneNames - key
-                                )
+                                state = when (tabIndex) {
+                                    0 -> state.copy(characters = listOf(ComicCharacterBibleEntry(name)) + state.characters,
+                                        excludedCharacterNames = state.excludedCharacterNames - key)
+                                    1 -> state.copy(scenes = listOf(ComicSceneBibleEntry(name)) + state.scenes,
+                                        excludedSceneNames = state.excludedSceneNames - key)
+                                    2 -> state.copy(props = listOf(ComicProp(name)) + state.props)
+                                    else -> state.copy(stylePacks = listOf(ComicStylePack(name)) + state.stylePacks)
+                                }
                                 newNames.remove(tabIndex)
                             }) { Text("新增$type") }
                         }
@@ -355,7 +370,7 @@ fun ComicBibleSheet(
                                 }
 
                                 // 多服装态切换
-                                Text("多服装态（当前激活将自动注入分镜提示词，绘制时仅引用当前造型图）：", fontSize = 11.5.sp, color = HuangguoColors.TextMuted)
+                                Text("状态 / 服装变体 · 选中无范围的造型作为默认。分格优先于章节，同级优先使用列表靠前的造型。", fontSize = 11.5.sp, color = HuangguoColors.TextMuted)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -388,10 +403,13 @@ fun ComicBibleSheet(
                                     OutlinedTextField(
                                         value = outfit.wardrobePrompt,
                                         onValueChange = { updateOutfit(outfit.copy(wardrobePrompt = it)) },
-                                        label = { Text("${outfit.name} · 服装提示词") },
+                                        label = { Text("${outfit.name} · 服装、年龄、伤势等") },
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    BibleReferenceField("服装参考图", outfit.referenceImagePath, onPickImageForTarget) {
+                                    VisualScopeField(outfit.scope, "留空作为常用造型") {
+                                        updateOutfit(outfit.copy(scope = it))
+                                    }
+                                    BibleReferenceField("造型参考图", outfit.referenceImagePath, onPickImageForTarget) {
                                         updateOutfit(outfit.copy(referenceImagePath = it))
                                     }
                                     TextButton(enabled = !submission.busy, onClick = {
@@ -437,7 +455,7 @@ fun ComicBibleSheet(
                                 }
                             }
                         }
-                    } else {
+                    } else if (tabIndex == 1) {
                         items(state.scenes, key = { "scene_${it.sceneName.trim().lowercase()}" }) { scene ->
                             val sceneKey = scene.sceneName.trim().lowercase()
                             fun updateScene(next: ComicSceneBibleEntry) {
@@ -496,6 +514,55 @@ fun ComicBibleSheet(
                                 BibleReferenceField("场景参考图", scene.primaryRefPath, onPickImageForTarget) {
                                     updateScene(scene.copy(primaryRefPath = it))
                                 }
+                            }
+                        }
+                    } else if (tabIndex == 2) {
+                        items(state.props, key = { "prop_${it.name}" }) { prop ->
+                            fun update(next: ComicProp) {
+                                state = state.copy(props = state.props.map { if (it.name == next.name) next else it })
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(prop.name, fontWeight = FontWeight.Bold)
+                                OutlinedTextField(prop.prompt, { update(prop.copy(prompt = it)) }, Modifier.fillMaxWidth(),
+                                    label = { Text("材质、纹样、形状等特征") })
+                                VisualScopeField(prop.scope, "留空时按画面描述或场景道具清单中的名称匹配") {
+                                    update(prop.copy(scope = it))
+                                }
+                                BibleReferenceField("道具参考图", prop.referenceImagePath, onPickImageForTarget) {
+                                    update(prop.copy(referenceImagePath = it))
+                                }
+                                TextButton(onClick = { state = state.copy(props = state.props - prop) }) { Text("移除道具") }
+                            }
+                        }
+                    } else {
+                        item {
+                            Text("以卷名创建画风包，填写该卷章节范围。指定范围优先于全书，同级使用最靠前的已开启画风包。",
+                                fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                        }
+                        items(state.stylePacks, key = { "style_${it.name}" }) { pack ->
+                            fun update(next: ComicStylePack) {
+                                state = state.copy(stylePacks = state.stylePacks.map { if (it.name == next.name) next else it })
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(pack.name, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                                    Switch(pack.enabled, { update(pack.copy(enabled = it)) })
+                                }
+                                VisualScopeField(pack.scope, "留空应用到全书") { update(pack.copy(scope = it)) }
+                                OutlinedTextField(pack.prompt, { update(pack.copy(prompt = it)) }, Modifier.fillMaxWidth(),
+                                    label = { Text("画风提示词（可仅绑定 1–3 张图）") })
+                                repeat((pack.images.size + 1).coerceAtMost(3)) { index ->
+                                    BibleReferenceField("画风图 ${index + 1}", pack.images.getOrNull(index).orEmpty(), onPickImageForTarget) { path ->
+                                        val images = pack.images.toMutableList()
+                                        when {
+                                            path.isBlank() -> images.removeAt(index)
+                                            index == images.size -> images.add(path)
+                                            else -> images[index] = path
+                                        }
+                                        update(pack.copy(images = images.distinct()))
+                                    }
+                                }
+                                TextButton(onClick = { state = state.copy(stylePacks = state.stylePacks - pack) }) { Text("移除画风包") }
                             }
                         }
                     }
@@ -623,4 +690,13 @@ private fun BibleReferenceField(
         }
         if (local.isNotEmpty()) TextButton(onClick = { onChange("") }) { Text("清除") }
     }
+}
+
+@Composable
+private fun VisualScopeField(value: String, hint: String, onChange: (String) -> Unit) {
+    val valid = validVisualScope(value)
+    OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), singleLine = true, isError = !valid,
+        label = { Text("生效范围") },
+        supportingText = { Text(if (valid) "$hint。示例 1-3,5:2-4 表示第 1 至 3 章及第 5 章第 2 至 4 格。分话按原章号匹配。"
+            else "请用章号或章号:格号，范围从 1 开始，例如 5:2-4") })
 }

@@ -1259,12 +1259,27 @@ class ComicBookStore(
         writeChapterLocked(targetFile, updated, invalidate = true)
     }
 
+    /** Reader annotations are independent of image approval, rendered media and edit history. */
+    fun updateRepairNote(expected: ComicChapter, panelId: String, note: String?): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画已删除" }
+        check(live.createdAtMs == expected.createdAtMs && live.repairNotes[panelId] == expected.repairNotes[panelId] &&
+            live.panels.singleOrNull { it.id == panelId }?.let { it in expected.panels } == true) {
+            "该分格或批注已变化，请重新打开"
+        }
+        require(note == null || note.length <= 500) { "批注最多 500 字" }
+        val updated = if (note == null) live.repairNotes - panelId else live.repairNotes + (panelId to note.trim())
+        if (live.repairNotes == updated) return@withLock live
+        writeChapterLocked(file, live.copy(repairNotes = updated))
+    }
+
     fun updateReadingProgress(
         projectId: String,
         chapterId: String,
         lastReadPageIndex: Int,
         bookmarkedPageIndices: List<Int>? = null,
-        expectedChapter: ComicChapter? = null
+        expectedChapter: ComicChapter? = null,
+        panelOffsetPx: Int? = null
     ): ComicChapter? = lock.withLock {
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
@@ -1290,6 +1305,12 @@ class ComicBookStore(
 
         val updated = existing.copy(
             lastReadPageIndex = sanitizedPageIndex,
+            lastReadPanelOffsetPx = when {
+                existing.format != ComicFormat.WEBTOON_STRIP || lastReadPageIndex !in pageIndices -> 0
+                panelOffsetPx != null -> panelOffsetPx.coerceAtLeast(0)
+                existing.lastReadPageIndex == sanitizedPageIndex -> existing.lastReadPanelOffsetPx
+                else -> 0
+            },
             bookmarkedPageIndices = sanitizedBookmarks,
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
@@ -1921,7 +1942,7 @@ class ComicBookStore(
             val now = System.currentTimeMillis()
             val branch = source.copy(id = id, groupId = source.groupId.ifBlank { source.id },
                 isPrimaryEdition = false, editionLabel = "分支稿", createdAtMs = now, updatedAtMs = now,
-                contentVersion = 0, lastReadPageIndex = 0, bookmarkedPageIndices = emptyList(),
+                contentVersion = 0, lastReadPageIndex = 0, lastReadPanelOffsetPx = 0, bookmarkedPageIndices = emptyList(),
                 panels = source.panels.map { panel -> panel.copy(imagePath = duplicate(panel.imagePath), renderedPath = "",
                     historyImagePaths = panel.historyImagePaths.map(::duplicate),
                     candidates = panel.candidates.map { it.copy(imagePath = duplicate(it.imagePath)) }) },
@@ -2176,7 +2197,8 @@ class ComicBookStore(
                 originalScore = null, recheckResult = null, renderedPath = "") },
             pages = this.pages.map { it.copy(renderedPagePath = "") }, exportedStripPaths = emptyList(), exportOptionsKey = "",
             exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", createdAtMs = 0, updatedAtMs = 0, exportedVersion = null,
-            lastReadPageIndex = 0, bookmarkedPageIndices = emptyList(), contentVersion = 0, lastProductionBatchId = "")
+            lastReadPageIndex = 0, lastReadPanelOffsetPx = 0, bookmarkedPageIndices = emptyList(),
+            repairNotes = emptyMap(), contentVersion = 0, lastProductionBatchId = "")
         val changed = invalidate || overflow || (!publishing && prior != null && prior.content() != chapter.content())
         val version = (prior?.contentVersion ?: chapter.contentVersion) + if (changed) 1 else 0
         val basePanels = if (overflow) syncPanelIndices(chapter.panels, pages) else chapter.panels
@@ -3630,6 +3652,21 @@ class ComicBookStore(
             updatedAtMs = nextUpdatedAtMs(existing.updatedAtMs)
         )
         pushUndoAndWriteLocked(targetFile, existing, updated, "调整第 ${pageIndex + 1} 页高级版式", invalidate = true)
+    }
+
+    fun applyBubblePlacement(expected: ComicChapter, plan: Map<String, List<ComicSpeechBubble>>): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画已删除" }
+        check(matchesExpectedChapter(live, expected)) { "排版过程中漫画已修改，请重新排版" }
+        val panels = live.panels.map { panel ->
+            val bubbles = plan[panel.id] ?: return@map panel
+            if (panel.bubbles == bubbles) return@map panel
+            require(bubbles.map { it.id } == panel.bubbles.map { it.id }) { "气泡已变化" }
+            panel.copy(bubbles = bubbles, renderedPath = "")
+        }
+        if (panels == live.panels) return@withLock live
+        pushUndoAndWriteLocked(file, live, live.copy(panels = panels, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)),
+            "整话气泡智能避让", invalidate = true)
     }
 
     /** Feature 09: 将参考气泡的字号与竖排偏好批量同步到全章同类型气泡。 */

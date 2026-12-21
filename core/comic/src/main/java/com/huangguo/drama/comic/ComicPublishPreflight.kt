@@ -1757,27 +1757,9 @@ object ComicPublishExporter {
 
             val importedBible = parsedBible?.let { parsed ->
                 val bibleMediaDir = safeBibleMediaDir(comicStore.rootFilesDir, targetProjectId)
-                val characters = parsed.characters.map { entry ->
-                    entry.copy(
-                        outfits = entry.outfits.map { outfit ->
-                            outfit.copy(
-                                referenceImagePath = rewritePath(outfit.referenceImagePath, null, bibleMediaDir, requireImage = true)
-                            )
-                        },
-                        frontPortraitPath = rewritePath(entry.frontPortraitPath, null, bibleMediaDir, requireImage = true),
-                        sidePortraitPath = rewritePath(entry.sidePortraitPath, null, bibleMediaDir, requireImage = true),
-                        backPortraitPath = rewritePath(entry.backPortraitPath, null, bibleMediaDir, requireImage = true)
-                    )
-                }
-                val scenes = parsed.scenes.map { scene ->
-                    scene.copy(
-                        primaryRefPath = rewritePath(scene.primaryRefPath, null, bibleMediaDir, requireImage = true),
-                        alternateAnglePaths = scene.alternateAnglePaths.mapNotNull { path ->
-                            rewritePath(path, null, bibleMediaDir, requireImage = true).takeIf { it.isNotBlank() }
-                        }
-                    )
-                }
-                parsed.copy(projectId = targetProjectId, characters = characters, scenes = scenes)
+                parsed.mapArchiveMedia { path ->
+                    rewritePath(path, null, bibleMediaDir, requireImage = true)
+                }.copy(projectId = targetProjectId)
             }
             checkActive()
             comicStore.installEditableBundle(

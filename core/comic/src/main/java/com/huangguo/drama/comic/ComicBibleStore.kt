@@ -18,7 +18,8 @@ data class ComicCharacterOutfit(
     val id: String,
     val name: String,
     val wardrobePrompt: String = "",
-    val referenceImagePath: String = ""
+    val referenceImagePath: String = "",
+    val scope: String = ""
 )
 
 @Serializable
@@ -38,6 +39,9 @@ data class ComicCharacterBibleEntry(
 ) {
     fun activeOutfit(): ComicCharacterOutfit? =
         outfits.firstOrNull { it.id == activeOutfitId } ?: outfits.firstOrNull()
+
+    fun defaultOutfit(): ComicCharacterOutfit? = activeOutfit()?.takeIf { it.scope.isBlank() }
+        ?: outfits.firstOrNull { it.scope.isBlank() }
 
     fun primaryPortraitPath(): String =
         activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }
@@ -114,7 +118,10 @@ data class ComicBibleState(
     val scenes: List<ComicSceneBibleEntry> = emptyList(),
     val updatedAtMs: Long = 0L,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedCharacterNames: Set<String> = emptySet(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedSceneNames: Set<String> = emptySet()
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedSceneNames: Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val props: List<ComicProp> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val stylePacks: List<ComicStylePack> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val usePreviousPanel: Boolean = false
 ) {
     fun withoutCharacter(name: String): ComicBibleState {
         val key = name.trim().lowercase()
@@ -133,6 +140,8 @@ data class ComicBibleState(
     }
 
     fun allMediaPaths(): Set<String> = buildSet {
+        props.map { it.referenceImagePath.trim() }.filter(String::isNotEmpty).forEach(::add)
+        stylePacks.flatMap { it.images }.map(String::trim).filter(String::isNotEmpty).forEach(::add)
         characters.forEach { entry -> entry.allStoredReferencePaths().forEach(::add) }
         scenes.forEach { entry -> entry.allReferencePaths().forEach(::add) }
     }
@@ -238,6 +247,7 @@ class ComicBibleStore(private val rootFilesDir: File) {
     }
 
     fun saveBible(state: ComicBibleState): ComicBibleState = lock.withLock {
+        state.validateVisualSettings()
         check(state.updatedAtMs < Long.MAX_VALUE) { "视觉设定版本无效" }
         val normalized = state.copy(updatedAtMs = maxOf(System.currentTimeMillis(), state.updatedAtMs + 1))
         val file = bibleFile(state.projectId)
@@ -250,6 +260,8 @@ class ComicBibleStore(private val rootFilesDir: File) {
         val existing = archiveBible(incoming.projectId)
         saveBible(if (existing == null) incoming else existing.copy(
             seriesSeed = existing.seriesSeed ?: incoming.seriesSeed,
+            props = (existing.props + incoming.props).distinctBy { it.name.trim().lowercase() },
+            stylePacks = (existing.stylePacks + incoming.stylePacks).distinctBy { it.name.trim().lowercase() },
             characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase() },
             scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase() }
         ))
@@ -339,12 +351,14 @@ class ComicBibleStore(private val rootFilesDir: File) {
                     // Unlocked bible entries must not override project/base context or add anchors/seeds.
                     if (!entry.locked) return@forEach
 
-                    val refs = entry.allReferencePaths()
+                    // Chapter-specific outfits must not enter the fallback maps for every panel.
+                    val baseEntry = entry.copy(outfits = listOfNotNull(entry.defaultOutfit()))
+                    val refs = baseEntry.allReferencePaths()
                     if (refs.isNotEmpty()) {
                         charMultiRefs[name] = refs
                         portraits[name] = refs.first()
                     }
-                    val bibleAnchor = entry.buildConsistencyAnchor()
+                    val bibleAnchor = baseEntry.buildConsistencyAnchor()
                     if (bibleAnchor.isNotEmpty()) {
                         // A locked character bible entry is authoritative for the current look/outfit.
                         anchors[name] = bibleAnchor

@@ -25,6 +25,8 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     canUndo = { cid -> comicBookStore?.canUndo(pid, cid) == true },
     canRedo = { cid -> comicBookStore?.canRedo(pid, cid) == true },
     loadSnapshots = { cid -> comicBookStore?.listSnapshots(pid, cid).orEmpty() },
+    onSaveRepairNote = { chapter, id, note -> saveRepairNote(chapter, id, note) },
+    onPlaceBubbles = { placeChapterBubbles(it) },
     onUndo = { undoComic() },
     onRedo = { redoComic() },
     onRestoreSnapshot = { snapId -> restoreSnapshot(snapId) },

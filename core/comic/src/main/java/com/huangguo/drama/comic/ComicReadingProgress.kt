@@ -25,7 +25,16 @@ fun ComicChapter.readingPanelIdsByPosition(): Map<Int, List<String>> = when (for
 fun ComicChapter.withReadingProgressFrom(previous: ComicChapter): ComicChapter {
     val before = previous.readingPanelIdsByPosition()
     val after = readingPanelIdsByPosition()
-    if (previous.format == format && before == after) return this
+    // Undo and edits must not restore an old reading position or resurrect resolved notes.
+    val panelIds = panels.mapTo(hashSetOf()) { it.id }
+    val notes = previous.repairNotes.filterKeys { it in panelIds } +
+        repairNotes.filterKeys { it in panelIds && previous.panels.none { panel -> panel.id == it } }
+    if (previous.format == format && before == after) return copy(
+        lastReadPageIndex = previous.lastReadPageIndex,
+        lastReadPanelOffsetPx = previous.lastReadPanelOffsetPx,
+        bookmarkedPageIndices = previous.bookmarkedPageIndices,
+        repairNotes = notes
+    )
     val positionByPanel = after.flatMap { (position, ids) -> ids.map { it to position } }.toMap()
     fun remap(position: Int) = before[position]?.firstNotNullOfOrNull(positionByPanel::get)
     val lastRead = remap(previous.lastReadPageIndex)
@@ -33,6 +42,9 @@ fun ComicChapter.withReadingProgressFrom(previous: ComicChapter): ComicChapter {
         ?: after.keys.minOrNull() ?: 0
     return copy(
         lastReadPageIndex = lastRead,
+        lastReadPanelOffsetPx = if (previous.format == ComicFormat.WEBTOON_STRIP && format == previous.format &&
+            remap(previous.lastReadPageIndex) != null) previous.lastReadPanelOffsetPx else 0,
+        repairNotes = notes,
         bookmarkedPageIndices = previous.bookmarkedPageIndices.mapNotNull(::remap).distinct().sorted()
     )
 }

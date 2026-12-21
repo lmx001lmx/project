@@ -70,6 +70,9 @@ import com.huangguo.drama.comic.ComicPageRenderer
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.comic.ComicPanelEffects
+import com.huangguo.drama.comic.ComicSfxFont
+import com.huangguo.drama.comic.ComicSfxStyle
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.comic.ComicLayoutEngine
 import kotlinx.coroutines.Dispatchers
@@ -191,6 +194,23 @@ internal fun BubbleEditorCard(
                     onClick = { onUpdate(bubble.copy(type = type)) }
                 )
             }
+        }
+
+        if (bubble.type == ComicBubbleType.SFX) {
+            val lettering = bubble.sfxStyle ?: ComicSfxStyle()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ComicSfxFont.entries.forEach { font ->
+                    WarmSelectablePill(font.label, lettering.font == font) {
+                        onUpdate(bubble.copy(sfxStyle = lettering.copy(font = font)))
+                    }
+                }
+            }
+            Text("倾角 ${lettering.rotation.roundToInt()}°", fontSize = 12.sp)
+            Slider(value = lettering.rotation, valueRange = -45f..45f,
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(rotation = it))) })
+            Text("描边 ${(lettering.outlineScale * 100).roundToInt()}%", fontSize = 12.sp)
+            Slider(value = lettering.outlineScale, valueRange = 0.2f..2f,
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(outlineScale = it))) })
         }
 
         // 停靠方位胶囊（含 CUSTOM 自定义坐标）
@@ -344,6 +364,7 @@ internal fun InteractiveBubbleCanvas(
     dragTailMode: Boolean,
     artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
     verticalTextDefault: Boolean = false,
+    liveRender: Boolean = false,
     onToggleDragTailMode: (Boolean) -> Unit,
     onSelectBubble: (Int) -> Unit,
     onUpdateBubble: (Int, ComicSpeechBubble) -> Unit
@@ -357,12 +378,12 @@ internal fun InteractiveBubbleCanvas(
     val renderMutex = remember { Mutex() }
     val proofPanel = panel.copy(aspect = aspect, bubbles = bubbles.toList())
 
-    LaunchedEffect(showRenderedProof, proofPanel, artStyle, verticalTextDefault) {
-        if (!showRenderedProof) {
+    LaunchedEffect(showRenderedProof, liveRender, proofPanel, artStyle, verticalTextDefault) {
+        if (!showRenderedProof && !liveRender) {
             proofBitmap = null
             return@LaunchedEffect
         }
-        delay(250)
+        delay(if (liveRender) 100L else 250L)
         proofBitmap = renderMutex.withLock {
             withContext(Dispatchers.Default) {
                 withComicCancellation {
@@ -441,7 +462,7 @@ internal fun InteractiveBubbleCanvas(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp),
+                .height(if (liveRender) 370.dp else 200.dp),
             contentAlignment = Alignment.Center
         ) {
             val ratio = aspect.aspectRatio.coerceIn(0.45f, 2.35f)
@@ -464,9 +485,11 @@ internal fun InteractiveBubbleCanvas(
                 val latestIdx by rememberUpdatedState(safeSelectedIdx)
                 val latestTailMode by rememberUpdatedState(dragTailMode)
 
-                if (showRenderedProof && proofBitmap != null) {
+                val preview = proofBitmap
+                val interactiveProof = liveRender && preview != null && !showRenderedProof
+                if ((showRenderedProof || liveRender) && preview != null) {
                     Image(
-                        bitmap = proofBitmap!!,
+                        bitmap = preview,
                         contentDescription = "真实渲染样张",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -489,7 +512,7 @@ internal fun InteractiveBubbleCanvas(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(selectedBubble.id, dragTailMode) {
+                            .pointerInput(panel.id, selectedBubble.id, dragTailMode, wPx, hPx) {
                                 detectTapGestures { offset ->
                                     val live = latestBubbles.getOrNull(latestIdx) ?: return@detectTapGestures
                                     onUpdateBubble(
@@ -501,7 +524,7 @@ internal fun InteractiveBubbleCanvas(
                                     )
                                 }
                             }
-                            .pointerInput(selectedBubble.id, dragTailMode, "drag_tail") {
+                            .pointerInput(panel.id, selectedBubble.id, dragTailMode, wPx, hPx, "drag_tail") {
                                 detectDragGestures { change, _ ->
                                     change.consume()
                                     val live = latestBubbles.getOrNull(latestIdx) ?: return@detectDragGestures
@@ -517,8 +540,16 @@ internal fun InteractiveBubbleCanvas(
                     )
                 }
 
-                val resolvedRects = remember(bubbles, wPx, hPx) {
-                    ComicLayoutEngine.resolveBubbleRects(bubbles, wPx, hPx)
+                // Match the native renderer's font limits and padding, then scale hit boxes into the canvas.
+                val resolvedRects = remember(proofPanel.bubbles, wPx, hPx, interactiveProof, preview?.width, preview?.height) {
+                    if (!interactiveProof) ComicLayoutEngine.resolveBubbleRects(proofPanel.bubbles, wPx, hPx)
+                    else {
+                        val xScale = wPx / preview.width
+                        val yScale = hPx / preview.height
+                        ComicLayoutEngine.resolveBubbleRects(proofPanel.bubbles, preview.width.toFloat(), preview.height.toFloat()).map {
+                            ComicLayoutEngine.PanelRectF(it.left * xScale, it.top * yScale, it.right * xScale, it.bottom * yScale)
+                        }
+                    }
                 }
                 val latestRects by rememberUpdatedState(resolvedRects)
                 if (!showRenderedProof) bubbles.forEachIndexed { idx, bubble ->
@@ -544,21 +575,22 @@ internal fun InteractiveBubbleCanvas(
                     Box(
                         modifier = Modifier
                             .offset(x = xOff, y = yOff)
-                            .widthIn(max = boxW)
+                            .then(if (interactiveProof && rect != null) Modifier.size(boxW, with(density) { rect.height.toDp() })
+                                else Modifier.widthIn(max = boxW))
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (isSelected) HuangguoColors.SurfaceCard.copy(alpha = 0.96f)
+                                if (interactiveProof) Color.Transparent else if (isSelected) HuangguoColors.SurfaceCard.copy(alpha = 0.96f)
                                 else HuangguoColors.SurfaceCard.copy(alpha = 0.85f)
                             )
                             .border(
                                 width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                color = if (isSelected) HuangguoColors.MangoGold else if (interactiveProof) Color.Transparent else HuangguoColors.BorderSubtle,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .pointerInput(bubble.id, idx, dragTailMode, wPx, hPx) {
+                            .pointerInput(panel.id, bubble.id, idx, dragTailMode, wPx, hPx) {
                                 detectTapGestures(onTap = { onSelectBubble(idx) })
                             }
-                            .pointerInput(bubble.id, idx, dragTailMode, wPx, hPx, "drag_bubble") {
+                            .pointerInput(panel.id, bubble.id, idx, dragTailMode, wPx, hPx, "drag_bubble") {
                                 detectDragGestures(
                                     onDragStart = { onSelectBubble(idx) }
                                 ) { change, dragAmount ->
@@ -594,7 +626,7 @@ internal fun InteractiveBubbleCanvas(
                             }
                             .padding(horizontal = 7.dp, vertical = 4.dp)
                     ) {
-                        Text(
+                        if (!interactiveProof) Text(
                             text = bubble.text.ifBlank { "气泡 ${idx + 1}" },
                             color = HuangguoColors.TextPrimary,
                             fontSize = 10.sp,
@@ -659,5 +691,18 @@ internal fun InteractiveBubbleCanvas(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ComicEffectControls(artStyle: ComicArtStyle, draft: ComicPanelEffects?, onChange: (ComicPanelEffects?) -> Unit) {
+    val effects = draft ?: ComicPanelEffects.forStyle(artStyle)
+    Text("分格特效 · 点击真图样张预览", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        WarmSelectablePill("速度线", effects.speedLines) { onChange(effects.copy(speedLines = !effects.speedLines)) }
+        WarmSelectablePill("集中线", effects.focusLines) { onChange(effects.copy(focusLines = !effects.focusLines)) }
+        WarmSelectablePill("网点", effects.screentone) { onChange(effects.copy(screentone = !effects.screentone)) }
+        WarmSelectablePill("随画风", draft == null) { onChange(null) }
     }
 }

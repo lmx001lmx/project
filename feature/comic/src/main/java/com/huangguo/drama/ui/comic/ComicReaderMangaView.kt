@@ -102,6 +102,8 @@ internal fun MangaPageReaderView(
     onChangePageLayout: (Int, ComicPageLayoutTemplate) -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    markedIds: Set<String>,
+    onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
     onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit
@@ -240,6 +242,8 @@ internal fun MangaPageReaderView(
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
+                markedIds = markedIds,
+                onMark = onMark,
                 onReviewPanel = onReviewPanel,
                 onRegeneratePanel = onRegeneratePanel,
                 onRenderMissingPanels = onRenderMissingPanels,
@@ -399,6 +403,8 @@ private fun MangaSinglePageContent(
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
+    markedIds: Set<String>,
+    onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
     onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit,
@@ -528,6 +534,7 @@ private fun MangaSinglePageContent(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
+                            RepairMarkButton(panel.id in markedIds) { onMark(panel) }
                             Text(
                                 text = "质检",
                                 color = HuangguoColors.MangoGold,
@@ -628,6 +635,7 @@ private fun MangaSinglePageContent(
                             )
                         },
                         onEditClick = { onPanelEditClick(panel) },
+                        marked = panel.id in markedIds, onMark = { onMark(panel) },
                         modifier = Modifier.offset(maxWidth * (rect.left / 1080f), maxHeight * (rect.top / 1500f))
                             .size(maxWidth * (rect.width / 1080f), maxHeight * (rect.height / 1500f))
                     )
@@ -660,6 +668,7 @@ private fun MangaSinglePageContent(
                                 )
                             },
                             onEditClick = { onPanelEditClick(panel) },
+                            marked = panel.id in markedIds, onMark = { onMark(panel) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(180.dp)
@@ -683,6 +692,8 @@ private fun MangaGridPreviewCell(
     zoom: ComicZoomState,
     onImageTap: (Offset) -> Unit,
     onEditClick: () -> Unit,
+    marked: Boolean,
+    onMark: () -> Unit,
     modifier: Modifier = Modifier,
     borderless: Boolean = false
 ) {
@@ -766,11 +777,13 @@ private fun MangaGridPreviewCell(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "${panel.bubbles.size} 个气泡",
+                text = "${panel.bubbles.size} 气泡",
+                modifier = Modifier.weight(1f), maxLines = 1,
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium
             )
+            RepairMarkButton(marked, onMark)
             Text(
                 text = "编辑",
                 color = HuangguoColors.MangoGold,

@@ -63,6 +63,7 @@ internal fun ComicReaderTopBar(
     isCurrentPageBookmarked: Boolean,
     activePageIndex: Int,
     onOpenStoryboard: () -> Unit,
+    onOpenRepairs: () -> Unit,
     onOpenWorks: () -> Unit,
     onOpenExport: () -> Unit,
     onOpenMore: () -> Unit,
@@ -253,6 +254,10 @@ internal fun ComicReaderTopBar(
                     enabled = !isBusy && panelCount > 0,
                     filled = false,
                     onClick = onOpenStoryboard
+                )
+                ReaderActionPill(
+                    label = "待修 ${chapter.repairNotes.size}", enabled = true,
+                    filled = chapter.repairNotes.isNotEmpty(), onClick = onOpenRepairs
                 )
                 if (missingCount != null && missingCount > 0) {
                     ReaderActionPill(

@@ -5,6 +5,7 @@ import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookPlanner
+import com.huangguo.drama.comic.ComicBubblePlacement
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFidelityIssue
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
@@ -216,6 +217,21 @@ internal fun AgentComicRuntime.updatePageAdvancedLayout(
         if (updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "已更新第 ${pageIndex + 1} 页版式参数", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+internal fun AgentComicRuntime.placeChapterBubbles(expected: ComicChapter) {
+    val store = comicBookStore ?: return
+    if (expected.projectId != pid || expected.id != activeComicChapter?.id) return
+    launchComicTask("整话气泡智能避让") {
+        val plan = withContext(Dispatchers.Default) { ComicBubblePlacement.plan(expected) }
+        val updated = withContext(Dispatchers.IO) { store.applyBubblePlacement(expected, plan) }
+        if (isCurrent() && activeComicChapter?.id == expected.id) {
+            activeComicChapter = updated
+            refreshComicSummaries(store)
+            val message = if (plan.isEmpty()) "未找到可排版的成图与气泡" else "已分析 ${plan.size} 格，请在整页校样中复核"
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 }

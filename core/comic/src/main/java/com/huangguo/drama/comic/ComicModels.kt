@@ -1,5 +1,7 @@
 package com.huangguo.drama.comic
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -81,7 +83,7 @@ enum class ComicArtStyle(
 
     fun compilePanelPrompt(panel: ComicPanel): String {
         val parts = mutableListOf<String>()
-        parts += promptPrefix.trim()
+        if (!panel.customStyleApplied) parts += promptPrefix.trim()
 
         val visual = panel.visualPrompt.trim()
         if (visual.isNotEmpty()) {
@@ -188,6 +190,32 @@ enum class ComicPageLayoutTemplate(
 }
 
 @Serializable
+enum class ComicSfxFont(val label: String) {
+    DEFAULT("默认"), HEAVY("粗黑"), SERIF("衬线"), MONO("等宽")
+}
+
+@Serializable
+data class ComicSfxStyle(
+    val font: ComicSfxFont = ComicSfxFont.DEFAULT,
+    val rotation: Float = -11f,
+    val outlineScale: Float = 1f
+)
+
+@Serializable
+data class ComicPanelEffects(
+    val speedLines: Boolean = false,
+    val focusLines: Boolean = false,
+    val screentone: Boolean = false
+) {
+    companion object {
+        fun forStyle(style: ComicArtStyle?) = ComicPanelEffects(
+            focusLines = style == ComicArtStyle.BW_MANGA_TONE,
+            screentone = style == ComicArtStyle.BW_MANGA_TONE
+        )
+    }
+}
+
+@Serializable
 data class ComicSpeechBubble(
     val id: String,
     val speaker: String = "",
@@ -199,7 +227,8 @@ data class ComicSpeechBubble(
     val tailTowardX: Float? = null,
     val tailTowardY: Float? = null,
     val fontScale: Float = 1.0f,
-    val verticalTextOverride: Boolean? = null
+    val verticalTextOverride: Boolean? = null,
+    val sfxStyle: ComicSfxStyle? = null
 )
 
 @Serializable
@@ -243,7 +272,10 @@ data class ComicPanel(
     val needsRedraw: Boolean = false,
     val candidates: List<ComicPanelCandidate> = emptyList(),
     val sourceRange: ComicSourceRange? = null,
-    val replacementRevision: Int? = null
+    val replacementRevision: Int? = null,
+    val effects: ComicPanelEffects? = null,
+    // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
+    @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
     val canConfirmReplacement: Boolean get() = needsRedraw && replacementRevision == revision &&
         status == ComicPanelStatus.READY && imagePath.isNotBlank() && !isPlaceholder &&
@@ -270,10 +302,12 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         cameraAngle = merge(cameraAngle, expected.cameraAngle, draft.cameraAngle),
         characterNames = merge(characterNames, expected.characterNames, draft.characterNames),
         aspect = merge(aspect, expected.aspect, draft.aspect),
+        effects = merge(effects, expected.effects, draft.effects),
         bubbles = merge(bubbles, expected.bubbles, draft.bubbles)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
-        merged.characterNames != characterNames || merged.aspect != aspect) merged.invalidateDrawing() else merged
+        merged.characterNames != characterNames || merged.aspect != aspect) merged.invalidateDrawing()
+    else if (merged.effects != effects || merged.bubbles != bubbles) merged.copy(renderedPath = "") else merged
 }
 
 @Serializable
@@ -290,6 +324,7 @@ data class ComicPage(
     val marginScale: Float = 1.0f
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicChapter(
     val id: String,
@@ -303,8 +338,9 @@ data class ComicChapter(
     val exportedStripPaths: List<String> = emptyList(),
     val exportedPdfPath: String = "",
     val exportedCbzPath: String = "",
-    val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis(),
+    // A checkpoint written in the creation millisecond must not lose its edition identity.
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val createdAtMs: Long = System.currentTimeMillis(),
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val updatedAtMs: Long = System.currentTimeMillis(),
     val readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
     val authorName: String = "",
     val seed: Long? = null,
@@ -336,7 +372,10 @@ data class ComicChapter(
     val lastProductionBatchId: String = "",
     // Legacy chapters have no request record. A recorded null count means automatic layout.
     val productionRequestRecorded: Boolean = false,
-    val mixedAspectRequested: Boolean = false
+    val mixedAspectRequested: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val lastReadPanelOffsetPx: Int = 0,
+    // Key presence means marked, even if the optional annotation is empty. Not a quality verdict.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val repairNotes: Map<String, String> = emptyMap()
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 

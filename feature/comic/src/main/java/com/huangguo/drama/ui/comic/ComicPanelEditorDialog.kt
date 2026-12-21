@@ -115,7 +115,10 @@ fun ComicPanelEditorDialog(
     onConfirmReplacement: (() -> Unit)? = null,
     onSplit: (() -> Unit)? = null,
     onMergeNext: (() -> Unit)? = null,
-    onInsertAfter: (() -> Unit)? = null
+    onInsertAfter: (() -> Unit)? = null,
+    workspacePanels: List<ComicPanel> = emptyList(),
+    repairNotes: Map<String, String> = emptyMap(),
+    onSelectPanel: (String) -> Unit = {}
 ) {
     // 保存分格不会递增 revision：合并基线必须跟随最新看到的分格刷新，否则二次保存会被判为「已被修改」。
     // 状态只按 panel.id 复位，revision 变化时由下方 LaunchedEffect 决定是否采纳新分格，避免外部更新抹掉未保存草稿。
@@ -148,6 +151,7 @@ fun ComicPanelEditorDialog(
     var charactersDraft by remember(panel.id) {
         mutableStateOf(panel.characterNames.joinToString(", "))
     }
+    var effectsDraft by remember(panel.id) { mutableStateOf(panel.effects) }
     var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
@@ -156,7 +160,7 @@ fun ComicPanelEditorDialog(
     val trimmedCamera = cameraAngleDraft.trim()
     val drawingChanged = trimmedPrompt != baseline.visualPrompt || trimmedCamera != baseline.cameraAngle ||
         parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect
-    val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles
+    val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects
     val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
     var dragTailMode by remember(panel.id) { mutableStateOf(false) }
@@ -175,6 +179,7 @@ fun ComicPanelEditorDialog(
             promptDraft = panel.visualPrompt
             cameraAngleDraft = panel.cameraAngle
             charactersDraft = panel.characterNames.joinToString(", ")
+            effectsDraft = panel.effects
             aspectDraft = panel.aspect
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
@@ -185,6 +190,7 @@ fun ComicPanelEditorDialog(
     fun dispatchPending(action: PanelPendingAction, saved: ComicPanel) {
         when (action) {
             PanelPendingAction.Dismiss -> onDismiss()
+            is PanelPendingAction.Switch -> onSelectPanel(action.id)
             PanelPendingAction.ReplaceImage -> onReplacePanelImage?.invoke()
             is PanelPendingAction.Regenerate -> onRegenerate(action.promptOverride)
             is PanelPendingAction.ApplyStyle -> {
@@ -208,6 +214,7 @@ fun ComicPanelEditorDialog(
             cameraAngle = trimmedCamera,
             characterNames = parsedCharacters,
             aspect = aspectDraft,
+            effects = effectsDraft,
             bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
         )
         pendingBlankAction = null
@@ -255,13 +262,30 @@ fun ComicPanelEditorDialog(
         if (hasDraft) showDiscardConfirm = true else onDismiss()
     }
 
+    var switchTarget by remember(panel.id) { mutableStateOf<String?>(null) }
+    switchTarget?.let { target ->
+        AlertDialog(onDismissRequest = { switchTarget = null }, title = { Text("切换分格前保存修改？") },
+            text = { Text("保存后继续编辑所选分格，不会重新生图。") },
+            confirmButton = { TextButton(onClick = {
+                switchTarget = null
+                requestSave(PanelPendingAction.Switch(target))
+            }) { Text("保存并切换") } },
+            dismissButton = { TextButton(onClick = { switchTarget = null }) { Text("继续编辑") } })
+    }
     Dialog(
         onDismissRequest = { requestClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        ComicReaderWorkspace(workspacePanels, repairNotes, panel.id, onSelect = { target ->
+            if (!saving && !isBusy && target.id != panel.id) {
+                if (hasDraft) switchTarget = target.id else onSelectPanel(target.id)
+            }
+        }) { wide ->
+        val scroll = rememberScrollState()
+        LaunchedEffect(panel.id) { scroll.scrollTo(0) }
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth(if (wide) 1f else 0.94f)
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(vertical = 16.dp),
@@ -376,8 +400,8 @@ fun ComicPanelEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState())
+                        .heightIn(max = if (wide) 1200.dp else 460.dp)
+                        .verticalScroll(scroll)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -518,8 +542,10 @@ fun ComicPanelEditorDialog(
                                 }
                             }
                         }
+                        ComicEffectControls(artStyle, effectsDraft) { effectsDraft = it }
                         InteractiveBubbleCanvas(
-                            panel = panel,
+                            panel = panel.copy(effects = effectsDraft),
+                            liveRender = wide,
                             aspect = aspectDraft,
                             bubbles = editableBubbles,
                             selectedIndex = selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0)),
@@ -863,6 +889,7 @@ fun ComicPanelEditorDialog(
                 }
             }
         }
+        }
     }
 
     structureAction?.let { action ->
@@ -1059,6 +1086,7 @@ private enum class PanelStructureAction(val label: String) {
 /** 保存成功后要继续执行的分格动作：保证气泡与景别先落盘，再触发重绘、换图、局部重绘或全话同步。 */
 private sealed interface PanelPendingAction {
     object Dismiss : PanelPendingAction
+    data class Switch(val id: String) : PanelPendingAction
     object ReplaceImage : PanelPendingAction
     data class Regenerate(val promptOverride: String?) : PanelPendingAction
     data class ApplyStyle(val bubbleId: String) : PanelPendingAction

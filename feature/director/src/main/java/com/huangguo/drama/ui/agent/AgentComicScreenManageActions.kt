@@ -114,7 +114,19 @@ internal suspend fun AgentComicRuntime.saveComicPanel(expected: ComicPanel, draf
     }
 }
 
-internal fun AgentComicRuntime.onComicReadingProgress(chapterId: String, index: Int) {
+internal suspend fun AgentComicRuntime.saveRepairNote(expected: ComicChapter, panelId: String, note: String?) {
+    check(isCurrent() && expected.projectId == pid && activeComicChapter?.id == expected.id) { "漫画已切换" }
+    val saved = withContext(Dispatchers.IO) {
+        checkNotNull(comicBookStore).updateRepairNote(expected, panelId, note)
+    }
+    val active = activeComicChapter
+    if (!isCurrent() || active == null || active.id != saved.id || active.createdAtMs != saved.createdAtMs) {
+        throw CancellationException("漫画已切换")
+    }
+    activeComicChapter = active.copy(repairNotes = saved.repairNotes)
+}
+
+internal fun AgentComicRuntime.onComicReadingProgress(chapterId: String, index: Int, offsetPx: Int) {
     val chapter = activeComicChapter
     if (isCurrent() && chapter?.id == chapterId) {
         comicScope.launch {
@@ -124,11 +136,12 @@ internal fun AgentComicRuntime.onComicReadingProgress(chapterId: String, index: 
             progressWriter.save(chapter, write = {
                 withContext(Dispatchers.IO) {
                     if (!isCurrent()) throw CancellationException("漫画工程已切换")
-                    comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
+                    comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter, panelOffsetPx = offsetPx)
                 }
             }, onSaved = { saved ->
                 if (sameChapter()) {
-                    activeComicChapter = activeComicChapter?.copy(lastReadPageIndex = saved.lastReadPageIndex)
+                    activeComicChapter = activeComicChapter?.copy(lastReadPageIndex = saved.lastReadPageIndex,
+                        lastReadPanelOffsetPx = saved.lastReadPanelOffsetPx)
                     if (comicStatusMessage.startsWith("保存阅读进度失败")) comicStatusMessage = ""
                 }
             }, onFailure = { err ->

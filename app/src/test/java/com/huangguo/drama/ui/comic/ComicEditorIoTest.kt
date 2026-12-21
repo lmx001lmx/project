@@ -122,6 +122,23 @@ class ComicEditorIoTest {
     }
 
     @Test
+    fun pausingFlushesOnlyTheLatestOffsetWithoutWaitingForDebounce() = runTest {
+        val writer = ComicReadingProgressWriter()
+        val chapter = ComicChapter("a", "p", 1, "初章")
+        val saved = mutableListOf<Int>()
+        fun scroll(px: Int) = launch(start = CoroutineStart.UNDISPATCHED) {
+            writer.save(chapter, { chapter.copy(lastReadPanelOffsetPx = px) },
+                { saved += it.lastReadPanelOffsetPx }, { throw it })
+        }
+        scroll(23)
+        val latest = scroll(77)
+        writer.flushPending()
+        latest.join()
+        assertEquals(0L, testScheduler.currentTime)
+        assertEquals(listOf(77), saved)
+    }
+
+    @Test
     fun supersededAndCancelledProgressWritesCannotReportStaleResults() = runTest {
         val writer = ComicReadingProgressWriter()
         val chapter = ComicChapter("a", "p", 1, "初章")

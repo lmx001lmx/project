@@ -44,6 +44,23 @@ import kotlin.math.sqrt
 
 private const val MAX_BITMAP_SIDE = 8192
 private const val MAX_BITMAP_PIXELS = 1080 * MAX_BITMAP_SIDE
+private fun ComicPage.outerMargin(width: Int) = if (borderless || bleedOut) 0f else
+    (width * 0.032f).coerceIn(28f, 64f) * marginScale.coerceIn(0f, 2.5f)
+
+private fun ComicPage.pageWidth(width: Int, height: Int) =
+    if (isDoubleSpread) (width * 2).coerceAtMost(MAX_BITMAP_PIXELS / height) else width
+
+internal fun ComicPage.renderSlots(width: Int, height: Int, rtl: Boolean): List<ComicLayoutEngine.PanelRectF> =
+    ComicLayoutEngine.computePagePanelRects(
+        template = layoutTemplate,
+        pageWidth = pageWidth(width, height).toFloat(),
+        pageHeight = (height - if (bleedOut) 0f else (height * 0.025f).coerceIn(36f, 64f)).coerceAtLeast(400f),
+        outerMargin = outerMargin(width),
+        gutter = if (borderless) 0f else (width * 0.016f).coerceIn(14f, 32f) * gutterScale.coerceIn(0f, 2.5f),
+        rightToLeft = rtl,
+        customPanelWeights = customPanelWeights
+    )
+
 private val renderJob = ThreadLocal<Job?>()
 suspend fun <T> withComicCancellation(work: suspend () -> T): T =
     withContext(renderJob.asContextElement(currentCoroutineContext()[Job])) { work() }
@@ -836,9 +853,10 @@ class ComicPageRenderer {
             drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome, style)
         }
 
-        // 1.5 黑白网点日漫叠加轻量程序化网点与角落速度线（零额外 Bitmap 分配）
-        if (artStyle == ComicArtStyle.BW_MANGA_TONE) {
-            drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style)
+        // Keep original BW defaults when a panel has no explicit effect settings.
+        val effects = panel.effects ?: ComicPanelEffects.forStyle(artStyle)
+        if (effects.speedLines || effects.focusLines || effects.screentone) {
+            drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style, effects, panel.effects == null)
         }
 
         // 2. 叠加 crisp 黑色漫画边框
@@ -1074,8 +1092,6 @@ class ComicPageRenderer {
             page to page.panelIds.map { panelsById.getValue(it) }
         }
 
-        val baseOuterMargin = (safePageW * 0.032f).coerceIn(28f, 64f)
-        val baseGutter = (safePageW * 0.016f).coerceIn(14f, 32f)
         val footerSpace = (safePageH * 0.025f).coerceIn(36f, 64f)
         val borderStroke = ((safePageW * 0.0045f).coerceIn(4f, 8f) * style.pageBorderWidthScale).coerceAtLeast(1f)
 
@@ -1113,25 +1129,9 @@ class ComicPageRenderer {
         for (pageIdx in pageSpecs.indices) {
             checkRenderActive()
             val (pageModel, panels) = pageSpecs[pageIdx]
-            val template = pageModel.layoutTemplate
-            val pageW = if (pageModel.isDoubleSpread) {
-                (safePageW * 2).coerceAtMost(MAX_BITMAP_PIXELS / safePageH)
-            } else safePageW
-            val effectiveOuterMargin = if (pageModel.borderless || pageModel.bleedOut) 0f else {
-                baseOuterMargin * pageModel.marginScale.coerceIn(0f, 2.5f)
-            }
-            val effectiveGutter = if (pageModel.borderless) 0f else {
-                baseGutter * pageModel.gutterScale.coerceIn(0f, 2.5f)
-            }
-            val rects = ComicLayoutEngine.computePagePanelRects(
-                template = template,
-                pageWidth = pageW.toFloat(),
-                pageHeight = (safePageH - if (pageModel.bleedOut) 0f else footerSpace).coerceAtLeast(400f),
-                outerMargin = effectiveOuterMargin,
-                gutter = effectiveGutter,
-                rightToLeft = rightToLeft,
-                customPanelWeights = pageModel.customPanelWeights
-            )
+            val pageW = pageModel.pageWidth(safePageW, safePageH)
+            val effectiveOuterMargin = pageModel.outerMargin(safePageW)
+            val rects = pageModel.renderSlots(safePageW, safePageH, rightToLeft)
 
             val pageBitmap = Bitmap.createBitmap(pageW, safePageH, Bitmap.Config.ARGB_8888)
             try {
@@ -1324,6 +1324,17 @@ class ComicPageRenderer {
             }
 
             "SFX" -> {
+                val lettering = bubble.sfxStyle
+                val sfxStyle = if (lettering == null) style else style.copy(
+                    sfxTypeface = when (lettering.font) {
+                        ComicSfxFont.DEFAULT -> style.sfxTypeface
+                        ComicSfxFont.HEAVY -> Typeface.create("sans-serif-black", Typeface.BOLD)
+                        ComicSfxFont.SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                        ComicSfxFont.MONO -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    },
+                    sfxRotationDegrees = lettering.rotation.coerceIn(-45f, 45f),
+                    sfxStrokeWidthScale = lettering.outlineScale.coerceIn(0.2f, 2f)
+                )
                 drawSfxText(
                     canvas = canvas,
                     text = text,
@@ -1331,7 +1342,7 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     monochrome = monochrome,
                     verticalText = effectiveVertical,
-                    style = style
+                    style = sfxStyle
                 )
             }
 
@@ -1720,6 +1731,12 @@ class ComicPageRenderer {
         verticalText: Boolean = false,
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
     ) {
+        fun rotatedFit(w: Float, h: Float): Float {
+            val angle = style.sfxRotationDegrees * PI / 180.0
+            val c = abs(cos(angle)).toFloat()
+            val s = abs(sin(angle)).toFloat()
+            return min(1f, min(rect.width / (w * c + h * s), rect.height / (h * c + w * s)))
+        }
         val textSize = (baseFontSize * 1.15f).coerceIn(22f, 96f)
         val maxW = rect.width.toInt().coerceAtLeast(40)
         val sfxTypeface = style.sfxTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
@@ -1760,7 +1777,7 @@ class ComicPageRenderer {
             val blockHeight = maxCharsInVisible * charStepY
             val w = blockWidth + outlinePaint.strokeWidth * 2f + textSize * 0.5f
             val h = blockHeight + outlinePaint.strokeWidth * 2f + textSize * 0.5f
-            val fit = min(1f, min(rect.width / (w + h * 0.2f), rect.height / (h + w * 0.2f)))
+            val fit = rotatedFit(w, h)
             val rightmostColCenterX = blockWidth * 0.5f - colUnitW * 0.5f
             val topCenterY = -blockHeight * 0.5f + charStepY * 0.5f
 
@@ -1820,7 +1837,7 @@ class ComicPageRenderer {
         canvas.translate(rect.centerX, rect.centerY)
         val w = maxW + outlinePaint.strokeWidth * 2f + textSize * 0.5f
         val h = fillLayout.height + outlinePaint.strokeWidth * 2f + textSize * 0.5f
-        val fit = min(1f, min(rect.width / (w + h * 0.2f), rect.height / (h + w * 0.2f)))
+        val fit = rotatedFit(w, h)
         canvas.scale(fit, fit)
         canvas.rotate(style.sfxRotationDegrees)
         canvas.translate(-maxW * 0.5f, -fillLayout.height * 0.5f)
@@ -1995,7 +2012,9 @@ class ComicPageRenderer {
     internal fun drawMangaToneAndSpeedlinesOverlay(
         canvas: Canvas,
         rect: RectF,
-        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+        effects: ComicPanelEffects = ComicPanelEffects.forStyle(ComicArtStyle.BW_MANGA_TONE),
+        legacy: Boolean = true
     ) {
         val w = rect.width()
         val h = rect.height()
@@ -2015,15 +2034,15 @@ class ComicPageRenderer {
         val baseDotR = (dotStep * 0.12f).coerceIn(1.3f, 2.8f)
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.FILL
-            color = Color.argb(28, 20, 20, 24)
+            color = Color.argb(if (legacy) 28 else 85, 20, 20, 24)
         }
         var row = 0
         var y = rect.top + dotStep * 0.5f
-        while (y < rect.bottom && row < 96) {
+        while (effects.screentone && y < rect.bottom && row < 320) {
             val offsetX = if (row % 2 == 0) 0f else dotStep * 0.5f
             var col = 0
             var x = rect.left + dotStep * 0.5f + offsetX
-            while (x < rect.right && col < 96) {
+            while (x < rect.right && col < 320) {
                 val nx = (x - cx) / halfW
                 val ny = (y - cy) / halfH
                 val distSq = nx * nx + ny * ny
@@ -2039,17 +2058,17 @@ class ComicPageRenderer {
         }
 
         // 2. 四角放射速度线（确定性角度与起止半径，增强日漫张力）
-        val lineCount = 32
+        val lineCount = if (!effects.focusLines) 0 else if (legacy) 32 else 100
         val maxRadius = sqrt(halfW * halfW + halfH * halfH) * 1.05f
         val speedlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
-            color = Color.argb(40, 20, 20, 24)
+            color = Color.argb(if (legacy) 40 else 118, 20, 20, 24)
             strokeCap = Paint.Cap.ROUND
         }
         for (i in 0 until lineCount) {
             val angle = (2.0 * PI * i) / lineCount + ((i % 3) - 1) * 0.018
             val startRatio = 0.72f + (i % 5) * 0.032f
-            val rStart = maxRadius * startRatio
+            val rStart = if (legacy) maxRadius * startRatio else minSide * (0.22f + (i * 7 % 13) * 0.015f)
             val cosA = cos(angle).toFloat()
             val sinA = sin(angle).toFloat()
             speedlinePaint.strokeWidth = (minSide * (0.0016f + (i % 3) * 0.0006f)).coerceIn(1.1f, 3.0f)
@@ -2062,6 +2081,17 @@ class ComicPageRenderer {
             )
         }
 
+        if (effects.speedLines) {
+            speedlinePaint.color = style.ink
+            for (i in 0 until 54) {
+                val lineY = rect.top + h * ((i * 37 % 113) / 112f)
+                val length = w * (0.12f + (i * 13 % 23) * 0.012f)
+                val start = if (i % 2 == 0) rect.left else rect.right - length
+                speedlinePaint.strokeWidth = minSide * (0.001f + (i % 4) * 0.0008f)
+                speedlinePaint.alpha = 75 + (i % 5) * 20
+                canvas.drawLine(start, lineY, start + length, lineY - h * 0.045f, speedlinePaint)
+            }
+        }
         canvas.restore()
     }
 

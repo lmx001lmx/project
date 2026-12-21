@@ -125,6 +125,8 @@ internal fun ComicPanelLightboxDialog(
     panel: ComicPanel,
     onDismiss: () -> Unit,
     onEditPanel: () -> Unit,
+    marked: Boolean,
+    onMark: () -> Unit,
     onSharePanel: () -> Unit
 ) {
     val context = LocalContext.current
@@ -287,6 +289,7 @@ internal fun ComicPanelLightboxDialog(
                     )
                 }
 
+                RepairMarkButton(marked, onMark)
                 Button(
                     onClick = onEditPanel,
                     modifier = Modifier.weight(1f),

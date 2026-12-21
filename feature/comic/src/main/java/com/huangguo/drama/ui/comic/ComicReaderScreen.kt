@@ -52,6 +52,7 @@ import com.huangguo.drama.comic.ComicPublicationSelection
 import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.isProductionReady
+import com.huangguo.drama.comic.readingPanelIdsByPosition
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.Locale
@@ -84,7 +85,7 @@ fun ComicReaderScreen(
     onSelectChapter: (String) -> Unit = {},
     onToggleFormat: (ComicFormat) -> Unit = {},
     onSavePanel: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
-    onReadingProgress: (String, Int) -> Unit = { _, _ -> },
+    onReadingProgress: (String, Int, Int) -> Unit = { _, _, _ -> },
     onRegeneratePanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit = {},
     onExportStrips: () -> Unit = {},
@@ -124,12 +125,19 @@ fun ComicReaderScreen(
     var activePageIndex by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) {
         mutableIntStateOf(chapter.lastReadPageIndex)
     }
-    fun showPage(index: Int) {
-        if (activePageIndex != index) {
+    var activeOffset by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) {
+        mutableIntStateOf(chapter.lastReadPanelOffsetPx)
+    }
+    fun showPage(index: Int, offset: Int) {
+        if (activePageIndex != index || activeOffset != offset) {
             activePageIndex = index
-            onReadingProgress(chapter.id, index)
+            activeOffset = offset
+            onReadingProgress(chapter.id, index, offset)
         }
     }
+    var repairPanelId by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<String?>(null) }
+    var showRepairs by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf(false) }
+    var redrawTarget by remember(chapter.projectId, chapter.id, chapter.createdAtMs) { mutableStateOf<String?>(null) }
     var publicationChapter by remember(chapter.projectId, chapter.id) { mutableStateOf<ComicChapter?>(null) }
     var insertTarget by remember(chapter.projectId, chapter.id) { mutableStateOf<Pair<ComicChapter, Int>?>(null) }
     var showReaderMenu by remember(chapter.projectId, chapter.id) { mutableStateOf(false) }
@@ -256,6 +264,7 @@ fun ComicReaderScreen(
                 isCurrentPageBookmarked = isCurrentPageBookmarked,
                 activePageIndex = activePageIndex,
                 onOpenStoryboard = { showDraftWorkbench = true },
+                onOpenRepairs = { showRepairs = true },
                 onOpenWorks = { showWorksHub = true },
                 onOpenExport = { publicationSelection = ComicPublicationSelection(listOf(chapter)) },
                 onOpenMore = { showReaderMenu = true },
@@ -278,54 +287,67 @@ fun ComicReaderScreen(
                 if (currentChapterIndex in 0 until chapters.lastIndex) chapters[currentChapterIndex + 1] else null
             }
             androidx.compose.runtime.key(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.format) {
-            when (chapter.format) {
-                ComicFormat.WEBTOON_STRIP -> {
-                    WebtoonStripReaderView(
-                        chapterId = chapter.id,
-                        panels = chapter.panels,
-                        missingCount = missingCount,
-                        isBusy = isBusy,
-                        initialPanelIndex = initialPanelIndex,
-                        initialPageIndex = chapter.lastReadPageIndex,
-                        bookmarkedPages = bookmarkedPages,
-                        previousChapter = prevChapterSummary,
-                        nextChapter = nextChapterSummary,
-                        onSelectChapter = onSelectChapter,
-                        onActivePageChanged = ::showPage,
-                        onToggleImmersive = { isImmersive = !isImmersive },
-                        onPanelPreviewClick = { viewingPanelId = it.id },
-                        onPanelEditClick = { editingPanelId = it.id },
-                        onReviewPanel = { onInspectChapterQuality(false, it) },
-                        onRenderMissingPanels = onRenderMissingPanels,
-                        onRegeneratePanel = onRegeneratePanel
-                    )
-                }
+            val readingIds = remember(chapter.pages, chapter.panels, chapter.format) { chapter.readingPanelIdsByPosition() }
+            ComicReaderWorkspace(
+                panels = if (isImmersive) emptyList() else orderedPanels,
+                repairNotes = chapter.repairNotes,
+                selectedId = readingIds[activePageIndex]?.firstOrNull(),
+                onSelect = { editingPanelId = it.id }
+            ) {
+                when (chapter.format) {
+                    ComicFormat.WEBTOON_STRIP -> {
+                        WebtoonStripReaderView(
+                            chapterId = chapter.id,
+                            panels = chapter.panels,
+                            missingCount = missingCount,
+                            isBusy = isBusy,
+                            initialPanelIndex = initialPanelIndex,
+                            initialPageIndex = chapter.lastReadPageIndex,
+                            bookmarkedPages = bookmarkedPages,
+                            previousChapter = prevChapterSummary,
+                            nextChapter = nextChapterSummary,
+                            onSelectChapter = onSelectChapter,
+                            initialOffsetPx = chapter.lastReadPanelOffsetPx,
+                            onActivePageChanged = ::showPage,
+                            onToggleImmersive = { isImmersive = !isImmersive },
+                            onPanelPreviewClick = { viewingPanelId = it.id },
+                            onPanelEditClick = { editingPanelId = it.id },
+                            markedIds = chapter.repairNotes.keys,
+                            onMark = { repairPanelId = it.id },
+                            onReviewPanel = { onInspectChapterQuality(false, it) },
+                            onRenderMissingPanels = onRenderMissingPanels,
+                            onRegeneratePanel = onRegeneratePanel
+                        )
+                    }
 
-                ComicFormat.MANGA_PAGE -> {
-                    MangaPageReaderView(
-                        chapterId = chapter.id,
-                        contentVersion = chapter.contentVersion,
-                        pages = chapter.pages,
-                        panels = chapter.panels,
-                        isBusy = isBusy,
-                        isImmersive = isImmersive,
-                        isRightToLeft = isRightToLeft,
-                        bookmarkedPages = bookmarkedPages,
-                        initialPanelIndex = initialPanelIndex,
-                        initialPageIndex = chapter.lastReadPageIndex,
-                        previousChapter = prevChapterSummary,
-                        nextChapter = nextChapterSummary,
-                        onSelectChapter = onSelectChapter,
-                        onToggleReadingDirection = onToggleReadingDirection,
-                        onActivePageChanged = ::showPage,
-                        onToggleImmersive = { isImmersive = !isImmersive },
-                        onChangePageLayout = onChangePageLayout,
-                        onPanelPreviewClick = { viewingPanelId = it.id },
-                        onPanelEditClick = { editingPanelId = it.id },
-                        onReviewPanel = { onInspectChapterQuality(false, it) },
-                        onRegeneratePanel = onRegeneratePanel,
-                        onRenderMissingPanels = onRenderMissingPanels
-                    )
+                    ComicFormat.MANGA_PAGE -> {
+                        MangaPageReaderView(
+                            chapterId = chapter.id,
+                            contentVersion = chapter.contentVersion,
+                            pages = chapter.pages,
+                            panels = chapter.panels,
+                            isBusy = isBusy,
+                            isImmersive = isImmersive,
+                            isRightToLeft = isRightToLeft,
+                            bookmarkedPages = bookmarkedPages,
+                            initialPanelIndex = initialPanelIndex,
+                            initialPageIndex = chapter.lastReadPageIndex,
+                            previousChapter = prevChapterSummary,
+                            nextChapter = nextChapterSummary,
+                            onSelectChapter = onSelectChapter,
+                            onToggleReadingDirection = onToggleReadingDirection,
+                            onActivePageChanged = { index -> showPage(index, 0) },
+                            onToggleImmersive = { isImmersive = !isImmersive },
+                            onChangePageLayout = onChangePageLayout,
+                            onPanelPreviewClick = { viewingPanelId = it.id },
+                            onPanelEditClick = { editingPanelId = it.id },
+                            markedIds = chapter.repairNotes.keys,
+                            onMark = { repairPanelId = it.id },
+                            onReviewPanel = { onInspectChapterQuality(false, it) },
+                            onRegeneratePanel = onRegeneratePanel,
+                            onRenderMissingPanels = onRenderMissingPanels
+                        )
+                    }
                 }
             }
 
@@ -379,6 +401,7 @@ fun ComicReaderScreen(
             onRetryHistory = { historyAttempt++ },
             hasUndo = !history?.first.isNullOrEmpty(),
             hasRedo = history?.second == true,
+            onPlaceBubbles = { studioCallbacks.onPlaceBubbles(chapter) },
             onUndo = studioCallbacks.onUndo,
             onRedo = studioCallbacks.onRedo,
             onDismiss = { showReaderMenu = false },
@@ -405,11 +428,42 @@ fun ComicReaderScreen(
         )
     }
 
-    // 单格大图灯箱（支持双指缩放、双击缩放，并可一键进入「编辑此格」）
+    // 待修清单和批注共用同一条精修路径。
+    if (showRepairs) ComicRepairList(chapter, onSelect = {
+        showRepairs = false
+        repairPanelId = it.id
+    }, onDismiss = { showRepairs = false })
+    repairPanelId?.let { id ->
+        orderedPanels.firstOrNull { it.id == id }?.let { target ->
+            ComicRepairDialog(chapter, target, isBusy, studioCallbacks.onSaveRepairNote,
+                onInpaint = { repairPanelId = null; inpaintTarget = id to 0 },
+                onRedraw = { repairPanelId = null; redrawTarget = id },
+                onDismiss = { repairPanelId = null })
+        }
+    }
+    redrawTarget?.let { id ->
+        orderedPanels.firstOrNull { it.id == id }?.let { target ->
+            val note = chapter.repairNotes[id].orEmpty()
+            var prompt by remember(id) { mutableStateOf(target.visualPrompt + if (note.isBlank()) "" else "\n修正：$note") }
+            RepairDialogFrame(onDismissRequest = { redrawTarget = null },
+                title = { Text("单格重绘 · 第 ${target.panelIndex + 1} 格") },
+                text = { OutlinedTextField(prompt, { prompt = it }, label = { Text("重绘提示词") }, maxLines = 8) },
+                confirmButton = {
+                    TextButton(enabled = !isBusy && prompt.isNotBlank(), onClick = {
+                        redrawTarget = null
+                        onRegeneratePanel(id, prompt.trim())
+                    }) { Text("确认重绘（付费）") }
+                },
+                dismissButton = { TextButton(onClick = { redrawTarget = null }) { Text("取消") } })
+        }
+    }
+
     if (viewingPanel != null) {
         ComicPanelLightboxDialog(
             panel = viewingPanel,
             onDismiss = { viewingPanelId = null },
+            marked = viewingPanel.id in chapter.repairNotes,
+            onMark = { viewingPanelId = null; repairPanelId = viewingPanel.id },
             onEditPanel = {
                 val targetId = viewingPanel.id
                 viewingPanelId = null
@@ -423,6 +477,9 @@ fun ComicReaderScreen(
     if (editingPanel != null) {
         ComicPanelEditorDialog(
             panel = editingPanel,
+            workspacePanels = orderedPanels,
+            repairNotes = chapter.repairNotes,
+            onSelectPanel = { editingPanelId = it },
             chapterVersion = chapter.contentVersion,
             isBusy = isBusy,
             canMoveUp = editingPanelIndex > 0,
@@ -645,6 +702,7 @@ fun ComicReaderScreen(
             ComicInpaintAndCandidatesDialog(
                 panel = targetPanel,
                 initialTab = initialTab,
+                initialInstruction = chapter.repairNotes[panelId].orEmpty(),
                 isBusy = isBusy,
                 onDismiss = { inpaintTarget = null },
                 onCancel = onCancelBusy,

@@ -123,6 +123,7 @@ private val INPAINT_PRESETS = listOf(
 @Composable
 internal fun ComicInpaintAndCandidatesDialog(
     panel: ComicPanel,
+    initialInstruction: String = "",
     initialTab: Int = 0, // 0: 局部涂抹重绘, 1: 多候选抽卡对照
     isBusy: Boolean = false,
     onDismiss: () -> Unit,
@@ -141,7 +142,7 @@ internal fun ComicInpaintAndCandidatesDialog(
     val closeLocked = isBusy || submittingMask
     var tab by remember(panel.id, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var brushRadiusDp by remember { mutableFloatStateOf(22f) }
-    var instruction by remember { mutableStateOf("") }
+    var instruction by remember(panel.id) { mutableStateOf(initialInstruction) }
     var candidateCount by remember { mutableIntStateOf(3) }
     var isErasing by remember(panel.id) { mutableStateOf(false) }
     val strokes = remember(panel.id) { mutableStateListOf<InpaintStroke>() }

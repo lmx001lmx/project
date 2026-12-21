@@ -55,6 +55,8 @@ data class ComicStudioCallbacks(
     val canUndo: (chapterId: String) -> Boolean = { false },
     val canRedo: (chapterId: String) -> Boolean = { false },
     val loadSnapshots: (chapterId: String) -> List<ComicBookStore.ComicSnapshotEntry> = { emptyList() },
+    val onSaveRepairNote: suspend (ComicChapter, String, String?) -> Unit = { _, _, _ -> error("待修清单暂不可用") },
+    val onPlaceBubbles: (ComicChapter) -> Unit = {},
     val onUndo: () -> Unit = {},
     val onRedo: () -> Unit = {},
     val onRestoreSnapshot: (snapshotId: String) -> Unit = {},

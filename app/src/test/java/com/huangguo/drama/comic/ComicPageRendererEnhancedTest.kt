@@ -23,6 +23,44 @@ class ComicPageRendererEnhancedTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @Test
+    fun panelEffectsAndSfxAreIndependentNonDestructiveLayers() {
+        val bottom = writeComicTestPng(File(tempFolder.root, "base.png"))
+        val bytes = bottom.readBytes()
+        val panel = ComicPanel("p", 0, visualPrompt = "", imagePath = bottom.absolutePath)
+        fun render(value: ComicPanel): IntArray {
+            val bitmap = ComicPageRenderer().renderPanelWithBubbles(value, 600)
+            return try {
+                IntArray(bitmap.width * bitmap.height).also {
+                    bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                }
+            } finally { bitmap.recycle() }
+        }
+        val original = render(panel)
+        assertTrue(original.contentEquals(render(panel.copy(effects = ComicPanelEffects()))))
+        for (effects in listOf(ComicPanelEffects(speedLines = true), ComicPanelEffects(focusLines = true),
+            ComicPanelEffects(screentone = true))) {
+            assertFalse(original.contentEquals(render(panel.copy(effects = effects))))
+        }
+        val sfx = ComicSpeechBubble("sfx", text = "BANG", type = ComicBubbleType.SFX)
+        val styled = sfx.copy(sfxStyle = ComicSfxStyle(ComicSfxFont.SERIF, 40f, 1.8f))
+        assertFalse(render(panel.copy(bubbles = listOf(sfx))).contentEquals(render(panel.copy(bubbles = listOf(styled)))))
+        assertTrue(bytes.contentEquals(bottom.readBytes()))
+    }
+
+    @Test
+    fun localPlacementReadsOnlyPanelsWithAvailableArtAndDialogue() = kotlinx.coroutines.runBlocking {
+        val image = writeComicTestPng(File(tempFolder.root, "base.png"))
+        val panel = ComicPanel("ready", 0, visualPrompt = "", imagePath = image.absolutePath,
+            bubbles = listOf(ComicSpeechBubble("text", text = "雨停了")))
+        val chapter = ComicChapter("ch", "proj", 1, "", panels = listOf(panel,
+            panel.copy(id = "empty", panelIndex = 1, imagePath = ""),
+            panel.copy(id = "noText", panelIndex = 2, bubbles = emptyList())))
+        val plan = ComicBubblePlacement.plan(chapter)
+        assertEquals(setOf("ready"), plan.keys)
+        assertEquals(ComicBubbleAnchor.CUSTOM, plan.getValue("ready").single().anchor)
+    }
+
     // -------------------------------------------------------------------------
     // 1. Japanese Manga RTL Panel Rect Mirroring
     // -------------------------------------------------------------------------
