@@ -303,7 +303,8 @@ class ComicBookStore(
                 candidate.copy(imagePath = publish(candidate.imagePath, candidate.revision), renderedPath = "", bubbles = panel.bubbles,
                     panelIndex = panel.panelIndex, pageIndex = panel.pageIndex,
                     candidates = if (panel.visualPrompt == candidate.visualPrompt) panel.candidates else emptyList(),
-                    historyImagePaths = history.distinct())
+                    historyImagePaths = history.distinct(),
+                    historyStyles = panel.stylesForHistory(history.distinct()) { candidate.drawnStyle })
             } else if (panel.hasReadableImage()) {
                 // A failed redraw must not replace an accepted image, prompt, seed or quality score.
                 panel.copy(failureReason = candidate.failureReason, repairPrompt = candidate.repairPrompt,
@@ -326,7 +327,9 @@ class ComicBookStore(
                 panel.copy(
                     status = ComicPanelStatus.FAILED,
                     imagePath = fallbackPath,
+                    drawnStyle = if (fallbackPath == panel.imagePath) panel.drawnStyle else candidate.drawnStyle,
                     historyImagePaths = history.distinct(),
+                    historyStyles = panel.stylesForHistory(history.distinct()) { candidate.drawnStyle },
                     usedRemote = if (fallbackPath.isNotBlank()) (candidate.usedRemote ?: panel.usedRemote) else panel.usedRemote,
                     errorMessage = candidate.errorMessage,
                     failureReason = candidate.failureReason,
@@ -495,7 +498,7 @@ class ComicBookStore(
                               cover: File? = null, optionsKey: String = "", protectedPaths: Set<String>? = emptySet()): ComicChapter = lock.withLock {
         val live = current(task)
         check(live.contentVersion == task.initial?.contentVersion) { "导出期间漫画已修改" }
-        val manga = live.format == ComicFormat.MANGA_PAGE
+        val manga = live.format.isPaged
         val pages = if (manga) live.checkedPages() else live.pages
         val files = images + listOfNotNull(pdf, cbz, cover)
         check(images.isNotEmpty() && files.distinctBy { it.canonicalPath }.size == files.size && files.all {
@@ -1059,7 +1062,9 @@ class ComicBookStore(
                         pagesMutable.add(
                             ComicPage(
                                 pageIndex = pagesMutable.size,
-                                layoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
+                                layoutTemplate = if (existing.format == ComicFormat.ILLUSTRATION_PAGE)
+                                    ComicPageLayoutTemplate.FULL_PAGE else ComicPageLayoutTemplate.GRID_2X2,
+                                marginScale = if (existing.format == ComicFormat.ILLUSTRATION_PAGE) 1.48f else 1f,
                                 panelIds = listOf(panel.id),
                                 renderedPagePath = ""
                             )
@@ -1379,10 +1384,12 @@ class ComicBookStore(
         updatedPanels[panelIndex] = currentPanel.copy(
             revision = currentPanel.revision + 1,
             imagePath = trimmedTarget,
+            drawnStyle = currentPanel.styleForImage(trimmedTarget),
             replacementRevision = (currentPanel.revision + 1).takeIf { currentPanel.needsRedraw },
             renderedPath = "",
             status = ComicPanelStatus.READY,
             errorMessage = "",
+            historyStyles = currentPanel.stylesForHistory(updatedHistory),
             historyImagePaths = updatedHistory, qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED,
             repairPrompt = "", originalScore = null, recheckResult = null, failureReason = "",
             usedRemote = null, isPlaceholder = false
@@ -1479,9 +1486,11 @@ class ComicBookStore(
             revision = nextRev,
             replacementRevision = nextRev.takeIf { currentPanel.needsRedraw },
             imagePath = destination.absolutePath,
+            drawnStyle = null,
             renderedPath = "",
             status = ComicPanelStatus.READY,
             errorMessage = "",
+            historyStyles = currentPanel.stylesForHistory(updatedHistory),
             historyImagePaths = updatedHistory,
             qualityScore = 0,
             qualityStatus = ComicQualityStatus.NOT_CHECKED,
@@ -1611,7 +1620,7 @@ class ComicBookStore(
                 }
                 if (filteredHistory.size != panel.historyImagePaths.size) {
                     historyChanged = true
-                    panel.copy(historyImagePaths = filteredHistory)
+                    panel.copy(historyImagePaths = filteredHistory, historyStyles = panel.stylesForHistory(filteredHistory))
                 } else {
                     panel
                 }
@@ -2213,7 +2222,7 @@ class ComicBookStore(
             page.panelIds.chunked(page.layoutTemplate.panelCount).map { page.copy(panelIds = it) }
         }.mapIndexed { index, page -> page.copy(pageIndex = index) }
         fun ComicChapter.content() = copy(
-            panels = panels.map { it.copy(historyImagePaths = emptyList(), failureReason = "", repairPrompt = "",
+            panels = panels.map { it.copy(historyImagePaths = emptyList(), historyStyles = emptyList(), failureReason = "", repairPrompt = "",
                 originalScore = null, recheckResult = null, renderedPath = "") },
             pages = this.pages.map { it.copy(renderedPagePath = "") }, exportedStripPaths = emptyList(), exportOptionsKey = "",
             exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", createdAtMs = 0, updatedAtMs = 0, exportedVersion = null,
@@ -2432,6 +2441,7 @@ class ComicBookStore(
             visualPrompt = combinedPrompt,
             characterNames = (first.characterNames + second.characterNames).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             bubbles = combinedBubbles,
+            historyStyles = first.stylesForHistory(mergedHistory, second::styleForImage),
             historyImagePaths = mergedHistory,
             renderedPath = "",
             needsRedraw = first.needsRedraw || second.needsRedraw
@@ -3581,6 +3591,7 @@ class ComicBookStore(
                 idx,
                 panel.copy(
                     imagePath = chosen.imagePath,
+                    drawnStyle = chosen.drawnStyle,
                     renderedPath = "",
                     status = ComicPanelStatus.READY,
                     revision = panel.revision + 1,
@@ -3595,6 +3606,7 @@ class ComicBookStore(
                     needsRedraw = false,
                     failureReason = "",
                     errorMessage = "",
+                    historyStyles = panel.stylesForHistory(updatedHistory),
                     historyImagePaths = updatedHistory
                 )
             )
@@ -3699,7 +3711,8 @@ class ComicBookStore(
         fontScale: Float,
         verticalTextOverride: Boolean?,
         onlySameType: ComicBubbleType? = null,
-        expectedChapter: ComicChapter? = null
+        expectedChapter: ComicChapter? = null,
+        caption: ComicCaption? = null
     ): ComicChapter? = lock.withLock {
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
@@ -3710,7 +3723,7 @@ class ComicBookStore(
             panel.copy(
                 bubbles = panel.bubbles.map { bubble ->
                     if (onlySameType != null && bubble.type != onlySameType) bubble else {
-                        bubble.copy(fontScale = clampedScale, verticalTextOverride = verticalTextOverride)
+                        bubble.copy(fontScale = clampedScale, verticalTextOverride = verticalTextOverride, caption = caption)
                     }
                 }
             )

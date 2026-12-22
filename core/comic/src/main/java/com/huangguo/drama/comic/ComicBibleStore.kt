@@ -121,7 +121,8 @@ data class ComicBibleState(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val excludedSceneNames: Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val props: List<ComicProp> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val stylePacks: List<ComicStylePack> = emptyList(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val usePreviousPanel: Boolean = false
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val usePreviousPanel: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val compareVisionReferences: Boolean = false
 ) {
     fun withoutCharacter(name: String): ComicBibleState {
         val key = name.trim().lowercase()

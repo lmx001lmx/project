@@ -268,12 +268,12 @@ internal fun CharacterAssetsTab(
             Spacer(modifier = Modifier.height(8.dp))
             DirectorDisclosureCard(
                 title = "批量生成角色与场景图",
-                summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与场景参考"
+                summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、四视图与场景参考"
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (onBatchGenerateTurnarounds != null) {
                         ChipButton(
-                            label = "一键补齐三视图",
+                            label = "一键补齐四视图",
                             selected = false,
                             enabled = !isBatchGeneratingAssets && characters.isNotEmpty()
                         ) {

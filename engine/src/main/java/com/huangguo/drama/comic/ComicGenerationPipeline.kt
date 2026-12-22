@@ -106,6 +106,33 @@ private class ComicImageRoute(val config: ImageModelConfig) : AbstractCoroutineC
     companion object Key : CoroutineContext.Key<ComicImageRoute>
 }
 
+private fun referenceRequestKey(digests: List<String>, bindings: List<ComicImageBinding>, config: ImageModelConfig?): String {
+    val content = Json.encodeToString(digests)
+    // Preserve the previous no-reference checkpoint key across upgrades.
+    if (bindings.isEmpty()) return content
+    val wire = if (config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useImageArray &&
+        bindings.size > 1) "image-array" else "default"
+    return comicRequestDigest(content, Json.encodeToString(bindings.map { it.purpose }), wire)
+}
+
+/** A second uploader can collapse multiple local inputs into one URL. */
+private class ComicReferenceOrder(
+    val panel: ComicPanel,
+    val bindings: List<ComicImageBinding>,
+    val slots: List<String>
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComicReferenceOrder>
+    val distinct = slots.distinct()
+    fun directions(uploaded: List<String>): List<String> {
+        require(uploaded.size == distinct.size) { "参考图上传数量不符" }
+        val finalUrls = distinct.zip(uploaded).toMap()
+        return bindings.numberedInstructions(slots.map(finalUrls::getValue))
+    }
+    fun annotated(uploaded: List<String>): ComicPanel = panel.copy(
+        visualPrompt = (directions(uploaded) + panel.visualPrompt).joinToString(". ")
+    )
+}
+
 private class ComicRegionEditElement(
     val originalImageFile: File?,
     val maskFile: File?,
@@ -140,7 +167,7 @@ data class ComicRenderOptions(
     val exportWidthPx: Int? = null
 ) {
     internal fun cacheKey(): String {
-        val key = "v2|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
+        val key = "v3|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
         return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
     }
 }
@@ -273,6 +300,27 @@ class ComicGenerationPipeline(
         }
     }
 
+    suspend fun extractStyle(projectId: String, paths: List<String>, profile: AgentModelProfile, key: String): String {
+        val images = paths.map(String::trim).distinct()
+        require(images.size in 1..3 && images.none(String::isBlank)) { "请先绑定 1–3 张画风参考图" }
+        require(profile.requiresApiKey && key.isNotBlank()) { "请先配置支持图片的视觉质检模型与密钥" }
+        val backend = checkNotNull(llmBackend) { "视觉服务不可用" }
+        return remoteCall(projectId, "", "VISION", profile.modelName, estimateStyleCost(images.size),
+            action = "COMIC_STYLE_EXTRACTION") { backend.extractComicStyle(profile, key, images) }
+    }
+
+    fun reviewImages(chapter: ComicChapter, panel: ComicPanel, bible: ComicBibleState?,
+                     context: ComicCreationContextMaps): List<ComicImageBinding> {
+        if (bible?.compareVisionReferences != true) return emptyList()
+        val visual = bible.referencesFor(chapter, panel)
+        val sceneAndCast = resolveReferenceBindings(panel, context.characterPortraitMap, context.sceneReferenceMap,
+            visual.bible, chapter.selectedCharacterNames, ComicRenderReferenceContext.from(context))
+        // The pack may have changed since this drawing. Keep its saved description authoritative.
+        return (visual.bindings + sceneAndCast).filterNot {
+            it.kind == ComicReferenceKind.STYLE && panel.drawnStyle != visual.styleSnapshot
+        }.reviewReferences(panel.imagePath)
+    }
+
     fun visionCall(projectId: String, chapterId: String, verifyTarget: () -> Unit = {}): ComicVisionCall = { profile, description, request ->
         verifyTarget()
         if (!profile.requiresApiKey && !isRemoteHttpUrl(profile.baseUrl.trim())) request()
@@ -400,7 +448,8 @@ class ComicGenerationPipeline(
                 }
             }
             val merged = ComicScriptAdapter.mergeChunkedChapters(parts.first(), parts)
-            val resolvedAspect = aspectOverride ?: ComicPanelAspect.WIDE_16_9
+            val resolvedAspect = aspectOverride ?: if (format == ComicFormat.ILLUSTRATION_PAGE)
+                ComicPanelAspect.PORTRAIT_2_3 else ComicPanelAspect.WIDE_16_9
             val styledPanels = if (aspectOverride == null) {
                 merged.panels
             } else {
@@ -475,12 +524,13 @@ class ComicGenerationPipeline(
         panelIds: Set<String>? = null,
         expectedChapter: ComicChapter? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
-        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
+        recheckWithReferences: Boolean = false
     ): ComicChapter {
         return generate(projectId, chapterId, null, null, characterPortraitMap, sceneReferenceMap,
             characterAppearanceAnchors, seed, maxRetriesPerPanel, qualityGate, qualityLlmProfile,
             qualityApiKey, autoHealFailedPanels, maxConcurrency, inspectExistingOnly, null, panelIds, expectedChapter,
-            sceneConsistencyAnchors, referenceContext, onProgress)
+            sceneConsistencyAnchors, referenceContext, recheckWithReferences, onProgress)
     }
 
     /**
@@ -744,19 +794,24 @@ class ComicGenerationPipeline(
             val visual = bible.referencesFor(chapter, requestPanel)
             val template = visual.annotate(applyAppearanceAnchors(requestPanel,
                 characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
-            val references = (visual.paths + resolveReferencePaths(template, characterPortraitMap, sceneReferenceMap,
+            val bindings = (visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)).distinct()
+            val references = bindings.map { it.path }
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
             }
             val candRequestDigest = comicRequestDigest(
                 projectId, chapterId, panelId, chapter.createdAtMs.toString(), original.revision.toString(),
                 count.toString(), explicitRootSeed?.toString(), chapter.artStyle.name, template.aspect.name,
-                chapter.artStyle.compilePanelPrompt(template), Json.encodeToString(referenceDigests),
+                chapter.artStyle.compilePanelPrompt(template), referenceRequestKey(referenceDigests, bindings, config),
                 config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size
             )
-            val reviewDigest = qualityGate?.reviewDigest(template, chapter.artStyle, qualityLlmProfile, qualityApiKey)
-                ?: "disabled"
+            val comparison = if (bible?.compareVisionReferences == true && qualityLlmProfile != null)
+                bindings.reviewReferences("") else emptyList()
+            val reviewDigest = withContext(Dispatchers.IO) {
+                qualityGate?.reviewDigest(template, chapter.artStyle, qualityLlmProfile, qualityApiKey, comparison)
+                    ?: "disabled"
+            }
             val priorCheckpoint = withContext(Dispatchers.IO) {
                 withComicCheckpoint("漫画候选图") { resumeManifestFile.loadCandidateCheckpoint(candRequestDigest, count) }
             }
@@ -785,7 +840,7 @@ class ComicGenerationPipeline(
             for (i in 0 until count) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
-                val cachedCand = savedByIndex[i]?.candidate
+                val cachedCand = savedByIndex[i]?.candidate?.copy(drawnStyle = template.drawnStyle)
                 // An exceptional review is unfinished, unlike a conclusive local/vision result.
                 // Resume that review against the saved paid image instead of committing it unchecked.
                 if (cachedCand != null && cachedCand.qualityStatus != ComicQualityStatus.VISION_ERROR &&
@@ -808,12 +863,13 @@ class ComicGenerationPipeline(
                         amount, panelId, i + 1, config, action = "COMIC_CANDIDATE",
                         verifyTarget = { comicStore.verifyPanel(task, original) }
                     ) {
-                        suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, target, candSeed)
+                        suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, bindings, target, candSeed)
                         if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
                     }
                     check(ComicExporter.isDecodableImage(generated)) { "第 ${i + 1} 张候选图无法解码" }
                     // Persist the paid image before the separately billed inspection can pause or fail.
                     ComicPanelCandidate(id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                        drawnStyle = template.drawnStyle,
                         summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检")
                         .also { checkpoint(i, it, generated) }
                 }
@@ -825,7 +881,7 @@ class ComicGenerationPipeline(
                     draftPanel.copy(imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
                         usedRemote = true, isPlaceholder = false),
                     chapter.artStyle, qualityLlmProfile, qualityApiKey,
-                    visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }
+                    visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }, comparison
                 )
                 val reviewed = candidate.copy(qualityScore = report.score, qualityStatus = report.status,
                     summary = report.summary.ifBlank { candidateStatusSummary(report.status) })
@@ -909,17 +965,18 @@ class ComicGenerationPipeline(
                 )
             }
             val maskImagePath = referenceMask?.absolutePath
-            val visual = bible.referencesFor(chapter, original, precedingImages = if (maskImagePath == null) 1 else 2)
-            val contextRefs = visual.paths + resolveReferencePaths(original, characterPortraitMap, sceneReferenceMap,
+            val visual = bible.referencesFor(chapter, original)
+            val contextRefs = visual.bindings + resolveReferenceBindings(original, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
             var referenceUploadFailed = selectedRatio > 0f && referenceMask == null
             check(!referenceUploadFailed || nativeMaskPotential) { "无法对齐参考蒙版，请重新涂抹" }
-            val combinedRefs = buildList {
-                add(originalImagePath)
-                maskImagePath?.let(::add)
+            val bindings = buildList {
+                add(ComicImageBinding(originalImagePath, "局部重绘原图"))
+                maskImagePath?.let { add(ComicImageBinding(it, "蒙版，白色区域允许修改")) }
                 addAll(contextRefs)
             }.distinct()
-            val uploadedRefs = if (referenceUploadFailed) emptyList() else if (nativeMaskPotential) {
+            val combinedRefs = bindings.map { it.path }
+            val uploadedRefs = if (referenceUploadFailed) combinedRefs else if (nativeMaskPotential) {
                 try {
                     uploads.resolveAll(combinedRefs) { comicStore.verifyPanel(task, original) }
                 } catch (err: Exception) {
@@ -966,7 +1023,7 @@ class ComicGenerationPipeline(
                 status = ComicPanelStatus.RENDERING,
                 // commitPanel retains published history. Only fresh staged images may be published again.
                 imagePath = "",
-                historyImagePaths = emptyList(),
+                historyImagePaths = emptyList(), historyStyles = emptyList(),
                 isPlaceholder = false,
                 needsRedraw = false,
                 errorMessage = "",
@@ -980,7 +1037,10 @@ class ComicGenerationPipeline(
                 originalImageFile = originalImageFile,
                 maskFile = localMaskFile,
                 referenceMaskFile = referenceMask,
-                instruction = (listOf(cleanInstruction) + visual.instructions).joinToString(". "),
+                instruction = (listOf(cleanInstruction) + visual.instructions +
+                    listOfNotNull(chapter.artStyle.promptPrefix.takeIf { !visual.customStyleApplied &&
+                        chapter.artStyle == ComicArtStyle.FINE_GRAYSCALE }))
+                    .joinToString(". "),
                 regionSummary = maskCoverageDescription
             ).apply {
                 this.referenceUploadFailed = referenceUploadFailed
@@ -998,7 +1058,7 @@ class ComicGenerationPipeline(
                     original = original,
                     initial = pending,
                     config = config,
-                    refs = uploadedRefs,
+                    refs = uploadedRefs, bindings = bindings,
                     anchors = characterAppearanceAnchors,
                     retries = 1,
                     gate = qualityGate,
@@ -1058,6 +1118,7 @@ class ComicGenerationPipeline(
         panelIds: Set<String>?, expectedChapter: ComicChapter?,
         sceneAnchors: Map<String, String> = emptyMap(),
         referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
+        recheckWithReferences: Boolean = false,
         progress: (Int, Int, ComicPanel) -> Unit
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
@@ -1091,11 +1152,17 @@ class ComicGenerationPipeline(
                     var fix = promptOverride
                     var repair = repairOf != null
                     val readable = redrawId == null && source.hasReadableImage() && !source.needsRedraw
-                    if (readable && gate != null && !gate.accepts(source, profile) &&
-                        source.qualityStatus != ComicQualityStatus.VISION_FAILED &&
-                        (profile != null || !source.needsVisionReview())) {
+                    val pendingReview = readable && gate != null && !gate.accepts(source, profile) &&
+                        source.qualityStatus != ComicQualityStatus.VISION_FAILED && (profile != null || !source.needsVisionReview())
+                    val explicitReview = readable && inspectExistingOnly && recheckWithReferences && profile != null
+                    val comparison = if ((pendingReview || explicitReview) && profile != null && bible?.compareVisionReferences == true)
+                        reviewImages(if (sequential) comicStore.current(task) else chapter, source, bible,
+                            ComicCreationContextMaps(characterPortraitMap = portraits, sceneReferenceMap = scenes,
+                                characterMultiAngleRefs = referenceContext.characterMultiAngleRefs,
+                                sceneMultiAngleRefs = referenceContext.sceneMultiAngleRefs)) else emptyList()
+                    if (gate != null && (pendingReview || (explicitReview && comparison.isNotEmpty()))) {
                         val report = gate.inspectPanel(source, chapter.artStyle, profile, key,
-                            visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) })
+                            visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) }, comparison)
                         checkProject(projectId)
                         original = comicStore.commitPanel(task, source, source.copy(qualityStatus = report.status,
                             qualityScore = report.score, originalScore = report.score, recheckResult = report,
@@ -1114,7 +1181,7 @@ class ComicGenerationPipeline(
                             revision = original.revision + if (redrawId == null && !readable) 0 else 1,
                             seed = seed ?: original.seed, status = ComicPanelStatus.RENDERING,
                             errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
-                            repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(),
+                            repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(), historyStyles = emptyList(),
                             qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null)
                         val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                             referenceContext = referenceContext)
@@ -1124,15 +1191,16 @@ class ComicGenerationPipeline(
                             if (config != null) checkRemoteProvider(config)
                             checkProject(projectId)
                             val visual = bible.referencesFor(if (sequential) comicStore.current(task) else chapter, seededPending)
-                            val references = (visual.paths + resolveReferencePaths(seededPending, portraits, scenes,
+                            val bindings = (visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)).distinct()
+                            val references = bindings.map { it.path }
                             val referenceDigests = withContext(Dispatchers.IO) {
                                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
                             }
                             val refs = uploads.resolveAll(references, expectedDigests = referenceDigests) {
                                 comicStore.verifyPanel(task, original)
                             }
-                            generateCandidate(task, dir, original, seededPending, config, refs, anchors, retries, gate,
+                            generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
                                 profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
                                 referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints)
                         } catch (error: Exception) {
@@ -1180,7 +1248,7 @@ class ComicGenerationPipeline(
 
     private suspend fun generateCandidate(
         task: ComicBookStore.Task, dir: File, original: ComicPanel, initial: ComicPanel, config: ImageModelConfig?, refs: List<String>,
-        anchors: Map<String, String>, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?,
+        bindings: List<ComicImageBinding>, anchors: Map<String, String>, retries: Int, gate: ComicQualityGate?, profile: AgentModelProfile?,
         key: String, heal: Boolean, repairAttempt: Boolean, visual: ComicPanelReferences,
         regionEdit: ComicRegionEditElement? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
@@ -1197,7 +1265,7 @@ class ComicGenerationPipeline(
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
                         ComicPublishManifest.sha256Hex(File(it))
                     }, chapter.artStyle.name, chapter.artStyle.compilePanelPrompt(input), input.aspect.name,
-                    panel.revision.toString(), panel.seed?.toString(), Json.encodeToString(referenceDigests),
+                    panel.revision.toString(), panel.seed?.toString(), referenceRequestKey(referenceDigests, bindings, config),
                     config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
                     regionEdit?.instruction, regionEdit?.regionSummary,
                     regionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
@@ -1219,7 +1287,7 @@ class ComicGenerationPipeline(
                     finishPipelineRegionComposite(target, regionEdit)
                 }
                 reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
-                return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true)
+                return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
             }
             val attempts = retries.coerceIn(0, 10) + 1
             var paidImageSaved = false
@@ -1251,7 +1319,7 @@ class ComicGenerationPipeline(
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
-                        suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, target, panel.seed,
+                        suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, bindings, target, panel.seed,
                             regionEdit, onGenerated = { preserve(it) })
                         try {
                             if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
@@ -1266,7 +1334,7 @@ class ComicGenerationPipeline(
                     }
                     if (regionEdit != null) finishPipelineRegionComposite(target, regionEdit)
                     reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
-                    return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true)
+                    return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
                 } catch (error: Exception) {
                     error.rethrowComicStop()
                     if (paidImageSaved) throw error
@@ -1278,11 +1346,13 @@ class ComicGenerationPipeline(
         }
         val first = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
         if (gate == null || first.status != ComicPanelStatus.READY) return first
+        val comparison = if (visual.bible?.compareVisionReferences == true && profile != null)
+            bindings.reviewReferences(first.imagePath) else emptyList()
         suspend fun inspect(panel: ComicPanel): ComicPanelQualityReport {
             comicStore.verifyPanel(task, original)
             val reviewFile = checkNotNull(reviewFiles[panel.imagePath])
             val reviewDigest = withContext(Dispatchers.IO) {
-                comicRequestDigest(gate.reviewDigest(panel, chapter.artStyle, profile, key),
+                comicRequestDigest(gate.reviewDigest(panel, chapter.artStyle, profile, key, comparison),
                     ComicPublishManifest.sha256Hex(File(panel.imagePath)))
             }
             val cached = withContext(Dispatchers.IO) {
@@ -1291,7 +1361,7 @@ class ComicGenerationPipeline(
             if (cached != null) return cached
             return try {
                 gate.inspectPanel(panel, chapter.artStyle, profile, key,
-                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }).also { report ->
+                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }, comparison).also { report ->
                     withContext(NonCancellable + Dispatchers.IO) {
                         withComicCheckpoint("漫画审核") {
                             comicStore.withCheckpointOwner(task) { reviewFile.savePaidPanelReview(reviewDigest, report) }
@@ -1383,8 +1453,9 @@ class ComicGenerationPipeline(
                         includeCoverPage = cover, authorWatermark = renderOptions.authorWatermark,
                         maxStripHeightPx = renderOptions.maxStripHeightPx, compressionFormat = renderOptions.compressionFormat,
                         compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft)
-                    ComicFormat.MANGA_PAGE -> {
-                        val pageW = (renderOptions.exportWidthPx ?: 1440).coerceIn(720, 4096)
+                    ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> {
+                        val defaultWidth = if (source.format == ComicFormat.ILLUSTRATION_PAGE) 1448 else 1440
+                        val pageW = (renderOptions.exportWidthPx ?: defaultWidth).coerceIn(720, 4096)
                         val pageH = ((pageW * 2048f) / 1440f).toInt().coerceIn(960, 4096)
                         pageRenderer.renderMangaPages(source, dir,
                             pageWidth = pageW, pageHeight = pageH,
@@ -1395,7 +1466,7 @@ class ComicGenerationPipeline(
                 }
                 val images = render(chapter, renderOptions.includeCoverPage)
                 val alternate = if (includeAlternateLayout) {
-                    val format = if (chapter.format == ComicFormat.MANGA_PAGE) ComicFormat.WEBTOON_STRIP else ComicFormat.MANGA_PAGE
+                    val format = if (chapter.format.isPaged) ComicFormat.WEBTOON_STRIP else ComicFormat.MANGA_PAGE
                     render(chapter.copy(format = format, pages = emptyList()), false).also {
                         check(it.isNotEmpty()) { "未能生成另一版式的图片" }
                     }
@@ -1600,28 +1671,31 @@ class ComicGenerationPipeline(
         panel: ComicPanel,
         artStyle: ComicArtStyle,
         referenceImagePaths: List<String>,
+        bindings: List<ComicImageBinding>,
         targetFile: File,
         seed: Long?,
         regionEdit: ComicRegionEditElement? = null,
         onGenerated: suspend (File) -> Unit = {}
     ): File {
         val seeded = seededPanelImageGenerator
+        val order = ComicReferenceOrder(panel, bindings, referenceImagePaths)
+        val annotated = if (regionEdit?.referenceUploadFailed == true) panel else order.annotated(order.distinct)
         suspend fun generateFile(): File {
             // Kotlin 2.0's suspend SAM bridge can box Result again on an immediate return.
             val result: Result<*> = if (seeded != null) {
-                seeded.generatePanelImage(panel, artStyle, referenceImagePaths, targetFile, seed)
+                seeded.generatePanelImage(annotated, artStyle, order.distinct, targetFile, seed)
             } else {
-                panelImageGenerator(panel, artStyle, referenceImagePaths, targetFile)
+                panelImageGenerator(annotated, artStyle, order.distinct, targetFile)
             }
             val value = result.getOrThrow()
             val file = (if (value is Result<*>) value.getOrThrow() else value) as File
             onGenerated(file)
             return file
         }
-        var combinedContext: CoroutineContext = kotlin.coroutines.EmptyCoroutineContext
+        var combinedContext: CoroutineContext = order
         if (seed != null) combinedContext += ComicRenderSeedElement(seed)
         if (regionEdit != null) combinedContext += regionEdit
-        return if (combinedContext === kotlin.coroutines.EmptyCoroutineContext) generateFile() else withContext(combinedContext) {
+        return withContext(combinedContext) {
             generateFile()
         }
     }
@@ -1752,15 +1826,15 @@ class ComicGenerationPipeline(
         }
     }
 
-    private fun resolveReferencePaths(
+    private fun resolveReferenceBindings(
         panel: ComicPanel,
         characterPortraitMap: Map<String, String>,
         sceneReferenceMap: Map<String, String> = emptyMap(),
         bible: ComicBibleState? = null,
         selectedCharacterNames: List<String>? = null,
         referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
-    ): List<String> {
-        val refs = LinkedHashSet<String>()
+    ): List<ComicImageBinding> {
+        val refs = linkedSetOf<ComicImageBinding>()
         val bibleCharsByName = bible?.characters?.associateBy { it.characterName.trim().lowercase(Locale.ROOT) }.orEmpty()
         val bibleScenesByName = bible?.scenes?.associateBy { it.sceneName.trim().lowercase(Locale.ROOT) }.orEmpty()
         val allowedCharacters = normalizedCharacterSelection(selectedCharacterNames)
@@ -1780,18 +1854,18 @@ class ComicGenerationPipeline(
                 val bibleRefs = bibleEntry?.allReferencePaths().orEmpty()
                 if (bibleRefs.isNotEmpty()) {
                     // Locked current outfit/portrait references supersede stale base asset portraits.
-                    refs += bibleRefs
+                    bibleRefs.forEach { refs += ComicImageBinding.character(it, name) }
                     continue
                 }
                 val direct = characterPortraitMap[name]?.trim()
                 val fallback = normalizedCharMap[lower]
                 val resolved = (direct ?: fallback)?.takeIf { it.isNotEmpty() }
                 if (resolved != null) {
-                    refs += resolved
+                    refs += ComicImageBinding.character(resolved, name)
                 }
                 // Unlocked entries only had a single portrait; keep extra angles after the primary reference.
                 normalizedCharMultiRefs[lower].orEmpty().forEach { raw ->
-                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += it }
+                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += ComicImageBinding.character(it, name) }
                 }
             }
         }
@@ -1802,7 +1876,7 @@ class ComicGenerationPipeline(
             val bibleScene = bibleScenesByName[lowerScene]?.takeIf { it.locked }
             val bibleSceneRefs = bibleScene?.allReferencePaths().orEmpty()
             if (bibleSceneRefs.isNotEmpty()) {
-                refs += bibleSceneRefs
+                bibleSceneRefs.forEach { refs += ComicImageBinding.scene(it, sceneName) }
             } else {
                 if (sceneReferenceMap.isNotEmpty()) {
                     val normalizedSceneMap = sceneReferenceMap.entries
@@ -1812,11 +1886,11 @@ class ComicGenerationPipeline(
                     val fallbackScene = normalizedSceneMap[lowerScene]
                     val resolvedScene = (directScene ?: fallbackScene)?.takeIf { it.isNotEmpty() }
                     if (resolvedScene != null) {
-                        refs += resolvedScene
+                        refs += ComicImageBinding.scene(resolvedScene, sceneName)
                     }
                 }
                 normalizedSceneMultiRefs[lowerScene].orEmpty().forEach { raw ->
-                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += it }
+                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += ComicImageBinding.scene(it, sceneName) }
                 }
             }
         }
@@ -1913,18 +1987,16 @@ class ComicGenerationPipeline(
         private val uploadedUrlCache = ConcurrentHashMap<String, String>()
         private val pathLocks = ConcurrentHashMap<String, Mutex>()
 
+        // Keep one result per binding. Deduplicate only when constructing the final request.
         suspend fun resolveAll(rawPaths: List<String>, expectedDigests: List<String>? = null,
                                verifyTarget: () -> Unit = {}): List<String> {
             if (rawPaths.isEmpty()) return emptyList()
-            val result = LinkedHashSet<String>()
-            for ((index, raw) in rawPaths.withIndex()) {
+            return rawPaths.mapIndexed { index, raw ->
                 currentCoroutineContext().ensureActive()
-                val resolved = resolveSingle(raw, expectedDigests?.get(index), verifyTarget)
-                if (resolved.isNotEmpty()) {
-                    result += resolved
+                resolveSingle(raw, expectedDigests?.get(index), verifyTarget).also {
+                    check(it.isNotBlank()) { "参考图地址为空" }
                 }
             }
-            return result.toList()
         }
 
         private suspend fun resolveSingle(rawPath: String, expectedDigest: String?, verifyTarget: () -> Unit): String {
@@ -2068,11 +2140,13 @@ class ComicGenerationPipeline(
                 }
         }
 
+        fun estimateStyleCost(imageCount: Int): Double = estimateModelRequestCny(1024 + 1024 * imageCount.coerceIn(1, 3))
+
         fun estimateVisionCheckCny(panel: ComicPanel, vision: Pair<AgentModelProfile, String>?,
                                             prompt: String = panel.visualPrompt): Double {
             if (vision == null || !billableScript(vision.first, vision.second)) return 0.0
             return estimateModelRequestCny(prompt.length + panel.cameraAngle.length + panel.sceneName.length +
-                panel.characterNames.sumOf { it.length + 1 } + 1024)
+                panel.characterNames.sumOf { it.length + 1 } + (panel.drawnStyle?.let { it.name.length + it.prompt.length } ?: 0) + 1024)
         }
 
         fun estimateChapterRenderAndRepairCostCny(
@@ -2282,7 +2356,7 @@ class ComicGenerationPipeline(
                 val effective = currentCoroutineContext()[ComicImageRoute]?.config ?: imageConfig
                 checkRemoteProvider(effective)
                 val regionEdit = currentCoroutineContext()[ComicRegionEditElement]
-                val compiledPrompt = artStyle.compilePanelPrompt(panel)
+                val order = currentCoroutineContext()[ComicReferenceOrder]
                 val negative = if (panel.customStyleApplied) "text, captions, speech bubbles, watermark" else artStyle.negativePrompt
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
@@ -2328,7 +2402,11 @@ class ComicGenerationPipeline(
                         originalImageFile = originalFile,
                         maskImageFile = maskFile,
                         referenceImageUrls = resolvedRefs,
-                        referenceFallbackBlockedReason = if (regionEdit.referenceUploadFailed) {
+                        referenceInstructions = if (resolvedRefs.size == referenceImagePaths.size)
+                            order?.directions(resolvedRefs).orEmpty() else emptyList(),
+                        referenceFallbackBlockedReason = if (regionEdit.referenceUploadFailed ||
+                            resolvedRefs.size != referenceImagePaths.size ||
+                            (regionEdit.referenceMaskFile != null && (maskRefUrl == null || maskRefUrl == originalRefUrl))) {
                             "参考图上传失败，未执行参考重绘，请检查图床配置"
                         } else null
                     )
@@ -2362,7 +2440,7 @@ class ComicGenerationPipeline(
                     check(resolvedRefs.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
                     stagingService.generateKeyframe(
                         config = effective,
-                        prompt = compiledPrompt,
+                        prompt = artStyle.compilePanelPrompt(order?.annotated(resolvedRefs) ?: panel),
                         shotLabel = "漫画格 #${panel.panelIndex + 1}",
                         outputName = temp.name,
                         referenceImageUrls = resolvedRefs,
@@ -2389,6 +2467,7 @@ class ComicGenerationPipeline(
             ComicPanelAspect.SQUARE_1_1 -> "1:1"
             ComicPanelAspect.PORTRAIT_3_4 -> "3:4"
             ComicPanelAspect.TALL_9_16 -> "9:16"
+            ComicPanelAspect.PORTRAIT_2_3 -> "2:3"
         }
     }
 }

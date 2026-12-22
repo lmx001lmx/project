@@ -16,7 +16,10 @@ enum class ComicFormat(
     MANGA_PAGE(
         label = "传统页漫",
         subtitle = "经典多格翻页排版，支持导出 PDF / CBZ 漫画书"
-    )
+    ),
+    ILLUSTRATION_PAGE("插画页漫", "一页一图，完整保留构图和明暗");
+
+    val isPaged: Boolean get() = this != WEBTOON_STRIP
 }
 
 @Serializable
@@ -73,6 +76,12 @@ enum class ComicArtStyle(
         subtitle = "粗犷墨块与硬核明暗对比，适合动作、科幻与悬疑题材",
         promptPrefix = "Modern American graphic novel comic art, bold ink shadows, dynamic crosshatching, saturated cinematic color palette",
         negativePrompt = "chibi, pastel kawaii, soft blurry painting, text, speech bubbles, watermark"
+    ),
+    FINE_GRAYSCALE(
+        label = "精细灰阶插画",
+        subtitle = "细线稿、柔和灰阶和局部深黑，保留底图明暗",
+        promptPrefix = "Grayscale manga illustration, delicate variable-weight ink lines, fine hair and fabric detail, layered midtones, soft transitions, selective deep blacks and clear highlights",
+        negativePrompt = "flat cel shading, uniform halftone, heavy speed lines, crushed blacks, blown highlights, text, speech bubbles, watermark"
     ),
     CINEMATIC_REALISM(
         label = "电影写实漫",
@@ -133,7 +142,8 @@ enum class ComicPanelAspect(
     STANDARD_4_3("4:3", 4f, 3f),
     SQUARE_1_1("1:1", 1f, 1f),
     PORTRAIT_3_4("3:4", 3f, 4f),
-    TALL_9_16("9:16", 9f, 16f);
+    TALL_9_16("9:16", 9f, 16f),
+    PORTRAIT_2_3("2:3", 2f, 3f);
 
     val aspectRatio: Float
         get() = widthRatio / heightRatio
@@ -186,7 +196,8 @@ enum class ComicPageLayoutTemplate(
     HERO_TOP_3("顶跨三格", 3),
     HERO_BOTTOM_3("底跨三格", 3),
     CLASSIC_4_UNEVEN("经典错落四格", 4),
-    DYNAMIC_5("五格快节奏", 5)
+    DYNAMIC_5("五格快节奏", 5),
+    FULL_PAGE("单幅插画", 1)
 }
 
 @Serializable
@@ -205,7 +216,8 @@ data class ComicSfxStyle(
 data class ComicPanelEffects(
     val speedLines: Boolean = false,
     val focusLines: Boolean = false,
-    val screentone: Boolean = false
+    val screentone: Boolean = false,
+    val preserveOriginal: Boolean = false
 ) {
     companion object {
         fun forStyle(style: ComicArtStyle?) = ComicPanelEffects(
@@ -215,6 +227,13 @@ data class ComicPanelEffects(
     }
 }
 
+@Serializable
+enum class ComicCaption(val label: String, val color: Int, val outline: Int) {
+    BLUE("深蓝白边", 0xFF141080.toInt(), -1),
+    CYAN("浅青黑边", 0xFFAAE2F0.toInt(), 0xFF10202C.toInt()),
+    GOLD("浅金黑边", 0xFFFFE58A.toInt(), 0xFF241D10.toInt()),
+    WHITE("白字黑边", -1, 0xFF171717.toInt())
+}
 @Serializable
 data class ComicSpeechBubble(
     val id: String,
@@ -228,9 +247,12 @@ data class ComicSpeechBubble(
     val tailTowardY: Float? = null,
     val fontScale: Float = 1.0f,
     val verticalTextOverride: Boolean? = null,
-    val sfxStyle: ComicSfxStyle? = null
+    val sfxStyle: ComicSfxStyle? = null,
+    val caption: ComicCaption? = null
 )
 
+@Serializable
+data class ComicStyleSnapshot(val name: String, val prompt: String)
 @Serializable
 data class ComicPanelCandidate(
     val id: String,
@@ -239,7 +261,8 @@ data class ComicPanelCandidate(
     val qualityScore: Int = 0,
     val qualityStatus: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
     val summary: String = "",
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val drawnStyle: ComicStyleSnapshot? = null
 )
 
 @Serializable
@@ -274,9 +297,36 @@ data class ComicPanel(
     val sourceRange: ComicSourceRange? = null,
     val replacementRevision: Int? = null,
     val effects: ComicPanelEffects? = null,
+    val drawnStyle: ComicStyleSnapshot? = null,
+    // Parallel to historyImagePaths so archive path remapping cannot leak local paths.
+    val historyStyles: List<ComicStyleSnapshot?> = emptyList(),
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
+    internal fun styleForImage(path: String): ComicStyleSnapshot? {
+        if (path == imagePath) return drawnStyle
+        return historyStyles.getOrNull(historyImagePaths.indexOf(path))
+            ?: candidates.firstOrNull { it.imagePath == path }?.drawnStyle
+    }
+
+    internal fun stylesForHistory(
+        paths: List<String>, fallback: (String) -> ComicStyleSnapshot? = { null }
+    ): List<ComicStyleSnapshot?> {
+        val prior = historyImagePaths.withIndex().associate { (i, path) -> path to historyStyles.getOrNull(i) }
+        return paths.map { path ->
+            when {
+                path == imagePath -> drawnStyle
+                path in prior -> prior[path]
+                else -> fallback(path)
+            }
+        }.dropLastWhile { it == null }
+    }
+
+    val preservesOriginal: Boolean get() = drawnStyle != null || effects?.preserveOriginal == true
+
+    fun resolvedEffects(style: ComicArtStyle?, fullPage: Boolean = false): ComicPanelEffects =
+        effects ?: if (fullPage || preservesOriginal) ComicPanelEffects() else ComicPanelEffects.forStyle(style)
+
     val canConfirmReplacement: Boolean get() = needsRedraw && replacementRevision == revision &&
         status == ComicPanelStatus.READY && imagePath.isNotBlank() && !isPlaceholder &&
         qualityStatus == ComicQualityStatus.NOT_CHECKED
@@ -409,6 +459,14 @@ data class ComicChapter(
 
     fun hasCompleteLayout(): Boolean = !truncated && panels.isNotEmpty() && panels.none { it.id.isBlank() } &&
         runCatching { checkedPages() }.isSuccess
+
+    fun isFullPage(panel: ComicPanel): Boolean = pages.firstOrNull { panel.id in it.panelIds }?.let {
+        it.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE
+    } ?: (format == ComicFormat.ILLUSTRATION_PAGE)
+
+    fun readingPages(): List<ComicPage> = if (format == ComicFormat.ILLUSTRATION_PAGE && pages.isEmpty()) {
+        ComicScriptAdapter.autoAssignPages(panels.sortedBy { it.panelIndex }, format)
+    } else comicReadingPages(pages, panels)
 
     fun checkedPages(): List<ComicPage> {
         val result = pages.ifEmpty { ComicScriptAdapter.autoAssignPages(panels, format) }.sortedBy { it.pageIndex }

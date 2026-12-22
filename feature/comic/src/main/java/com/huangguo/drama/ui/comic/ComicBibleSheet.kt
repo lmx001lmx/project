@@ -66,6 +66,7 @@ import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicSceneBibleEntry
 import com.huangguo.drama.comic.ComicProp
 import com.huangguo.drama.comic.ComicStylePack
+import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.validVisualScope
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -83,6 +84,7 @@ fun ComicBibleSheet(
     initialState: ComicBibleState,
     onDismiss: () -> Unit,
     onSave: suspend (ComicBibleState) -> ComicBibleState,
+    onExtractStyle: (suspend (List<String>) -> String)? = null,
     onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
@@ -96,8 +98,11 @@ fun ComicBibleSheet(
 
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
+    var extracting by remember(initialState) { mutableStateOf<ComicStylePack?>(null) }
+    val proposals = remember(initialState) { mutableStateMapOf<String, Pair<List<String>, String>>() }
+    var extractionJob by remember(initialState) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showDiscardConfirm by remember(initialState) { mutableStateOf(false) }
-    val hasUnsavedChanges = state != initialState ||
+    val hasUnsavedChanges = state != initialState || proposals.isNotEmpty() ||
         seriesSeedText != initialState.seriesSeed?.toString().orEmpty() ||
         pinnedSeedTexts.any { (charKey, text) ->
             val initialSeedText = initialState.characters
@@ -256,6 +261,16 @@ fun ComicBibleSheet(
                             Switch(checked = state.usePreviousPanel, onCheckedChange = { state = state.copy(usePreviousPanel = it) })
                         }
                         Text("全书生图时按格顺序绘制，向生图服务提供同话上一格的底图。首格或上一格不可用时跳过。",
+                            fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("视觉质检时对照参考图", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Switch(checked = state.compareVisionReferences, onCheckedChange = {
+                                state = state.copy(compareVisionReferences = it)
+                            })
+                        }
+                        Text("需启用视觉质检。每次审核会将底图及最多 4 张画风、角色、上一格或场景参考图发给视觉模型，可能增加费用。无参考图时只检底图。",
                             fontSize = 12.sp, color = HuangguoColors.TextMuted)
                     }
                     item(key = "new_entry_$tabIndex") {
@@ -555,7 +570,7 @@ fun ComicBibleSheet(
                         }
                     } else {
                         item {
-                            Text("以卷名创建画风包，填写该卷章节范围。指定范围优先于全书，同级使用最靠前的已开启画风包。",
+                            Text("角色定妆、四视图和场景共用第一个已开启的全书画风包。分格优先采用指定范围的画风，同级取最靠前的包。云端生图会上传绑定的本地图，输入图片可能单独计费。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
                         }
                         items(state.stylePacks, key = { "style_${it.name}" }) { pack ->
@@ -570,18 +585,64 @@ fun ComicBibleSheet(
                                 VisualScopeField(pack.scope, "留空应用到全书") { update(pack.copy(scope = it)) }
                                 OutlinedTextField(pack.prompt, { update(pack.copy(prompt = it)) }, Modifier.fillMaxWidth(),
                                     label = { Text("画风提示词（可仅绑定 1–3 张图）") })
+                                if (pack.prompt.isBlank()) {
+                                    Text("填入内置画风描述", fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ComicArtStyle.entries.forEach { preset ->
+                                            WarmSelectablePill(preset.label, false) {
+                                                update(pack.copy(prompt = "${preset.promptPrefix}. Avoid: ${preset.negativePrompt}"))
+                                            }
+                                        }
+                                    }
+                                }
                                 repeat((pack.images.size + 1).coerceAtMost(3)) { index ->
                                     BibleReferenceField("画风图 ${index + 1}", pack.images.getOrNull(index).orEmpty(), onPickImageForTarget) { path ->
-                                        val images = pack.images.toMutableList()
+                                        val current = state.stylePacks.firstOrNull { it.name == pack.name } ?: return@BibleReferenceField
+                                        if (current.images != pack.images) return@BibleReferenceField
+                                        val images = current.images.toMutableList()
                                         when {
-                                            path.isBlank() -> images.removeAt(index)
+                                            path.isBlank() -> if (index in images.indices) images.removeAt(index)
                                             index == images.size -> images.add(path)
                                             else -> images[index] = path
                                         }
-                                        update(pack.copy(images = images.distinct()))
+                                        proposals.remove(pack.name)
+                                        update(current.copy(images = images.distinct()))
                                     }
                                 }
-                                TextButton(onClick = { state = state.copy(stylePacks = state.stylePacks - pack) }) { Text("移除画风包") }
+                                if (onExtractStyle != null && pack.images.isNotEmpty()) {
+                                    Text("提取会把这 ${pack.images.size} 张图发送给视觉质检模型，可能产生费用。结果可先编辑再采用。",
+                                        fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                                    OutlinedButton(enabled = !submission.busy && proposals[pack.name] == null, onClick = {
+                                        if (!submission.busy && extracting == null && proposals[pack.name] == null) {
+                                            extracting = pack
+                                            extractionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                                try {
+                                                    submission.submit("画风提取失败", { onExtractStyle(pack.images) }) { result ->
+                                                        if (state.stylePacks.any { it.name == pack.name && it.images == pack.images }) {
+                                                            proposals[pack.name] = pack.images to result
+                                                        }
+                                                    }
+                                                } finally { extracting = null }
+                                            }
+                                        }
+                                    }) { Text("AI 提取画风") }
+                                    val proposal = proposals[pack.name]?.takeIf { it.first == pack.images }
+                                    if (proposal != null) {
+                                        OutlinedTextField(proposal.second, { proposals[pack.name] = pack.images to it },
+                                            Modifier.fillMaxWidth(), label = { Text("提取结果（尚未采用）") })
+                                        Row {
+                                            TextButton(enabled = !submission.busy && proposal.second.isNotBlank(), onClick = {
+                                                update(pack.copy(prompt = proposal.second.trim()))
+                                                proposals.remove(pack.name)
+                                            }) { Text(if (pack.prompt.isBlank()) "采用到草稿" else "替换草稿提示词") }
+                                            TextButton(onClick = { proposals.remove(pack.name) }) { Text("丢弃结果") }
+                                        }
+                                    }
+                                }
+                                TextButton(enabled = !submission.busy, onClick = {
+                                    proposals.remove(pack.name)
+                                    state = state.copy(stylePacks = state.stylePacks - pack)
+                                }) { Text("移除画风包") }
                             }
                         }
                     }
@@ -589,6 +650,11 @@ fun ComicBibleSheet(
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                extracting?.let { active ->
+                    TextButton(onClick = { extractionJob?.cancel() }) { Text("正在提取「${active.name}」 · 取消提取") }
+                }
+                if (proposals.isNotEmpty()) Text("请先在画风锁中采用或丢弃提取结果：${proposals.keys.joinToString("、")}",
+                    fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
                 submission.error?.let { Text(it, color = HuangguoColors.ErrorInk, modifier = Modifier.padding(horizontal = 16.dp)) }
                 Row(
                     modifier = Modifier
@@ -599,7 +665,7 @@ fun ComicBibleSheet(
                 ) {
                     TextButton(onClick = { requestDismiss() }, enabled = !submission.busy) { Text("取消", color = HuangguoColors.TextSecondary) }
                     Button(
-                        enabled = !submission.busy && !invalidSeed,
+                        enabled = !submission.busy && extracting == null && !invalidSeed && proposals.isEmpty(),
                         onClick = {
                             val draft = state
                             scope.launch {
@@ -614,7 +680,7 @@ fun ComicBibleSheet(
                         colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(if (submission.busy) " 保存中…" else " 保存视觉圣经", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(if (extracting != null) "提取中…" else if (submission.busy) "保存中…" else "保存视觉圣经", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

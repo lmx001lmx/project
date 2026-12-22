@@ -60,6 +60,14 @@ interface AgentLlmBackend {
         onTextDelta: (String) -> Unit = {}
     ): AgentLlmTurnResult = completeWithTools(profile, apiKey, messages, tools)
 
+    suspend fun extractComicStyle(profile: AgentModelProfile, apiKey: String, images: List<String>): String =
+        throw UnsupportedOperationException("当前视觉后端不支持画风提取")
+
+    suspend fun compareComicImages(
+        profile: AgentModelProfile, apiKey: String, imagePath: String,
+        expectedDescription: String, referencePaths: List<String>
+    ): VisionInspectionResult = throw UnsupportedOperationException("当前视觉后端不支持多图对照")
+
     suspend fun inspectImageWithVision(
         profile: AgentModelProfile,
         apiKey: String,

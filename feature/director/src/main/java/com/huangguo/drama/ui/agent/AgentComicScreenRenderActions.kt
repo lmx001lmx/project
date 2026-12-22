@@ -157,9 +157,12 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
             gate.requireAvailableForDrawing(configuredVision.first, configuredVision.second)
         }
         val ids = selected.mapTo(mutableSetOf()) { it.id }
+        val compare = !autoHeal && panelId == null && vision != null && withContext(Dispatchers.IO) {
+            com.huangguo.drama.comic.ComicBibleStore(store.rootFilesDir).loadBible(pid)?.compareVisionReferences == true
+        }
         val inspectEstimate = withContext(Dispatchers.IO) {
-            selected.filter { it.hasReadableImage() && !gate.accepts(it, vision?.first) &&
-                it.qualityStatus != ComicQualityStatus.VISION_FAILED }
+            selected.filter { it.hasReadableImage() && (compare || (!gate.accepts(it, vision?.first) &&
+                it.qualityStatus != ComicQualityStatus.VISION_FAILED)) }
                 .sumOf { ComicGenerationPipeline.estimateVisionCheckCny(it, vision) }
         }
         val healEstimate = if (!autoHeal) 0.0 else {
@@ -191,6 +194,7 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 qualityApiKey = vision?.second.orEmpty(),
                 autoHealFailedPanels = autoHeal,
                 inspectExistingOnly = !autoHeal,
+                recheckWithReferences = compare,
                 panelIds = ids
             )
             if (autoHeal && res.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) } && res.contentVersion != current.contentVersion) {

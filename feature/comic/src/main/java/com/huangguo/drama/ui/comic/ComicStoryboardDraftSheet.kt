@@ -76,6 +76,7 @@ private val storyboardAspectChoices = listOf(
     ComicPanelAspect.WIDE_16_9,
     ComicPanelAspect.ULTRAWIDE_21_9,
     ComicPanelAspect.TALL_9_16,
+    ComicPanelAspect.PORTRAIT_2_3,
     ComicPanelAspect.PORTRAIT_3_4
 )
 

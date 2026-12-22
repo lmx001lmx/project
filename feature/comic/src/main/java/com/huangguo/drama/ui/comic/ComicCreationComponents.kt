@@ -138,7 +138,7 @@ internal fun ArtStyleGridCard(
                     .padding(horizontal = 6.dp, vertical = 1.dp)
             ) {
                 Text(
-                    text = if (style.isMonochrome) "黑白" else "全彩",
+                    text = if (style == ComicArtStyle.FINE_GRAYSCALE) "灰阶" else if (style.isMonochrome) "黑白" else "全彩",
                     color = if (style.isMonochrome) HuangguoColors.TextSecondary else HuangguoColors.EmeraldDone,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold

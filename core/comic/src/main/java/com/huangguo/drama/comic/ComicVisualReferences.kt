@@ -55,14 +55,58 @@ fun ComicBibleState.validateVisualSettings() {
     }
 }
 
+/** Project assets are shared across chapters. */
+fun ComicBibleState?.sharedAssetStyle(): ComicStylePack? =
+    this?.stylePacks?.firstOrNull { it.enabled && it.scope.isBlank() }
+
+/** Keep the purpose with its source until final upload and deduplication. */
+enum class ComicReferenceKind { STYLE, CHARACTER, PREVIOUS, SCENE, OTHER }
+
+data class ComicImageBinding(
+    val path: String, val purpose: String,
+    val kind: ComicReferenceKind = ComicReferenceKind.OTHER,
+    val subject: String = ""
+) {
+    companion object {
+        fun style(path: String) = ComicImageBinding(path, "画风参考，仅借鉴线条、明暗、配色和质感，不复制人物与构图", ComicReferenceKind.STYLE)
+        fun character(path: String, name: String) = ComicImageBinding(path, "角色「${name.trim()}」的身份参考，保持五官、发型、体型和服装，不与他人混用", ComicReferenceKind.CHARACTER, name.trim())
+        fun scene(path: String, name: String) = ComicImageBinding(path, "场景「${name.trim()}」的空间布局与环境参考", ComicReferenceKind.SCENE)
+    }
+}
+
+/** The target is always first. Prefer one angle per actor and one image per other category. */
+fun List<ComicImageBinding>.reviewReferences(target: String): List<ComicImageBinding> = asSequence()
+    .filter { it.kind != ComicReferenceKind.OTHER && it.path.isNotBlank() && it.path != target }
+    .sortedBy { it.kind.ordinal }
+    .distinctBy { it.kind to it.subject }
+    .distinctBy { it.path }
+    .take(4).toList()
+
+fun List<ComicImageBinding>.numberedInstructions(resolved: List<String>): List<String> {
+    require(size == resolved.size) { "参考图与用途数量不匹配" }
+    val groups = linkedMapOf<String, MutableSet<String>>()
+    forEachIndexed { index, binding ->
+        val url = resolved[index].trim()
+        require(url.isNotBlank()) { "参考图地址为空" }
+        groups.getOrPut(url) { linkedSetOf() }.add(binding.purpose)
+    }
+    return groups.values.mapIndexed { index, purposes ->
+        "第${index + 1}张图用于${purposes.joinToString("，同时用于")}"
+    }
+}
+
 /** Only the resolved copy is passed to drawing. Never write it back to the project library. */
 data class ComicPanelReferences(
     val bible: ComicBibleState?,
-    val paths: List<String> = emptyList(),
+    val bindings: List<ComicImageBinding> = emptyList(),
     val instructions: List<String> = emptyList(),
-    val customStyleApplied: Boolean = false
+    val customStyleApplied: Boolean = false,
+    val styleSnapshot: ComicStyleSnapshot? = null
 ) {
-    fun annotate(panel: ComicPanel): ComicPanel = if (instructions.isEmpty()) panel else panel.copy(
+    val paths: List<String> get() = bindings.map { it.path }.distinct()
+
+    fun annotate(panel: ComicPanel): ComicPanel = panel.copy(
+        drawnStyle = styleSnapshot,
         customStyleApplied = customStyleApplied,
         visualPrompt = (instructions + panel.visualPrompt).joinToString(". ")
     )
@@ -83,7 +127,7 @@ fun ComicCharacterBibleEntry.outfitAt(chapterNo: Int, panelNo: Int): ComicCharac
         .maxByOrNull { it.scope.visualRank(chapterNo, panelNo) } ?: defaultOutfit()
 }
 
-fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, precedingImages: Int = 0): ComicPanelReferences {
+fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel): ComicPanelReferences {
     if (this == null) return ComicPanelReferences(null)
     val chapterNo = chapter.parentChapterNumber ?: chapter.chapterNumber
     val panelNo = panel.panelIndex + 1
@@ -99,14 +143,14 @@ fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, pre
             backPortraitPath = portrait(entry.backPortraitPath))
     }
     val scene = scenes.firstOrNull { it.locked && it.sceneName.trim().equals(panel.sceneName.trim(), true) }
-    val paths = linkedSetOf<String>()
+    val bindings = mutableListOf<ComicImageBinding>()
     val instructions = mutableListOf<String>()
     val style = stylePacks.filter { it.enabled && rank(it.scope) >= 0 }.maxByOrNull { rank(it.scope) }
     style?.let {
-        paths += it.images.map(String::trim).filter(String::isNotEmpty)
-        val indices = paths.indices.joinToString("、") { index -> (index + precedingImages + 1).toString() }
-        val imageHint = if (paths.isEmpty()) "" else "第 $indices 张图仅参考笔触、配色和质感，不复制构图与人物。"
-        instructions += "画风锁定：$imageHint${it.prompt.trim()}"
+        it.images.map(String::trim).filter(String::isNotEmpty).forEach { path ->
+            bindings += ComicImageBinding.style(path)
+        }
+        instructions += "画风锁定：${it.prompt.trim().ifBlank { "遵循所选画风的线条和明暗" }}"
     }
     props.forEach { prop ->
         val name = prop.name.trim()
@@ -115,18 +159,16 @@ fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel, pre
             panel.visualPrompt.contains(name, true) || scene?.propsList?.any { it.trim().equals(name, true) } == true
         if (use) {
             val path = prop.referenceImagePath.trim()
-            val hint = if (path.isEmpty()) "" else {
-                paths += path
-                "参考第 ${precedingImages + paths.indexOf(path) + 1} 张图，"
-            }
-            instructions += "道具锁定[$name] $hint${prop.prompt.trim()}"
+            if (path.isNotEmpty()) bindings += ComicImageBinding(path, "道具「$name」的造型与材质参考")
+            instructions += "道具锁定[$name] ${prop.prompt.trim()}"
         }
     }
     if (usePreviousPanel) {
         val previous = chapter.panels.singleOrNull { it.panelIndex == panel.panelIndex - 1 }
-        if (previous != null && !previous.needsRedraw && previous.hasReadableImage() && paths.add(previous.imagePath)) {
-            instructions += "第 ${precedingImages + paths.size} 张参考图为上一格，延续光影、色温和背景布局，按当前分镜改变动作和镜头"
+        if (previous != null && !previous.needsRedraw && previous.hasReadableImage()) {
+            bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
         }
     }
-    return ComicPanelReferences(copy(characters = resolved), paths.toList(), instructions, style != null)
+    return ComicPanelReferences(copy(characters = resolved), bindings, instructions, style != null,
+        style?.let { ComicStyleSnapshot(it.name.trim(), it.prompt.trim()) })
 }

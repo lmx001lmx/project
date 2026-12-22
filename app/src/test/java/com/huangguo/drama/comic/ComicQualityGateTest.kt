@@ -101,6 +101,22 @@ class ComicQualityGateTest {
         imagePath = imagePath
     )
 
+    @Test fun customStyleSurvivesReviewAndRepairWithoutChapterPreset() = runBlocking {
+        val backend = FakeAgentLlmBackend { _, _, _, _ ->
+            VisionInspectionResult(passed = false, score = 42, summary = "画风偏差")
+        }
+        val gate = ComicQualityGate(backend)
+        val panel = samplePanel(imagePath = createValidImageFile("custom.png").path)
+            .copy(drawnStyle = ComicStyleSnapshot("青灰", "浅青色高光"))
+        val style = ComicArtStyle.BW_MANGA_TONE
+        val report = gate.inspectPanel(panel, style, testVisionProfile(), "test-key")
+        assertTrue(backend.lastExpectedDescription.contains("浅青色高光"))
+        assertFalse(backend.lastExpectedDescription.contains("严禁混入彩色"))
+        assertFalse(report.suggestedPromptFix.contains(style.promptPrefix))
+        assertTrue(report.suggestedPromptFix.contains("画风包"))
+        assertTrue(gate.reviewDigest(panel, style, null, "") !=
+            gate.reviewDigest(panel.copy(drawnStyle = null), style, null, ""))
+    }
     @Test
     fun reviewDigest_tracksOnlyActiveThinkingSettingsAndOutputLimit() {
         val gate = ComicQualityGate(FakeAgentLlmBackend { _, _, _, _ -> error("No inspection expected") })

@@ -14,11 +14,14 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Local analysis uses the same center crop as the output slot, never the lettered preview. */
+/** Local analysis uses the same fit or center crop as the output slot, never the lettered preview. */
 object ComicBubblePlacement {
     suspend fun plan(chapter: ComicChapter): Map<String, List<ComicSpeechBubble>> {
-        val slots = if (chapter.format == ComicFormat.MANGA_PAGE) chapter.checkedPages().flatMap { page ->
-            page.panelIds.zip(page.renderSlots(1440, 2048, chapter.rightToLeft))
+        val fullPageIds = mutableSetOf<String>()
+        val slots = if (chapter.format.isPaged) chapter.checkedPages().flatMap { page ->
+            if (page.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE) fullPageIds.addAll(page.panelIds)
+            val pageWidth = if (chapter.format == ComicFormat.ILLUSTRATION_PAGE) 1448 else 1440
+            page.panelIds.zip(page.renderSlots(pageWidth, 2048, chapter.rightToLeft))
         }.toMap() else emptyMap()
         val result = mutableMapOf<String, List<ComicSpeechBubble>>()
         for (panel in chapter.panels) {
@@ -33,8 +36,11 @@ object ComicBubblePlacement {
                 val w = (width * scale).roundToInt().coerceAtLeast(2) and -2
                 val h = (height * scale).roundToInt().coerceAtLeast(2)
                 Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { target ->
-                    val zoom = max(w.toFloat() / source.width, h.toFloat() / source.height)
+                    val fit = panel.id in fullPageIds
+                    val zoom = if (fit) min(w.toFloat() / source.width, h.toFloat() / source.height)
+                        else max(w.toFloat() / source.width, h.toFloat() / source.height)
                     Canvas(target).apply {
+                        if (fit) drawColor(android.graphics.Color.WHITE)
                         translate((w - source.width * zoom) / 2, (h - source.height * zoom) / 2)
                         scale(zoom, zoom)
                         drawBitmap(source, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))

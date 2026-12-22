@@ -24,6 +24,34 @@ class ComicPageRendererEnhancedTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun illustrationKeepsWholeArtworkAndOverlaysColorWithoutChangingSource() {
+        val source = writeComicTestPng(tempFolder.newFile("art.png"), 190)
+        val bytes = source.readBytes()
+        val panel = ComicPanel("p", 0, visualPrompt = "forest", aspect = ComicPanelAspect.PORTRAIT_2_3,
+            status = ComicPanelStatus.READY, imagePath = source.path)
+        val chapter = ComicChapter("ch", "project", 1, "晨", ComicFormat.ILLUSTRATION_PAGE,
+            ComicArtStyle.BW_MANGA_TONE, panels = listOf(panel))
+        val renderer = ComicPageRenderer()
+        val file = renderer.renderMangaPages(chapter, tempFolder.newFolder("pages"), pageWidth = 1448).single()
+        val page = readComicTestImage(file)
+        assertEquals(1448, page.width)
+        assertEquals(2048, page.height)
+        // A wide original sits within the portrait sheet with white space above and below.
+        assertEquals(0xffffff, page.getRGB(724, 170) and 0xffffff)
+        val center = page.getRGB(724, 1024)
+        assertTrue(((center ushr 16) and 255) > ((center ushr 8) and 255) + 100)
+        val caption = ComicSpeechBubble("s", text = "HELLO", caption = ComicCaption.BLUE)
+        val proof = renderer.renderPanelWithBubbles(panel.copy(bubbles = listOf(caption)),
+            targetWidth = 720, artStyle = chapter.artStyle, fullPage = true)
+        try {
+            val pixels = IntArray(proof.width * proof.height)
+            proof.getPixels(pixels, 0, proof.width, 0, 0, proof.width, proof.height)
+            assertTrue(pixels.any { (it and 255) > ((it ushr 16) and 255) + 60 })
+        } finally { proof.recycle() }
+        assertTrue(bytes.contentEquals(source.readBytes()))
+    }
+
+    @Test
     fun panelEffectsAndSfxAreIndependentNonDestructiveLayers() {
         val bottom = writeComicTestPng(File(tempFolder.root, "base.png"))
         val bytes = bottom.readBytes()

@@ -59,15 +59,15 @@ internal fun ComicCreationFormatSection(
             title = "漫画形态",
             hint = "生成后仍可在阅读器内切换"
         )
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf(ComicFormat.WEBTOON_STRIP, ComicFormat.MANGA_PAGE).forEach { format ->
+            ComicFormat.entries.forEach { format ->
                 val selected = format == selectedFormat
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
                         .border(
@@ -113,8 +113,7 @@ internal fun ComicCreationFormatSection(
             }
         }
 
-        // 日漫阅读方向（仅在选择传统页漫 MANGA_PAGE 时展示）
-        if (selectedFormat == ComicFormat.MANGA_PAGE) {
+        if (selectedFormat.isPaged) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -438,11 +437,12 @@ internal fun ComicCreationQualityAndAdvancedSection(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
-                        ComicPanelAspect.WIDE_16_9 to "16:9默认",
+                        ComicPanelAspect.WIDE_16_9 to "16:9宽屏",
                         ComicPanelAspect.ULTRAWIDE_21_9 to "21:9宽幕",
                         ComicPanelAspect.STANDARD_4_3 to "4:3标准",
                         ComicPanelAspect.SQUARE_1_1 to "1:1方格",
                         ComicPanelAspect.PORTRAIT_3_4 to "3:4竖版",
+                        ComicPanelAspect.PORTRAIT_2_3 to "2:3插画",
                         ComicPanelAspect.TALL_9_16 to "9:16竖屏",
                         null to "智能混合"
                     ).forEach { (aspect, label) ->

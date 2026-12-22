@@ -334,11 +334,11 @@ fun ComicReaderScreen(
                         )
                     }
 
-                    ComicFormat.MANGA_PAGE -> {
+                    ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> {
                         MangaPageReaderView(
                             chapterId = chapter.id,
                             contentVersion = chapter.contentVersion,
-                            pages = chapter.pages,
+                            pages = chapter.readingPages(),
                             panels = chapter.panels,
                             isBusy = isBusy,
                             isImmersive = isImmersive,
@@ -492,6 +492,7 @@ fun ComicReaderScreen(
     if (editingPanel != null) {
         ComicPanelEditorDialog(
             panel = editingPanel,
+            fullPage = chapter.isFullPage(editingPanel),
             workspacePanels = orderedPanels,
             repairNotes = chapter.repairNotes,
             onSelectPanel = { editingPanelId = it },
@@ -614,6 +615,7 @@ fun ComicReaderScreen(
                 initialState = bibleState,
                 onDismiss = { showBibleSheet = false },
                 onSave = studioCallbacks.onSaveComicBible,
+                onExtractStyle = studioCallbacks.onExtractComicStyle,
                 onPickImageForTarget = studioCallbacks.onPickAssetImage
             )
         }

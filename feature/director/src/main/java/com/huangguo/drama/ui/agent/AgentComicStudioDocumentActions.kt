@@ -241,11 +241,11 @@ internal fun AgentComicRuntime.applyBubbleStyleToChapter(bubble: ComicSpeechBubb
     val current = activeComicChapter ?: return
     launchComicTask("同步气泡样式") {
         val updated = withContext(Dispatchers.IO) {
-            store.applyBubbleStyleToChapter(pid, current.id, bubble.fontScale, bubble.verticalTextOverride, bubble.type, current)
+            store.applyBubbleStyleToChapter(pid, current.id, bubble.fontScale, bubble.verticalTextOverride, bubble.type, current, bubble.caption)
         }
         if (updated != null) {
             activeComicChapter = updated
-            Toast.makeText(context, "已同步字号与竖排设定到全话同类气泡", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已同步字号、排版方向和描边文字样式到全话同类气泡", Toast.LENGTH_SHORT).show()
         }
     }
 }

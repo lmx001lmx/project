@@ -205,6 +205,10 @@ fun ComicCreationDialog(
     // 空或 0 表示不限预算；提交前校验，非法输入不允许提交。
     var budgetInput by remember { mutableStateOf("") }
     var aspectOverride by remember { mutableStateOf<ComicPanelAspect?>(ComicPanelAspect.WIDE_16_9) }
+    var otherStyle by remember { mutableStateOf(selectedStyle) }
+    var otherAspect by remember { mutableStateOf(aspectOverride) }
+    var illustrationStyle by remember { mutableStateOf(ComicArtStyle.FINE_GRAYSCALE) }
+    var illustrationAspect by remember { mutableStateOf<ComicPanelAspect?>(ComicPanelAspect.PORTRAIT_2_3) }
     var splitUltraLongChapters by remember { mutableStateOf(true) }
 
     val sortedSelectedChapters = remember(selectedChapters) { selectedChapters.sorted() }
@@ -281,7 +285,7 @@ fun ComicCreationDialog(
         }
     }
     val panelRuleLabel = targetPanelCount?.let { "每章约 $it 格" } ?: "自动分格"
-    val directionLabel = if (selectedFormat == ComicFormat.MANGA_PAGE) {
+    val directionLabel = if (selectedFormat.isPaged) {
         " · ${if (rightToLeft) "RTL" else "LTR"}"
     } else {
         ""
@@ -358,7 +362,7 @@ fun ComicCreationDialog(
             format = selectedFormat,
             artStyle = selectedStyle,
             targetPanelCount = targetPanelCount,
-            rightToLeft = selectedFormat == ComicFormat.MANGA_PAGE && rightToLeft,
+            rightToLeft = selectedFormat.isPaged && rightToLeft,
             enableQualityGate = enableQualityGate,
             selectedCharacterNames = characterOptions.filter { it in selectedCharacterSet },
             runInBackground = runInBackground,
@@ -557,7 +561,20 @@ fun ComicCreationDialog(
                             CREATION_STEP_STYLE -> {
                                 ComicCreationFormatSection(
                                     selectedFormat = selectedFormat,
-                                    onSelectedFormatChange = { selectedFormat = it },
+                                    onSelectedFormatChange = { next ->
+                                        if (next == ComicFormat.ILLUSTRATION_PAGE && selectedFormat != next) {
+                                            otherStyle = selectedStyle
+                                            otherAspect = aspectOverride
+                                            selectedStyle = illustrationStyle
+                                            aspectOverride = illustrationAspect
+                                        } else if (selectedFormat == ComicFormat.ILLUSTRATION_PAGE && selectedFormat != next) {
+                                            illustrationStyle = selectedStyle
+                                            illustrationAspect = aspectOverride
+                                            selectedStyle = otherStyle
+                                            aspectOverride = otherAspect
+                                        }
+                                        selectedFormat = next
+                                    },
                                     rightToLeft = rightToLeft,
                                     onRightToLeftChange = { rightToLeft = it }
                                 )

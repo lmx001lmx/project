@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,9 +82,11 @@ internal fun ImageModelConfigCard(
     var imgBaseUrl by remember(imageConfig) { mutableStateOf(imageConfig.baseUrl) }
     var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
     val credential = remember(imageConfig) { ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType) }
+    var useImageArray by remember(imageConfig) { mutableStateOf(imageConfig.useImageArray) }
     var imgSize by remember(imageConfig) { mutableStateOf(imageConfig.size.ifBlank { "720x1280" }) }
     val draft = imageConfig.copy(providerType = imgProvider, baseUrl = imgBaseUrl.trim(), modelName = imgModel.trim(),
-        apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(), size = imgSize.trim().ifBlank { "720x1280" })
+        apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(), size = imgSize.trim().ifBlank { "720x1280" },
+        useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && useImageArray)
 
     val imageReadyBadge = when {
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
@@ -155,6 +158,7 @@ internal fun ImageModelConfigCard(
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
                         .clickable {
                             credential.moveTo(p.defaultBaseUrl, p)
+                            if (p != imgProvider) useImageArray = false
                             imgProvider = p
                             imgBaseUrl = p.defaultBaseUrl
                             imgModel = p.defaultModel
@@ -214,6 +218,14 @@ internal fun ImageModelConfigCard(
                     colors = hubFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (imgProvider == ImageProviderType.OPENAI_COMPAT) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("多图使用 image 数组", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
+                        Switch(checked = useImageArray, onCheckedChange = { useImageArray = it })
+                    }
+                    Text("默认用 image 传首图，image_urls 传全部图片。仅当供应商要求 image 数组时开启。单图保持原格式，多图可能按张计费。",
+                        fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                }
                 OutlinedTextField(
                     value = imgSize,
                     onValueChange = { imgSize = it },

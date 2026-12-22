@@ -336,7 +336,7 @@ internal fun ComicReaderChapterMenu(
                             )
                             ReaderMenuOption(
                                 title = "仅画质体检（不重绘）",
-                                subtitle = "只检查并标记问题，不触发重绘",
+                                subtitle = "开启多图对照后会重新检查有参考图的分格，可能产生费用",
                                 enabled = !isBusy && panelCount > 0,
                                 onClick = {
                                     onDismiss()
@@ -483,7 +483,7 @@ internal fun ComicReaderChapterMenu(
                                 enabled = !isBusy && panelCount > 0,
                                 onClick = { onOpen(ReaderDialog.Aspect) }
                             )
-                            if (chapter.format == ComicFormat.MANGA_PAGE && chapter.pages.isNotEmpty()) {
+                            if (chapter.format.isPaged && chapter.pages.isNotEmpty()) {
                                 ReaderMenuOption(
                                     title = "当前页高级版式（跨页/无边框/留白）",
                                     subtitle = "调整跨页、无边框、全出血、分格间距与页边距",

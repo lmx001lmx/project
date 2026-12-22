@@ -168,11 +168,11 @@ object NovelAgentComicTools {
                     },
                     "format": {
                       "type": "string",
-                      "description": "漫画形态，支持 webtoon_strip / manga_page 或中文别名「条漫」「页漫」，默认 webtoon_strip"
+                      "description": "漫画形态，支持 webtoon_strip / manga_page / illustration_page 或「条漫」「页漫」「插画页漫」，默认 webtoon_strip"
                     },
                     "art_style": {
                       "type": "string",
-                      "description": "漫画画风，支持 ANIME_CEL / MANHWA_PAINTED / GUOFENG_INK / BW_MANGA_TONE / AMERICAN_COMIC / CINEMATIC_REALISM 及中文别名（韩漫/日漫/国风/黑白/美漫/写实），默认 MANHWA_PAINTED"
+                      "description": "漫画画风，支持 ANIME_CEL / MANHWA_PAINTED / GUOFENG_INK / BW_MANGA_TONE / AMERICAN_COMIC / CINEMATIC_REALISM / FINE_GRAYSCALE 及中文别名（韩漫/日漫/国风/黑白/美漫/写实），插画页漫默认 FINE_GRAYSCALE，其他格式默认 MANHWA_PAINTED"
                     },
                     "reading_direction": {
                       "type": "string",
@@ -188,7 +188,7 @@ object NovelAgentComicTools {
                     },
                     "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 36 },
                     "selected_character_names": { "type": "array", "items": { "type": "string" }, "description": "省略使用项目角色，空数组禁用角色参考" },
-                    "aspect": { "type": "string", "enum": ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], "description": "统一画幅" },
+                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], "description": "统一画幅" },
                     "seed": { "type": "integer", "description": "后续绘图使用的固定种子" },
                     "custom_text": {
                       "type": "string",
@@ -400,7 +400,7 @@ object NovelAgentComicTools {
                     "visual_prompt": { "type": "string", "description": "insert_panel 必填，纯视觉描述，不能包含对白文字" },
                     "character_names": { "type": "array", "items": { "type": "string" } },
                     "scene_name": { "type": "string" },
-                    "aspect": { "type": "string", "enum": ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"] },
+                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:3", "1:1", "9:16", "16:9", "21:9"] },
                     "issue_id": { "type": "string", "description": "repair_fidelity 必填，取自 fidelity_issues" },
                     "continuity_notes": { "type": "string", "maxLength": 200, "description": "update_continuity 使用，记录章末服装、伤势、道具和场景变化，供下一话承接" },
                     "source_text": { "type": "string", "description": "revise_panel_source 使用用户提供的原文片段，只重写指定格提示词和对白。已有图保留待重绘。" },
@@ -815,7 +815,9 @@ class NovelAgentComicToolExecutor(
                     parts.sumOf { part ->
                         ComicScriptAdapter.splitLongChapterText(part.text).sumOf { text ->
                             val messages = ComicScriptAdapter.buildComicScriptMessages(part.title, text,
-                                artStyle = parseComicArtStyle(args.optionalStr("art_style")) ?: ComicArtStyle.MANHWA_PAINTED,
+                                artStyle = parseComicArtStyle(args.optionalStr("art_style")) ?:
+                                    if (parseComicFormat(args.optionalStr("format")) == ComicFormat.ILLUSTRATION_PAGE)
+                                        ComicArtStyle.FINE_GRAYSCALE else ComicArtStyle.MANHWA_PAINTED,
                                 format = parseComicFormat(args.optionalStr("format")) ?: ComicFormat.WEBTOON_STRIP,
                                 characters = characters, scenes = scenes, targetPanelCount = args.int("target_panel_count"))
                             val continuity = maxOf(320, args.optionalStr("previous_chapter_context").length)
@@ -1123,17 +1125,17 @@ class NovelAgentComicToolExecutor(
             replaced?.format ?: ComicFormat.WEBTOON_STRIP
         } else {
             parseComicFormat(rawFormat)
-                ?: return errorResult("参数校验失败：不支持的漫画形态 '$rawFormat'，可选 webtoon_strip/条漫 或 manga_page/页漫")
+                ?: return errorResult("参数校验失败：不支持的漫画形态 '$rawFormat'，可选 webtoon_strip/条漫、manga_page/页漫 或 illustration_page/插画页漫")
         }
 
         val rawStyle = args.optionalStr("art_style")
         val artStyle = if (rawStyle.isBlank()) {
-            replaced?.artStyle ?: ComicArtStyle.MANHWA_PAINTED
+            replaced?.artStyle ?: if (format == ComicFormat.ILLUSTRATION_PAGE) ComicArtStyle.FINE_GRAYSCALE else ComicArtStyle.MANHWA_PAINTED
         } else {
             parseComicArtStyle(rawStyle)
                 ?: return errorResult(
                     "参数校验失败：不支持的漫画画风 '$rawStyle'，可选 ANIME_CEL(日漫)/MANHWA_PAINTED(韩漫)/" +
-                        "GUOFENG_INK(国风)/BW_MANGA_TONE(黑白)/AMERICAN_COMIC(美漫)/CINEMATIC_REALISM(写实)"
+                        "GUOFENG_INK(国风)/BW_MANGA_TONE(黑白)/AMERICAN_COMIC(美漫)/CINEMATIC_REALISM(写实)/FINE_GRAYSCALE(精细灰阶插画)"
                 )
         }
 
@@ -1155,7 +1157,7 @@ class NovelAgentComicToolExecutor(
         } else replaced?.selectedCharacterNames
         val seed = if ("seed" in args) requireNotNull((args["seed"] as? JsonPrimitive)?.longOrNull) { "seed 必须是整数" } else replaced?.seed
         val aspect = when (val raw = args.optionalStr("aspect").trim()) {
-            "" -> replaced?.defaultAspect ?: run {
+            "" -> replaced?.defaultAspect ?: if (format == ComicFormat.ILLUSTRATION_PAGE) ComicPanelAspect.PORTRAIT_2_3 else run {
                 val ratio = repository?.observeProject(projectId)?.first()?.aspectRatio
                 ComicPanelAspect.entries.firstOrNull { it.ratioLabel == ratio || it.name == ratio }
                     ?: ComicPanelAspect.PORTRAIT_3_4
@@ -1691,6 +1693,9 @@ class NovelAgentComicToolExecutor(
 
         context.onStatusUpdate("正在对《${chapter.title}》执行漫画分格质量门禁检查（共 ${targetPanels.size} 格）...")
 
+        val reviewBible = if (visionProfile != null) ComicBibleStore(comicBookStore.rootFilesDir).loadBible(projectId) else null
+        val reviewMaps = if (reviewBible?.compareVisionReferences == true)
+            loadCreationContextMaps(args, context, chapter.selectedCharacterNames) else ComicCreationContextMaps()
         val reportByPanelId = linkedMapOf<String, ComicPanelQualityReport>()
         val retained = mutableSetOf<String>()
         for (panel in targetPanels) {
@@ -1711,6 +1716,7 @@ class NovelAgentComicToolExecutor(
                 artStyle = chapter.artStyle,
                 visionProfile = visionProfile,
                 apiKey = visionApiKey,
+                references = comicGenerationPipeline.reviewImages(chapter, panel, reviewBible, reviewMaps),
                 visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id) {
                     val live = comicBookStore.loadChapter(projectId, chapter.id)
                     if (live == null || live.createdAtMs != chapter.createdAtMs || live.contentVersion != chapter.contentVersion ||
@@ -2618,6 +2624,7 @@ class NovelAgentComicToolExecutor(
             if (trimmed.isEmpty()) return null
             val normalized = trimmed.lowercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
             return when {
+                normalized in setOf("illustration_page", "illustration") || trimmed.contains("插画") -> ComicFormat.ILLUSTRATION_PAGE
                 normalized in setOf("webtoon_strip", "webtoon", "strip", "vertical_strip") ||
                     trimmed.contains("条漫") || trimmed.contains("竖漫") -> ComicFormat.WEBTOON_STRIP
 
@@ -2638,6 +2645,7 @@ class NovelAgentComicToolExecutor(
             }?.let { return it }
 
             return when {
+                trimmed.contains("灰阶") -> ComicArtStyle.FINE_GRAYSCALE
                 normalized in setOf("manhwa", "manhwa_painted", "korean", "korean_webtoon") ||
                     trimmed.contains("韩漫") || trimmed.contains("厚涂") -> ComicArtStyle.MANHWA_PAINTED
 

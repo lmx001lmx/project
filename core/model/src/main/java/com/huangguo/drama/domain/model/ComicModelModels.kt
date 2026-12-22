@@ -35,7 +35,8 @@ data class ImageModelConfig(
     val baseUrl: String = providerType.defaultBaseUrl,
     val modelName: String = providerType.defaultModel,
     val apiKey: String = "",
-    val size: String = "960x1280"
+    val size: String = "960x1280",
+    val useImageArray: Boolean = false
 ) {
     fun isReadyForRemote(): Boolean =
         providerType == ImageProviderType.LOCAL_KEYFRAME || (apiKey.isNotBlank() && baseUrl.isNotBlank())

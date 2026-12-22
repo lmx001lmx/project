@@ -120,5 +120,6 @@ data class ComicStudioCallbacks(
     val onSharePublicationExport: (String) -> Unit = {},
     val onExportPublishBundle: (selection: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) -> Unit = { _, _, _ -> },
     val onUpdateContinuity: (expected: ComicChapter, notes: String) -> Unit = { _, _ -> },
+    val onExtractComicStyle: (suspend (List<String>) -> String)? = null,
     val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
 )

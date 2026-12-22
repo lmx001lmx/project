@@ -205,7 +205,10 @@ class NovelAgentComicToolsTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun aliasParsing_supportsAllFormatsAndSixArtStyles() {
+    fun aliasParsing_supportsAllFormatsAndArtStyles() {
+        assertEquals(ComicFormat.ILLUSTRATION_PAGE, NovelAgentComicToolExecutor.parseComicFormat("插画页漫"))
+        assertEquals(ComicFormat.ILLUSTRATION_PAGE, NovelAgentComicToolExecutor.parseComicFormat("illustration_page"))
+        assertEquals(ComicArtStyle.FINE_GRAYSCALE, NovelAgentComicToolExecutor.parseComicArtStyle("灰阶"))
         assertEquals(ComicFormat.WEBTOON_STRIP, NovelAgentComicToolExecutor.parseComicFormat("webtoon_strip"))
         assertEquals(ComicFormat.WEBTOON_STRIP, NovelAgentComicToolExecutor.parseComicFormat("WEBTOON_STRIP"))
         assertEquals(ComicFormat.WEBTOON_STRIP, NovelAgentComicToolExecutor.parseComicFormat("条漫"))

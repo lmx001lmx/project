@@ -613,7 +613,8 @@ private fun MangaSinglePageContent(
                 rightToLeft = rightToLeft,
                 customPanelWeights = page.customPanelWeights
             )
-            val frameBorderless = borderless || bleedOut
+            val single = page.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE
+            val frameBorderless = single || borderless || bleedOut
             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.72f)) {
                 val pageWidthPx = constraints.maxWidth.toFloat()
                 pagePanels.take(rects.size).zip(rects).forEach { (panel, rect) ->
@@ -621,7 +622,7 @@ private fun MangaSinglePageContent(
                     MangaGridPreviewCell(
                         panel = panel,
                         zoom = zoom,
-                        borderless = frameBorderless,
+                        borderless = frameBorderless, fit = single,
                         onImageTap = { offset ->
                             handleComicReaderTap(
                                 x = cellLeftPx + offset.x,
@@ -699,7 +700,8 @@ private fun MangaGridPreviewCell(
     marked: Boolean,
     onMark: () -> Unit,
     modifier: Modifier = Modifier,
-    borderless: Boolean = false
+    borderless: Boolean = false,
+    fit: Boolean = false
 ) {
     val context = LocalContext.current
     val imagePath = panel.imagePath
@@ -733,7 +735,7 @@ private fun MangaGridPreviewCell(
                         .crossfade(true)
                         .build(),
                     contentDescription = "第${panel.panelIndex + 1}格预览",
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {

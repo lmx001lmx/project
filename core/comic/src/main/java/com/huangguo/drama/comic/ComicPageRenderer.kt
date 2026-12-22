@@ -54,7 +54,7 @@ internal fun ComicPage.renderSlots(width: Int, height: Int, rtl: Boolean): List<
     ComicLayoutEngine.computePagePanelRects(
         template = layoutTemplate,
         pageWidth = pageWidth(width, height).toFloat(),
-        pageHeight = (height - if (bleedOut) 0f else (height * 0.025f).coerceIn(36f, 64f)).coerceAtLeast(400f),
+        pageHeight = (height - if (bleedOut || layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE) 0f else (height * 0.025f).coerceIn(36f, 64f)).coerceAtLeast(400f),
         outerMargin = outerMargin(width),
         gutter = if (borderless) 0f else (width * 0.016f).coerceIn(14f, 32f) * gutterScale.coerceIn(0f, 2.5f),
         rightToLeft = rtl,
@@ -141,6 +141,7 @@ object ComicLayoutEngine {
         }
 
         val ltrRects = when (template) {
+            ComicPageLayoutTemplate.FULL_PAGE -> listOf(PanelRectF(x0, y0, x0 + usableW, y0 + usableH))
             ComicPageLayoutTemplate.STRIP_VERTICAL -> {
                 val rows = 3
                 val weights = if (customPanelWeights.size >= rows) {
@@ -812,20 +813,22 @@ class ComicPageRenderer {
         monochrome: Boolean = false,
         artStyle: ComicArtStyle? = null,
         verticalText: Boolean = false,
-        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+        fullPage: Boolean = false
     ): Bitmap {
         val safeWidth = targetWidth.coerceIn(240, 4096)
         val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
         val safeHeight = (safeWidth / aspect).roundToInt().coerceIn(240, min(4096, MAX_BITMAP_PIXELS / safeWidth))
-        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText, style)
+        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText, style, fullPage)
     }
 
     private fun renderSlot(panel: ComicPanel, safeWidth: Int, safeHeight: Int, monochrome: Boolean,
                            artStyle: ComicArtStyle?, verticalText: Boolean,
-                           style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT): Bitmap {
+                           style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+                           fullPage: Boolean = false, hideBorder: Boolean = false): Bitmap {
         checkRenderActive()
         require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
-        val effectiveMonochrome = monochrome || (artStyle?.isMonochrome == true)
+        val effectiveMonochrome = !fullPage && !panel.preservesOriginal && (monochrome || artStyle?.isMonochrome == true)
 
         val output = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
@@ -841,7 +844,8 @@ class ComicPageRenderer {
                         colorFilter = createMonochromeColorFilter()
                     }
                 }
-                drawCenterCropBitmap(canvas, sourceBitmap, fullRect, bmpPaint)
+                if (fullPage) canvas.drawColor(Color.WHITE)
+                drawScaledBitmap(canvas, sourceBitmap, fullRect, bmpPaint, fit = fullPage)
             } finally {
                 if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
             }
@@ -854,7 +858,7 @@ class ComicPageRenderer {
         }
 
         // Keep original BW defaults when a panel has no explicit effect settings.
-        val effects = panel.effects ?: ComicPanelEffects.forStyle(artStyle)
+        val effects = panel.resolvedEffects(artStyle, fullPage)
         if (effects.speedLines || effects.focusLines || effects.screentone) {
             drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style, effects, panel.effects == null)
         }
@@ -868,7 +872,7 @@ class ComicPageRenderer {
             strokeJoin = Paint.Join.MITER
         }
         val inset = borderWidth * 0.5f
-        canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
+        if (!hideBorder && !fullPage) canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
 
         // 3. 解析并绘制所有矢量气泡
         if (panel.bubbles.isNotEmpty()) {
@@ -909,9 +913,11 @@ class ComicPageRenderer {
         authorWatermark: String = "",
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
-        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+        fullPage: Boolean = false
     ): File {
         val bitmap = renderPanelWithBubbles(
+            fullPage = fullPage,
             panel = panel,
             targetWidth = targetWidth,
             monochrome = artStyle.isMonochrome,
@@ -1082,8 +1088,12 @@ class ComicPageRenderer {
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
         if (orderedPanels.isEmpty()) return emptyList()
 
-        val safePageW = pageWidth.coerceIn(720, 4096)
-        val safePageH = pageHeight.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safePageW))
+        // Cap both dimensions together so large exports keep the paper ratio under the bitmap budget.
+        val maxWidth = if (chapter.format == ComicFormat.ILLUSTRATION_PAGE)
+            kotlin.math.sqrt(MAX_BITMAP_PIXELS / 1.41421356).toInt() else 4096
+        val safePageW = pageWidth.coerceIn(720, maxWidth)
+        val targetH = if (chapter.format == ComicFormat.ILLUSTRATION_PAGE) (safePageW * 1.41421356f).roundToInt() else pageHeight
+        val safePageH = targetH.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safePageW))
         val monochrome = chapter.artStyle.isMonochrome
         val ext = fileExtensionFor(compressionFormat)
         val panelsById = orderedPanels.associateBy { it.id }
@@ -1144,14 +1154,15 @@ class ComicPageRenderer {
                     val panel = panels[slot]
                     val slotRect = rects[slot]
                     val destRect = RectF(slotRect.left, slotRect.top, slotRect.right, slotRect.bottom)
+                    val fullPage = pageModel.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE
                     val panelBitmap = renderSlot(panel, slotRect.width.roundToInt(), slotRect.height.roundToInt(),
-                        monochrome, chapter.artStyle, verticalText, style)
+                        monochrome, chapter.artStyle, verticalText, style, fullPage, pageModel.borderless || pageModel.bleedOut)
                     try {
                         canvas.save()
                         canvas.clipRect(destRect)
                         canvas.drawBitmap(panelBitmap, null, destRect, bmpPaint)
                         canvas.restore()
-                        if (!pageModel.borderless && !pageModel.bleedOut) {
+                        if (!fullPage && !pageModel.borderless && !pageModel.bleedOut) {
                             canvas.drawRect(destRect, borderPaint)
                         }
                     } finally {
@@ -1163,7 +1174,7 @@ class ComicPageRenderer {
                 if (!pageModel.bleedOut) {
                     val footerText = "— ${pageIdx + 1} / ${pageSpecs.size} —"
                     val footerBaselineY = safePageH - footerSpace * 0.42f
-                    canvas.drawText(footerText, pageW * 0.5f, footerBaselineY, footerPaint)
+                    if (pageModel.layoutTemplate != ComicPageLayoutTemplate.FULL_PAGE) canvas.drawText(footerText, pageW * 0.5f, footerBaselineY, footerPaint)
                     if (authorWatermark.isNotBlank()) {
                         drawAuthorWatermark(
                             canvas = canvas,
@@ -1211,6 +1222,7 @@ class ComicPageRenderer {
             val outFile = File(outputDir, String.format(Locale.ROOT, "%s_p%0${panelDigits}d.%s", prefix, idx + 1, ext))
             renderSinglePanelWithBubbles(
                 panel = unlettered,
+                fullPage = chapter.isFullPage(panel),
                 artStyle = chapter.artStyle,
                 outputFile = outFile,
                 verticalText = false,
@@ -1245,6 +1257,15 @@ class ComicPageRenderer {
 
         val effectiveVertical = bubble.verticalTextOverride ?: verticalText
         val fontSize = ComicLayoutEngine.estimateBubbleFontSize(bubble.type, bubble.fontScale, panelWidth)
+        bubble.caption?.let { caption ->
+            drawSfxText(canvas, text, rect, baseFontSize = fontSize / 1.15f, monochrome = false,
+                verticalText = effectiveVertical, style = style.copy(
+                    sfxTypeface = style.bodyTypeface ?: Typeface.DEFAULT_BOLD,
+                    sfxRotationDegrees = 0f, sfxStrokeWidthScale = 0.7f,
+                    sfxAccent = caption.color, sfxOutlineColor = caption.outline
+                ))
+            return
+        }
         when (bubble.type.name) {
             "SPEECH" -> {
                 drawSpeechBubble(canvas, rect, targetX, targetY, strokeW, style)
@@ -2238,15 +2259,16 @@ class ComicPageRenderer {
         return ComicExporter.decodeBitmapSafely(file, reqWidth, reqHeight)
     }
 
-    private fun drawCenterCropBitmap(
+    private fun drawScaledBitmap(
         canvas: Canvas,
         bitmap: Bitmap,
         dest: RectF,
-        paint: Paint
+        paint: Paint,
+        fit: Boolean = false
     ) {
         val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
         val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
-        val scale = max(dest.width() / srcW, dest.height() / srcH)
+        val scale = if (fit) min(dest.width() / srcW, dest.height() / srcH) else max(dest.width() / srcW, dest.height() / srcH)
         val dx = dest.left + (dest.width() - srcW * scale) * 0.5f
         val dy = dest.top + (dest.height() - srcH * scale) * 0.5f
         val matrix = Matrix().apply {
@@ -2310,18 +2332,18 @@ class ComicPageRenderer {
             if (heroBmp != null) {
                 try {
                     val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                        if (monochrome) {
+                        if (monochrome && !heroPanel.preservesOriginal && chapter.format != ComicFormat.ILLUSTRATION_PAGE) {
                             colorFilter = createMonochromeColorFilter()
                         }
                     }
-                    drawCenterCropBitmap(canvas, heroBmp, artRect, bmpPaint)
+                    drawScaledBitmap(canvas, heroBmp, artRect, bmpPaint)
                 } finally {
                     if (!heroBmp.isRecycled) heroBmp.recycle()
                 }
             } else {
                 drawWarmPaperPlaceholder(canvas, artRect, heroPanel, monochrome, style)
             }
-            if (chapter.artStyle == ComicArtStyle.BW_MANGA_TONE) {
+            if (chapter.artStyle == ComicArtStyle.BW_MANGA_TONE && !heroPanel.preservesOriginal && chapter.format != ComicFormat.ILLUSTRATION_PAGE) {
                 drawMangaToneAndSpeedlinesOverlay(canvas, artRect, style)
             }
             canvas.restore()
@@ -2490,9 +2512,9 @@ class ComicPageRenderer {
             if (heroBmp != null) {
                 try {
                     val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                        if (monochrome) colorFilter = createMonochromeColorFilter()
+                        if (monochrome && heroPanel?.preservesOriginal != true && firstChapter.format != ComicFormat.ILLUSTRATION_PAGE) colorFilter = createMonochromeColorFilter()
                     }
-                    drawCenterCropBitmap(canvas, heroBmp, artRect, bmpPaint)
+                    drawScaledBitmap(canvas, heroBmp, artRect, bmpPaint)
                 } finally {
                     if (!heroBmp.isRecycled) heroBmp.recycle()
                 }
@@ -2501,7 +2523,7 @@ class ComicPageRenderer {
             } else {
                 canvas.drawColor(if (monochrome) Color.LTGRAY else style.stripBg)
             }
-            if (monochrome && firstChapter.artStyle == ComicArtStyle.BW_MANGA_TONE) {
+            if (monochrome && firstChapter.artStyle == ComicArtStyle.BW_MANGA_TONE && heroPanel?.preservesOriginal != true && firstChapter.format != ComicFormat.ILLUSTRATION_PAGE) {
                 drawMangaToneAndSpeedlinesOverlay(canvas, artRect, style)
             }
             canvas.restore()
@@ -3050,8 +3072,11 @@ object ComicExporter {
             }
         }
         val styleLabel = escapeXml(chapter.artStyle.label.trim())
-        val isManga = chapter.format == ComicFormat.MANGA_PAGE
-        val blackAndWhite = if (chapter.artStyle.isMonochrome) "Yes" else "No"
+        val isManga = chapter.format.isPaged
+        val strictMono = chapter.artStyle.isMonochrome && chapter.panels.none { panel ->
+            panel.preservesOriginal || chapter.isFullPage(panel) || panel.bubbles.any { it.caption != null }
+        }
+        val blackAndWhite = if (strictMono) "Yes" else "No"
         val formatTag = if (isManga) "Manga Page" else "Webtoon Strip"
         val mangaTag = if (rightToLeft) "YesAndRightToLeft" else "Yes"
         val baseNotes = "Generated by Huangguo Comic Studio | Style: $styleLabel | Format: $formatTag"

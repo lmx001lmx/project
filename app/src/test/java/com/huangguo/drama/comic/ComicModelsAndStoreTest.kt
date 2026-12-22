@@ -203,6 +203,21 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun illustrationChapterAndLetteringRoundTrip() {
+        val store = ComicBookStore(tempFolder.root)
+        val panel = ComicPanel("p", 0, visualPrompt = "林间", drawnStyle = ComicStyleSnapshot("雾", "淡灰"),
+            bubbles = listOf(ComicSpeechBubble("s", text = "风起了"),
+                ComicSpeechBubble("n", text = "清晨", type = ComicBubbleType.NARRATION)))
+        val chapter = ComicChapter("ch", "project", 1, "晨", ComicFormat.ILLUSTRATION_PAGE, panels = listOf(panel))
+        val saved = store.saveChapter(chapter.copy(pages = chapter.checkedPages()))
+        store.applyBubbleStyleToChapter("project", "ch", 1f, false, ComicBubbleType.SPEECH, saved, ComicCaption.BLUE)
+        val restored = checkNotNull(store.loadChapter("project", "ch")).panels.single()
+        assertEquals(ComicCaption.BLUE, restored.bubbles.first().caption)
+        assertNull(restored.bubbles.last().caption)
+        assertEquals(panel.drawnStyle, restored.drawnStyle)
+        assertFalse(restored.customStyleApplied)
+    }
+    @Test
     fun storeAtomicSaveLoadAndOverwriteLeavesNoTempFiles() {
         val store = ComicBookStore(tempFolder.root)
         val original = sampleChapter(id = "ch_01", projectId = "proj_1", chapterNumber = 1, title = "初版")
@@ -795,6 +810,7 @@ class ComicModelsAndStoreTest {
                     status = ComicPanelStatus.FAILED,
                     errorMessage = "bad redraw",
                     revision = 3,
+                    historyStyles = listOf(ComicStyleSnapshot("初版", "灰阶")),
                     historyImagePaths = listOf(p1r1.absolutePath, p1r2.absolutePath)
                 ),
                 ComicPanel(id = "p2", panelIndex = 1, visualPrompt = "villain")
@@ -810,6 +826,8 @@ class ComicModelsAndStoreTest {
         assertNotNull(reverted)
         val panel1 = reverted!!.panels[0]
         assertEquals(p1r1.absolutePath, panel1.imagePath)
+        assertEquals(ComicStyleSnapshot("初版", "灰阶"), panel1.drawnStyle)
+        assertTrue(panel1.historyStyles.isEmpty())
         assertEquals("", panel1.renderedPath)
         assertEquals(ComicPanelStatus.READY, panel1.status)
         assertEquals("", panel1.errorMessage)

@@ -51,8 +51,8 @@ internal fun ProjectStudioAssetsTabHost(
     if (confirmBatchTurnarounds) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmBatchTurnarounds = false },
-            title = { androidx.compose.material3.Text("补齐角色三视图？") },
-            text = { androidx.compose.material3.Text("仅生成尚无三视图的角色，调用已配置的生图服务并计入项目预算。生成失败或预算不足时会停止，已完成的图片会保留。") },
+            title = { androidx.compose.material3.Text("补齐角色四视图？") },
+            text = { androidx.compose.material3.Text("仅生成尚无四视图的角色，调用已配置的生图服务并计入项目预算。生成失败或预算不足时会停止，已完成的图片会保留。") },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     confirmBatchTurnarounds = false
@@ -66,24 +66,24 @@ internal fun ProjectStudioAssetsTabHost(
                             var completed = 0
                             try {
                                 pending.forEach { character ->
-                                    session.statusBanner = "正在补齐三视图：${character.name}（${completed + 1}/${pending.size}）"
+                                    session.statusBanner = "正在补齐四视图：${character.name}（${completed + 1}/${pending.size}）"
                                     val file = generator(project.id, character.id).getOrThrow()
                                     session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
                                     session.turnaroundFilePaths = session.turnaroundFilePaths + (character.id to file.absolutePath)
                                     completed++
                                 }
-                                session.statusBanner = "已补齐 $completed 个角色三视图"
+                                session.statusBanner = "已补齐 $completed 个角色四视图"
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                session.statusBanner = "已完成 $completed 个三视图，后续生成停止：${e.message ?: "未知错误"}"
+                                session.statusBanner = "已完成 $completed 个四视图，后续生成停止：${e.message ?: "未知错误"}"
                             } finally {
                                 session.busyAssetActions = session.busyAssetActions - locks
                                 session.isBatchGeneratingAssets = false
                             }
                         }
                     } else {
-                        session.statusBanner = "请等待当前资产操作完成后再补齐三视图"
+                        session.statusBanner = "请等待当前资产操作完成后再补齐四视图"
                     }
                 }) { androidx.compose.material3.Text("开始生成") }
             },
@@ -366,27 +366,27 @@ internal fun ProjectStudioAssetsTabHost(
         onGenerateCharacterTurnaround = { charId ->
             val generator = wave2Actions.onGenerateCharacterTurnaround
             if (generator == null) {
-                session.statusBanner = "当前环境暂未接入三视图设定表生成服务"
+                session.statusBanner = "当前环境暂未接入四视图设定表生成服务"
             } else {
                 val lockKey = "turnaround:$charId"
                 if (lockKey !in session.busyAssetActions && !session.isBatchGeneratingAssets) {
                     session.busyAssetActions = session.busyAssetActions + lockKey
                     scope.launch {
-                        session.statusBanner = "正在生成角色三视图设定表..."
+                        session.statusBanner = "正在生成角色四视图设定表..."
                         try {
                             val res = generator(project.id, charId)
                             session.statusBanner = res.fold(
                                 onSuccess = { file ->
                                     session.turnaroundCharacterIds = session.turnaroundCharacterIds + charId
                                     session.turnaroundFilePaths = session.turnaroundFilePaths + (charId to file.absolutePath)
-                                    "三视图设定表已生成：${file.name}"
+                                    "四视图设定表已生成：${file.name}"
                                 },
-                                onFailure = { err -> "生成三视图设定表失败：${err.message ?: "未知错误"}" }
+                                onFailure = { err -> "生成四视图设定表失败：${err.message ?: "未知错误"}" }
                             )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            session.statusBanner = "生成三视图设定表失败：${e.message ?: "未知错误"}"
+                            session.statusBanner = "生成四视图设定表失败：${e.message ?: "未知错误"}"
                         } finally {
                             session.busyAssetActions = session.busyAssetActions - lockKey
                         }

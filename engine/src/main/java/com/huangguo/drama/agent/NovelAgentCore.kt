@@ -1584,15 +1584,15 @@ class NovelAgentCore(
         return updated
     }
 
-    suspend fun runComicUiOperation(
+    suspend fun <T : Any> runComicUiOperation(
         projectId: String, tool: String, label: String, estimate: Double,
-        execute: suspend () -> com.huangguo.drama.comic.ComicChapter
-    ): com.huangguo.drama.comic.ComicChapter {
+        execute: suspend () -> T
+    ): T {
         val owner = checkNotNull(toolExecutor as? RepositoryNovelToolExecutor)
         val live = checkNotNull(currentCoroutineContext()[ComicCallBudget])
         val session = _sessionState.value.sessionId
         val scope = UUID.randomUUID().toString()
-        var output: com.huangguo.drama.comic.ComicChapter? = null
+        var output: T? = null
         live.verify()
         val context = ToolExecutionContext(session, projectId, modelSlotStore.approvalPolicyState.value,
             _sessionState.value.spentCny,

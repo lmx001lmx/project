@@ -166,7 +166,7 @@ internal fun TurnaroundPreviewDialog(
         containerColor = HuangguoColors.SurfaceDark,
         title = {
             Text(
-                text = "${target.name} · 三视图设定表",
+                text = "${target.name} · 四视图设定表",
                 color = HuangguoColors.TextPrimary,
                 fontWeight = FontWeight.Bold
             )
@@ -188,20 +188,20 @@ internal fun TurnaroundPreviewDialog(
                     ) {
                         AsyncImage(
                             model = turnaroundModel,
-                            contentDescription = "${target.name}三视图设定表",
+                            contentDescription = "${target.name}四视图设定表",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                 } else {
                     Text(
-                        text = "未找到本地三视图文件，可点击「重新生成」刷新设定表。",
+                        text = "未找到本地四视图文件，可点击「重新生成」刷新设定表。",
                         color = HuangguoColors.TextSecondary,
                         fontSize = 12.sp
                     )
                 }
                 Text(
-                    text = "正面 / 侧颜 / 背面多角度一致性锚定参考图",
+                    text = "正面、四分之三侧、正侧面、背面。已有定妆图时不会自动替换角色参考。",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp
                 )

@@ -630,7 +630,8 @@ class ComicSelectionRegionCandidateRegressionTest {
         val seenRefs = mutableListOf<List<String>>()
         val pipeline = ComicGenerationPipeline(
             comicStore = store,
-            seededGenerator = PanelImageGenerator { _, _, refs, out, seed ->
+            seededGenerator = PanelImageGenerator { draft, _, refs, out, seed ->
+                assertTrue(draft.visualPrompt.contains("第1张图用于角色「沈砚」"))
                 seenSeeds += seed
                 seenRefs += refs
                 Result.success(writeRegressionPng(out, 64, 48) { x, y -> ((seed ?: 1).toInt() shl 16) or (x shl 8) or y })
@@ -971,6 +972,9 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertTrue(seenRefs.single().contains("https://cdn.example.invalid/${shenActive.name}"))
         assertFalse(seenRefs.single().contains("https://cdn.example.invalid/${shenInactive.name}"))
         assertTrue(seenPrompts.single().contains("修正左上角手部"))
+        assertTrue(seenPrompts.single().contains("第1张图用于局部重绘原图"))
+        assertTrue(seenPrompts.single().contains("第2张图用于蒙版"))
+        assertTrue(seenPrompts.single().contains("第3张图用于角色「沈砚」"))
         val report = checkNotNull(okReport)
         assertTrue(report.succeeded)
         assertEquals(ComicRegionEditMode.REFERENCE_REDRAW, report.mode)

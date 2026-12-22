@@ -16,6 +16,8 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.huangguo.drama.comic.ComicImageBinding
+import com.huangguo.drama.comic.numberedInstructions
 import com.huangguo.drama.comic.ComicRegionEditMode
 import com.huangguo.drama.comic.ComicRegionMaskCompositor
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -68,6 +70,7 @@ typealias ImageGenerationResult = GeneratedKeyframeResult
 fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     "4:3" -> "1024x768"
     "3:4" -> "768x1024"
+    "2:3" -> "1024x1536"
     "1:1" -> "1024x1024"
     "16:9" -> "1280x720"
     "21:9" -> "1344x576"
@@ -117,25 +120,39 @@ class ImageGenerationService(
     private val circuitBreaker: ProviderCircuitBreaker? = null
 ) {
 
+    private fun assetReferences(subject: ComicImageBinding, styleImages: List<String>): List<ComicImageBinding> {
+        val images = filterRemoteReferenceUrls(styleImages)
+        require(images.size == styleImages.map(String::trim).distinct().size) { "画风图尚未上传" }
+        return buildList {
+            if (filterRemoteReferenceUrls(listOf(subject.path)).isNotEmpty()) add(subject.copy(path = subject.path.trim()))
+            images.forEach { add(ComicImageBinding.style(it)) }
+        }
+    }
+
+    private fun assetPrompt(prompt: String, refs: List<ComicImageBinding>): String =
+        (listOf(prompt) + refs.numberedInstructions(refs.map { it.path })).joinToString("。")
+
     suspend fun generateCharacterPortrait(
         config: ImageModelConfig,
         character: CharacterAsset,
         project: DramaProject,
         outputFileName: String,
         seed: Long? = null,
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        styleImageUrls: List<String> = emptyList()
     ): ImageGenerationResult {
         val prompt = buildCharacterPortraitPrompt(character, project, customNegativePrompt)
-        val refUrls = filterRemoteReferenceUrls(listOf(character.referenceImageUrl))
+        val refs = assetReferences(ComicImageBinding.character(character.referenceImageUrl, character.name), styleImageUrls)
         val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
         return generateKeyframe(
             config = config,
-            prompt = prompt,
+            prompt = assetPrompt(prompt, refs),
             shotLabel = "角色定妆 · $displayName",
             outputName = outputFileName,
             accentColor = character.accentColor,
             secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls,
+            referenceImageUrls = refs.map { it.path }.distinct(),
+            strictReferences = refs.isNotEmpty(),
             aspectRatio = project.aspectRatio,
             seed = seed,
             negativePrompt = customNegativePrompt
@@ -149,9 +166,10 @@ class ImageGenerationService(
         outputFile: File,
         storyBibleNotes: String = "",
         customNegativePrompt: String = "",
-        seed: Long? = null
+        seed: Long? = null,
+        styleImageUrls: List<String> = emptyList()
     ): Result<File> = try {
-        val prompt = buildCharacterTurnaroundPrompt(
+        val description = buildCharacterTurnaroundPrompt(
             character = character,
             projectStyle = projectStyle,
             storyBibleNotes = storyBibleNotes,
@@ -170,12 +188,9 @@ class ImageGenerationService(
             )
             Result.success(outputFile)
         } else {
-            val refUrls = listOfNotNull(
-                character.referenceImageUrl.trim().takeIf {
-                    it.startsWith("http://", ignoreCase = true) ||
-                        it.startsWith("https://", ignoreCase = true)
-                }
-            )
+            val refs = assetReferences(ComicImageBinding.character(character.referenceImageUrl, character.name), styleImageUrls)
+            val prompt = assetPrompt(description, refs)
+            val refUrls = refs.map { it.path }.distinct()
             val resolvedSize = resolveEffectiveSize(config, ComicAspectRatio.LANDSCAPE_16_9.ratio)
             val effectiveSize = if (isSquareOrPortraitSize(resolvedSize)) {
                 ComicAspectRatio.LANDSCAPE_16_9.imageSize
@@ -190,6 +205,7 @@ class ImageGenerationService(
                         prompt = prompt,
                         outputFile = outputFile,
                         referenceImageUrls = refUrls,
+                        strictReferences = refs.isNotEmpty(),
                         seed = seed
                     )
                     ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -197,6 +213,7 @@ class ImageGenerationService(
                         prompt = prompt,
                         outputFile = outputFile,
                         referenceImageUrls = refUrls,
+                        strictReferences = refs.isNotEmpty(),
                         seed = seed,
                         negativePrompt = customNegativePrompt
                     )
@@ -225,12 +242,12 @@ class ImageGenerationService(
         val namePart = character.name.trim().ifBlank { "核心角色" }
         val rolePart = character.roleTag.trim().ifBlank { "主演" }
         val appearancePart = character.appearancePrompt.trim()
-            .ifBlank { "五官立体清晰、气质鲜明的电影主演" }
+            .ifBlank { "五官清晰、轮廓鲜明且可重复绘制的漫画角色" }
         val wardrobePart = character.wardrobePrompt.trim()
             .ifBlank { "角色标志性定妆服饰" }
         val outfitStatePart = character.outfitState.trim()
         val stylePart = projectStyle.trim()
-            .ifBlank { "电影级真人写实定妆质感，自然柔和棚拍光影" }
+            .ifBlank { "漫画角色设定，稳定的线条、明暗层次和材质表现" }
         val storyBibleSummary = storyBibleNotes
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -238,17 +255,17 @@ class ImageGenerationService(
         val negativePart = customNegativePrompt.trim()
 
         return buildString {
-            append("Cinematic character turnaround reference sheet (16:9 widescreen 4-panel studio layout: ")
+            append("Comic character turnaround sheet (16:9, four aligned full-body views: ")
             append("front view, three-quarter view, side profile view, back view), ")
-            append("专业电影级角色四视图设定表（正面 / 3/4侧 / 侧面 / 背面四联棚拍定妆照），")
+            append("漫画角色四视图设定表（正面、四分之三侧、正侧面、背面），同一角色自然站姿，头顶与脚底分别对齐，完整展示服装和配饰，")
             append("角色：").append(namePart).append("（").append(rolePart).append("），")
             append("严格锁定角色脸型、五官骨相、发型轮廓与外貌特征：").append(appearancePart).append("，")
             append("严格锁定服装材质与造型细节：").append(wardrobePart).append("，")
             if (outfitStatePart.isNotEmpty()) {
                 append("当前着装与连续性状态锁定：").append(outfitStatePart).append("，")
             }
-            append("neutral studio gray backdrop, 中性棚拍灰底，真人写实定妆质感，")
-            append("photorealistic live-action costume test photography, even softbox studio lighting, ")
+            append("素色背景，统一线宽、五官比例、衣褶与明暗分区，")
+            append("各视角保持发饰、衣襟、惯用手和物件左右关系，不镜像替代转身，")
             append("strict facial identity and wardrobe consistency across all 4 angles, ")
             append("项目画风：").append(stylePart)
             if (storyBibleSummary.isNotEmpty()) {
@@ -268,19 +285,21 @@ class ImageGenerationService(
         project: DramaProject,
         outputFileName: String,
         seed: Long? = null,
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        styleImageUrls: List<String> = emptyList()
     ): ImageGenerationResult {
         val prompt = buildSceneConceptArtPrompt(scene, project, customNegativePrompt)
-        val refUrls = filterRemoteReferenceUrls(listOf(scene.referenceImageUrl))
+        val refs = assetReferences(ComicImageBinding.scene(scene.referenceImageUrl, scene.name), styleImageUrls)
         val displayName = scene.name.trim().ifBlank { "未命名场景" }
         return generateKeyframe(
             config = config,
-            prompt = prompt,
+            prompt = assetPrompt(prompt, refs),
             shotLabel = "场景概念 · $displayName",
             outputName = outputFileName,
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls,
+            referenceImageUrls = refs.map { it.path }.distinct(),
+            strictReferences = refs.isNotEmpty(),
             aspectRatio = project.aspectRatio,
             seed = seed,
             negativePrompt = customNegativePrompt
@@ -298,25 +317,26 @@ class ImageGenerationService(
         val framingLabel = when {
             isSquare -> "方画幅${ratio}漫画构图"
             aspect.isLandscape -> "${ratio}横向漫画构图"
-            else -> "竖屏${ratio}影视构图"
+            else -> "竖屏${ratio}漫画构图"
         }
         val namePart = character.name.trim().ifBlank { "核心角色" }
         val rolePart = character.roleTag.trim().ifBlank { "主演" }
         val appearancePart = character.appearancePrompt.trim()
-            .ifBlank { "五官立体清晰、气质鲜明的电影主演" }
+            .ifBlank { "五官清晰、轮廓鲜明且可重复绘制的漫画角色" }
         val wardrobePart = character.wardrobePrompt.trim()
             .ifBlank { "角色标志性高定定妆服饰" }
         val stylePart = project.visualStyle.trim()
-            .ifBlank { "电影级写实质感，高对比暖金冷青布光，$framingLabel" }
+            .ifBlank { "清晰线稿，明暗有层次，$framingLabel" }
         val negativePart = customNegativePrompt.trim()
 
         return buildString {
-            append("影视级角色定妆照与三视图设定表（正面半身、侧面轮廓、面部特写参考），")
+            append("漫画角色三视图设定表（正面全身、侧面轮廓、面部特写），同一角色，固定发际线、眼形、身高比例和服装配饰，")
             append("角色：").append(namePart).append("（").append(rolePart).append("），")
             append("外貌特征锁定：").append(appearancePart).append("，")
             append("服装与造型锁定：").append(wardrobePart).append("，")
+            if (character.outfitState.isNotBlank()) append("当前造型：${character.outfitState.trim()}，")
             append("项目画风：").append(stylePart).append("，题材：").append(project.genre.label).append("，")
-            append("干净影棚与剧集氛围光影，面部五官高度一致清晰，无任何水印、无文字、无字幕、无logo、无多余路人")
+            append("简洁背景，统一线稿和明暗，面部五官高度一致清晰，无任何水印、无文字、无字幕、无logo、无多余路人")
             if (negativePart.isNotEmpty()) {
                 append("，避免元素：").append(negativePart)
             }
@@ -339,15 +359,15 @@ class ImageGenerationService(
         }
         val namePart = scene.name.trim().ifBlank { "核心场景" }
         val envPart = scene.environmentPrompt.trim()
-            .ifBlank { "电影级实景空间，建筑与陈设层次丰富" }
+            .ifBlank { "前中后景清晰，建筑与陈设位置明确" }
         val lightingPart = scene.lightingStyle.trim()
-            .ifBlank { "霓虹冷青与暖金强对比" }
-        val stylePart = project.visualStyle.trim()
-            .ifBlank { "电影级写实质感，高对比暖金冷青布光，${ratio}${orientationLabel}影视构图" }
+            .takeUnless { it.isBlank() || it == "霓虹冷青与暖金强对比" }
+            ?: "顺应项目画风和时段，固定光源方向和阴影关系"
+        val stylePart = project.visualStyle.trim().ifBlank { "漫画背景，清晰线稿和统一明暗" }
         val negativePart = customNegativePrompt.trim()
 
         return buildString {
-            append("${ratio} ${orientationLabel}空镜场景概念图（影视美术环境设定），")
+            append("${ratio} ${orientationLabel}空镜场景概念图（漫画环境设定），固定透视、空间尺度与关键道具位置，")
             append("场景名称：").append(namePart).append("，")
             append("环境与陈设描述：").append(envPart).append("，")
             append("光影与氛围：").append(lightingPart).append("，")
@@ -426,7 +446,8 @@ class ImageGenerationService(
         referenceImageUrls: List<String> = emptyList(),
         aspectRatio: String? = null,
         seed: Long? = null,
-        negativePrompt: String = ""
+        negativePrompt: String = "",
+        strictReferences: Boolean = false
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
@@ -458,9 +479,12 @@ class ImageGenerationService(
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
                     config = effectiveConfig,
-                    prompt = prompt,
+                    prompt = if (comicStaging && negativePrompt.isNotBlank()) {
+                        "$prompt. Avoid: ${negativePrompt.trim()}"
+                    } else prompt,
                     outputFile = outputFile,
                     referenceImageUrls = remoteRefUrls,
+                    strictReferences = strictReferences,
                     seed = seed
                 )
                 ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -468,6 +492,7 @@ class ImageGenerationService(
                     prompt = prompt,
                     outputFile = outputFile,
                     referenceImageUrls = remoteRefUrls,
+                    strictReferences = strictReferences,
                     seed = seed,
                     negativePrompt = negativePrompt
                 )
@@ -503,7 +528,8 @@ class ImageGenerationService(
         originalImageFile: File? = null,
         maskImageFile: File? = null,
         referenceImageUrls: List<String> = emptyList(),
-        referenceFallbackBlockedReason: String? = null
+        referenceFallbackBlockedReason: String? = null,
+        referenceInstructions: List<String> = emptyList()
     ): GeneratedKeyframeResult {
         val cleanInstruction = editInstruction.trim()
         require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
@@ -596,13 +622,14 @@ class ImageGenerationService(
         } else combinedPrompt
         val referenceResult = generateKeyframe(
             config = effectiveConfig,
-            prompt = referencePrompt,
+            prompt = (listOf(referencePrompt) + referenceInstructions).joinToString(". "),
             shotLabel = "局部重绘",
             outputName = outputName,
             referenceImageUrls = refs,
             aspectRatio = aspectRatio,
             seed = seed,
-            negativePrompt = negativePrompt
+            // combinedPrompt already includes the exclusions for OpenAI-compatible edits.
+            negativePrompt = if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) "" else negativePrompt
         )
         return finishRegionEdit(
             result = referenceResult,
@@ -900,7 +927,8 @@ class ImageGenerationService(
         prompt: String,
         outputFile: File,
         referenceImageUrls: List<String> = emptyList(),
-        seed: Long? = null
+        seed: Long? = null,
+        strictReferences: Boolean = false
     ): GeneratedKeyframeResult {
         val normalizedBase = support.normalizeBaseUrl(
             config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
@@ -923,9 +951,13 @@ class ImageGenerationService(
                 put("seed", seed)
             }
             if (includeRefs && remoteRefUrls.isNotEmpty()) {
-                put("image", remoteRefUrls.first())
-                if (includeMultiRefArray) {
-                    put("image_urls", buildJsonArray { remoteRefUrls.forEach { add(it) } })
+                if (config.useImageArray && remoteRefUrls.size > 1) {
+                    put("image", buildJsonArray { remoteRefUrls.forEach { add(it) } })
+                } else {
+                    put("image", remoteRefUrls.first())
+                    if (includeMultiRefArray) {
+                        put("image_urls", buildJsonArray { remoteRefUrls.forEach { add(it) } })
+                    }
                 }
             }
         }.toString()
@@ -945,7 +977,8 @@ class ImageGenerationService(
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
         }
-        if (comicStaging && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
+        if ((comicStaging || strictReferences || (config.useImageArray && remoteRefUrls.size > 1)) &&
+            remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
@@ -1039,7 +1072,8 @@ class ImageGenerationService(
         outputFile: File,
         referenceImageUrls: List<String> = emptyList(),
         seed: Long? = null,
-        negativePrompt: String = ""
+        negativePrompt: String = "",
+        strictReferences: Boolean = false
     ): GeneratedKeyframeResult {
         val root = support.stripPathSuffix(
             config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
@@ -1105,7 +1139,7 @@ class ImageGenerationService(
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
         }
-        if (comicStaging && remoteRefUrls.isNotEmpty() && submitResp.code in listOf(400, 422)) {
+        if ((comicStaging || strictReferences) && remoteRefUrls.isNotEmpty() && submitResp.code in listOf(400, 422)) {
             throw AdapterException(submitResp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
         }
         if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
@@ -1791,7 +1825,7 @@ class ImageGenerationService(
 
             val summaryText = buildString {
                 append("外貌锁定：")
-                append(character.appearancePrompt.trim().ifBlank { "标准真人写实五官与发型锚点" }.take(90))
+                append(character.appearancePrompt.trim().ifBlank { "统一五官比例与发型轮廓" }.take(90))
                 append("  |  服饰与着装：")
                 append(character.wardrobePrompt.trim().ifBlank { "角色标准定妆服饰" }.take(60))
                 if (character.outfitState.isNotBlank()) {

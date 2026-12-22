@@ -32,7 +32,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -279,26 +283,33 @@ internal fun ComicReaderTopBar(
                 )
                 Spacer(modifier = Modifier.weight(1f))
 
-                // 条漫/页漫切换胶囊
-                val nextFormat = if (chapter.format == ComicFormat.WEBTOON_STRIP) {
-                    ComicFormat.MANGA_PAGE
-                } else {
-                    ComicFormat.WEBTOON_STRIP
-                }
+                val formatMenu = remember(chapter.id, chapter.format, isBusy) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(HuangguoColors.SurfaceCard)
                         .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(999.dp))
-                        .clickable(enabled = !isBusy) { onToggleFormat(nextFormat) }
+                        .clickable(enabled = !isBusy) { formatMenu.value = true }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = if (chapter.format == ComicFormat.WEBTOON_STRIP) "条漫" else "页漫",
+                        text = chapter.format.label + " ▾",
                         color = HuangguoColors.MangoGold,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    DropdownMenu(expanded = formatMenu.value, onDismissRequest = { formatMenu.value = false }) {
+                        ComicFormat.entries.forEach { format ->
+                            DropdownMenuItem(
+                                text = { Text(format.label) },
+                                enabled = format != chapter.format && !isBusy,
+                                onClick = {
+                                    formatMenu.value = false
+                                    onToggleFormat(format)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

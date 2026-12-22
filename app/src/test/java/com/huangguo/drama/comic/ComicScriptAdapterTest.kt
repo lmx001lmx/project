@@ -58,6 +58,25 @@ class ComicScriptAdapterTest {
     )
 
     @Test
+    fun illustratedPagesUseSeparateDirectionsAndPreserveLongSpeech() {
+        val format = ComicFormat.ILLUSTRATION_PAGE
+        val speech = "夜雨落在石阶上。".repeat(40)
+        val source = "山门静悄悄。沈清月推开木门。沈清月说：“$speech”灯火熄灭。"
+        val messages = ComicScriptAdapter.buildComicScriptMessages("雨夜", source, format = format, targetPanelCount = 4)
+        val prompt = messages.first().content.orEmpty()
+        assertTrue(prompt.contains("本段安排 4 页"))
+        assertTrue(prompt.contains("单一场景") && prompt.contains("不编造悬念"))
+        assertFalse(prompt.contains("章末悬念钩子"))
+        val result = ComicScriptAdapter.buildFallbackComicChapter("p", "ch", "雨夜", source, format, targetPanelCount = 4)
+        assertEquals(4, result.pages.size)
+        assertTrue(result.panels.all { it.aspect == ComicPanelAspect.PORTRAIT_2_3 })
+        assertTrue(result.panels[1].cameraAngle.contains("关键动作"))
+        assertTrue(result.panels.flatMap { it.bubbles }.any { it.text == speech })
+        assertTrue(result.panels.all { it.sourceRange?.matchedText == true })
+        val hold = ComicScriptAdapter.buildFallbackComicChapter("p", "hold", "雨夜", "门开了。", format, targetPanelCount = 4)
+        assertTrue(hold.panels.drop(1).all { it.bubbles.isEmpty() && !it.visualPrompt.contains("悬念") })
+    }
+    @Test
     fun longModelDialogueIsNotSilentlyTruncated() {
         val dialogue = "保留原文对白与标点。".repeat(12)
         val response = """{"panels":[{"visual_prompt":"雨夜","bubbles":[{"text":"$dialogue"}]}]}"""

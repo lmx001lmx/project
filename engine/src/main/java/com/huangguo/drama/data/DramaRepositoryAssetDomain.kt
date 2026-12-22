@@ -1,5 +1,10 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicBibleStore
+import com.huangguo.drama.comic.ComicExporter
+import com.huangguo.drama.comic.ComicStylePack
+import com.huangguo.drama.comic.sharedAssetStyle
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.local.CharacterVariantStore
@@ -273,6 +278,45 @@ internal suspend fun DramaRepository.rewriteCharacterBindings(projectId: String,
     changed.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
 }
 
+private data class AssetDrawingInputs(
+    val style: String,
+    val subjectUrl: String,
+    val styleUrls: List<String>
+)
+
+private suspend fun DramaRepository.sharedStyle(projectId: String): ComicStylePack? = withContext(Dispatchers.IO) {
+    ComicBibleStore(comicBookStore.rootFilesDir).loadBible(projectId).sharedAssetStyle()
+}
+
+private suspend fun DramaRepository.assetDrawingInputs(
+    project: DramaProject, config: ImageModelConfig, subject: String, controls: ProjectStyleControls, pack: ComicStylePack?
+): AssetDrawingInputs = withContext(Dispatchers.IO) {
+    val style = pack?.prompt?.trim()?.ifBlank { "沿用画风参考图的笔触、明暗和配色" } ?: project.visualStyle
+    val remote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()
+    val uploads = mutableMapOf<String, String>()
+    suspend fun resolve(raw: String): String {
+        val path = raw.trim()
+        if (path.isEmpty() || !remote || path.startsWith("https://", true) || path.startsWith("http://", true)) return path
+        val file = resolveExistingLocalFile(path) ?: error("素材参考图不存在，请重新绑定")
+        val key = file.canonicalPath
+        uploads[key]?.let { return it }
+        require(ComicExporter.isDecodableImage(file)) { "素材参考图无法解码，请重新绑定" }
+        val url = uploadLocalImageToHost(file).getOrThrow().trim()
+        check(url.startsWith("https://", true) || url.startsWith("http://", true)) { "图床未返回有效参考图地址" }
+        uploads[key] = url
+        return url
+    }
+    val subjectUrl = resolve(subject)
+    val images = if (remote) pack?.images.orEmpty().filter(String::isNotBlank).map { resolve(it) }.distinct() else emptyList()
+    AssetDrawingInputs(buildEffectiveVisualStyle(style, controls), subjectUrl, images)
+}
+
+private suspend fun DramaRepository.verifyAssetInputs(project: DramaProject, pack: ComicStylePack?) {
+    check(sharedStyle(project.id) == pack && dao.getProject(project.id)?.toDomain() == project) {
+        "项目或全书画风已修改，请重新生成素材"
+    }
+}
+
 internal suspend fun DramaRepository.generateCharacterPortraitImpl(
     characterId: String, expected: CharacterAsset? = null, appearanceOverride: String? = null
 ): Result<CharacterAsset> = runSuspendCatching {
@@ -286,16 +330,21 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
         val imgCfg = resolveImageConfigForProject(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
+        val pack = sharedStyle(project.id)
         val res = withImageBudgetReservation(
             project.id, character.id, imgCfg, "角色定妆生图", "IMAGE_PORTRAIT", { it.usedRemote },
             beforeReserve = {
                 check(dao.getCharacter(characterId)?.toDomain() == character) { "角色已变化，已取消定妆" }
+                verifyAssetInputs(project, pack)
             }
         ) {
+            val inputs = assetDrawingInputs(project, imgCfg, requested.referenceImageUrl, styleControls, pack)
+            verifyAssetInputs(project, pack)
             svc.generateCharacterPortrait(
                 config = imgCfg,
-                character = requested,
-                project = project,
+                character = requested.copy(referenceImageUrl = inputs.subjectUrl),
+                project = project.copy(visualStyle = inputs.style),
+                styleImageUrls = inputs.styleUrls,
                 outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
                 seed = styleControls.globalSeed,
                 customNegativePrompt = glossary.customNegativePrompt
@@ -310,10 +359,10 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
             }
         }
         val resolvedRefUrl = publicUrl.ifBlank { res.localFile.absolutePath }
-        saveProducedMedia(res.localFile, "角色 $characterId 已被删除，已放弃写入参考图结果") {
+        saveProducedMedia(res.localFile, "角色或画风已更改，已放弃写入参考图结果") {
             val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == project.id }?.toDomain()
                 ?: return@saveProducedMedia null
-            if (latest != character) return@saveProducedMedia null
+            if (latest != character || sharedStyle(project.id) != pack) return@saveProducedMedia null
             val updated = requested.copy(referenceImageUrl = resolvedRefUrl)
             dao.upsertCharacter(updated.toEntity())
             updated
@@ -332,16 +381,21 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
         val imgCfg = resolveImageConfigForProject(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
+        val pack = sharedStyle(project.id)
         val res = withImageBudgetReservation(
             project.id, scene.id, imgCfg, "场景概念生图", "IMAGE_SCENE", { it.usedRemote },
             beforeReserve = {
                 check(dao.getScene(sceneId)?.toDomain() == scene) { "场景已变化，已取消概念图生成" }
+                verifyAssetInputs(project, pack)
             }
         ) {
+            val inputs = assetDrawingInputs(project, imgCfg, scene.referenceImageUrl.ifBlank { scene.localImagePath }, styleControls, pack)
+            verifyAssetInputs(project, pack)
             svc.generateSceneConceptArt(
                 config = imgCfg,
-                scene = scene,
-                project = project,
+                scene = scene.copy(referenceImageUrl = inputs.subjectUrl),
+                project = project.copy(visualStyle = inputs.style),
+                styleImageUrls = inputs.styleUrls,
                 outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
                 seed = styleControls.globalSeed,
                 customNegativePrompt = glossary.customNegativePrompt
@@ -355,13 +409,13 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
                 publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
             }
         }
-        saveProducedMedia(res.localFile, "场景 $sceneId 已被删除，已放弃写入概念图结果") {
+        saveProducedMedia(res.localFile, "场景或画风已更改，已放弃写入概念图结果") {
             val latest = dao.getScene(sceneId)?.takeIf { it.projectId == project.id }?.toDomain()
                 ?: return@saveProducedMedia null
-            if (latest != scene) return@saveProducedMedia null
+            if (latest != scene || sharedStyle(project.id) != pack) return@saveProducedMedia null
             val updated = latest.copy(
                 localImagePath = res.localFile.absolutePath,
-                referenceImageUrl = publicUrl.ifBlank { latest.referenceImageUrl }
+                referenceImageUrl = publicUrl
             )
             dao.upsertScene(updated.toEntity())
             updated
@@ -654,7 +708,7 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
     val imgCfg = resolveImageConfigForProject(projectId)
     val glossary = getProjectGlossary(projectId)
     val styleControls = getProjectStyleControls(projectId)
-    val effectiveStyle = buildEffectiveVisualStyle(project.visualStyle, styleControls)
+    val pack = sharedStyle(project.id)
     val targetFile = withContext(Dispatchers.IO) {
         if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
         turnaroundFileFor(character.id)
@@ -662,24 +716,32 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
     val staged = File(characterTurnaroundsDir, ".tmp_${UUID.randomUUID()}.png")
     val originalVersion = targetFile.lastModified() to targetFile.length()
     try {
-        withImageBudgetReservation(projectId, character.id, imgCfg, "角色三视图生图", "IMAGE_TURNAROUND") {
+        withImageBudgetReservation(projectId, character.id, imgCfg, "角色四视图生图", "IMAGE_TURNAROUND",
+            beforeReserve = {
+                verifyAssetInputs(project, pack)
+                check(dao.getCharacter(characterId)?.toDomain() == character) { "角色已变化，已取消四视图生成" }
+            }) {
+            val inputs = assetDrawingInputs(project, imgCfg, character.referenceImageUrl, styleControls, pack)
+            verifyAssetInputs(project, pack)
             svc.generateCharacterTurnaroundSheet(
                 config = imgCfg,
-                character = character,
-                projectStyle = effectiveStyle,
+                character = character.copy(referenceImageUrl = inputs.subjectUrl),
+                projectStyle = inputs.style,
+                styleImageUrls = inputs.styleUrls,
                 outputFile = staged,
                 storyBibleNotes = project.storyBibleNotes,
                 customNegativePrompt = glossary.customNegativePrompt,
                 seed = styleControls.globalSeed
             ).getOrThrow()
         }
+        verifyAssetInputs(project, pack)
         runInRoomTransaction {
             check(dao.getCharacter(characterId)?.toDomain() == character &&
                 dao.getProject(projectId)?.toDomain() == project &&
                 (targetFile.lastModified() to targetFile.length()) == originalVersion) {
-                "生成三视图期间角色或项目已修改或已被删除，已放弃写入"
+                "生成四视图期间角色或项目已修改或已被删除，已放弃写入"
             }
-            check(staged.isFile && staged.length() > 0L) { "三视图生成结果为空" }
+            check(staged.isFile && staged.length() > 0L) { "四视图生成结果为空" }
             if (character.referenceImageUrl.isBlank()) {
                 dao.upsertCharacter(character.copy(referenceImageUrl = targetFile.absolutePath).toEntity())
             }

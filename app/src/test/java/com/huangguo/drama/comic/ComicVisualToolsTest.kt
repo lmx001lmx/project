@@ -1,8 +1,26 @@
 package com.huangguo.drama.comic
 
 import com.huangguo.drama.comic.ComicLayoutEngine.PanelRectF
+import com.huangguo.drama.agent.AgentLlmBackend
+import com.huangguo.drama.agent.AgentLlmMessage
+import com.huangguo.drama.agent.AgentLlmTurnResult
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentToolSpec
+import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.ImageGenerationService
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import java.util.Base64
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -13,6 +31,79 @@ class ComicVisualToolsTest {
     @get:Rule val tmp = TemporaryFolder()
     private val panels = List(3) { ComicPanel("p$it", it, visualPrompt = "行走", characterNames = listOf("甲")) }
     private val chapter = ComicChapter("ch", "project", 201, "上篇", panels = panels, parentChapterNumber = 2)
+
+    @Test fun styleAndComparisonUseVisionBudgetAndExplicitRecheckOnly() = runTest {
+        val store = ComicBookStore(tmp.root)
+        val library = ComicBibleStore(tmp.root)
+        val pack = ComicStylePack("线稿", "细线", listOf("https://image.invalid/style"))
+        val actor = "https://image.invalid/actor"
+        val bible = ComicBibleState("project", stylePacks = listOf(pack), compareVisionReferences = true,
+            characters = listOf(ComicCharacterBibleEntry("甲", frontPortraitPath = actor)))
+        library.saveBible(bible)
+        store.saveChapter(chapter.copy(panels = panels.take(1)))
+        val vision = AgentModelProfile("vision", "vision", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://vision.invalid", "model", "alias")
+        var comparisons = 0
+        var drawings = 0
+        val charges = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected script")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected single-image check")
+            override suspend fun compareComicImages(profile: AgentModelProfile, apiKey: String, imagePath: String,
+                expectedDescription: String, referencePaths: List<String>): VisionInspectionResult {
+                assertTrue(File(imagePath).isFile)
+                assertEquals(pack.images + actor, referencePaths)
+                assertTrue(expectedDescription.contains("第2张图用于画风参考"))
+                assertTrue(expectedDescription.contains("第3张图用于角色「甲」"))
+                comparisons++
+                return VisionInspectionResult(true, 91, "一致")
+            }
+            override suspend fun extractComicStyle(profile: AgentModelProfile, apiKey: String, images: List<String>): String {
+                assertEquals(pack.images, images)
+                return "线稿柔和"
+            }
+        }
+        val pipeline = ComicGenerationPipeline(store, backend, panelImageGenerator = { _, _, _, output ->
+            drawings++
+            Result.success(writeComicTestPng(output))
+        }, actualCostRecorder = { charges += it.action })
+        assertEquals("线稿柔和", pipeline.extractStyle("project", pack.images, vision, "test"))
+        assertEquals(listOf("COMIC_STYLE_EXTRACTION"), charges)
+        val gate = ComicQualityGate(backend)
+        suspend fun render(recheck: Boolean) = pipeline.renderChapterPanels("project", "ch", qualityGate = gate,
+            qualityLlmProfile = vision, qualityApiKey = "test", inspectExistingOnly = recheck, recheckWithReferences = recheck)
+        val first = render(false).panels.single()
+        assertEquals(ComicQualityStatus.VISION_PASSED, first.qualityStatus)
+        render(false)
+        assertEquals(1, comparisons)
+        val again = render(true).panels.single()
+        assertEquals(first.imagePath, again.imagePath)
+        assertEquals(2, comparisons)
+        assertEquals(1, drawings)
+        assertTrue(again.recheckResult!!.summary.contains("对照 2 张"))
+        assertTrue(pipeline.reviewImages(chapter, first, bible.copy(compareVisionReferences = false), ComicCreationContextMaps()).isEmpty())
+        val updated = bible.copy(stylePacks = listOf(pack.copy(prompt = "浓墨")))
+        assertEquals(listOf(actor), pipeline.reviewImages(chapter, first, updated, ComicCreationContextMaps()).map { it.path })
+    }
+
+    @Test fun reviewSetIsBoundedAndChangesInvalidateOnlyTheReviewDigest() {
+        val one = writeComicTestPng(tmp.newFile("ref.png"), 1)
+        val inputs = listOf(ComicImageBinding.scene("scene", "桥"), ComicImageBinding.style(one.path),
+            ComicImageBinding.character("a", "甲"), ComicImageBinding.character("b", "甲"),
+            ComicImageBinding.character("c", "乙"), ComicImageBinding("prev", "上一格", ComicReferenceKind.PREVIOUS),
+            ComicImageBinding.character("target", "丙"))
+        val refs = inputs.reviewReferences("target")
+        assertEquals(listOf(one.path, "a", "c", "prev"), refs.map { it.path })
+        val profile = AgentModelProfile("v", "v", AgentProviderKind.OPENAI_COMPATIBLE, "https://vision.invalid", "m", "alias")
+        val gate = ComicQualityGate()
+        fun digest() = gate.reviewDigest(panels.first(), chapter.artStyle, profile, "key", refs)
+        val before = digest()
+        writeComicTestPng(one, 2)
+        assertNotEquals(before, digest())
+        assertFalse(Json.decodeFromString<ComicBibleState>("""{"projectId":"old"}""").compareVisionReferences)
+    }
 
     @Test fun scopedVariantsStylePropsAndPreviousAreResolvedAtDrawTime() = runTest {
         val store = ComicBookStore(tmp.root)
@@ -39,6 +130,10 @@ class ComicVisualToolsTest {
         assertEquals(listOf(style, injured.referenceImagePath), seen[0].second)
         assertEquals(listOf(style, prop, result.panels[0].imagePath, disguise.referenceImagePath), seen[1].second)
         assertEquals(listOf(style, prop, result.panels[1].imagePath, injured.referenceImagePath), seen[2].second)
+        assertTrue(seen[1].first.visualPrompt.contains("第1张图用于画风参考"))
+        assertTrue(seen[1].first.visualPrompt.contains("第2张图用于道具「剑」"))
+        assertTrue(seen[1].first.visualPrompt.contains("第3张图用于上一格衔接"))
+        assertTrue(seen[1].first.visualPrompt.contains("第4张图用于角色「甲」"))
         assertTrue(seen[1].first.visualPrompt.contains("易容"))
         assertTrue(seen[1].first.visualPrompt.contains("青铜"))
         assertTrue(seen.all { it.first.visualPrompt.contains("重墨") && !it.first.visualPrompt.contains("水彩") })
@@ -46,11 +141,72 @@ class ComicVisualToolsTest {
         assertFalse(prompt.contains(chapter.artStyle.promptPrefix))
         assertTrue(prompt.contains(ComicArtStyle.MANDATORY_NO_TEXT_CONSTRAINT))
         assertTrue(result.panels.all { it.visualPrompt == "行走" })
+        assertTrue(result.panels.all { it.drawnStyle == ComicStyleSnapshot("上卷", "重墨") })
         val later = bible.referencesFor(chapter.copy(parentChapterNumber = 4), panels[0])
         assertEquals(base, later.bible!!.characters.single().activeOutfit())
         assertTrue(later.instructions.single().contains("水彩"))
     }
 
+    @Test fun globalAndScopedStylesAndMergedUploadPositions() = runTest {
+        val store = ComicBookStore(tmp.root)
+        val chars = listOf("甲", "乙", "丙")
+        val panel = panels.first().copy(characterNames = chars, sceneName = "山门")
+        store.saveChapter(chapter.copy(panels = listOf(panel), selectedCharacterNames = chars.take(2)))
+        val scoped = ComicStylePack("卷二", "细线", listOf("https://img/style"), "2")
+        val shared = ComicStylePack("全书", "水彩")
+        val bible = ComicBibleState("project", stylePacks = listOf(scoped, shared.copy(name = "已停用", enabled = false), shared))
+        assertEquals(shared, bible.sharedAssetStyle())
+        assertNull(bible.copy(stylePacks = listOf(scoped)).sharedAssetStyle())
+        ComicBibleStore(tmp.root).saveBible(bible)
+        val files = listOf("front", "side", "second").map { writeComicTestPng(tmp.newFile("$it.png")) }
+        val seen = mutableListOf<Pair<String, List<String>>>()
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { draft, _, refs, file ->
+            seen += draft.visualPrompt to refs
+            Result.success(writeComicTestPng(file))
+        }, referenceImageUploader = { file -> if (file == files.last()) "https://img/b" else "https://img/a" })
+        val result = pipeline.renderChapterPanels("project", "ch",
+            characterPortraitMap = mapOf("甲" to files[0].path, "乙" to files[2].path, "丙" to "https://img/c"),
+            sceneReferenceMap = mapOf("山门" to "https://img/gate"),
+            referenceContext = ComicRenderReferenceContext(characterMultiAngleRefs = mapOf("甲" to listOf(files[1].path))))
+        val (prompt, refs) = seen.single()
+        assertEquals(listOf("https://img/style", "https://img/a", "https://img/b", "https://img/gate"), refs)
+        assertTrue(prompt.contains("第1张图用于画风参考"))
+        assertTrue(prompt.contains("第2张图用于角色「甲」"))
+        assertTrue(prompt.contains("第3张图用于角色「乙」"))
+        assertTrue(prompt.contains("第4张图用于场景「山门」"))
+        assertFalse(prompt.contains("丙") || prompt.contains("第5张图") || prompt.contains("https://"))
+        assertEquals(panel.visualPrompt, result.panels.single().visualPrompt)
+        assertEquals("细线", result.panels.single().drawnStyle?.prompt)
+    }
+    @Test fun generatorUploadDeduplicatesAfterResolvingAndKeepsPromptInWireOrder() = kotlinx.coroutines.runBlocking {
+        val store = ComicBookStore(tmp.root)
+        val actor = writeComicTestPng(tmp.newFile("actor.png"))
+        val angle = writeComicTestPng(tmp.newFile("angle.png"))
+        val scene = writeComicTestPng(tmp.newFile("gate.png"))
+        val panel = panels.first().copy(sceneName = "山门")
+        store.saveChapter(chapter.copy(panels = listOf(panel)))
+        MockWebServer().use { server ->
+            val encoded = Base64.getEncoder().encodeToString(actor.readBytes())
+            server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$encoded"}]}"""))
+            val cfg = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, server.url("/v1").toString(),
+                "doubao-seedream-5-5-261028", "test", useImageArray = true)
+            val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), tmp.root)
+            val generator = ComicGenerationPipeline.createImageServicePanelGenerator(service, cfg,
+                referenceImageUploader = { file -> if (file == scene) "https://img/gate" else "https://img/a" })
+            val result = ComicGenerationPipeline(store, panelImageGenerator = generator).renderChapterPanels(
+                "project", "ch", characterPortraitMap = mapOf("甲" to actor.path),
+                sceneReferenceMap = mapOf("山门" to scene.path), maxRetriesPerPanel = 0,
+                referenceContext = ComicRenderReferenceContext(characterMultiAngleRefs = mapOf("甲" to listOf(angle.path))))
+            assertEquals(ComicPanelStatus.READY, result.panels.single().status)
+            assertEquals(1, server.requestCount)
+            val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(listOf("https://img/a", "https://img/gate"), body.getValue("image").jsonArray.map { it.jsonPrimitive.content })
+            val prompt = body.getValue("prompt").jsonPrimitive.content
+            assertTrue(prompt.contains("第1张图用于角色「甲」"))
+            assertTrue(prompt.contains("第2张图用于场景「山门」"))
+            assertFalse(prompt.contains("第3张图") || prompt.contains(tmp.root.path))
+        }
+    }
     @Test fun legacyDefaultsInvalidScopesAndUnavailablePreviousPanels() {
         val bible = Json.decodeFromString<ComicBibleState>("""{"projectId":"project"}""")
         assertFalse(bible.usePreviousPanel)

@@ -18,11 +18,30 @@ class ComicLayoutMathAndCbzTest {
     val tempFolder = TemporaryFolder()
 
     // -------------------------------------------------------------------------
-    // 1. computePagePanelRects 全部 6 种模板的边界与无重叠验证
+    // 1. computePagePanelRects 全部模板的边界与无重叠验证
     // -------------------------------------------------------------------------
 
     @Test
-    fun computePagePanelRects_allSixTemplates_withinBoundsAndNonOverlapping() {
+    fun illustrationLayoutKeepsOnePanelPerPageAndPreservesTone() {
+        val format = ComicFormat.ILLUSTRATION_PAGE
+        val panels = List(4) { ComicPanel("p$it", it, visualPrompt = "清晨") }
+        val chapter = ComicChapter("ch", "project", 1, "晨", format, panels = panels)
+        val pages = chapter.checkedPages()
+        assertEquals(panels.map { listOf(it.id) }, pages.map { it.panelIds })
+        assertEquals(pages, chapter.readingPages())
+        assertTrue(pages.all { it.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE })
+        assertTrue(chapter.isFullPage(panels.first()))
+        assertEquals(ComicPanelAspect.PORTRAIT_2_3, ComicScriptAdapter.parsePanelAspect("2:3", format))
+        val bw = ComicArtStyle.BW_MANGA_TONE
+        assertTrue(panels.first().resolvedEffects(bw).screentone)
+        assertEquals(ComicPanelEffects(), panels.first().resolvedEffects(bw, fullPage = true))
+        val custom = panels.first().copy(drawnStyle = ComicStyleSnapshot("雾", "柔和明暗"))
+        assertTrue(custom.preservesOriginal)
+        assertFalse(custom.resolvedEffects(bw).focusLines)
+        assertTrue(custom.copy(effects = ComicPanelEffects(speedLines = true)).resolvedEffects(bw).speedLines)
+    }
+    @Test
+    fun computePagePanelRects_allTemplates_withinBoundsAndNonOverlapping() {
         val pageWidth = 1440f
         val pageHeight = 2048f
         val outerMargin = 36f
@@ -34,11 +53,12 @@ class ComicLayoutMathAndCbzTest {
             ComicPageLayoutTemplate.HERO_TOP_3 to 3,
             ComicPageLayoutTemplate.HERO_BOTTOM_3 to 3,
             ComicPageLayoutTemplate.CLASSIC_4_UNEVEN to 4,
+            ComicPageLayoutTemplate.FULL_PAGE to 1,
             ComicPageLayoutTemplate.DYNAMIC_5 to 5
         )
 
         assertEquals(
-            "应当覆盖 ComicPageLayoutTemplate 全部 6 种模板",
+            "应当覆盖 ComicPageLayoutTemplate 全部模板",
             ComicPageLayoutTemplate.entries.size,
             expectedCounts.size
         )

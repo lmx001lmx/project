@@ -118,7 +118,8 @@ fun ComicPanelEditorDialog(
     onInsertAfter: (() -> Unit)? = null,
     workspacePanels: List<ComicPanel> = emptyList(),
     repairNotes: Map<String, String> = emptyMap(),
-    onSelectPanel: (String) -> Unit = {}
+    onSelectPanel: (String) -> Unit = {},
+    fullPage: Boolean = false
 ) {
     // 保存分格不会递增 revision：合并基线必须跟随最新看到的分格刷新，否则二次保存会被判为「已被修改」。
     // 状态只按 panel.id 复位，revision 变化时由下方 LaunchedEffect 决定是否采纳新分格，避免外部更新抹掉未保存草稿。
@@ -542,10 +543,11 @@ fun ComicPanelEditorDialog(
                                 }
                             }
                         }
-                        ComicEffectControls(artStyle, effectsDraft) { effectsDraft = it }
+                        ComicEffectControls(artStyle, effectsDraft, fullPage || panel.drawnStyle != null) { effectsDraft = it }
                         InteractiveBubbleCanvas(
                             panel = panel.copy(effects = effectsDraft),
                             liveRender = wide,
+                            fullPage = fullPage,
                             aspect = aspectDraft,
                             bubbles = editableBubbles,
                             selectedIndex = selectedBubbleIdx.coerceIn(0, (editableBubbles.size - 1).coerceAtLeast(0)),
@@ -1010,7 +1012,7 @@ fun ComicPanelEditorDialog(
             },
             text = {
                 Text(
-                    text = "将先保存当前分格的气泡与镜头修改，再把该气泡的字号、竖排与类型同步到本话同类气泡，并重排整话页面。",
+                    text = "将先保存当前分格的气泡与镜头修改，再把该气泡的字号、排版方向和描边文字样式同步到本话同类气泡，并重排整话页面。",
                     fontSize = 13.5.sp
                 )
             },

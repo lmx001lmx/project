@@ -782,7 +782,7 @@ object ComicPublishPreflightChecker {
                     "第 ${ch.chapterNumber} 话有 ${unready.size} 格尚未成图或文件损坏（如第 ${unready.take(3).joinToString("、") { (it.panelIndex + 1).toString() }} 格）"
                 )
             }
-            if (ch.format == ComicFormat.MANGA_PAGE) {
+            if (ch.format.isPaged) {
                 val pagesError = runCatching { ch.checkedPages() }.exceptionOrNull()
                 if (pagesError != null) {
                     findings += ComicPreflightFinding(
@@ -1157,7 +1157,7 @@ object ComicPublishExporter {
                 config = config,
                 pageCount = entries.keys.count { it.startsWith("pages/") },
                 rightToLeft = sorted.any { it.rightToLeft },
-                isManga = sorted.any { it.format == ComicFormat.MANGA_PAGE }
+                isManga = sorted.any { it.format.isPaged }
             ).toByteArray(StandardCharsets.UTF_8)
             addZipTextEntry(textEntries, entries, "ComicInfo.xml", comicInfo)
 
@@ -1698,8 +1698,9 @@ object ComicPublishExporter {
                     val importedRendered = rewritePath(panel.renderedPath, rawCh.id, mediaDir, requireImage = true) {
                         legacyExportsIncomplete = true
                     }
-                    val importedHistory = panel.historyImagePaths.mapNotNull { path ->
+                    val importedHistory = panel.historyImagePaths.mapIndexedNotNull { index, path ->
                         rewritePath(path, rawCh.id, mediaDir, requireImage = true).takeIf { it.isNotBlank() }
+                            ?.let { it to panel.historyStyles.getOrNull(index) }
                     }
                     val importedCandidates = panel.candidates.mapNotNull { candidate ->
                         val path = rewritePath(candidate.imagePath, rawCh.id, mediaDir, requireImage = true)
@@ -1708,7 +1709,8 @@ object ComicPublishExporter {
                     panel.copy(
                         imagePath = importedImage,
                         renderedPath = importedRendered,
-                        historyImagePaths = importedHistory,
+                        historyImagePaths = importedHistory.map { it.first },
+                        historyStyles = importedHistory.map { it.second }.dropLastWhile { it == null },
                         candidates = importedCandidates,
                         status = when {
                             panel.status == ComicPanelStatus.RENDERING -> ComicPanelStatus.PENDING
@@ -1794,7 +1796,8 @@ object ComicPublishExporter {
         val tailTowardX: Float? = null,
         val tailTowardY: Float? = null,
         val fontScale: Float = 1.0f,
-        val verticalTextOverride: Boolean? = null
+        val verticalTextOverride: Boolean? = null,
+        val caption: ComicCaption? = null
     )
 
     @Serializable
@@ -1860,12 +1863,13 @@ object ComicPublishExporter {
                         tailTowardX = bubble.tailTowardX,
                         tailTowardY = bubble.tailTowardY,
                         fontScale = bubble.fontScale,
-                        verticalTextOverride = bubble.verticalTextOverride
+                        verticalTextOverride = bubble.verticalTextOverride,
+                        caption = bubble.caption
                     )
                 }
             )
         }
-        val exportedPages = if (format == ComicFormat.MANGA_PAGE) {
+        val exportedPages = if (format.isPaged) {
             pages.sortedBy { it.pageIndex }.mapIndexed { idx, page ->
                 ComicLayeredPageExport(
                     pageIndex = page.pageIndex,

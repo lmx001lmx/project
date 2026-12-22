@@ -168,7 +168,7 @@ internal fun CharacterAssetCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (hasTurnaround) "已生成三视图" else "未生成三视图",
+                    text = if (hasTurnaround) "已生成四视图" else "未生成四视图",
                     color = if (hasTurnaround) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -210,7 +210,7 @@ internal fun CharacterAssetCard(
                     enabled = !portraitBusy && !isBatchGeneratingAssets
                 ) { onGenerateCharacterPortrait(char.id) }
                 ChipButton(
-                    label = if (turnaroundBusy) "生成三视图中..." else "生成三视图设定表",
+                    label = if (turnaroundBusy) "生成四视图中..." else "生成四视图设定表",
                     selected = hasTurnaround,
                     enabled = !turnaroundBusy && !isBatchGeneratingAssets
                 ) { onGenerateCharacterTurnaround(char.id) }

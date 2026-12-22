@@ -18,7 +18,7 @@ fun comicReadingPages(pages: List<ComicPage>, panels: List<ComicPanel>): List<Co
 fun ComicChapter.readingPanelIdsByPosition(): Map<Int, List<String>> = when (format) {
     ComicFormat.WEBTOON_STRIP -> panels.sortedBy { it.panelIndex }
         .associate { it.panelIndex to listOf(it.id) }
-    ComicFormat.MANGA_PAGE -> comicReadingPages(pages, panels)
+    ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> readingPages()
         .associate { it.pageIndex to it.panelIds }
 }
 

@@ -82,12 +82,21 @@ class ComicQualityGate(
 ) {
     private val effectivePassThreshold: Int = passThreshold.coerceIn(0, 100)
 
-    fun reviewDigest(panel: ComicPanel, style: ComicArtStyle, vision: AgentModelProfile?, key: String): String {
+    fun reviewDigest(panel: ComicPanel, style: ComicArtStyle, vision: AgentModelProfile?, key: String,
+                     references: List<ComicImageBinding> = emptyList()): String {
         val digest = comicRequestDigest(effectivePassThreshold.toString(), buildExpectedDescription(panel, style),
             vision?.providerKind?.name, vision?.baseUrl, vision?.modelName, vision?.maxTokens?.toString(),
             (llmBackend != null && vision != null && (!vision.requiresApiKey || key.isNotBlank())).toString())
         // Keep previous review checkpoints valid when no thinking parameter is sent.
-        return if (vision?.thinkingEnabled == true) comicRequestDigest(digest, vision.thinkingEffort.wireValue) else digest
+        val base = if (vision?.thinkingEnabled == true) comicRequestDigest(digest, vision.thinkingEffort.wireValue) else digest
+        if (vision == null || references.isEmpty()) return base
+        return comicRequestDigest(base, *references.flatMap { ref ->
+            val file = File(ref.path.removePrefix("file://"))
+            val stamp = try {
+                if (file.isFile) ComicPublishManifest.sha256Hex(file) else ""
+            } catch (_: java.io.IOException) { "unreadable" }
+            listOf(ref.purpose, ref.path, stamp)
+        }.toTypedArray())
     }
 
     fun accepts(panel: ComicPanel, vision: AgentModelProfile?): Boolean =
@@ -104,7 +113,8 @@ class ComicQualityGate(
         artStyle: ComicArtStyle,
         visionProfile: AgentModelProfile? = null,
         apiKey: String = "",
-        visionCall: ComicVisionCall? = null
+        visionCall: ComicVisionCall? = null,
+        references: List<ComicImageBinding> = emptyList()
     ): ComicPanelQualityReport {
         currentCoroutineContext().ensureActive()
         val localFailure = runLocalHardCheck(panel)
@@ -128,11 +138,21 @@ class ComicQualityGate(
         }
 
         val cleanPath = panel.imagePath.trim()
-        val expectedDescription = buildExpectedDescription(panel, artStyle)
+        val comparison = references.reviewReferences(cleanPath)
+        val expectedDescription = buildString {
+            append(buildExpectedDescription(panel, artStyle, comparison.any { it.kind == ComicReferenceKind.STYLE }))
+            if (comparison.isNotEmpty()) {
+                appendLine()
+                appendLine("只给第1张待检底图打分。后面的图仅用于对照，忽略参考图自身的文字、水印和排版。")
+                comparison.forEachIndexed { index, ref -> appendLine("第${index + 2}张图用于${ref.purpose}。") }
+                append("按实际提供的参考检查五官发型、当前服装、线条灰阶、场景与动作衔接。允许构图、景别和剧情明确要求的变化。问题中标明参考图号、人物及具体差异。")
+            }
+        }
 
         val visionResult = try {
             val request: suspend () -> VisionInspectionResult = {
-                backend.inspectImage(visionProfile, apiKey, cleanPath, expectedDescription)
+                if (comparison.isEmpty()) backend.inspectImage(visionProfile, apiKey, cleanPath, expectedDescription)
+                else backend.compareComicImages(visionProfile, apiKey, cleanPath, expectedDescription, comparison.map { it.path })
             }
             visionCall?.invoke(visionProfile, expectedDescription, request) ?: request()
         } catch (ce: CancellationException) {
@@ -150,7 +170,9 @@ class ComicQualityGate(
             )
         }
 
-        return buildReportFromVision(panel, artStyle, visionResult)
+        val report = buildReportFromVision(panel, artStyle, visionResult)
+        return if (comparison.isEmpty() || report.status == ComicQualityStatus.VISION_ERROR) report
+            else report.copy(summary = "对照 ${comparison.size} 张参考图 · ${report.summary}")
     }
 
     suspend fun inspectChapter(
@@ -236,7 +258,8 @@ class ComicQualityGate(
 
     private fun buildExpectedDescription(
         panel: ComicPanel,
-        artStyle: ComicArtStyle
+        artStyle: ComicArtStyle,
+        hasStyleImage: Boolean = false
     ): String {
         val characters = panel.characterNames
             .map { it.trim() }
@@ -250,9 +273,16 @@ class ComicQualityGate(
 
         return buildString {
             append("漫画分格视觉质检。")
-            append("目标画风：${artStyle.label}")
-            if (artStyle.isMonochrome) {
-                append("（纯黑白单色网点风格，严禁混入彩色）")
+            val custom = panel.drawnStyle
+            if (custom != null) {
+                append("目标画风为自定义画风包「${custom.name}」。")
+                append(custom.prompt.ifBlank {
+                    if (hasStyleImage) "画风以本次随附的画风参考图为准。" else "未提供画风描述，请只检查画面质量，不推断参考图内容。"
+                })
+            } else {
+                append("目标画风：${artStyle.label}")
+                if (artStyle.isMonochrome) append("（纯黑白单色网点风格，严禁混入彩色）")
+                if (artStyle == ComicArtStyle.FINE_GRAYSCALE) append(artStyle.subtitle)
             }
             append("；出场角色：$characters")
             if (scene.isNotEmpty()) {
@@ -340,11 +370,12 @@ class ComicQualityGate(
         }
 
         if (containsAny(corpus, STYLE_MISMATCH_KEYWORDS)) {
-            suggestions += "强化画风一致性：在提示词开头固定「${artStyle.label}」风格前缀（${artStyle.promptPrefix}）并保留对应负向约束。"
+            if (panel.drawnStyle != null) suggestions += "延续当前画风包的笔触、配色和质感。"
+            else suggestions += "强化画风一致性：在提示词开头固定「${artStyle.label}」风格前缀（${artStyle.promptPrefix}）并保留对应负向约束。"
         }
 
         if (suggestions.isEmpty() && !passed) {
-            suggestions += "优化画面提示词以贴合「${artStyle.label}」画风与预期剧情，同时保留 \"${ComicArtStyle.MANDATORY_NO_TEXT_CONSTRAINT}\" 约束后重新生图。"
+            suggestions += "优化画面提示词以贴合「${panel.drawnStyle?.name ?: artStyle.label}」画风与预期剧情，同时保留 \"${ComicArtStyle.MANDATORY_NO_TEXT_CONSTRAINT}\" 约束后重新生图。"
         }
 
         return suggestions.joinToString(" ")

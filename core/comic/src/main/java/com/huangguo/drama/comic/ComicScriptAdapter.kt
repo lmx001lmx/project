@@ -149,14 +149,25 @@ object ComicScriptAdapter {
             appendLine()
             appendLine("【输出格式硬性要求】")
             appendLine("1. 必须仅输出一个严格合法的 JSON 对象，不要输出任何开场白、解释、注释或额外文本。")
-            if (clampedTarget != null) {
+            if (format == ComicFormat.ILLUSTRATION_PAGE) {
+                val pages = clampedTarget?.toString() ?: "$minPanels–$maxPanels"
+                appendLine("2. 本段安排 $pages 页，panels 数组每项对应一页。优先在原文的地点、时间、动作或情绪变化处翻页，勿添加新事件。")
+            } else if (clampedTarget != null) {
                 appendLine("2. 本章必须拆分为 $clampedTarget 格（panels 数组长度严格为 $clampedTarget 格），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
             } else {
                 appendLine("2. 本章必须拆分为 $minPanels–$maxPanels 格（panels 数组长度在 $minPanels 到 $maxPanels 之间），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
             }
             appendLine("3. 当前目标格式：${format.label}（${format.subtitle}）；当前目标画风：${artStyle.label}（${artStyle.subtitle}）。")
+            if (format == ComicFormat.ILLUSTRATION_PAGE) {
+                appendLine("每格独立占一页，以 2:3 竖幅为主，单一场景和视觉中心，禁止拼贴和画中分格。")
+            }
             appendLine("4. 【铁律】每格的 `visual_prompt` 只能描述纯视觉画面（景别、构图、人物外貌与服装、动作神态、背景道具、光影色调与氛围），绝不能包含任何对白内容、文字、台词、气泡、字幕、拟声字或水印！所有可读文字必须且只能放在 `bubbles` 数组中。")
-            appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
+            if (format == ComicFormat.ILLUSTRATION_PAGE) {
+                appendLine("【插画页漫逐页编剧】先按原文顺序识别场景、动作转折、人物反应和结果，再分配页数。每页只画一个能定格的瞬间，不在同图表现前后两个动作。")
+                appendLine("换场先交代空间和人物站位，谈话用过肩与反应镜头，关键动作选动作峰值，必要时用道具特写承接。相邻页改变景别，保持视线方向、左右关系、持物、衣着与光源连续。")
+                appendLine("camera_angle 写景别和视点，visual_prompt 写可见动作、人物位置、前中后景及光影，使用原著角色与场景名称。末页停在原文实际落点，不编造悬念。")
+                appendLine("按原文保留对白顺序与说话人，长句按语义分配到相邻页，不为字数截断。无对白时可留空。safe_zone_hint 指定文字位置和留白，避开面部、手部及关键物件。")
+            } else appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
             appendLine()
             appendLine("【JSON Schema】")
             appendLine(
@@ -165,7 +176,7 @@ object ComicScriptAdapter {
                   "chapter_title": "章节标题",
                   "panels": [
                     {
-                      "aspect": "WIDE_16_9 | ULTRAWIDE_21_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16",
+                      "aspect": "WIDE_16_9 | ULTRAWIDE_21_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16 | PORTRAIT_2_3",
                       "camera_angle": "例如：广角俯拍全景 / 过肩中景 / 仰拍压迫近景 / 情绪大特写",
                       "visual_prompt": "纯画面视觉描述，严禁出现任何文字、台词、对话气泡或拟声字",
                       "safe_zone_hint": "例如：顶部左侧留白用于对白气泡",
@@ -342,21 +353,24 @@ object ComicScriptAdapter {
         val safeMin = clampedTarget ?: minPanels.coerceAtLeast(1)
         val safeMax = clampedTarget ?: maxPanels.coerceAtLeast(safeMin)
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
-        val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle)
+        val illustration = format == ComicFormat.ILLUSTRATION_PAGE
+        val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle, illustration)
         val sourceRanges = ComicSourceMap.locateParts(chapterText, segments)
 
         val rawPanels = segments.mapIndexed { index, rawSegment ->
             val panelId = buildPanelId(chapterId, index)
-            val matchedChars = matchCharactersInSegment(rawSegment, characters)
-            val matchedScene = matchSceneInSegment(rawSegment, scenes)
+            val hold = illustration && rawSegment.isBlank()
+            val source = if (hold) segments.lastOrNull { it.isNotBlank() }.orEmpty() else rawSegment
+            val matchedChars = matchCharactersInSegment(source, characters)
+            val matchedScene = matchSceneInSegment(source, scenes)
             val bubbles = extractBubblesFromSegment(
                 segment = rawSegment,
                 panelId = panelId,
                 knownCharacters = characters,
-                matchedCharacters = matchedChars, readingDirection = readingDirection
+                matchedCharacters = matchedChars, readingDirection = readingDirection, illustration = illustration
             )
             val visualPrompt = buildCleanVisualPrompt(
-                rawSegment = rawSegment,
+                rawSegment = if (hold) "延续上一页同一时刻，改变观察角度，保持人物和环境位置" else rawSegment,
                 index = index,
                 total = segments.size,
                 matchedCharacters = matchedChars,
@@ -365,15 +379,18 @@ object ComicScriptAdapter {
                 openingContinuity = if (index == 0) previousChapterContext else ""
             )
             val aspect = pickFallbackAspect(index, segments.size, format, bubbles)
-            val cameraAngle = pickFallbackCameraAngle(index, segments.size, bubbles)
-            val safeZoneHint = inferSafeZoneHint(bubbles)
+            val cameraAngle = if (format == ComicFormat.ILLUSTRATION_PAGE) {
+                illustrationCamera(rawSegment, index, segments.size, bubbles, matchedChars.size)
+            } else pickFallbackCameraAngle(index, segments.size, bubbles)
+            val safeZoneHint = if (format == ComicFormat.ILLUSTRATION_PAGE && bubbles.isNotEmpty())
+                inferSafeZoneHint(bubbles) + "，避开面部、双手和关键物件" else inferSafeZoneHint(bubbles)
 
             ComicPanel(
                 id = panelId,
                 panelIndex = index,
                 pageIndex = index,
                 aspect = aspect,
-                visualPrompt = visualPrompt,
+                visualPrompt = if (illustration) "$visualPrompt 竖幅整页插画，单一场景、单一瞬间，不画分格边框。" else visualPrompt,
                 safeZoneHint = safeZoneHint,
                 cameraAngle = cameraAngle,
                 sourceRange = sourceRanges[index],
@@ -836,6 +853,11 @@ object ComicScriptAdapter {
     ): List<ComicPage> {
         if (panels.isEmpty()) return emptyList()
 
+        if (format == ComicFormat.ILLUSTRATION_PAGE) {
+            return panels.mapIndexed { index, panel ->
+                ComicPage(index, ComicPageLayoutTemplate.FULL_PAGE, listOf(panel.id), marginScale = 1.48f)
+            }
+        }
         if (format == ComicFormat.WEBTOON_STRIP) {
             return panels.mapIndexed { index, panel ->
                 ComicPage(
@@ -1027,7 +1049,7 @@ object ComicScriptAdapter {
             .trim()
         val scene = obj.stringField("scene", "scene_name", "sceneName", "location").orEmpty().trim()
         val characters = parseStringList(obj["characters"] ?: obj["character_names"] ?: obj["characterNames"])
-        val bubbles = parseBubbles(obj["bubbles"] ?: obj["dialogues"], panelId, readingDirection)
+        val bubbles = parseBubbles(obj["bubbles"] ?: obj["dialogues"], panelId, readingDirection, format)
         val safeZoneHint = obj.stringField("safe_zone_hint", "safeZoneHint", "safe_zone")
             ?.takeIf { it.isNotBlank() }
             ?: inferSafeZoneHint(bubbles)
@@ -1057,9 +1079,10 @@ object ComicScriptAdapter {
         )
     }
 
-    private fun parseBubbles(element: JsonElement?, panelId: String, readingDirection: ComicReadingDirection): List<ComicSpeechBubble> {
+    private fun parseBubbles(element: JsonElement?, panelId: String, readingDirection: ComicReadingDirection, format: ComicFormat): List<ComicSpeechBubble> {
         val arr = element as? JsonArray ?: return emptyList()
-        return arr.take(MAX_LLM_BUBBLES_PER_PANEL).mapIndexedNotNull { idx, item ->
+        val items = if (format == ComicFormat.ILLUSTRATION_PAGE) arr else arr.take(MAX_LLM_BUBBLES_PER_PANEL)
+        return items.mapIndexedNotNull { idx, item ->
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
             val rawText = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
             if (rawText.isEmpty()) return@mapIndexedNotNull null
@@ -1081,7 +1104,9 @@ object ComicScriptAdapter {
     }
 
     fun parsePanelAspect(raw: String?, format: ComicFormat): ComicPanelAspect {
-        val defaultAspect = if (format == ComicFormat.WEBTOON_STRIP) {
+        val defaultAspect = if (format == ComicFormat.ILLUSTRATION_PAGE) {
+            ComicPanelAspect.PORTRAIT_2_3
+        } else if (format == ComicFormat.WEBTOON_STRIP) {
             ComicPanelAspect.PORTRAIT_3_4
         } else {
             ComicPanelAspect.STANDARD_4_3
@@ -1100,6 +1125,7 @@ object ComicScriptAdapter {
                 ComicPanelAspect.STANDARD_4_3
             normalized.contains("1_1") || normalized.contains("1:1") || normalized.contains("SQUARE") ->
                 ComicPanelAspect.SQUARE_1_1
+            normalized == "2:3" || normalized == "2_3" -> ComicPanelAspect.PORTRAIT_2_3
             normalized.contains("3_4") || normalized.contains("3:4") || normalized.contains("PORTRAIT") ->
                 ComicPanelAspect.PORTRAIT_3_4
             normalized.contains("9_16") || normalized.contains("9:16") || normalized.contains("TALL") || normalized.contains("VERTICAL") ->
@@ -1164,7 +1190,8 @@ object ComicScriptAdapter {
         chapterText: String,
         minPanels: Int,
         maxPanels: Int,
-        chapterTitle: String
+        chapterTitle: String,
+        illustration: Boolean
     ): List<String> {
         val normalized = chapterText
             .replace("\r\n", "\n")
@@ -1172,6 +1199,7 @@ object ComicScriptAdapter {
             .trim()
 
         if (normalized.isEmpty()) {
+            if (illustration) return List(minPanels) { "$chapterTitle，围绕标题设计第${it + 1}页独立插画" }
             val beats = listOf(
                 "$chapterTitle 开场全景，镜头缓慢推进氛围空间",
                 "主角现身于画面中央，神情凝重观察四周",
@@ -1183,7 +1211,13 @@ object ComicScriptAdapter {
             return List(minPanels) { i -> beats[i % beats.size] }
         }
 
-        val chunks = paragraphsOutsideDialogue(normalized).toMutableList()
+        val paragraphs = paragraphsOutsideDialogue(normalized)
+        // For illustrated pages prefer complete action beats, even in a single long paragraph.
+        val beats = if (illustration) paragraphs.flatMap { splitSentencesRespectingQuotes(it) } else paragraphs
+        val chunks = if (illustration && beats.size > maxPanels * 3) {
+            // Bound the pairwise merge work on long dialogue-heavy chapters.
+            beats.chunked((beats.size - 1) / (maxPanels * 3) + 1).map { it.joinToString(" ") }.toMutableList()
+        } else beats.toMutableList()
 
         while (chunks.size < minPanels) {
             val longestIdx = chunks.indices.maxByOrNull { chunks[it].length } ?: break
@@ -1211,7 +1245,10 @@ object ComicScriptAdapter {
             var bestPairIdx = 0
             var bestCombinedLen = Int.MAX_VALUE
             for (i in 0 until chunks.size - 1) {
-                val combinedLen = chunks[i].length + chunks[i + 1].length
+                val incoming = chunks[i + 1]
+                val transition = illustration && (incoming.startsWith("次日") || incoming.startsWith("翌日") ||
+                    incoming.startsWith("与此同时") || incoming.startsWith("另一边") || incoming.startsWith("突然"))
+                val combinedLen = chunks[i].length + incoming.length + if (transition) normalized.length else 0
                 if (combinedLen < bestCombinedLen) {
                     bestCombinedLen = combinedLen
                     bestPairIdx = i
@@ -1222,6 +1259,10 @@ object ComicScriptAdapter {
             chunks.removeAt(bestPairIdx + 1)
         }
 
+        if (illustration && chunks.isNotEmpty()) {
+            while (chunks.size < minPanels) chunks += ""
+            return chunks
+        }
         if (chunks.size < minPanels) {
             val baseContext = stripDialogueQuotes(chunks.first()).safePrefix(120)
             val extraBeats = listOf(
@@ -1280,13 +1321,14 @@ object ComicScriptAdapter {
         panelId: String,
         knownCharacters: List<CharacterAsset>,
         matchedCharacters: List<CharacterAsset>,
-        readingDirection: ComicReadingDirection
+        readingDirection: ComicReadingDirection,
+        illustration: Boolean
     ): List<ComicSpeechBubble> {
         val bubbles = mutableListOf<ComicSpeechBubble>()
         val matches = dialogueRegex.findAll(segment).toList()
 
-        matches.take(MAX_LLM_BUBBLES_PER_PANEL).forEachIndexed { idx, match ->
-            val dialogueText = match.groupValues[2].trim().safePrefix(240)
+        (if (illustration) matches else matches.take(MAX_LLM_BUBBLES_PER_PANEL)).forEachIndexed { idx, match ->
+            val dialogueText = match.groupValues[2].trim().let { if (illustration) it else it.safePrefix(240) }
             if (dialogueText.isEmpty()) return@forEachIndexed
             val previousEnd = if (idx == 0) 0 else matches[idx - 1].range.last + 1
             val prefix = segment.substring(maxOf(previousEnd, match.range.first - 40), match.range.first)
@@ -1454,6 +1496,7 @@ object ComicScriptAdapter {
         format: ComicFormat,
         bubbles: List<ComicSpeechBubble>
     ): ComicPanelAspect {
+        if (format == ComicFormat.ILLUSTRATION_PAGE) return ComicPanelAspect.PORTRAIT_2_3
         if (index == 0) return ComicPanelAspect.WIDE_16_9
         if (index == total - 1) {
             return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
@@ -1472,6 +1515,22 @@ object ComicScriptAdapter {
                 1 -> ComicPanelAspect.STANDARD_4_3
                 else -> ComicPanelAspect.SQUARE_1_1
             }
+        }
+    }
+
+    private fun illustrationCamera(segment: String, index: Int, total: Int,
+                                   bubbles: List<ComicSpeechBubble>, castSize: Int): String {
+        val action = stripDialogueQuotes(segment)
+        return when {
+            total == 1 -> "竖幅中景，单一叙事瞬间"
+            index == 0 -> "竖幅远景，建立环境和人物站位"
+            bubbles.any { it.type == ComicBubbleType.THOUGHT } -> "面部近景，捕捉神态变化"
+            Regex("推开|拔出|举起|跃起|冲向|挥动|转身|伸手").containsMatchIn(action) -> "动态中景，定格关键动作和手部细节"
+            bubbles.any { it.type == ComicBubbleType.SPEECH || it.type == ComicBubbleType.SHOUT } ->
+                if (castSize > 1 && index % 2 == 1) "过肩中景，保持对话视线方向" else "人物近景，捕捉说话时的表情"
+            index == total - 1 -> "收束镜头，呈现原文结尾的状态"
+            index % 2 == 0 -> "竖幅全景，交代空间关系"
+            else -> "中近景，突出叙事焦点"
         }
     }
 

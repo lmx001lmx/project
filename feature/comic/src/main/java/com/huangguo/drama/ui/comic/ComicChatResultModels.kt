@@ -353,6 +353,7 @@ private fun normalizeFormatLabel(raw: String): String {
     }
     return when (upper) {
         "WEBTOON", "STRIP", "条漫" -> ComicFormat.WEBTOON_STRIP.label
+        "ILLUSTRATION", "ILLUSTRATION_PAGE", "插画页漫" -> ComicFormat.ILLUSTRATION_PAGE.label
         "MANGA", "PAGE", "页漫" -> ComicFormat.MANGA_PAGE.label
         else -> trimmed
     }

@@ -375,6 +375,29 @@ internal class AgentComicRuntime(
         }
     }
 
+    suspend fun extractStyleDraft(images: List<String>): String {
+        val pipeline = checkNotNull(comicGenerationPipeline) { "漫画服务不可用" }
+        check(!isComicBusy && isCurrent() && agentCore.isSessionReady(sessionEpoch)) { "请等待当前任务完成" }
+        val guard = ComicCallBudget(repository, pid, ::isCurrent)
+        return modelSlotStore.withExecutionConfig(repository.configStore) {
+            withContext(Dispatchers.IO + guard) {
+                guard.verify()
+                comicBookStore?.trackProjectJob(pid, checkNotNull(currentCoroutineContext()[Job]))
+                val vision = checkNotNull(modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)) {
+                    "请先设置支持图片的视觉质检模型"
+                }
+                val estimate = ComicGenerationPipeline.estimateStyleCost(images.distinct().size)
+                val result = agentCore.runComicUiOperation(pid, "extract_comic_style", "提取漫画画风", estimate) {
+                    guard.verify()
+                    check(modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) == vision) { "视觉模型已变更，请重新提取" }
+                    pipeline.extractStyle(pid, images, vision.first, vision.second)
+                }
+                guard.verify()
+                result
+            }
+        }
+    }
+
     suspend fun paidChapter(
         tool: String,
         label: String,

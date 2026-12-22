@@ -70,6 +70,7 @@ import com.huangguo.drama.comic.ComicPageRenderer
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.comic.ComicCaption
 import com.huangguo.drama.comic.ComicPanelEffects
 import com.huangguo.drama.comic.ComicSfxFont
 import com.huangguo.drama.comic.ComicSfxStyle
@@ -196,7 +197,14 @@ internal fun BubbleEditorCard(
             }
         }
 
-        if (bubble.type == ComicBubbleType.SFX) {
+        Text("透明底描边文字", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            WarmSelectablePill("原样式", bubble.caption == null) { onUpdate(bubble.copy(caption = null)) }
+            ComicCaption.entries.forEach { caption ->
+                WarmSelectablePill(caption.label, bubble.caption == caption) { onUpdate(bubble.copy(caption = caption)) }
+            }
+        }
+        if (bubble.type == ComicBubbleType.SFX && bubble.caption == null) {
             val lettering = bubble.sfxStyle ?: ComicSfxStyle()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ComicSfxFont.entries.forEach { font ->
@@ -307,7 +315,7 @@ internal fun BubbleEditorCard(
                         onClick = onApplyStyleToChapter,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("字号样式同步全话", fontSize = 11.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                        Text("文字样式同步全话", fontSize = 11.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -365,6 +373,7 @@ internal fun InteractiveBubbleCanvas(
     artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
     verticalTextDefault: Boolean = false,
     liveRender: Boolean = false,
+    fullPage: Boolean = false,
     onToggleDragTailMode: (Boolean) -> Unit,
     onSelectBubble: (Int) -> Unit,
     onUpdateBubble: (Int, ComicSpeechBubble) -> Unit
@@ -378,7 +387,7 @@ internal fun InteractiveBubbleCanvas(
     val renderMutex = remember { Mutex() }
     val proofPanel = panel.copy(aspect = aspect, bubbles = bubbles.toList())
 
-    LaunchedEffect(showRenderedProof, liveRender, proofPanel, artStyle, verticalTextDefault) {
+    LaunchedEffect(showRenderedProof, liveRender, fullPage, proofPanel, artStyle, verticalTextDefault) {
         if (!showRenderedProof && !liveRender) {
             proofBitmap = null
             return@LaunchedEffect
@@ -390,6 +399,7 @@ internal fun InteractiveBubbleCanvas(
                     runCatchingCancellable {
                         ComicPageRenderer().renderPanelWithBubbles(
                             panel = proofPanel,
+                            fullPage = fullPage,
                             targetWidth = 720,
                             monochrome = artStyle.isMonochrome,
                             artStyle = artStyle,
@@ -502,7 +512,7 @@ internal fun InteractiveBubbleCanvas(
                             .crossfade(false)
                             .build(),
                         contentDescription = "分格画板预览",
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (fullPage) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -696,10 +706,18 @@ internal fun InteractiveBubbleCanvas(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ComicEffectControls(artStyle: ComicArtStyle, draft: ComicPanelEffects?, onChange: (ComicPanelEffects?) -> Unit) {
-    val effects = draft ?: ComicPanelEffects.forStyle(artStyle)
+internal fun ComicEffectControls(artStyle: ComicArtStyle, draft: ComicPanelEffects?, autoPreserve: Boolean, onChange: (ComicPanelEffects?) -> Unit) {
+    val effects = draft ?: if (autoPreserve) ComicPanelEffects() else ComicPanelEffects.forStyle(artStyle)
     Text("分格特效 · 点击真图样张预览", fontWeight = FontWeight.Bold, fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (autoPreserve) {
+            Text("已保留原图明暗", fontSize = 12.sp, color = HuangguoColors.TextSecondary)
+        } else if (artStyle.isMonochrome) {
+            WarmSelectablePill("保留原图明暗", effects.preserveOriginal) {
+                onChange(if (draft == null) ComicPanelEffects(preserveOriginal = true)
+                    else effects.copy(preserveOriginal = !effects.preserveOriginal))
+            }
+        }
         WarmSelectablePill("速度线", effects.speedLines) { onChange(effects.copy(speedLines = !effects.speedLines)) }
         WarmSelectablePill("集中线", effects.focusLines) { onChange(effects.copy(focusLines = !effects.focusLines)) }
         WarmSelectablePill("网点", effects.screentone) { onChange(effects.copy(screentone = !effects.screentone)) }
