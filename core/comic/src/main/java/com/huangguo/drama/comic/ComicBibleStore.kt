@@ -122,8 +122,16 @@ data class ComicBibleState(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val props: List<ComicProp> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val stylePacks: List<ComicStylePack> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val usePreviousPanel: Boolean = false,
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val compareVisionReferences: Boolean = false
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val compareVisionReferences: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val useCrossChapterReference: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val maxReferenceImages: Int = DEFAULT_MAX_REFERENCE_IMAGES
 ) {
+    companion object {
+        const val DEFAULT_MAX_REFERENCE_IMAGES: Int = 4
+        const val MAX_REFERENCE_IMAGES_LIMIT: Int = 8
+    }
+
+    fun effectiveMaxReferenceImages(): Int = maxReferenceImages.coerceIn(0, MAX_REFERENCE_IMAGES_LIMIT)
     fun withoutCharacter(name: String): ComicBibleState {
         val key = name.trim().lowercase()
         return copy(

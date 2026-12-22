@@ -141,7 +141,7 @@ class ProductionPreflightChecker(
         }
         val circuitBreakerItems = buildCircuitBreakerPreflightItems(circuitBreakerHealths)
         val allCloudKeysBlank = llmConfig.apiKey.isBlank() &&
-            (imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isBlank())
+            (imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || !imageConfig.isReadyForRemote())
         val cloudAuthItems = if (allCloudKeysBlank) {
             listOf(
                 PreflightCheckItem(
@@ -213,6 +213,25 @@ class ProductionPreflightChecker(
             actionHint = if (issue == null) "" else "请前往模型中心检查${slot.label}配置"
         )
         val checked = if (issue == null && probeRemote && profile != null &&
+            profile.providerKind == AgentProviderKind.COMFYUI
+        ) {
+            val probe = ComfyUiImageClient(HttpAdapterSupport(probeClient)).probe(
+                ImageModelConfig(
+                    providerType = ImageProviderType.COMFYUI,
+                    baseUrl = profile.baseUrl,
+                    modelName = profile.modelName,
+                    apiKey = configured.apiKey.orEmpty()
+                )
+            )
+            PreflightCheckItem(
+                stage = slot.label,
+                providerName = profile.name.ifBlank { slot.label },
+                status = if (probe.success) PreflightStatus.READY else PreflightStatus.ERROR,
+                latencyMs = probe.latencyMs,
+                detail = if (probe.success) probe.message else "ComfyUI 不可达：${probe.message}",
+                actionHint = if (probe.success) "" else "请确认 ComfyUI 已启动且地址/端口可访问"
+            )
+        } else if (issue == null && probeRemote && profile != null &&
             profile.providerKind !in setOf(AgentProviderKind.LOCAL_BUILTIN, AgentProviderKind.DASHSCOPE_WANX) &&
             (!profile.requiresApiKey || configured?.apiKey?.isNotBlank() == true)) {
             probeModelsEndpoint(slot.label, profile.name, profile.baseUrl, configured?.apiKey.orEmpty(), slot.label,
@@ -484,6 +503,81 @@ class ProductionPreflightChecker(
 
         val apiKey = config.apiKey.trim()
         val baseUrl = config.baseUrl.trim()
+        if (config.providerType == ImageProviderType.COMFYUI) {
+            if (!isValidHttpUrl(baseUrl)) {
+                return PreflightCheckItem(
+                    stage = STAGE_IMAGE,
+                    providerName = providerName,
+                    status = PreflightStatus.ERROR,
+                    detail = if (baseUrl.isBlank()) {
+                        "ComfyUI Base URL 格式无效：未填写"
+                    } else {
+                        "ComfyUI Base URL 格式无效，请检查协议与地址格式"
+                    },
+                    actionHint = "请填写以 http:// 或 https:// 开头的 ComfyUI 服务地址（如 http://127.0.0.1:8188）"
+                )
+            }
+            val parsedWorkflow = if (config.comfyUi.workflowJson.isNotBlank()) {
+                val parsed = ComfyUiWorkflowBuilder.inspectWorkflow(config.comfyUi.workflowJson)
+                if (parsed.isFailure) {
+                    return PreflightCheckItem(
+                        stage = STAGE_IMAGE,
+                        providerName = providerName,
+                        status = PreflightStatus.ERROR,
+                        detail = "ComfyUI 工作流模板无效：${parsed.exceptionOrNull()?.message.orEmpty()}",
+                        actionHint = "请在模型中心导出 API 格式工作流 JSON，或清空模板使用内置工作流"
+                    )
+                }
+                parsed.getOrNull()
+            } else {
+                null
+            }
+            val workflowSummary = parsedWorkflow?.describe() ?: "内置 SDXL 默认工作流"
+            val featureSummary = buildList {
+                val loraCount = config.comfyUi.loras.count { it.enabled && it.name.isNotBlank() }
+                if (loraCount > 0) add("LoRA×$loraCount")
+                add("种子:${config.comfyUi.seedMode.label}")
+                if (config.comfyUi.controlNet.enabled) {
+                    val needsModel = config.comfyUi.controlNet.modelName.isBlank() &&
+                        parsedWorkflow?.controlNetNodeId.isNullOrEmpty() &&
+                        "controlnet_image" !in parsedWorkflow?.placeholders.orEmpty()
+                    add(if (needsModel) "ControlNet(缺模型名)" else "ControlNet")
+                }
+                if (config.comfyUi.ipAdapter.enabled) add("IP-Adapter")
+                if (config.comfyUi.hiresFix.enabled) {
+                    val scale = config.comfyUi.hiresFix.scale
+                    if (scale.isFinite() && scale > 1.01f) {
+                        add("Hires ${"%.2f".format(java.util.Locale.US, scale.coerceIn(1.1f, 3.0f))}x")
+                    } else {
+                        add("Hires(倍率无效已忽略)")
+                    }
+                }
+            }.joinToString(" · ")
+            if (!probeRemote) {
+                return applyPublicCleartextWarningIfNeeded(
+                    PreflightCheckItem(
+                        stage = STAGE_IMAGE,
+                        providerName = providerName,
+                        status = PreflightStatus.READY,
+                        detail = "ComfyUI 配置完整（$workflowSummary；$featureSummary）"
+                    ),
+                    baseUrl
+                )
+            }
+            val support = HttpAdapterSupport(probeClient)
+            val probe = ComfyUiImageClient(support).probe(config)
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_IMAGE,
+                    providerName = providerName,
+                    status = if (probe.success) PreflightStatus.READY else PreflightStatus.ERROR,
+                    latencyMs = probe.latencyMs,
+                    detail = if (probe.success) "${probe.message}（$workflowSummary；$featureSummary）" else "ComfyUI 不可达：${probe.message}",
+                    actionHint = if (probe.success) "" else "请确认 ComfyUI 已启动且手机/局域网可访问该地址与端口"
+                ),
+                baseUrl
+            )
+        }
         if (apiKey.isBlank()) {
             return PreflightCheckItem(
                 stage = STAGE_IMAGE,

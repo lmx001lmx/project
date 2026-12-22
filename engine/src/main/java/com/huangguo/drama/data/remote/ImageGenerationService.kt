@@ -119,13 +119,25 @@ class ImageGenerationService(
     private val keyframesDir: File,
     private val circuitBreaker: ProviderCircuitBreaker? = null
 ) {
+    private val comfyClient = ComfyUiImageClient(support, circuitBreaker)
 
-    private fun assetReferences(subject: ComicImageBinding, styleImages: List<String>): List<ComicImageBinding> {
-        val images = filterRemoteReferenceUrls(styleImages)
-        require(images.size == styleImages.map(String::trim).distinct().size) { "画风图尚未上传" }
+    private fun assetReferences(
+        subject: ComicImageBinding,
+        styleImages: List<String>,
+        allowLocal: Boolean = false
+    ): List<ComicImageBinding> {
+        fun usable(path: String): Boolean = path.isNotBlank() && (
+            path.startsWith("https://", ignoreCase = true) ||
+                path.startsWith("http://", ignoreCase = true) ||
+                (allowLocal && File(path.removePrefix("file://")).let { it.isFile && it.length() > 0L })
+            )
+        val cleanStyles = styleImages.map(String::trim).distinct().filter(::usable)
+        if (!allowLocal) {
+            require(cleanStyles.size == styleImages.map(String::trim).distinct().size) { "画风图尚未上传" }
+        }
         return buildList {
-            if (filterRemoteReferenceUrls(listOf(subject.path)).isNotEmpty()) add(subject.copy(path = subject.path.trim()))
-            images.forEach { add(ComicImageBinding.style(it)) }
+            if (usable(subject.path.trim())) add(subject.copy(path = subject.path.trim()))
+            cleanStyles.forEachIndexed { idx, path -> add(ComicImageBinding.style(path, isPrimary = idx == 0)) }
         }
     }
 
@@ -142,21 +154,38 @@ class ImageGenerationService(
         styleImageUrls: List<String> = emptyList()
     ): ImageGenerationResult {
         val prompt = buildCharacterPortraitPrompt(character, project, customNegativePrompt)
-        val refs = assetReferences(ComicImageBinding.character(character.referenceImageUrl, character.name), styleImageUrls)
-        val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
-        return generateKeyframe(
-            config = config,
-            prompt = assetPrompt(prompt, refs),
-            shotLabel = "角色定妆 · $displayName",
-            outputName = outputFileName,
-            accentColor = character.accentColor,
-            secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refs.map { it.path }.distinct(),
-            strictReferences = refs.isNotEmpty(),
-            aspectRatio = project.aspectRatio,
-            seed = seed,
-            negativePrompt = customNegativePrompt
+        val refs = assetReferences(
+            subject = ComicImageBinding.character(character.referenceImageUrl, character.name),
+            styleImages = styleImageUrls,
+            allowLocal = config.usesLocalAssetUpload()
         )
+        val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
+        val request: suspend () -> ImageGenerationResult = {
+            generateKeyframe(
+                config = config,
+                prompt = assetPrompt(prompt, refs),
+                shotLabel = "角色定妆 · $displayName",
+                outputName = outputFileName,
+                accentColor = character.accentColor,
+                secondaryColor = project.coverColorEnd,
+                referenceImageUrls = refs.map { it.path }.distinct(),
+                strictReferences = refs.isNotEmpty(),
+                aspectRatio = project.aspectRatio,
+                seed = seed,
+                negativePrompt = customNegativePrompt
+            )
+        }
+        return if (config.usesLocalAssetUpload()) {
+            withContext(
+                ComfyUiPanelContext(
+                    characterNames = listOfNotNull(character.name.trim().takeIf(String::isNotEmpty)),
+                    bindings = refs,
+                    filenamePrefix = "huangguo_char"
+                )
+            ) { request() }
+        } else {
+            request()
+        }
     }
 
     suspend fun generateCharacterTurnaroundSheet(
@@ -175,9 +204,7 @@ class ImageGenerationService(
             storyBibleNotes = storyBibleNotes,
             customNegativePrompt = customNegativePrompt
         )
-        val useRemote = config.providerType != ImageProviderType.LOCAL_KEYFRAME &&
-            config.apiKey.isNotBlank() &&
-            config.baseUrl.isNotBlank()
+        val useRemote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.isReadyForRemote()
 
         if (!useRemote) {
             renderLocalTurnaroundSheet(
@@ -188,7 +215,11 @@ class ImageGenerationService(
             )
             Result.success(outputFile)
         } else {
-            val refs = assetReferences(ComicImageBinding.character(character.referenceImageUrl, character.name), styleImageUrls)
+            val refs = assetReferences(
+                subject = ComicImageBinding.character(character.referenceImageUrl, character.name),
+                styleImages = styleImageUrls,
+                allowLocal = config.usesLocalAssetUpload()
+            )
             val prompt = assetPrompt(description, refs)
             val refUrls = refs.map { it.path }.distinct()
             val resolvedSize = resolveEffectiveSize(config, ComicAspectRatio.LANDSCAPE_16_9.ratio)
@@ -217,6 +248,23 @@ class ImageGenerationService(
                         seed = seed,
                         negativePrompt = customNegativePrompt
                     )
+                    ImageProviderType.COMFYUI -> withContext(
+                        ComfyUiPanelContext(
+                            characterNames = listOfNotNull(character.name.trim().takeIf(String::isNotEmpty)),
+                            bindings = refs,
+                            filenamePrefix = "huangguo_turnaround"
+                        )
+                    ) {
+                        generateViaComfyUi(
+                            config = effectiveConfig,
+                            prompt = prompt,
+                            negativePrompt = customNegativePrompt,
+                            outputFile = outputFile,
+                            referenceImageUrls = refUrls,
+                            bindings = refs,
+                            seed = seed
+                        )
+                    }
                     ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
                         outputFile = outputFile,
                         character = character,
@@ -289,21 +337,37 @@ class ImageGenerationService(
         styleImageUrls: List<String> = emptyList()
     ): ImageGenerationResult {
         val prompt = buildSceneConceptArtPrompt(scene, project, customNegativePrompt)
-        val refs = assetReferences(ComicImageBinding.scene(scene.referenceImageUrl, scene.name), styleImageUrls)
-        val displayName = scene.name.trim().ifBlank { "未命名场景" }
-        return generateKeyframe(
-            config = config,
-            prompt = assetPrompt(prompt, refs),
-            shotLabel = "场景概念 · $displayName",
-            outputName = outputFileName,
-            accentColor = project.coverColorStart,
-            secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refs.map { it.path }.distinct(),
-            strictReferences = refs.isNotEmpty(),
-            aspectRatio = project.aspectRatio,
-            seed = seed,
-            negativePrompt = customNegativePrompt
+        val refs = assetReferences(
+            subject = ComicImageBinding.scene(scene.referenceImageUrl, scene.name),
+            styleImages = styleImageUrls,
+            allowLocal = config.usesLocalAssetUpload()
         )
+        val displayName = scene.name.trim().ifBlank { "未命名场景" }
+        val request: suspend () -> ImageGenerationResult = {
+            generateKeyframe(
+                config = config,
+                prompt = assetPrompt(prompt, refs),
+                shotLabel = "场景概念 · $displayName",
+                outputName = outputFileName,
+                accentColor = project.coverColorStart,
+                secondaryColor = project.coverColorEnd,
+                referenceImageUrls = refs.map { it.path }.distinct(),
+                strictReferences = refs.isNotEmpty(),
+                aspectRatio = project.aspectRatio,
+                seed = seed,
+                negativePrompt = customNegativePrompt
+            )
+        }
+        return if (config.usesLocalAssetUpload() && refs.isNotEmpty()) {
+            withContext(
+                ComfyUiPanelContext(
+                    bindings = refs,
+                    filenamePrefix = "huangguo_scene"
+                )
+            ) { request() }
+        } else {
+            request()
+        }
     }
 
     fun buildCharacterPortraitPrompt(
@@ -458,7 +522,7 @@ class ImageGenerationService(
                 ?: ComicAspectRatio.fromRatio(ratio).isLandscape }
             ?: true
 
-        if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
+        if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || !effectiveConfig.isReadyForRemote()) {
             renderLocalKeyframe(
                 outputFile = outputFile,
                 prompt = prompt,
@@ -475,6 +539,7 @@ class ImageGenerationService(
             )
         }
 
+        val cappedRemoteRefs = remoteRefUrls.take(effectiveConfig.effectiveReferenceLimit().coerceAtLeast(1))
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
@@ -483,7 +548,7 @@ class ImageGenerationService(
                         "$prompt. Avoid: ${negativePrompt.trim()}"
                     } else prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = remoteRefUrls,
+                    referenceImageUrls = cappedRemoteRefs,
                     strictReferences = strictReferences,
                     seed = seed
                 )
@@ -491,10 +556,19 @@ class ImageGenerationService(
                     config = effectiveConfig,
                     prompt = prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = remoteRefUrls,
+                    referenceImageUrls = cappedRemoteRefs,
                     strictReferences = strictReferences,
                     seed = seed,
                     negativePrompt = negativePrompt
+                )
+                ImageProviderType.COMFYUI -> generateViaComfyUi(
+                    config = effectiveConfig,
+                    prompt = prompt,
+                    negativePrompt = negativePrompt,
+                    outputFile = outputFile,
+                    referenceImageUrls = referenceImageUrls,
+                    bindings = coroutineContext[ComfyUiPanelContext]?.bindings.orEmpty(),
+                    seed = seed
                 )
                 ImageProviderType.LOCAL_KEYFRAME -> {
                     renderLocalKeyframe(
@@ -541,10 +615,15 @@ class ImageGenerationService(
         val maskRatio = localMask?.let { ComicRegionMaskCompositor.maskSelectionRatio(it) }
         val fullFrame = maskRatio != null && maskRatio <= 0f
         val maskNativeCapable = (
-            effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT ||
-                effectiveConfig.providerType == ImageProviderType.DASHSCOPE_WANX_IMG
+            (
+                (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT ||
+                    effectiveConfig.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) &&
+                    effectiveConfig.apiKey.isNotBlank()
+                ) || (
+                effectiveConfig.providerType == ImageProviderType.COMFYUI &&
+                    effectiveConfig.isReadyForRemote()
+                )
             ) &&
-            effectiveConfig.apiKey.isNotBlank() &&
             localOriginal != null &&
             localMask != null &&
             maskRatio != null &&
@@ -569,6 +648,19 @@ class ImageGenerationService(
                             maskImageFile = localMask!!,
                             seed = seed,
                             negativePrompt = negativePrompt
+                        )
+                        ImageProviderType.COMFYUI -> generateViaComfyUi(
+                            config = effectiveConfig,
+                            prompt = combinedPrompt,
+                            negativePrompt = negativePrompt,
+                            outputFile = outputFile,
+                            referenceImageUrls = referenceImageUrls,
+                            bindings = coroutineContext[ComfyUiPanelContext]?.bindings.orEmpty(),
+                            seed = seed,
+                            originalImageFile = localOriginal!!,
+                            maskImageFile = localMask!!,
+                            denoise = 0.78,
+                            requireInpaint = true
                         )
                         else -> generateViaOpenAiCompatEdit(
                             config = effectiveConfig,
@@ -599,7 +691,8 @@ class ImageGenerationService(
             maskNativeFallbackReason = when {
                 fullFrame -> "未检测到有效涂抹选区，按整图重绘处理"
                 effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT &&
-                    effectiveConfig.providerType != ImageProviderType.DASHSCOPE_WANX_IMG -> "当前模型仅支持参考图引导重绘"
+                    effectiveConfig.providerType != ImageProviderType.DASHSCOPE_WANX_IMG &&
+                    effectiveConfig.providerType != ImageProviderType.COMFYUI -> "当前模型仅支持参考图引导重绘"
                 localOriginal == null || localMask == null -> "缺少本地原图或蒙版，使用参考图重绘"
                 maskRatio == null -> "蒙版无法解码，使用参考图重绘"
                 else -> "当前模型未启用蒙版原生编辑，使用参考图重绘"
@@ -609,7 +702,9 @@ class ImageGenerationService(
         if (!referenceFallbackBlockedReason.isNullOrBlank()) {
             throw AdapterException(0, referenceFallbackBlockedReason)
         }
-        val originalRef = originalReferenceUrl.trim().takeIf { it.isNotEmpty() }
+        val originalRef = originalReferenceUrl.trim()
+            .ifBlank { if (effectiveConfig.usesLocalAssetUpload()) localOriginal?.absolutePath.orEmpty() else "" }
+            .takeIf { it.isNotEmpty() }
             ?: throw AdapterException(0, "缺少原图参考地址，未执行参考重绘，请检查图床配置")
 
         val refs = buildList {
@@ -725,6 +820,147 @@ class ImageGenerationService(
     }
 
     private class MaskEditUnsupportedException(message: String) : Exception(message)
+
+    private suspend fun generateViaComfyUi(
+        config: ImageModelConfig,
+        prompt: String,
+        negativePrompt: String,
+        outputFile: File,
+        referenceImageUrls: List<String>,
+        bindings: List<ComicImageBinding>,
+        seed: Long?,
+        originalImageFile: File? = null,
+        maskImageFile: File? = null,
+        denoise: Double? = null,
+        requireInpaint: Boolean = false
+    ): GeneratedKeyframeResult {
+        val panelCtx = coroutineContext[ComfyUiPanelContext]
+        val effectiveBindings = bindings.ifEmpty {
+            panelCtx?.bindings.orEmpty().ifEmpty {
+                referenceImageUrls.map(String::trim).filter(String::isNotEmpty).distinct().map {
+                    ComicImageBinding(it, "参考图")
+                }
+            }
+        }
+        val uploadedCache = mutableMapOf<String, String>()
+        suspend fun uploadRef(rawPath: String): String? {
+            val clean = rawPath.trim()
+            if (clean.isEmpty()) return null
+            uploadedCache[clean]?.let { return it }
+            val isRemote = clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)
+            val tempDownload: File? = if (isRemote) {
+                downloadComfyTempReference(clean)
+            } else null
+            val localFile = tempDownload ?: File(clean.removePrefix("file://"))
+            return try {
+                if (!localFile.isFile || localFile.length() == 0L) return null
+                val uploaded = comfyClient.uploadImage(config, localFile).wireImageName()
+                uploadedCache[clean] = uploaded
+                uploaded
+            } finally {
+                tempDownload?.delete()
+            }
+        }
+
+        val controlNetName = if (config.comfyUi.controlNet.enabled) {
+            ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
+                ?.let { uploadRef(it) }
+        } else null
+
+        val ipAdapterNames = if (config.comfyUi.ipAdapter.enabled) {
+            ComfyUiWorkflowBuilder.selectIpAdapterReferencePaths(effectiveBindings, config.comfyUi.ipAdapter.maxImages)
+                .mapNotNull { uploadRef(it) }
+                .distinct()
+        } else emptyList()
+
+        val validOrig = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
+        val validMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
+        var normalizedMaskTemp: File? = null
+        val (origName, maskName) = try {
+            if (validOrig != null && validMask != null) {
+                // Normalize raw transparent/colored brush masks into an opaque red-channel PNG aligned to originalFile.
+                normalizedMaskTemp = withContext(Dispatchers.IO) {
+                    keyframesDir.mkdirs()
+                    val temp = File.createTempFile(".comfy_mask_", ".png", keyframesDir)
+                    ComicRegionMaskCompositor.prepareReferenceMask(validOrig, validMask, temp)
+                        ?: run {
+                            temp.delete()
+                            null
+                        }
+                }
+                if (normalizedMaskTemp == null) {
+                    if (requireInpaint) {
+                        throw MaskEditUnsupportedException("蒙版无法标准化为 ComfyUI 通道格式")
+                    }
+                    null to null
+                } else {
+                    val oName = comfyClient.uploadImage(config, validOrig).wireImageName()
+                    val mName = comfyClient.uploadImage(config, normalizedMaskTemp!!).wireImageName()
+                    oName to mName
+                }
+            } else {
+                if (requireInpaint) {
+                    throw MaskEditUnsupportedException("缺少原图或蒙版文件，无法执行 ComfyUI 原生局部重绘")
+                }
+                null to null
+            }
+        } finally {
+            normalizedMaskTemp?.delete()
+        }
+
+        val compiled = ComfyUiWorkflowBuilder.compile(
+            ComfyUiPromptRequest(
+                config = config.comfyUi,
+                modelName = config.modelName,
+                positivePrompt = prompt,
+                negativePrompt = negativePrompt,
+                size = config.size,
+                seed = seed,
+                panelIndex = panelCtx?.panelIndex ?: 0,
+                characterNames = panelCtx?.characterNames.orEmpty(),
+                filenamePrefix = panelCtx?.filenamePrefix ?: "huangguo_comic",
+                controlNetImageName = controlNetName,
+                ipAdapterImageNames = ipAdapterNames,
+                originalImageName = origName,
+                maskImageName = maskName,
+                denoise = denoise
+            )
+        )
+        if (requireInpaint && "Inpaint" !in compiled.appliedFeatures) {
+            val detail = compiled.notices.joinToString("；").ifBlank { "工作流不支持 Inpaint 节点注入" }
+            throw MaskEditUnsupportedException(detail)
+        }
+        return comfyClient.generate(config, compiled, outputFile)
+    }
+
+    private suspend fun downloadComfyTempReference(url: String): File = withContext(Dispatchers.IO) {
+        keyframesDir.mkdirs()
+        val ext = when {
+            url.contains(".jpg", ignoreCase = true) || url.contains(".jpeg", ignoreCase = true) -> ".jpg"
+            url.contains(".webp", ignoreCase = true) -> ".webp"
+            else -> ".png"
+        }
+        val tmp = File.createTempFile(".comfy_ref_", ext, keyframesDir)
+        try {
+            val request = support.sameOriginRequestBuilder(url).get().build()
+            support.executeCancellable(request, support.httpClient) { resp ->
+                if (!resp.isSuccessful) {
+                    throw AdapterException(resp.code, "下载参考图失败 HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw AdapterException(resp.code, "参考图响应为空")
+                if (tmp.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
+                    throw AdapterException(resp.code, "参考图内容为空")
+                }
+            }
+            if (com.huangguo.drama.comic.ComicExporter.imageExtension(tmp) == null) {
+                throw AdapterException(200, "下载的参考图不是有效的 PNG/JPG/WEBP 图片")
+            }
+            tmp
+        } catch (err: Exception) {
+            tmp.delete()
+            throw err
+        }
+    }
 
     private fun openAiImagesEndpoint(normalizedBase: String, leaf: String): String {
         val cleanBase = normalizedBase.trimEnd('/')

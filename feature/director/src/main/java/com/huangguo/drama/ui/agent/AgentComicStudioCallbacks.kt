@@ -96,5 +96,8 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     onSharePublicationExport = { path -> openPublicationExport(path, share = true) },
     onExportPublishBundle = { expected, action, config -> exportPublishBundle(expected, action, config) },
     onUpdateContinuity = { expected, notes -> updateContinuity(expected, notes) },
+    onUpdateEndSnapshot = { expected, notes, snapshot, snapshotChanged ->
+        updateContinuityAndSnapshot(expected, notes, snapshot, snapshotChanged)
+    },
     onCleanupOldPanelRevisions = { chapterId, keepLatestCount -> cleanupOldPanelRevisions(chapterId, keepLatestCount) }
 )

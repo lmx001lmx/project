@@ -44,7 +44,13 @@ fun validVisualScope(scope: String): Boolean = try {
     true
 } catch (_: IllegalArgumentException) { false }
 
+internal fun matchesVisualScope(scope: String, chapterNo: Int, panelNo: Int): Boolean =
+    scope.isNotBlank() && runCatching { scope.visualRank(chapterNo, panelNo) > 0 }.getOrDefault(false)
+
 fun ComicBibleState.validateVisualSettings() {
+    require(maxReferenceImages in 0..ComicBibleState.MAX_REFERENCE_IMAGES_LIMIT) {
+        "参考图预算上限需在 0–${ComicBibleState.MAX_REFERENCE_IMAGES_LIMIT} 张之间"
+    }
     characters.forEach { entry -> entry.outfits.forEach { it.scope.visualRanges() } }
     props.forEach { it.scope.visualRanges() }
     stylePacks.forEach {
@@ -60,24 +66,111 @@ fun ComicBibleState?.sharedAssetStyle(): ComicStylePack? =
     this?.stylePacks?.firstOrNull { it.enabled && it.scope.isBlank() }
 
 /** Keep the purpose with its source until final upload and deduplication. */
-enum class ComicReferenceKind { STYLE, CHARACTER, PREVIOUS, SCENE, OTHER }
+enum class ComicReferenceKind {
+    STYLE, CHARACTER, PREVIOUS, SCENE, OTHER, PROP, CROSS_CHAPTER;
+
+    fun reviewOrder(): Int = when (this) {
+        STYLE -> 0
+        CHARACTER -> 1
+        PREVIOUS -> 2
+        CROSS_CHAPTER -> 3
+        SCENE -> 4
+        PROP -> 5
+        OTHER -> 99
+    }
+}
 
 data class ComicImageBinding(
     val path: String, val purpose: String,
     val kind: ComicReferenceKind = ComicReferenceKind.OTHER,
-    val subject: String = ""
+    val subject: String = "",
+    val isPrimary: Boolean = true,
+    val mandatory: Boolean = false
 ) {
     companion object {
-        fun style(path: String) = ComicImageBinding(path, "画风参考，仅借鉴线条、明暗、配色和质感，不复制人物与构图", ComicReferenceKind.STYLE)
-        fun character(path: String, name: String) = ComicImageBinding(path, "角色「${name.trim()}」的身份参考，保持五官、发型、体型和服装，不与他人混用", ComicReferenceKind.CHARACTER, name.trim())
-        fun scene(path: String, name: String) = ComicImageBinding(path, "场景「${name.trim()}」的空间布局与环境参考", ComicReferenceKind.SCENE)
+        fun style(path: String, isPrimary: Boolean = true) =
+            ComicImageBinding(path, "画风参考，仅借鉴线条、明暗、配色和质感，不复制人物与构图", ComicReferenceKind.STYLE, isPrimary = isPrimary)
+        fun character(path: String, name: String, isPrimary: Boolean = true) =
+            ComicImageBinding(path, "角色「${name.trim()}」的身份参考，保持五官、发型、体型和服装，不与他人混用", ComicReferenceKind.CHARACTER, name.trim(), isPrimary = isPrimary)
+        fun scene(path: String, name: String, isPrimary: Boolean = true) =
+            ComicImageBinding(path, "场景「${name.trim()}」的空间布局与环境参考", ComicReferenceKind.SCENE, name.trim(), isPrimary = isPrimary)
+        fun prop(path: String, name: String) =
+            ComicImageBinding(path, "道具「${name.trim()}」的造型与材质参考", ComicReferenceKind.PROP, name.trim(), isPrimary = true)
+        fun crossChapter(path: String, chapterNumber: Int) =
+            ComicImageBinding(path, "上一话（第${chapterNumber}话）尾格衔接参考，延续角色造型、伤势、光影与氛围，按当前分镜绘制新动作", ComicReferenceKind.CROSS_CHAPTER, isPrimary = true)
+        fun mandatory(path: String, purpose: String) =
+            ComicImageBinding(path, purpose, ComicReferenceKind.OTHER, isPrimary = true, mandatory = true)
     }
+}
+
+data class ComicReferenceBudgetResult(
+    val bindings: List<ComicImageBinding>,
+    val droppedBindings: List<ComicImageBinding>,
+    val limit: Int
+)
+
+/**
+ * Deduplicate identical paths and trim non-mandatory references to [maxImages] by priority:
+ * mandatory edit inputs > primary style > primary character > previous panel >
+ * cross-chapter anchor > prop > primary scene > extra style > extra character angles >
+ * extra scene angles > other. Preserves the relative order of kept slots so prompt
+ * numbering stays aligned with the final uploaded images.
+ */
+fun List<ComicImageBinding>.applyReferenceBudget(maxImages: Int): ComicReferenceBudgetResult {
+    val clean = filter { it.path.isNotBlank() }.map { it.copy(path = it.path.trim()) }
+    if (clean.isEmpty()) return ComicReferenceBudgetResult(emptyList(), emptyList(), maxImages.coerceAtLeast(0))
+
+    val safeLimit = maxImages.coerceAtLeast(0)
+    fun bindingRank(b: ComicImageBinding): Int = when {
+        b.mandatory -> 0
+        b.kind == ComicReferenceKind.STYLE && b.isPrimary -> 1
+        b.kind == ComicReferenceKind.CHARACTER && b.isPrimary -> 2
+        b.kind == ComicReferenceKind.PREVIOUS -> 3
+        b.kind == ComicReferenceKind.CROSS_CHAPTER -> 4
+        b.kind == ComicReferenceKind.PROP -> 5
+        b.kind == ComicReferenceKind.SCENE && b.isPrimary -> 6
+        b.kind == ComicReferenceKind.STYLE -> 7
+        b.kind == ComicReferenceKind.CHARACTER -> 8
+        b.kind == ComicReferenceKind.SCENE -> 9
+        else -> 10
+    }
+
+    data class SlotInfo(val path: String, val firstIndex: Int, val bestRank: Int, val mandatory: Boolean)
+
+    val byPath = linkedMapOf<String, SlotInfo>()
+    clean.forEachIndexed { index, binding ->
+        val existing = byPath[binding.path]
+        val rank = bindingRank(binding)
+        if (existing == null) {
+            byPath[binding.path] = SlotInfo(binding.path, index, rank, binding.mandatory)
+        } else {
+            byPath[binding.path] = existing.copy(
+                bestRank = minOf(existing.bestRank, rank),
+                mandatory = existing.mandatory || binding.mandatory
+            )
+        }
+    }
+
+    val slots = byPath.values.toList()
+    val mandatoryPaths = slots.filter { it.mandatory }.map { it.path }.toSet()
+    val optionalBudget = (safeLimit - mandatoryPaths.size).coerceAtLeast(0)
+    val keptOptionalPaths = slots
+        .filterNot { it.mandatory }
+        .sortedWith(compareBy<SlotInfo> { it.bestRank }.thenBy { it.firstIndex })
+        .take(optionalBudget)
+        .map { it.path }
+        .toSet()
+    val keptPaths = mandatoryPaths + keptOptionalPaths
+
+    val kept = clean.filter { it.path in keptPaths }
+    val dropped = clean.filter { it.path !in keptPaths }
+    return ComicReferenceBudgetResult(kept, dropped, safeLimit)
 }
 
 /** The target is always first. Prefer one angle per actor and one image per other category. */
 fun List<ComicImageBinding>.reviewReferences(target: String): List<ComicImageBinding> = asSequence()
     .filter { it.kind != ComicReferenceKind.OTHER && it.path.isNotBlank() && it.path != target }
-    .sortedBy { it.kind.ordinal }
+    .sortedWith(compareBy<ComicImageBinding> { it.kind.reviewOrder() }.thenByDescending { it.isPrimary })
     .distinctBy { it.kind to it.subject }
     .distinctBy { it.path }
     .take(4).toList()
@@ -127,7 +220,11 @@ fun ComicCharacterBibleEntry.outfitAt(chapterNo: Int, panelNo: Int): ComicCharac
         .maxByOrNull { it.scope.visualRank(chapterNo, panelNo) } ?: defaultOutfit()
 }
 
-fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel): ComicPanelReferences {
+fun ComicBibleState?.referencesFor(
+    chapter: ComicChapter,
+    panel: ComicPanel,
+    previousChapter: ComicChapter? = null
+): ComicPanelReferences {
     if (this == null) return ComicPanelReferences(null)
     val chapterNo = chapter.parentChapterNumber ?: chapter.chapterNumber
     val panelNo = panel.panelIndex + 1
@@ -147,8 +244,8 @@ fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel): Co
     val instructions = mutableListOf<String>()
     val style = stylePacks.filter { it.enabled && rank(it.scope) >= 0 }.maxByOrNull { rank(it.scope) }
     style?.let {
-        it.images.map(String::trim).filter(String::isNotEmpty).forEach { path ->
-            bindings += ComicImageBinding.style(path)
+        it.images.map(String::trim).filter(String::isNotEmpty).forEachIndexed { idx, path ->
+            bindings += ComicImageBinding.style(path, isPrimary = idx == 0)
         }
         instructions += "画风锁定：${it.prompt.trim().ifBlank { "遵循所选画风的线条和明暗" }}"
     }
@@ -159,15 +256,31 @@ fun ComicBibleState?.referencesFor(chapter: ComicChapter, panel: ComicPanel): Co
             panel.visualPrompt.contains(name, true) || scene?.propsList?.any { it.trim().equals(name, true) } == true
         if (use) {
             val path = prop.referenceImagePath.trim()
-            if (path.isNotEmpty()) bindings += ComicImageBinding(path, "道具「$name」的造型与材质参考")
+            if (path.isNotEmpty()) bindings += ComicImageBinding.prop(path, name)
             instructions += "道具锁定[$name] ${prop.prompt.trim()}"
         }
     }
+    var addedPreviousPanel = false
     if (usePreviousPanel) {
         val previous = chapter.panels.singleOrNull { it.panelIndex == panel.panelIndex - 1 }
         if (previous != null && !previous.needsRedraw && previous.hasReadableImage()) {
             bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
+            addedPreviousPanel = true
         }
+    }
+    if (useCrossChapterReference && previousChapter != null) {
+        if (!addedPreviousPanel && panel.panelIndex == 0) {
+            val anchorPath = ComicContinuity.resolveAnchorImagePath(previousChapter)
+            if (anchorPath.isNotEmpty()) {
+                bindings += ComicImageBinding.crossChapter(anchorPath, previousChapter.chapterNumber)
+            }
+        }
+        instructions += ComicContinuity.snapshotInstructionsForPanel(
+            panel = panel,
+            previousSnapshot = previousChapter.endSnapshot,
+            isOpeningPanel = panel.panelIndex == 0,
+            previousContinuityNotes = previousChapter.continuityNotes
+        )
     }
     return ComicPanelReferences(copy(characters = resolved), bindings, instructions, style != null,
         style?.let { ComicStyleSnapshot(it.name.trim(), it.prompt.trim()) })

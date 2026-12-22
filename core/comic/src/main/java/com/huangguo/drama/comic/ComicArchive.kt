@@ -16,7 +16,8 @@ internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): 
         exportedStripPaths = exportedStripPaths.map(::output),
         exportedCoverPath = output(exportedCoverPath),
         exportedPdfPath = output(exportedPdfPath),
-        exportedCbzPath = output(exportedCbzPath)
+        exportedCbzPath = output(exportedCbzPath),
+        endSnapshot = endSnapshot?.copy(anchorImagePath = media(endSnapshot.anchorImagePath))
     )
 }
 

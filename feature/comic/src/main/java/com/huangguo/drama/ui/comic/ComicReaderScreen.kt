@@ -786,51 +786,18 @@ fun ComicReaderScreen(
     }
 
     if (showContinuityDialog) {
-        var draft by remember(chapter.id, chapter.contentVersion) { mutableStateOf(chapter.continuityNotes) }
-        val overLimit = draft.length > 200
-        AlertDialog(
-            onDismissRequest = { if (!isBusy) showContinuityDialog = false },
-            containerColor = HuangguoColors.SurfaceCard,
-            title = { Text("章节承接设定", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "记录本章结束时的角色状态、伤势、道具与场景变化（限 200 字），供下一章生成时保持连贯。",
-                        fontSize = 12.5.sp,
-                        color = HuangguoColors.TextMuted
-                    )
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                        maxLines = 6,
-                        isError = overLimit,
-                        colors = warmPaperFieldColors(),
-                        supportingText = {
-                            Text(
-                                text = "${draft.length}/200",
-                                fontSize = 11.sp,
-                                color = if (overLimit) HuangguoColors.ErrorInk else HuangguoColors.TextMuted
-                            )
-                        }
-                    )
+        ComicContinuityDialog(
+            chapter = chapter,
+            isBusy = isBusy,
+            loadBible = studioCallbacks.loadComicBible,
+            onDismiss = { showContinuityDialog = false },
+            onSave = { notes, snapshot, snapshotChanged ->
+                showContinuityDialog = false
+                if (snapshotChanged) {
+                    studioCallbacks.onUpdateEndSnapshot(chapter, notes, snapshot, true)
+                } else {
+                    studioCallbacks.onUpdateContinuity(chapter, notes)
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !isBusy && !overLimit,
-                    onClick = {
-                        showContinuityDialog = false
-                        studioCallbacks.onUpdateContinuity(chapter, draft)
-                    }
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !isBusy,
-                    onClick = { showContinuityDialog = false }
-                ) { Text("取消") }
             }
         )
     }

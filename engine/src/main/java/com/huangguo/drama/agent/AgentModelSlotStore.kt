@@ -788,7 +788,7 @@ class AgentModelSlotStore(
         providerMatches: Boolean,
         existingApiKey: String
     ): String {
-        if (!profile.requiresApiKey) return ""
+        if (!profile.requiresApiKey && profile.providerKind != AgentProviderKind.COMFYUI) return ""
         val cleanAlias = profile.apiKeyAlias.trim()
         val slotKey = getApiKey(cleanAlias).trim()
         if (slotKey.isNotEmpty()) return slotKey
@@ -1104,12 +1104,14 @@ class AgentModelSlotStore(
     private fun mapImageProviderKind(type: ImageProviderType): AgentProviderKind = when (type) {
         ImageProviderType.OPENAI_COMPAT -> AgentProviderKind.OPENAI_COMPATIBLE
         ImageProviderType.DASHSCOPE_WANX_IMG -> AgentProviderKind.DASHSCOPE_WANX
+        ImageProviderType.COMFYUI -> AgentProviderKind.COMFYUI
         ImageProviderType.LOCAL_KEYFRAME -> AgentProviderKind.LOCAL_BUILTIN
     }
 
     private fun toLegacyImageProviderType(kind: AgentProviderKind): ImageProviderType = when (kind) {
         AgentProviderKind.LOCAL_BUILTIN -> ImageProviderType.LOCAL_KEYFRAME
         AgentProviderKind.DASHSCOPE_WANX -> ImageProviderType.DASHSCOPE_WANX_IMG
+        AgentProviderKind.COMFYUI -> ImageProviderType.COMFYUI
         else -> ImageProviderType.OPENAI_COMPAT
     }
 

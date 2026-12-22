@@ -213,7 +213,7 @@ fun ComicBibleSheet(
                         }
                         items(labels.size) { index ->
                             TextButton(onClick = {
-                                scope.launch { editorList.scrollToItem(index + if (tabIndex == 3) 4 else 3) }
+                                scope.launch { editorList.scrollToItem(index + if (tabIndex == 3) 7 else 6) }
                             }, modifier = Modifier.fillMaxWidth()) { Text(labels[index]) }
                         }
                     }
@@ -262,6 +262,66 @@ fun ComicBibleSheet(
                         }
                         Text("全书生图时按格顺序绘制，向生图服务提供同话上一格的底图。首格或上一格不可用时跳过。",
                             fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("跨话衔接上一话尾格与状态快照", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Switch(
+                                checked = state.useCrossChapterReference,
+                                onCheckedChange = { state = state.copy(useCrossChapterReference = it) }
+                            )
+                        }
+                        Text("新话开篇自动参考上一话尾格锚点图，并注入角色服装/伤势/情绪/持物与场景光影快照，避免跨话断裂。",
+                            fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
+                    item {
+                        val currentLimit = state.effectiveMaxReferenceImages()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("单格参考图预算上限", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${currentLimit} 张",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0, 1, 2, 3, 4, 6, 8).forEach { count ->
+                                    val selected = currentLimit == count
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.InsetSurface)
+                                            .border(
+                                                1.dp,
+                                                if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable { state = state.copy(maxReferenceImages = count) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = if (count == 0) "关闭" else "${count} 张",
+                                            color = if (selected) Color.White else HuangguoColors.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                "超限时按优先级自动去重裁剪：强制锚点 > 主画风 > 主角色 > 上一格 > 跨话尾格 > 道具 > 场景（实际还会受生图后端上限约束，云端最多 4 张，ComfyUI 最高 8 张）。",
+                                fontSize = 11.5.sp,
+                                color = HuangguoColors.TextMuted
+                            )
+                        }
                     }
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {

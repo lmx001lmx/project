@@ -1918,6 +1918,28 @@ class NovelAgentClient(
                 message = "本地免费演练引擎就绪（免 API Key）"
             )
         }
+        if (providerKind == AgentProviderKind.COMFYUI) {
+            val cleanUrl = baseUrl.trim().trimEnd('/')
+            if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+                return AgentProviderProbeResult(ok = false, message = "请填写以 http:// 或 https:// 开头的 ComfyUI 地址")
+            }
+            val startedAt = System.currentTimeMillis()
+            val probe = com.huangguo.drama.data.remote.ComfyUiImageClient(
+                com.huangguo.drama.data.remote.HttpAdapterSupport(httpClient)
+            )
+                .probe(
+                    com.huangguo.drama.domain.model.ImageModelConfig(
+                        providerType = com.huangguo.drama.domain.model.ImageProviderType.COMFYUI,
+                        baseUrl = cleanUrl,
+                        apiKey = apiKey.trim()
+                    )
+                )
+            return AgentProviderProbeResult(
+                ok = probe.success,
+                latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L),
+                message = if (probe.success) probe.message else "ComfyUI 连接失败：${probe.message}"
+            )
+        }
         if (providerKind !in setOf(AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.ANTHROPIC, AgentProviderKind.GEMINI)) {
             return AgentProviderProbeResult(false, message = "此供应商不支持模型列表探测，请手动填写模型 ID")
         }

@@ -427,7 +427,8 @@ data class ComicChapter(
     // Key presence means marked, even if the optional annotation is empty. Not a quality verdict.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val repairNotes: Map<String, String> = emptyMap(),
     // Explicit panel ID -> Room shot ID; never infer a permanent link from position.
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val shotLinks: Map<String, String> = emptyMap()
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val shotLinks: Map<String, String> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val endSnapshot: ComicChapterEndSnapshot? = null
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 
@@ -455,6 +456,7 @@ data class ComicChapter(
         addAll(exportedStripPaths)
         add(exportedPdfPath)
         add(exportedCbzPath)
+        endSnapshot?.anchorImagePath?.let(::add)
     }.filter { it.isNotBlank() }
 
     fun hasCompleteLayout(): Boolean = !truncated && panels.isNotEmpty() && panels.none { it.id.isBlank() } &&

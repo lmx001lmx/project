@@ -177,6 +177,60 @@ class ComicBookStore(
         pushUndoAndWriteLocked(file, live, live.copy(continuityNotes = notes.trim(), updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)), "修改章末承接设定")
     }
 
+    fun updateEndSnapshot(
+        expected: ComicChapter,
+        snapshot: ComicChapterEndSnapshot?,
+        manuallyEdited: Boolean = true
+    ): ComicChapter = lock.withLock {
+        val file = chapterJsonFile(expected.projectId, expected.id)
+        val live = checkNotNull(readChapterLocked(file)) { "漫画话次已删除" }
+        check(matchesExpectedChapter(live, expected)) { "漫画版本已变化，请重新核对话末状态快照" }
+        val normalized = snapshot?.normalized()?.copy(manuallyEdited = manuallyEdited)?.let { snap ->
+            if (snap.updatedAtMs > 0L) snap else snap.copy(updatedAtMs = System.currentTimeMillis())
+        }
+        val comparableLive = live.endSnapshot?.copy(updatedAtMs = 0L)
+        val comparableNew = normalized?.copy(updatedAtMs = 0L)
+        if (comparableLive == comparableNew) return@withLock live
+        pushUndoAndWriteLocked(
+            file,
+            live,
+            live.copy(endSnapshot = normalized, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)),
+            if (manuallyEdited) "更新话末状态快照" else "自动记录话末状态快照"
+        )
+    }
+
+    /** Persist an automatically refreshed chapter-end snapshot without pushing an undo frame. */
+    fun recordAutoEndSnapshot(task: Task, snapshot: ComicChapterEndSnapshot): ComicChapter = lock.withLock {
+        checkOwner(task)
+        val live = checkNotNull(readChapterLocked(task.file)) { "漫画话次已删除" }
+        val incoming = snapshot.normalized().let { snap ->
+            if (snap.updatedAtMs > 0L) snap else snap.copy(updatedAtMs = System.currentTimeMillis())
+        }
+        val existing = live.endSnapshot
+        val effective = if (existing?.manuallyEdited == true) {
+            val existingAnchorValid = existing.anchorImagePath.isNotBlank() &&
+                ComicContinuity.isUsableRefPath(existing.anchorImagePath)
+            if (existingAnchorValid || incoming.anchorImagePath.isBlank()) {
+                return@withLock live
+            }
+            existing.copy(
+                anchorPanelId = incoming.anchorPanelId,
+                anchorImagePath = incoming.anchorImagePath,
+                updatedAtMs = incoming.updatedAtMs
+            )
+        } else {
+            incoming
+        }
+        val comparableLive = existing?.copy(updatedAtMs = 0L)
+        val comparableNew = effective.copy(updatedAtMs = 0L)
+        if (comparableLive == comparableNew) return@withLock live
+        writeChapterLocked(
+            task.file,
+            live.copy(endSnapshot = effective, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs)),
+            task = task
+        )
+    }
+
     fun revisePanelSource(expected: ComicChapter, panelId: String, replacement: String): ComicChapter = lock.withLock {
         val file = chapterJsonFile(expected.projectId, expected.id)
         val live = checkNotNull(readChapterLocked(file)) { "漫画话次已删除" }

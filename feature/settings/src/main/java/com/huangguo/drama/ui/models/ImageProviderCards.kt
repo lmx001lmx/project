@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,9 +29,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.remote.ComfyUiWorkflowBuilder
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -84,17 +88,39 @@ internal fun ImageModelConfigCard(
     val credential = remember(imageConfig) { ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType) }
     var useImageArray by remember(imageConfig) { mutableStateOf(imageConfig.useImageArray) }
     var imgSize by remember(imageConfig) { mutableStateOf(imageConfig.size.ifBlank { "720x1280" }) }
-    val draft = imageConfig.copy(providerType = imgProvider, baseUrl = imgBaseUrl.trim(), modelName = imgModel.trim(),
-        apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(), size = imgSize.trim().ifBlank { "720x1280" },
-        useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && useImageArray)
+    var comfyUi by remember(imageConfig) { mutableStateOf(imageConfig.comfyUi) }
+    var costPerCallText by remember(imageConfig) {
+        mutableStateOf(
+            imageConfig.comfyUi.sanitizedCostPerCallCny().takeIf { it > 0.0 }?.toString().orEmpty()
+        )
+    }
+    LaunchedEffect(comfyUi.costPerCallCny) {
+        val currentParsed = costPerCallText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        if (currentParsed != comfyUi.sanitizedCostPerCallCny() && costPerCallText.isNotEmpty() && !costPerCallText.endsWith(".")) {
+            costPerCallText = comfyUi.sanitizedCostPerCallCny().takeIf { it > 0.0 }?.toString().orEmpty()
+        }
+    }
+    val draft = imageConfig.copy(
+        providerType = imgProvider,
+        baseUrl = imgBaseUrl.trim(),
+        modelName = imgModel.trim(),
+        apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(),
+        size = imgSize.trim().ifBlank { "720x1280" },
+        useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && useImageArray,
+        comfyUi = comfyUi
+    )
 
     val imageReadyBadge = when {
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
+        imageConfig.providerType == ImageProviderType.COMFYUI ->
+            if (imageConfig.isReadyForRemote()) "ComfyUI 已配置" else "待填服务地址"
         imageConfig.apiKey.isNotBlank() -> "云端绘图已配置"
         else -> "待填 API Key"
     }
     val imageReadyColor = when {
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> HuangguoColors.MangoGold
+        imageConfig.providerType == ImageProviderType.COMFYUI ->
+            if (imageConfig.isReadyForRemote()) HuangguoColors.EmeraldDone else HuangguoColors.FlameOrange
         imageConfig.apiKey.isNotBlank() -> HuangguoColors.EmeraldDone
         else -> HuangguoColors.FlameOrange
     }
@@ -148,6 +174,7 @@ internal fun ImageModelConfigCard(
                     text = when (p) {
                         ImageProviderType.OPENAI_COMPAT -> "Seedream/Flux (OpenAI兼容)"
                         ImageProviderType.DASHSCOPE_WANX_IMG -> "通义万相生图"
+                        ImageProviderType.COMFYUI -> "ComfyUI 工作流"
                         ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
                     },
                     color = if (active) Color.White else HuangguoColors.TextSecondary,
@@ -167,7 +194,88 @@ internal fun ImageModelConfigCard(
                 )
             }
         }
-        if (imgProvider != ImageProviderType.LOCAL_KEYFRAME) {
+        if (imgProvider == ImageProviderType.COMFYUI) {
+            OutlinedTextField(
+                value = imgBaseUrl,
+                onValueChange = { credential.moveTo(it, imgProvider); imgBaseUrl = it },
+                label = { Text("ComfyUI 服务地址（如 http://127.0.0.1:8188）") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = imgModel,
+                onValueChange = { imgModel = it },
+                label = { Text("默认底模 Checkpoint（如 sd_xl_base_1.0.safetensors，可留空）") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = credential.forConnection(imgBaseUrl, imgProvider),
+                    onValueChange = { credential.edit(imgBaseUrl, it, imgProvider) },
+                    label = { Text("Bearer Token（选填）") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1.5f)
+                )
+                OutlinedTextField(
+                    value = costPerCallText,
+                    onValueChange = { raw ->
+                        costPerCallText = raw
+                        if (raw.isBlank()) {
+                            comfyUi = comfyUi.copy(costPerCallCny = 0.0)
+                        } else {
+                            raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                                comfyUi = comfyUi.copy(costPerCallCny = it)
+                            }
+                        }
+                    },
+                    label = { Text("单张成本 ¥") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text("出图分辨率 (自动按 8 像素对齐)", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("768x1024", "832x1216", "1024x1024", "1216x832").forEach { presetSize ->
+                    val selected = imgSize.equals(presetSize, ignoreCase = true)
+                    Text(
+                        text = presetSize,
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { imgSize = presetSize }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = imgSize,
+                onValueChange = { imgSize = it },
+                label = { Text("自定义分辨率 (如 832x1216)") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            ComfyUiConfigSection(
+                config = comfyUi,
+                onChange = { comfyUi = it },
+                onNotice = onNotice
+            )
+        } else if (imgProvider != ImageProviderType.LOCAL_KEYFRAME) {
             OutlinedTextField(
                 value = imgModel,
                 onValueChange = { imgModel = it },
@@ -241,12 +349,17 @@ internal fun ImageModelConfigCard(
             onClick = {
                 val trimmedUrl = imgBaseUrl.trim()
                 val trimmedModel = imgModel.trim()
-                if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && !isValidHttpUrl(trimmedUrl)) {
-                    onNotice("绘图 Base URL 必须以 http:// 或 https:// 开头")
-                } else if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && trimmedModel.isBlank()) {
-                    onNotice("绘图 Model ID 不能为空")
-                } else {
-                    onSaveImage(draft)
+                val workflowErr = if (imgProvider == ImageProviderType.COMFYUI && comfyUi.workflowJson.isNotBlank()) {
+                    ComfyUiWorkflowBuilder.inspectWorkflow(comfyUi.workflowJson).exceptionOrNull()
+                } else null
+                when {
+                    imgProvider != ImageProviderType.LOCAL_KEYFRAME && !isValidHttpUrl(trimmedUrl) ->
+                        onNotice("绘图 Base URL 必须以 http:// 或 https:// 开头")
+                    imgProvider == ImageProviderType.COMFYUI && workflowErr != null ->
+                        onNotice("工作流模板校验失败：${workflowErr.message ?: "请检查 API 格式 JSON"}")
+                    imgProvider != ImageProviderType.LOCAL_KEYFRAME && imgProvider != ImageProviderType.COMFYUI && trimmedModel.isBlank() ->
+                        onNotice("绘图 Model ID 不能为空")
+                    else -> onSaveImage(draft)
                 }
             },
             modifier = Modifier.fillMaxWidth()

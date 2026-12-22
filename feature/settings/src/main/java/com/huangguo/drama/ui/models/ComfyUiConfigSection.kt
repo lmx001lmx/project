@@ -1,0 +1,562 @@
+package com.huangguo.drama.ui.models
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.remote.ComfyUiWorkflowBuilder
+import com.huangguo.drama.domain.model.ComfyUiConditionSource
+import com.huangguo.drama.domain.model.ComfyUiConfig
+import com.huangguo.drama.domain.model.ComfyUiLoraEntry
+import com.huangguo.drama.domain.model.ComfyUiSeedMode
+import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val MAX_WORKFLOW_JSON_BYTES = 2 * 1024 * 1024
+
+@Composable
+internal fun ComfyUiConfigSection(
+    config: ComfyUiConfig,
+    onChange: (ComfyUiConfig) -> Unit,
+    onNotice: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showWorkflowEditor by remember { mutableStateOf(false) }
+
+    val workflowInspection = remember(config.workflowJson) {
+        if (config.workflowJson.isBlank()) null else ComfyUiWorkflowBuilder.inspectWorkflow(config.workflowJson)
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            require(total <= MAX_WORKFLOW_JSON_BYTES) { "工作流文件过大（上限 2MB）" }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: error("无法读取所选工作流文件")
+                    val raw = bytes.toString(Charsets.UTF_8)
+                    val summary = ComfyUiWorkflowBuilder.inspectWorkflow(raw).getOrThrow()
+                    val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty().ifBlank { "导入工作流.json" }
+                    Triple(raw, name, summary)
+                }
+            }
+            imported.onSuccess { (raw, fileName, summary) ->
+                onChange(config.copy(workflowJson = raw, workflowName = fileName))
+                onNotice("工作流已导入：${summary.describe()}")
+            }.onFailure { err ->
+                onNotice("工作流导入失败：${err.message ?: "请检查 API 格式 JSON"}")
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.InsetSurface)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "ComfyUI 工作流与可控生图",
+            color = HuangguoColors.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "支持导入 API 格式工作流 JSON、角色/画风 LoRA 权重、种子锁定、ControlNet、IP-Adapter 与高清修复。直传本地参考图，无需配置图床。",
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.sp
+        )
+
+        // 工作流 JSON 模板导入与状态
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("导入工作流 JSON", fontSize = 11.5.sp)
+            }
+            OutlinedButton(
+                onClick = { showWorkflowEditor = true }
+            ) {
+                Text(if (config.workflowJson.isBlank()) "粘贴 JSON" else "编辑 JSON", fontSize = 11.5.sp)
+            }
+            if (config.workflowJson.isNotBlank()) {
+                TextButton(onClick = { onChange(config.copy(workflowJson = "", workflowName = "")) }) {
+                    Text("清空", color = HuangguoColors.ErrorInk, fontSize = 11.5.sp)
+                }
+            }
+        }
+        val workflowStatusColor = when {
+            workflowInspection == null -> HuangguoColors.TextSecondary
+            workflowInspection.isSuccess -> HuangguoColors.EmeraldDone
+            else -> HuangguoColors.ErrorInk
+        }
+        val workflowStatusText = when {
+            workflowInspection == null -> "当前使用：内置 SDXL 7 节点默认工作流（支持占位符模板覆盖）"
+            workflowInspection.isSuccess -> "模板「${config.workflowName.ifBlank { "自定义工作流" }}」：${workflowInspection.getOrNull()?.describe().orEmpty()}"
+            else -> "模板校验失败：${workflowInspection.exceptionOrNull()?.message.orEmpty()}"
+        }
+        Text(text = workflowStatusText, color = workflowStatusColor, fontSize = 11.sp)
+
+        // 种子策略与基础采样参数
+        Text("种子策略", color = HuangguoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ComfyUiSeedMode.entries.forEach { mode ->
+                val selected = config.seedMode == mode
+                Text(
+                    text = mode.label,
+                    color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                        .clickable { onChange(config.copy(seedMode = mode)) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            var stepsText by remember(config.steps) { mutableStateOf(config.steps.toString()) }
+            var cfgText by remember(config.cfg) { mutableStateOf(config.cfg.toString()) }
+            var refBudgetText by remember(config.referenceBudget) { mutableStateOf(config.referenceBudget.toString()) }
+            OutlinedTextField(
+                value = stepsText,
+                onValueChange = { raw ->
+                    stepsText = raw.filter { it.isDigit() }
+                    stepsText.toIntOrNull()?.let { onChange(config.copy(steps = it.coerceIn(1, 150))) }
+                },
+                label = { Text("步数") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = hubFieldColors(),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = cfgText,
+                onValueChange = { raw ->
+                    cfgText = raw
+                    raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let { onChange(config.copy(cfg = it.coerceIn(1f, 30f))) }
+                },
+                label = { Text("CFG") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = hubFieldColors(),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = refBudgetText,
+                onValueChange = { raw ->
+                    refBudgetText = raw.filter { it.isDigit() }
+                    refBudgetText.toIntOrNull()?.let { onChange(config.copy(referenceBudget = it.coerceIn(0, 8))) }
+                },
+                label = { Text("参考上限") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = hubFieldColors(),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = config.samplerName,
+                onValueChange = { onChange(config.copy(samplerName = it)) },
+                label = { Text("采样器") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = config.scheduler,
+                onValueChange = { onChange(config.copy(scheduler = it)) },
+                label = { Text("调度器") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // LoRA 权重配置
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "角色 / 画风 LoRA（${config.loras.count { it.enabled && it.name.isNotBlank() }}/${config.loras.size} 启用）",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                onChange(config.copy(loras = config.loras + ComfyUiLoraEntry(name = "")))
+            }) {
+                Text("+ 添加 LoRA", fontSize = 11.5.sp)
+            }
+        }
+        config.loras.forEachIndexed { index, lora ->
+            fun updateLora(next: ComfyUiLoraEntry) {
+                onChange(config.copy(loras = config.loras.mapIndexed { i, item -> if (i == index) next else item }))
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = lora.enabled,
+                        onCheckedChange = { updateLora(lora.copy(enabled = it)) }
+                    )
+                    OutlinedTextField(
+                        value = lora.name,
+                        onValueChange = { updateLora(lora.copy(name = it)) },
+                        label = { Text("LoRA 文件名（如 style.safetensors）") },
+                        singleLine = true,
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f).padding(start = 6.dp)
+                    )
+                    TextButton(onClick = {
+                        onChange(config.copy(loras = config.loras.filterIndexed { i, _ -> i != index }))
+                    }) {
+                        Text("删", color = HuangguoColors.ErrorInk, fontSize = 11.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    var mwText by remember(index, lora.modelWeight) { mutableStateOf(lora.modelWeight.toString()) }
+                    var cwText by remember(index, lora.clipWeight) { mutableStateOf(lora.clipWeight.toString()) }
+                    OutlinedTextField(
+                        value = mwText,
+                        onValueChange = { raw ->
+                            mwText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                updateLora(lora.copy(modelWeight = it.coerceIn(-2f, 2f)))
+                            }
+                        },
+                        label = { Text("Model权重") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cwText,
+                        onValueChange = { raw ->
+                            cwText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                updateLora(lora.copy(clipWeight = it.coerceIn(-2f, 2f)))
+                            }
+                        },
+                        label = { Text("CLIP权重") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = lora.characterName,
+                        onValueChange = { updateLora(lora.copy(characterName = it)) },
+                        label = { Text("角色(空=全局)") },
+                        singleLine = true,
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1.2f)
+                    )
+                }
+            }
+        }
+
+        // ControlNet（可选）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用 ControlNet（可选）", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Switch(
+                checked = config.controlNet.enabled,
+                onCheckedChange = { onChange(config.copy(controlNet = config.controlNet.copy(enabled = it))) }
+            )
+        }
+        if (config.controlNet.enabled) {
+            var strengthText by remember(config.controlNet.strength) { mutableStateOf(config.controlNet.strength.toString()) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = config.controlNet.modelName,
+                    onValueChange = { onChange(config.copy(controlNet = config.controlNet.copy(modelName = it))) },
+                    label = { Text("ControlNet 模型名") },
+                    singleLine = true,
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(2f)
+                )
+                OutlinedTextField(
+                    value = strengthText,
+                    onValueChange = { raw ->
+                        strengthText = raw
+                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                            onChange(config.copy(controlNet = config.controlNet.copy(strength = it.coerceIn(0f, 2f))))
+                        }
+                    },
+                    label = { Text("强度") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ComfyUiConditionSource.entries.forEach { src ->
+                    val active = config.controlNet.source == src
+                    Text(
+                        text = src.label,
+                        color = if (active) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { onChange(config.copy(controlNet = config.controlNet.copy(source = src))) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // IP-Adapter（可选）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用 IP-Adapter 多参考注入（可选）", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Switch(
+                checked = config.ipAdapter.enabled,
+                onCheckedChange = { onChange(config.copy(ipAdapter = config.ipAdapter.copy(enabled = it))) }
+            )
+        }
+        if (config.ipAdapter.enabled) {
+            var ipWeightText by remember(config.ipAdapter.weight) { mutableStateOf(config.ipAdapter.weight.toString()) }
+            var ipMaxText by remember(config.ipAdapter.maxImages) { mutableStateOf(config.ipAdapter.maxImages.toString()) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = ipWeightText,
+                    onValueChange = { raw ->
+                        ipWeightText = raw
+                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                            onChange(config.copy(ipAdapter = config.ipAdapter.copy(weight = it.coerceIn(0f, 2f))))
+                        }
+                    },
+                    label = { Text("权重") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = ipMaxText,
+                    onValueChange = { raw ->
+                        ipMaxText = raw.filter { it.isDigit() }
+                        ipMaxText.toIntOrNull()?.let {
+                            onChange(config.copy(ipAdapter = config.ipAdapter.copy(maxImages = it.coerceIn(1, 8))))
+                        }
+                    },
+                    label = { Text("最多图数") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = config.ipAdapter.preset,
+                    onValueChange = { onChange(config.copy(ipAdapter = config.ipAdapter.copy(preset = it))) },
+                    label = { Text("Preset") },
+                    singleLine = true,
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1.8f)
+                )
+            }
+        }
+
+        // Hires Fix（可选）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用高清修复 Hires Fix（可选）", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Switch(
+                checked = config.hiresFix.enabled,
+                onCheckedChange = { onChange(config.copy(hiresFix = config.hiresFix.copy(enabled = it))) }
+            )
+        }
+        if (config.hiresFix.enabled) {
+            var scaleText by remember(config.hiresFix.scale) { mutableStateOf(config.hiresFix.scale.toString()) }
+            var hiresStepsText by remember(config.hiresFix.steps) { mutableStateOf(config.hiresFix.steps.toString()) }
+            var denoiseText by remember(config.hiresFix.denoise) { mutableStateOf(config.hiresFix.denoise.toString()) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = scaleText,
+                    onValueChange = { raw ->
+                        scaleText = raw
+                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                            onChange(config.copy(hiresFix = config.hiresFix.copy(scale = it.coerceIn(1.1f, 3.0f))))
+                        }
+                    },
+                    label = { Text("倍率") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = hiresStepsText,
+                    onValueChange = { raw ->
+                        hiresStepsText = raw.filter { it.isDigit() }
+                        hiresStepsText.toIntOrNull()?.let {
+                            onChange(config.copy(hiresFix = config.hiresFix.copy(steps = it.coerceIn(1, 80))))
+                        }
+                    },
+                    label = { Text("二采步数") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = denoiseText,
+                    onValueChange = { raw ->
+                        denoiseText = raw
+                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                            onChange(config.copy(hiresFix = config.hiresFix.copy(denoise = it.coerceIn(0.1f, 0.9f))))
+                        }
+                    },
+                    label = { Text("重绘幅度") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = hubFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = config.hiresFix.upscalerModel,
+                onValueChange = { onChange(config.copy(hiresFix = config.hiresFix.copy(upscalerModel = it))) },
+                label = { Text("放大器（Latent (nearest-exact) 或如 4x-AnimeSharp.pth）") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    if (showWorkflowEditor) {
+        var jsonDraft by remember(config.workflowJson) { mutableStateOf(config.workflowJson) }
+        val checkResult = remember(jsonDraft) {
+            if (jsonDraft.isBlank()) null else ComfyUiWorkflowBuilder.inspectWorkflow(jsonDraft)
+        }
+        AlertDialog(
+            onDismissRequest = { showWorkflowEditor = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = { Text("编辑 API 格式工作流 JSON", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "请使用 ComfyUI Dev Mode 的「Save (API Format)」导出内容，支持 {{positive_prompt}} / {{seed}} / {{width}} / {{height}} 等占位符。",
+                        fontSize = 11.5.sp,
+                        color = HuangguoColors.TextMuted
+                    )
+                    OutlinedTextField(
+                        value = jsonDraft,
+                        onValueChange = { jsonDraft = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+                        colors = hubFieldColors(),
+                        isError = checkResult?.isFailure == true
+                    )
+                    if (checkResult != null) {
+                        Text(
+                            text = if (checkResult.isSuccess) {
+                                "校验通过：${checkResult.getOrNull()?.describe().orEmpty()}"
+                            } else {
+                                "校验失败：${checkResult.exceptionOrNull()?.message.orEmpty()}"
+                            },
+                            fontSize = 11.sp,
+                            color = if (checkResult.isSuccess) HuangguoColors.EmeraldDone else HuangguoColors.ErrorInk
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = jsonDraft.isBlank() || checkResult?.isSuccess == true,
+                    onClick = {
+                        onChange(
+                            config.copy(
+                                workflowJson = jsonDraft.trim(),
+                                workflowName = if (jsonDraft.isBlank()) "" else config.workflowName.ifBlank { "自定义工作流" }
+                            )
+                        )
+                        showWorkflowEditor = false
+                    }
+                ) { Text("应用模板") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWorkflowEditor = false }) { Text("取消") }
+            }
+        )
+    }
+}

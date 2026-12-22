@@ -79,7 +79,7 @@ internal fun ModelHubHeader(
         )
         Spacer(modifier = Modifier.height(10.dp))
         val readinessItems = listOf(
-            Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isNotBlank(), 1),
+            Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.isReadyForRemote(), 1),
             Triple("图床", imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE || imageHostConfig.uploadUrl.isNotBlank(), 1),
             Triple("编剧", llmConfig.apiKey.isNotBlank(), 2),
         )

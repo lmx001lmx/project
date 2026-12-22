@@ -138,10 +138,11 @@ internal fun AgentModelProfileEditorDialog(
         }
     }
 
-    val requiresApiKey = providerKind != AgentProviderKind.LOCAL_BUILTIN
+    val isRemoteEndpoint = providerKind != AgentProviderKind.LOCAL_BUILTIN
+    val requiresApiKey = isRemoteEndpoint && providerKind != AgentProviderKind.COMFYUI
 
     val trimmedBaseUrl = baseUrl.trim()
-    val isBaseUrlInvalid = requiresApiKey && trimmedBaseUrl.isNotBlank() &&
+    val isBaseUrlInvalid = isRemoteEndpoint && trimmedBaseUrl.isNotBlank() &&
         !trimmedBaseUrl.startsWith("http://", ignoreCase = true) &&
         !trimmedBaseUrl.startsWith("https://", ignoreCase = true)
     val parsedConcurrency = maxConcurrencyText.trim().toIntOrNull()
@@ -161,7 +162,7 @@ internal fun AgentModelProfileEditorDialog(
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
         !isBaseUrlInvalid &&
-        (!requiresApiKey || trimmedBaseUrl.isNotBlank()) &&
+        (!isRemoteEndpoint || trimmedBaseUrl.isNotBlank()) &&
         !isConcurrencyOutOfRange &&
         !isRpmOutOfRange &&
         !isTimeoutOutOfRange &&
@@ -308,9 +309,18 @@ internal fun AgentModelProfileEditorDialog(
                                     onClick = {
                                         providerKind = kind
                                         providerMenuExpanded = false
-                                        if (kind == AgentProviderKind.LOCAL_BUILTIN) {
-                                            baseUrl = ""
-                                            if (modelName.isBlank()) modelName = "local-demo-engine"
+                                        when (kind) {
+                                            AgentProviderKind.LOCAL_BUILTIN -> {
+                                                baseUrl = ""
+                                                if (modelName.isBlank()) modelName = "local-demo-engine"
+                                            }
+                                            AgentProviderKind.COMFYUI -> {
+                                                if (baseUrl.isBlank() || baseUrl == "https://api.openai.com/v1") {
+                                                    baseUrl = "http://127.0.0.1:8188"
+                                                }
+                                                if (modelName.isBlank()) modelName = "sd_xl_base_1.0.safetensors"
+                                            }
+                                            else -> Unit
                                         }
                                     }
                                 )
@@ -320,11 +330,19 @@ internal fun AgentModelProfileEditorDialog(
 
 
                     if (providerKind !in availableKinds) Text("当前地址与已绑定槽位不兼容", color = HuangguoColors.CrimsonHot)
-                    if (requiresApiKey) {
+                    if (isRemoteEndpoint) {
                         OutlinedTextField(
                             value = baseUrl,
                             onValueChange = { baseUrl = it },
-                            label = { Text("Base URL（如 https://api.openai.com/v1）") },
+                            label = {
+                                Text(
+                                    if (providerKind == AgentProviderKind.COMFYUI) {
+                                        "ComfyUI Base URL（如 http://127.0.0.1:8188）"
+                                    } else {
+                                        "Base URL（如 https://api.openai.com/v1）"
+                                    }
+                                )
+                            },
                             singleLine = true,
                             isError = isBaseUrlInvalid,
                             supportingText = if (isBaseUrlInvalid) {
@@ -336,7 +354,7 @@ internal fun AgentModelProfileEditorDialog(
 
                         if (sameConnection && siblings.isNotEmpty()) {
                             Text("修改或清除密钥将在保存后影响共享模型：${siblings.joinToString("、")}", color = HuangguoColors.WarningInk)
-                        } else if (seedHasKey && !sameConnection) {
+                        } else if (seedHasKey && !sameConnection && requiresApiKey) {
                             Text("连接已经改变，请重新填写此连接的密钥。", color = HuangguoColors.WarningInk)
                         }
                         if (clearedExistingKey) Text("保存后将清除密钥", color = HuangguoColors.WarningInk)
@@ -348,10 +366,14 @@ internal fun AgentModelProfileEditorDialog(
                             },
                             label = {
                                 Text(
-                                    if (hasStoredKey && !clearedExistingKey) {
-                                        "API Key（已加密保存，留空则沿用现密钥）"
-                                    } else {
-                                        "API Key"
+                                    when {
+                                        providerKind == AgentProviderKind.COMFYUI && hasStoredKey && !clearedExistingKey ->
+                                            "Bearer Token（已保存，留空沿用）"
+                                        providerKind == AgentProviderKind.COMFYUI ->
+                                            "Bearer Token（选填，留空免鉴权）"
+                                        hasStoredKey && !clearedExistingKey ->
+                                            "API Key（已加密保存，留空则沿用现密钥）"
+                                        else -> "API Key"
                                     }
                                 )
                             },
@@ -384,7 +406,7 @@ internal fun AgentModelProfileEditorDialog(
                     }
 
                     // Probe & Fetch Models Row
-                    if (onProbeProvider != null && requiresApiKey) {
+                    if (onProbeProvider != null && isRemoteEndpoint) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -640,12 +662,12 @@ internal fun AgentModelProfileEditorDialog(
                     Button(
                         onClick = {
                             val finalId = editorId
-                            val finalAlias = if (requiresApiKey) effectiveAlias else ""
+                            val finalAlias = if (isRemoteEndpoint) effectiveAlias else ""
                             val updatedProfile = AgentModelProfile(
                                 id = finalId,
                                 name = name.trim(),
                                 providerKind = providerKind,
-                                baseUrl = if (requiresApiKey) trimmedBaseUrl else "",
+                                baseUrl = if (isRemoteEndpoint) trimmedBaseUrl else "",
                                 modelName = modelName.trim(),
                                 apiKeyAlias = finalAlias,
                                 maxConcurrency = (parsedConcurrency ?: 2).coerceIn(1, 8),
@@ -658,7 +680,7 @@ internal fun AgentModelProfileEditorDialog(
                                 manualCompactionMaxChars = parsedManualCompactionMaxChars ?: CompactionConfig().maxTotalChars
                             )
                             val keyToSave = when {
-                                !requiresApiKey -> null
+                                !isRemoteEndpoint -> null
                                 apiKeyInput.isNotBlank() -> apiKeyInput.trim()
                                 clearedExistingKey -> ""
                                 else -> null

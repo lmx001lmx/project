@@ -32,6 +32,8 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.data.remote.ComfyUiImageClient
+import com.huangguo.drama.data.remote.ComfyUiWorkflowBuilder
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
@@ -1548,6 +1550,23 @@ class DramaRepository(
         ) {
             return@runSuspendCatching "已选择本地演练画稿，无需 API Key 或云端连接"
         }
+        if (cfg.providerType == ImageProviderType.COMFYUI) {
+            require(
+                rawBase.startsWith("http://", ignoreCase = true) ||
+                    rawBase.startsWith("https://", ignoreCase = true)
+            ) { "ComfyUI Base URL 格式无效，必须以 http:// 或 https:// 开头" }
+            val workflowNote = if (cfg.comfyUi.workflowJson.isNotBlank()) {
+                val summary = ComfyUiWorkflowBuilder.inspectWorkflow(cfg.comfyUi.workflowJson).getOrThrow()
+                "；模板校验通过（${summary.describe()}）"
+            } else {
+                "；使用内置默认工作流"
+            }
+            val res = ComfyUiImageClient(httpSupport, ProviderCircuitBreaker.shared).probe(cfg)
+            if (!res.success) {
+                error("ComfyUI 连通探测失败：${res.message}")
+            }
+            return@runSuspendCatching "${res.message}$workflowNote"
+        }
         require(rawBase.isNotBlank()) { "漫画绘图 Base URL 未配置，请填写远端接口地址" }
         require(rawKey.isNotBlank()) { "漫画绘图 API Key 未配置，请填写有效密钥" }
         require(
@@ -1565,6 +1584,7 @@ class DramaRepository(
                 }
             }
             ImageProviderType.DASHSCOPE_WANX_IMG -> normalizedBase
+            ImageProviderType.COMFYUI -> "$normalizedBase/system_stats"
             ImageProviderType.LOCAL_KEYFRAME -> normalizedBase
         }
         val res = httpSupport.probeEndpoint(

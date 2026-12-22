@@ -118,14 +118,21 @@ object ComicScriptAdapter {
             .replace(Regex("""\s+"""), " ")
             .trim()
             .take(100)
+        val snapshotSummary = ComicContinuity.summarizeSnapshot(
+            snapshot = prev.endSnapshot,
+            excludeLocationNotes = prev.continuityNotes
+        )
         return buildString {
             append("第${prev.chapterNumber}话《${prev.title.trim().ifBlank { "上一话" }}》收尾")
             if (prev.continuityNotes.isNotBlank()) append("·承接设定[${prev.continuityNotes}]")
-            if (lastScene.isNotEmpty()) append("·场景[$lastScene]")
-            if (activeChars.isNotEmpty()) append("·出场[${activeChars.joinToString("、")}]")
+            if (snapshotSummary.isNotEmpty()) append("·话末快照[$snapshotSummary]")
+            else {
+                if (lastScene.isNotEmpty()) append("·场景[$lastScene]")
+                if (activeChars.isNotEmpty()) append("·出场[${activeChars.joinToString("、")}]")
+            }
             if (lastPanel.cameraAngle.isNotBlank()) append("·镜头[${lastPanel.cameraAngle.trim()}]")
             if (visualCue.isNotEmpty()) append("：$visualCue")
-        }.take(320)
+        }.take(480)
     }
 
     fun buildComicScriptMessages(

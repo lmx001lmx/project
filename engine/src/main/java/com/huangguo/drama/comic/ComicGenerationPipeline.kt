@@ -12,6 +12,7 @@ import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ModelSubmission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -106,12 +107,54 @@ private class ComicImageRoute(val config: ImageModelConfig) : AbstractCoroutineC
     companion object Key : CoroutineContext.Key<ComicImageRoute>
 }
 
+private fun Float.finiteOrDefault(default: Float): Float = if (isFinite()) this else default
+
+internal fun comfyRenderSignature(config: com.huangguo.drama.domain.model.ComfyUiConfig): String {
+    // Exclude non-render fields (poll timing, cost, display name, budget) so tweaks don't invalidate paid checkpoints.
+    val normalized = config.copy(
+        workflowName = "",
+        cfg = config.cfg.finiteOrDefault(6.5f),
+        loras = config.loras.map {
+            it.copy(
+                modelWeight = it.modelWeight.finiteOrDefault(0.8f),
+                clipWeight = it.clipWeight.finiteOrDefault(0.8f)
+            )
+        },
+        controlNet = config.controlNet.copy(
+            strength = config.controlNet.strength.finiteOrDefault(0.65f),
+            startPercent = config.controlNet.startPercent.finiteOrDefault(0f),
+            endPercent = config.controlNet.endPercent.finiteOrDefault(0.8f)
+        ),
+        ipAdapter = config.ipAdapter.copy(
+            weight = config.ipAdapter.weight.finiteOrDefault(0.7f),
+            startAt = config.ipAdapter.startAt.finiteOrDefault(0f),
+            endAt = config.ipAdapter.endAt.finiteOrDefault(1f)
+        ),
+        hiresFix = config.hiresFix.copy(
+            scale = config.hiresFix.scale.finiteOrDefault(1.5f),
+            denoise = config.hiresFix.denoise.finiteOrDefault(0.4f)
+        ),
+        pollIntervalMs = 0L,
+        maxPollAttempts = 0,
+        costPerCallCny = 0.0,
+        referenceBudget = 0
+    )
+    return Json.encodeToString(normalized)
+}
+
 private fun referenceRequestKey(digests: List<String>, bindings: List<ComicImageBinding>, config: ImageModelConfig?): String {
     val content = Json.encodeToString(digests)
+    val comfyWire = if (config?.providerType == ImageProviderType.COMFYUI) {
+        comfyRenderSignature(config.comfyUi)
+    } else ""
     // Preserve the previous no-reference checkpoint key across upgrades.
-    if (bindings.isEmpty()) return content
-    val wire = if (config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useImageArray &&
-        bindings.size > 1) "image-array" else "default"
+    if (bindings.isEmpty() && comfyWire.isEmpty()) return content
+    val wire = when {
+        config?.providerType == ImageProviderType.COMFYUI -> "comfy:$comfyWire"
+        config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useImageArray &&
+            bindings.size > 1 -> "image-array"
+        else -> "default"
+    }
     return comicRequestDigest(content, Json.encodeToString(bindings.map { it.purpose }), wire)
 }
 
@@ -312,7 +355,10 @@ class ComicGenerationPipeline(
     fun reviewImages(chapter: ComicChapter, panel: ComicPanel, bible: ComicBibleState?,
                      context: ComicCreationContextMaps): List<ComicImageBinding> {
         if (bible?.compareVisionReferences != true) return emptyList()
-        val visual = bible.referencesFor(chapter, panel)
+        val previousChapter = resolvePreviousChapter(
+            comicStore, chapter.projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
+        )
+        val visual = bible.referencesFor(chapter, panel, previousChapter)
         val sceneAndCast = resolveReferenceBindings(panel, context.characterPortraitMap, context.sceneReferenceMap,
             visual.bible, chapter.selectedCharacterNames, ComicRenderReferenceContext.from(context))
         // The pack may have changed since this drawing. Keep its saved description authoritative.
@@ -790,13 +836,18 @@ class ComicGenerationPipeline(
                 referenceContext = referenceContext)
             val resumeDir = withComicCheckpoint("漫画候选图") { comicStore.candidateResumeDir(projectId, chapterId, panelId) }
             val resumeManifestFile = File(resumeDir, "manifest.json")
+            val previousChapter = resolvePreviousChapter(
+                comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
+            )
             val requestPanel = original.copy(visualPrompt = effectivePrompt)
-            val visual = bible.referencesFor(chapter, requestPanel)
+            val visual = bible.referencesFor(chapter, requestPanel, previousChapter)
             val template = visual.annotate(applyAppearanceAnchors(requestPanel,
                 characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
-            val bindings = (visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
-                visual.bible, chapter.selectedCharacterNames, referenceContext)).distinct()
+            val rawBindings = visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
+                visual.bible, chapter.selectedCharacterNames, referenceContext)
+            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
             val references = bindings.map { it.path }
+            val useLocalAssets = config?.usesLocalAssetUpload() == true
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
             }
@@ -853,11 +904,15 @@ class ComicGenerationPipeline(
                 val candidate = cachedCand ?: run {
                     val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}"
                     val target = File(dir, "cand_${candRequestDigest}_$id.png")
-                    val refs = uploads.resolveAll(references, expectedDigests = referenceDigests) {
+                    val refs = if (useLocalAssets) references else uploads.resolveAll(references, expectedDigests = referenceDigests) {
                         comicStore.verifyPanel(task, original)
                     }
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                        ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
+                        ?: when (config.providerType) {
+                            ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
+                            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+                            else -> 0.15
+                        }
                     val generated = remoteCall(
                         projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
                         amount, panelId, i + 1, config, action = "COMIC_CANDIDATE",
@@ -957,26 +1012,33 @@ class ComicGenerationPipeline(
             val selectedRatio = localMaskFile?.let {
                 requireNotNull(ComicRegionMaskCompositor.maskSelectionRatio(it)) { "蒙版缺失或损坏，请重新涂抹" }
             } ?: 0f
-            val nativeMaskPotential = config?.providerType == ImageProviderType.OPENAI_COMPAT &&
-                config.apiKey.isNotBlank() && selectedRatio > 0f
+            val useLocalAssets = config?.usesLocalAssetUpload() == true
+            val nativeMaskPotential = (
+                (config?.providerType == ImageProviderType.OPENAI_COMPAT && config.apiKey.isNotBlank()) ||
+                    (config?.providerType == ImageProviderType.COMFYUI && config.isReadyForRemote())
+                ) && selectedRatio > 0f
             val referenceMask = localMaskFile?.takeIf { selectedRatio > 0f }?.let { mask ->
                 ComicRegionMaskCompositor.prepareReferenceMask(
                     originalImageFile, mask, File(dir, "reference_mask_${UUID.randomUUID()}.png")
                 )
             }
             val maskImagePath = referenceMask?.absolutePath
-            val visual = bible.referencesFor(chapter, original)
+            val previousChapter = resolvePreviousChapter(
+                comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
+            )
+            val visual = bible.referencesFor(chapter, original, previousChapter)
             val contextRefs = visual.bindings + resolveReferenceBindings(original, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
             var referenceUploadFailed = selectedRatio > 0f && referenceMask == null
             check(!referenceUploadFailed || nativeMaskPotential) { "无法对齐参考蒙版，请重新涂抹" }
-            val bindings = buildList {
-                add(ComicImageBinding(originalImagePath, "局部重绘原图"))
-                maskImagePath?.let { add(ComicImageBinding(it, "蒙版，白色区域允许修改")) }
+            val rawBindings = buildList {
+                add(ComicImageBinding.mandatory(originalImagePath, "局部重绘原图"))
+                maskImagePath?.let { add(ComicImageBinding.mandatory(it, "蒙版，白色区域允许修改")) }
                 addAll(contextRefs)
-            }.distinct()
+            }
+            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
             val combinedRefs = bindings.map { it.path }
-            val uploadedRefs = if (referenceUploadFailed) combinedRefs else if (nativeMaskPotential) {
+            val uploadedRefs = if (useLocalAssets || referenceUploadFailed) combinedRefs else if (nativeMaskPotential) {
                 try {
                     uploads.resolveAll(combinedRefs) { comicStore.verifyPanel(task, original) }
                 } catch (err: Exception) {
@@ -992,6 +1054,7 @@ class ComicGenerationPipeline(
             suspend fun captureRemoteRef(path: String?): String {
                 val clean = path?.trim().orEmpty()
                 if (clean.isEmpty()) return ""
+                if (useLocalAssets) return clean
                 if (isRemoteHttpUrl(clean)) return clean
                 if (referenceUploadFailed) return ""
                 return try {
@@ -1140,6 +1203,10 @@ class ComicGenerationPipeline(
                 ?: (panelImageGenerator as? ConfiguredGenerator)?.config
                 ?: (seededPanelImageGenerator as? ConfiguredGenerator)?.config
             val uploads = ReferenceUploadSession(referenceImageUploader)
+            val useLocalAssets = config?.usesLocalAssetUpload() == true
+            val previousChapter = resolvePreviousChapter(
+                comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
+            )
             val semaphore = Semaphore(concurrency.coerceAtLeast(1))
             val progressLock = Mutex()
             var completed = 0
@@ -1190,14 +1257,16 @@ class ComicGenerationPipeline(
                         val candidate = try {
                             if (config != null) checkRemoteProvider(config)
                             checkProject(projectId)
-                            val visual = bible.referencesFor(if (sequential) comicStore.current(task) else chapter, seededPending)
-                            val bindings = (visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
-                                visual.bible, chapter.selectedCharacterNames, referenceContext)).distinct()
+                            val liveChapter = if (sequential) comicStore.current(task) else chapter
+                            val visual = bible.referencesFor(liveChapter, seededPending, previousChapter)
+                            val rawBindings = visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
+                                visual.bible, chapter.selectedCharacterNames, referenceContext)
+                            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
                             val references = bindings.map { it.path }
                             val referenceDigests = withContext(Dispatchers.IO) {
                                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
                             }
-                            val refs = uploads.resolveAll(references, expectedDigests = referenceDigests) {
+                            val refs = if (useLocalAssets) references else uploads.resolveAll(references, expectedDigests = referenceDigests) {
                                 comicStore.verifyPanel(task, original)
                             }
                             generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
@@ -1228,7 +1297,18 @@ class ComicGenerationPipeline(
             } else coroutineScope {
                 panels.map { source -> async { render(source) } }.awaitAll()
             }
-            comicStore.current(task)
+            val latest = comicStore.current(task)
+            if (!inspectExistingOnly && latest.panels.any { it.hasReadableImage() && !it.needsRedraw }) {
+                val snapshot = ComicContinuity.buildChapterEndSnapshot(
+                    chapter = latest,
+                    bible = bible,
+                    previousSnapshot = previousChapter?.endSnapshot,
+                    existing = latest.endSnapshot
+                )
+                comicStore.recordAutoEndSnapshot(task, snapshot)
+            } else {
+                latest
+            }
         } finally {
             comicStore.finishTask(task)
             staging?.deleteRecursively()
@@ -1299,7 +1379,11 @@ class ComicGenerationPipeline(
                 try {
                     regionEdit?.report = null
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                        ?: if (config.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) 0.12 else 0.15
+                        ?: when (config.providerType) {
+                            ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
+                            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+                            else -> 0.15
+                        }
                     suspend fun preserve(generated: File) {
                         withContext(NonCancellable + Dispatchers.IO) {
                             withComicCheckpoint("漫画重绘") {
@@ -1854,18 +1938,25 @@ class ComicGenerationPipeline(
                 val bibleRefs = bibleEntry?.allReferencePaths().orEmpty()
                 if (bibleRefs.isNotEmpty()) {
                     // Locked current outfit/portrait references supersede stale base asset portraits.
-                    bibleRefs.forEach { refs += ComicImageBinding.character(it, name) }
+                    bibleRefs.forEachIndexed { idx, path ->
+                        refs += ComicImageBinding.character(path, name, isPrimary = idx == 0)
+                    }
                     continue
                 }
                 val direct = characterPortraitMap[name]?.trim()
                 val fallback = normalizedCharMap[lower]
                 val resolved = (direct ?: fallback)?.takeIf { it.isNotEmpty() }
+                var hasPrimaryChar = false
                 if (resolved != null) {
-                    refs += ComicImageBinding.character(resolved, name)
+                    refs += ComicImageBinding.character(resolved, name, isPrimary = true)
+                    hasPrimaryChar = true
                 }
                 // Unlocked entries only had a single portrait; keep extra angles after the primary reference.
                 normalizedCharMultiRefs[lower].orEmpty().forEach { raw ->
-                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += ComicImageBinding.character(it, name) }
+                    raw.trim().takeIf { it.isNotEmpty() }?.let {
+                        refs += ComicImageBinding.character(it, name, isPrimary = !hasPrimaryChar)
+                        hasPrimaryChar = true
+                    }
                 }
             }
         }
@@ -1876,8 +1967,11 @@ class ComicGenerationPipeline(
             val bibleScene = bibleScenesByName[lowerScene]?.takeIf { it.locked }
             val bibleSceneRefs = bibleScene?.allReferencePaths().orEmpty()
             if (bibleSceneRefs.isNotEmpty()) {
-                bibleSceneRefs.forEach { refs += ComicImageBinding.scene(it, sceneName) }
+                bibleSceneRefs.forEachIndexed { idx, path ->
+                    refs += ComicImageBinding.scene(path, sceneName, isPrimary = idx == 0)
+                }
             } else {
+                var hasPrimaryScene = false
                 if (sceneReferenceMap.isNotEmpty()) {
                     val normalizedSceneMap = sceneReferenceMap.entries
                         .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
@@ -1886,11 +1980,15 @@ class ComicGenerationPipeline(
                     val fallbackScene = normalizedSceneMap[lowerScene]
                     val resolvedScene = (directScene ?: fallbackScene)?.takeIf { it.isNotEmpty() }
                     if (resolvedScene != null) {
-                        refs += ComicImageBinding.scene(resolvedScene, sceneName)
+                        refs += ComicImageBinding.scene(resolvedScene, sceneName, isPrimary = true)
+                        hasPrimaryScene = true
                     }
                 }
                 normalizedSceneMultiRefs[lowerScene].orEmpty().forEach { raw ->
-                    raw.trim().takeIf { it.isNotEmpty() }?.let { refs += ComicImageBinding.scene(it, sceneName) }
+                    raw.trim().takeIf { it.isNotEmpty() }?.let {
+                        refs += ComicImageBinding.scene(it, sceneName, isPrimary = !hasPrimaryScene)
+                        hasPrimaryScene = true
+                    }
                 }
             }
         }
@@ -2277,9 +2375,41 @@ class ComicGenerationPipeline(
             }
             return ""
         }
+        /** 查找同一项目内距离当前 `(chapterNumber, subEpisodeIndex)` 最近的上一话章节。 */
+        fun resolvePreviousChapter(
+            store: ComicBookStore,
+            projectId: String,
+            chapterNumber: Int,
+            subEpisodeIndex: Int? = null
+        ): ComicChapter? = ComicContinuity.previousChapter(
+            chapters = store.listChapters(projectId),
+            projectId = projectId,
+            targetParentChapterNumber = chapterNumber,
+            targetSubEpisodeIndex = subEpisodeIndex
+        )
+
+        /** 按圣经与生图后端上限执行参考图去重、优先级排序与预算裁剪。 */
+        internal fun applyPipelineReferenceBudget(
+            rawBindings: List<ComicImageBinding>,
+            bible: ComicBibleState?,
+            config: ImageModelConfig?
+        ): List<ComicImageBinding> {
+            val bibleLimit = bible?.effectiveMaxReferenceImages() ?: ComicBibleState.DEFAULT_MAX_REFERENCE_IMAGES
+            val effectiveLimit = if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
+                minOf(bibleLimit, config.effectiveReferenceLimit())
+            } else {
+                bibleLimit
+            }
+            return rawBindings.applyReferenceBudget(effectiveLimit).bindings
+        }
+
         private fun checkRemoteProvider(config: ImageModelConfig) {
-            check(config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.apiKey.isNotBlank()) {
-                "请配置远程生图模型和密钥，本地占位图无法作为漫画成品"
+            check(config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.isReadyForRemote()) {
+                if (config.providerType == ImageProviderType.COMFYUI) {
+                    "ComfyUI 地址无效，请在模型中心填写 http:// 或 https:// 服务地址"
+                } else {
+                    "请配置远程生图模型和密钥，本地占位图无法作为漫画成品"
+                }
             }
         }
         private const val DEFAULT_MAX_CONCURRENCY = 2
@@ -2355,42 +2485,61 @@ class ComicGenerationPipeline(
             return try {
                 val effective = currentCoroutineContext()[ComicImageRoute]?.config ?: imageConfig
                 checkRemoteProvider(effective)
+                val useLocalAssets = effective.usesLocalAssetUpload()
                 val regionEdit = currentCoroutineContext()[ComicRegionEditElement]
                 val order = currentCoroutineContext()[ComicReferenceOrder]
                 val negative = if (panel.customStyleApplied) "text, captions, speech bubbles, watermark" else artStyle.negativePrompt
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
+                val comfyContext = if (useLocalAssets) {
+                    ComfyUiPanelContext(
+                        panelIndex = panel.panelIndex,
+                        characterNames = panel.characterNames,
+                        bindings = order?.bindings.orEmpty(),
+                        filenamePrefix = "huangguo_${panel.id.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "panel" }.take(24)}"
+                    )
+                } else null
                 val generated = if (regionEdit != null) {
                     val originalFile = regionEdit.originalImageFile?.takeIf { it.isFile && it.length() > 0L }
                     val maskFile = regionEdit.maskFile?.takeIf { it.isFile && it.length() > 0L }
                     val uploadsBlocked = regionEdit.referenceUploadFailed
-                    val originalRefUrl = regionEdit.originalReferenceUrl.takeIf(::isRemoteHttpUrl)
-                        ?: if (uploadsBlocked) "" else originalFile?.let { file ->
-                            try {
-                                uploadSession.resolveAll(listOf(file.absolutePath)).firstOrNull { isRemoteHttpUrl(it) }
-                            } catch (error: Exception) {
-                                error.rethrowComicStop()
-                                null
+                    val originalRefUrl = if (useLocalAssets) {
+                        originalFile?.absolutePath.orEmpty()
+                    } else {
+                        regionEdit.originalReferenceUrl.takeIf(::isRemoteHttpUrl)
+                            ?: if (uploadsBlocked) "" else originalFile?.let { file ->
+                                try {
+                                    uploadSession.resolveAll(listOf(file.absolutePath)).firstOrNull { isRemoteHttpUrl(it) }
+                                } catch (error: Exception) {
+                                    error.rethrowComicStop()
+                                    null
+                                }
+                            }.orEmpty()
+                    }
+                    val maskRefUrl = if (useLocalAssets) {
+                        regionEdit.referenceMaskFile?.absolutePath
+                    } else {
+                        regionEdit.maskReferenceUrl?.takeIf(::isRemoteHttpUrl)
+                            ?: if (uploadsBlocked) null else regionEdit.referenceMaskFile?.let { file ->
+                                try {
+                                    uploadSession.resolveAll(listOf(file.absolutePath)).firstOrNull { isRemoteHttpUrl(it) }
+                                } catch (error: Exception) {
+                                    error.rethrowComicStop()
+                                    null
+                                }
                             }
-                        }.orEmpty()
-                    val maskRefUrl = regionEdit.maskReferenceUrl?.takeIf(::isRemoteHttpUrl)
-                        ?: if (uploadsBlocked) null else regionEdit.referenceMaskFile?.let { file ->
-                            try {
-                                uploadSession.resolveAll(listOf(file.absolutePath)).firstOrNull { isRemoteHttpUrl(it) }
-                            } catch (error: Exception) {
-                                error.rethrowComicStop()
-                                null
-                            }
-                        }
+                    }
                     // Native mask editing uses local files directly; reference URLs are only needed for fallback redraw.
-                    val resolvedRefs = try {
+                    val resolvedRefs = if (useLocalAssets) {
+                        referenceImagePaths
+                    } else try {
                         if (uploadsBlocked) emptyList()
                         else uploadSession.resolveAll(referenceImagePaths).filter(::isRemoteHttpUrl)
                     } catch (error: Exception) {
                         error.rethrowComicStop()
                         emptyList()
                     }
-                    val regionResult = stagingService.editPanelRegion(
+                    suspend fun runEdit() = stagingService.editPanelRegion(
                         config = effective,
                         originalReferenceUrl = originalRefUrl,
                         maskReferenceUrl = maskRefUrl,
@@ -2402,14 +2551,15 @@ class ComicGenerationPipeline(
                         originalImageFile = originalFile,
                         maskImageFile = maskFile,
                         referenceImageUrls = resolvedRefs,
-                        referenceInstructions = if (resolvedRefs.size == referenceImagePaths.size)
+                        referenceInstructions = if (!useLocalAssets && resolvedRefs.size == referenceImagePaths.size)
                             order?.directions(resolvedRefs).orEmpty() else emptyList(),
-                        referenceFallbackBlockedReason = if (regionEdit.referenceUploadFailed ||
+                        referenceFallbackBlockedReason = if (!useLocalAssets && (regionEdit.referenceUploadFailed ||
                             resolvedRefs.size != referenceImagePaths.size ||
-                            (regionEdit.referenceMaskFile != null && (maskRefUrl == null || maskRefUrl == originalRefUrl))) {
+                            (regionEdit.referenceMaskFile != null && (maskRefUrl == null || maskRefUrl == originalRefUrl)))) {
                             "参考图上传失败，未执行参考重绘，请检查图床配置"
                         } else null
                     )
+                    val regionResult = if (comfyContext != null) withContext(comfyContext) { runEdit() } else runEdit()
                     val mode = if (regionResult.editMode.equals(ComicRegionEditMode.MASK_NATIVE.name, ignoreCase = true)) {
                         ComicRegionEditMode.MASK_NATIVE
                     } else {
@@ -2436,11 +2586,17 @@ class ComicGenerationPipeline(
                     )
                     regionResult
                 } else {
-                    val resolvedRefs = uploadSession.resolveAll(referenceImagePaths)
-                    check(resolvedRefs.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
-                    stagingService.generateKeyframe(
+                    val resolvedRefs = if (useLocalAssets) {
+                        referenceImagePaths
+                    } else {
+                        uploadSession.resolveAll(referenceImagePaths).also { uploaded ->
+                            check(uploaded.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
+                        }
+                    }
+                    val promptPanel = if (useLocalAssets) panel else (order?.annotated(resolvedRefs) ?: panel)
+                    suspend fun runGen() = stagingService.generateKeyframe(
                         config = effective,
-                        prompt = artStyle.compilePanelPrompt(order?.annotated(resolvedRefs) ?: panel),
+                        prompt = artStyle.compilePanelPrompt(promptPanel),
                         shotLabel = "漫画格 #${panel.panelIndex + 1}",
                         outputName = temp.name,
                         referenceImageUrls = resolvedRefs,
@@ -2448,6 +2604,7 @@ class ComicGenerationPipeline(
                         seed = seed,
                         negativePrompt = negative
                     )
+                    if (comfyContext != null) withContext(comfyContext) { runGen() } else runGen()
                 }
                 check(generated.usedRemote && generated.localFile == temp) { "本地占位图不可作为漫画成品" }
                 moveFileAtomically(temp, outputFile)

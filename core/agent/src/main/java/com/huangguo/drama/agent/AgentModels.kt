@@ -87,6 +87,7 @@ enum class AgentProviderKind(val label: String) {
     GEMINI("Google Gemini"),
     ANTHROPIC("Anthropic Claude"),
     DASHSCOPE_WANX("通义万相 / 阿里百炼"),
+    COMFYUI("ComfyUI 工作流"),
     LOCAL_BUILTIN("本地内置引擎 (免Key)")
 }
 
@@ -108,7 +109,7 @@ data class AgentModelProfile(
     val manualCompactionMaxChars: Int = CompactionConfig().maxTotalChars
 ) {
     val requiresApiKey: Boolean
-        get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
+        get() = providerKind != AgentProviderKind.LOCAL_BUILTIN && providerKind != AgentProviderKind.COMFYUI
 
     fun credentialsReady(aliases: Set<String>): Boolean =
         !requiresApiKey || (apiKeyAlias.isNotBlank() && apiKeyAlias.trim() in aliases)

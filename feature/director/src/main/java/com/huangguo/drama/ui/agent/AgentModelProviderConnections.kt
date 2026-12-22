@@ -232,19 +232,22 @@ private fun ProviderConnectionCard(
                         )
                     }
                 }
+                val keyReady = !group.requiresApiKey || group.hasStoredKey
                 Text(
                     text = when {
+                        group.providerKind == AgentProviderKind.COMFYUI && group.hasStoredKey -> "Token 已配置"
+                        group.providerKind == AgentProviderKind.COMFYUI -> "免 Key（可选）"
                         !group.requiresApiKey -> "免 Key"
                         group.hasStoredKey -> "密钥已配置"
                         else -> "待填密钥"
                     },
-                    color = if (group.hasStoredKey) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk,
+                    color = if (keyReady) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (group.hasStoredKey) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
+                            if (keyReady) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
                         )
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )

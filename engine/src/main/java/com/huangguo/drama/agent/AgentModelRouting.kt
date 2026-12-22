@@ -64,7 +64,10 @@ fun AgentModelProfile.supportsSlot(slot: AgentModelSlot): Boolean = when (slot) 
         AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.GEMINI, AgentProviderKind.ANTHROPIC
     )
     AgentModelSlot.IMAGE -> providerKind in setOf(
-        AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.DASHSCOPE_WANX, AgentProviderKind.LOCAL_BUILTIN
+        AgentProviderKind.OPENAI_COMPATIBLE,
+        AgentProviderKind.DASHSCOPE_WANX,
+        AgentProviderKind.COMFYUI,
+        AgentProviderKind.LOCAL_BUILTIN
     )
 }
 

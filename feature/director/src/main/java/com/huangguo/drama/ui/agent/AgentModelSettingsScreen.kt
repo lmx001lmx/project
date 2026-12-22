@@ -281,7 +281,7 @@ fun AgentModelSettingsScreen(
         val currentEditing = editingProfile
         val seedProfile = currentEditing ?: draftTemplateProfile
         val hasStoredKey = seedProfile != null &&
-            seedProfile.requiresApiKey &&
+            seedProfile.providerKind != AgentProviderKind.LOCAL_BUILTIN &&
             seedProfile.apiKeyAlias.isNotBlank() &&
             seedProfile.apiKeyAlias in configuredKeyAliases
         AgentModelProfileEditorDialog(

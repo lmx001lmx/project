@@ -292,7 +292,8 @@ private suspend fun DramaRepository.assetDrawingInputs(
     project: DramaProject, config: ImageModelConfig, subject: String, controls: ProjectStyleControls, pack: ComicStylePack?
 ): AssetDrawingInputs = withContext(Dispatchers.IO) {
     val style = pack?.prompt?.trim()?.ifBlank { "沿用画风参考图的笔触、明暗和配色" } ?: project.visualStyle
-    val remote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()
+    val remote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.isReadyForRemote()
+    val keepLocal = config.usesLocalAssetUpload()
     val uploads = mutableMapOf<String, String>()
     suspend fun resolve(raw: String): String {
         val path = raw.trim()
@@ -301,6 +302,10 @@ private suspend fun DramaRepository.assetDrawingInputs(
         val key = file.canonicalPath
         uploads[key]?.let { return it }
         require(ComicExporter.isDecodableImage(file)) { "素材参考图无法解码，请重新绑定" }
+        if (keepLocal) {
+            uploads[key] = file.absolutePath
+            return file.absolutePath
+        }
         val url = uploadLocalImageToHost(file).getOrThrow().trim()
         check(url.startsWith("https://", true) || url.startsWith("http://", true)) { "图床未返回有效参考图地址" }
         uploads[key] = url

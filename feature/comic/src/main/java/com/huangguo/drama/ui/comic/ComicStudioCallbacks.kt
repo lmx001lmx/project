@@ -9,6 +9,7 @@ import com.huangguo.drama.comic.ComicBookRetryPlan
 import com.huangguo.drama.comic.ComicBookRetryReport
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicChapterEndSnapshot
 import com.huangguo.drama.data.ComicShotReport
 import com.huangguo.drama.data.SyncRequest
 import kotlinx.coroutines.flow.Flow
@@ -120,6 +121,12 @@ data class ComicStudioCallbacks(
     val onSharePublicationExport: (String) -> Unit = {},
     val onExportPublishBundle: (selection: ComicPublicationSelection, action: ComicPublishBundleAction, config: ComicBookPublishConfig) -> Unit = { _, _, _ -> },
     val onUpdateContinuity: (expected: ComicChapter, notes: String) -> Unit = { _, _ -> },
+    val onUpdateEndSnapshot: (
+        expected: ComicChapter,
+        notes: String,
+        snapshot: ComicChapterEndSnapshot?,
+        snapshotChanged: Boolean
+    ) -> Unit = { _, _, _, _ -> },
     val onExtractComicStyle: (suspend (List<String>) -> String)? = null,
     val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
 )

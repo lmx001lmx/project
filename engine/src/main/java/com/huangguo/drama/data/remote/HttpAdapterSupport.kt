@@ -417,6 +417,8 @@ class HttpAdapterSupport(
         }
     }
 
+    internal fun sameOriginRequestBuilder(url: String): Request.Builder = requestBuilder(url, sameOriginOnly = true)
+
     private fun requestBuilder(url: String, sameOriginOnly: Boolean): Request.Builder {
         val builder = Request.Builder().url(url)
         if (sameOriginOnly) builder.tag(TrustedOrigin::class.java, TrustedOrigin(builder.build().url))

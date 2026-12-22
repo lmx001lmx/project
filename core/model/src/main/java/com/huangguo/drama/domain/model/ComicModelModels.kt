@@ -21,12 +21,21 @@ enum class ImageProviderType(
         defaultBaseUrl = "https://dashscope.aliyuncs.com",
         defaultModel = "wanx2.1-t2i-turbo"
     ),
+    COMFYUI(
+        id = "comfyui_local",
+        displayName = "ComfyUI 工作流 (可控批量生图)",
+        defaultBaseUrl = "http://127.0.0.1:8188",
+        defaultModel = "sd_xl_base_1.0.safetensors"
+    ),
     LOCAL_KEYFRAME(
         id = "local_keyframe",
         displayName = "本地演练漫画画稿 (免Key)",
         defaultBaseUrl = "local://canvas-keyframe",
         defaultModel = "huangguo-keyframe-v1"
-    )
+    );
+
+    val requiresApiKey: Boolean
+        get() = this != LOCAL_KEYFRAME && this != COMFYUI
 }
 
 @Serializable
@@ -36,10 +45,24 @@ data class ImageModelConfig(
     val modelName: String = providerType.defaultModel,
     val apiKey: String = "",
     val size: String = "960x1280",
-    val useImageArray: Boolean = false
+    val useImageArray: Boolean = false,
+    val comfyUi: ComfyUiConfig = ComfyUiConfig()
 ) {
-    fun isReadyForRemote(): Boolean =
-        providerType == ImageProviderType.LOCAL_KEYFRAME || (apiKey.isNotBlank() && baseUrl.isNotBlank())
+    fun isReadyForRemote(): Boolean = when (providerType) {
+        ImageProviderType.LOCAL_KEYFRAME -> true
+        ImageProviderType.COMFYUI -> baseUrl.trim().let {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+        else -> apiKey.isNotBlank() && baseUrl.isNotBlank()
+    }
+
+    fun usesLocalAssetUpload(): Boolean = providerType == ImageProviderType.COMFYUI
+
+    fun effectiveReferenceLimit(): Int = when (providerType) {
+        ImageProviderType.COMFYUI -> comfyUi.effectiveReferenceBudget()
+        ImageProviderType.LOCAL_KEYFRAME -> 0
+        ImageProviderType.OPENAI_COMPAT, ImageProviderType.DASHSCOPE_WANX_IMG -> 4
+    }
 }
 
 @Serializable

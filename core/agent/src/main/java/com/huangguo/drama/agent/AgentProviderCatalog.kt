@@ -106,6 +106,16 @@ object AgentProviderCatalog {
             hint = "通义万相漫画角色设定与分格画稿生成"
         ),
         AgentProviderPreset(
+            id = "preset_comfyui",
+            displayName = "ComfyUI 工作流 (可控批量生图)",
+            shortLabel = "ComfyUI",
+            providerKind = AgentProviderKind.COMFYUI,
+            defaultBaseUrl = "http://127.0.0.1:8188",
+            recommendedModel = "sd_xl_base_1.0.safetensors",
+            suggestedModels = listOf("sd_xl_base_1.0.safetensors", "animagine-xl-3.1.safetensors", "flux1-dev-fp8.safetensors"),
+            hint = "支持工作流 JSON 模板导入、角色/画风 LoRA、种子锁定、ControlNet、IP-Adapter 与高清修复"
+        ),
+        AgentProviderPreset(
             id = "preset_local",
             displayName = "本地免费演练引擎",
             shortLabel = "本地免Key",
@@ -197,7 +207,8 @@ object AgentProviderCatalog {
     ): AgentModelProfile {
         val suffix = java.util.UUID.randomUUID().toString()
         val alias = existingAlias?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (preset.providerKind == AgentProviderKind.LOCAL_BUILTIN) "" else "key_${preset.id}_$suffix"
+            ?: if (preset.providerKind == AgentProviderKind.LOCAL_BUILTIN || preset.providerKind == AgentProviderKind.COMFYUI) ""
+            else "key_${preset.id}_$suffix"
         return AgentModelProfile(
             id = "profile_${preset.id}_$suffix",
             name = "${preset.shortLabel} · ${preset.recommendedModel}",

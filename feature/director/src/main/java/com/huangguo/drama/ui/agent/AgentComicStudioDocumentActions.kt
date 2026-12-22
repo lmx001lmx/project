@@ -7,6 +7,7 @@ import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicBubblePlacement
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicChapterEndSnapshot
 import com.huangguo.drama.comic.ComicFidelityIssue
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanelAspect
@@ -259,6 +260,47 @@ internal fun AgentComicRuntime.updateContinuity(expected: ComicChapter, notes: S
             activeComicChapter = updated
             refreshComicSummaries(store)
             Toast.makeText(context, "已保存章末承接设定", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+internal fun AgentComicRuntime.updateContinuityAndSnapshot(
+    expected: ComicChapter,
+    notes: String,
+    snapshot: ComicChapterEndSnapshot?,
+    snapshotChanged: Boolean
+) {
+    val store = comicBookStore ?: return
+    if (expected.projectId != pid || expected.id != activeComicChapter?.id) return
+    launchComicTask("更新承接与话末快照") {
+        val updated = withContext(Dispatchers.IO) {
+            val afterNotes = if (notes.trim() != expected.continuityNotes) {
+                store.updateContinuity(expected, notes)
+            } else {
+                expected
+            }
+            if (snapshotChanged) {
+                store.updateEndSnapshot(
+                    expected = afterNotes,
+                    snapshot = snapshot,
+                    manuallyEdited = snapshot != null
+                )
+            } else {
+                afterNotes
+            }
+        }
+        if (isCurrent() && activeComicChapter?.id == expected.id) {
+            activeComicChapter = updated
+            refreshComicSummaries(store)
+            Toast.makeText(
+                context,
+                when {
+                    snapshotChanged && snapshot == null -> "已清空话末快照，后续生成将重新自动提取"
+                    snapshotChanged -> "已保存承接设定与话末状态快照"
+                    else -> "已保存章末承接设定"
+                },
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 }
