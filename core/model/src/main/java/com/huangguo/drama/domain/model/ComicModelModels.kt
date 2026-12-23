@@ -46,7 +46,11 @@ data class ImageModelConfig(
     val apiKey: String = "",
     val size: String = "960x1280",
     val useImageArray: Boolean = false,
-    val comfyUi: ComfyUiConfig = ComfyUiConfig()
+    val comfyUi: ComfyUiConfig = ComfyUiConfig(),
+    /** Send OpenAI-compatible reference images directly as multipart files to /images/edits (no image host needed). */
+    val useEditsDirectUpload: Boolean = false,
+    /** Configurable reference image cap (0..10) when [useEditsDirectUpload] is enabled for OPENAI_COMPAT. */
+    val maxReferenceImages: Int = DEFAULT_CLOUD_REFERENCE_LIMIT
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
@@ -56,12 +60,22 @@ data class ImageModelConfig(
         else -> apiKey.isNotBlank() && baseUrl.isNotBlank()
     }
 
-    fun usesLocalAssetUpload(): Boolean = providerType == ImageProviderType.COMFYUI
+    fun usesLocalAssetUpload(): Boolean =
+        providerType == ImageProviderType.COMFYUI ||
+            (providerType == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload)
 
     fun effectiveReferenceLimit(): Int = when (providerType) {
         ImageProviderType.COMFYUI -> comfyUi.effectiveReferenceBudget()
         ImageProviderType.LOCAL_KEYFRAME -> 0
-        ImageProviderType.OPENAI_COMPAT, ImageProviderType.DASHSCOPE_WANX_IMG -> 4
+        ImageProviderType.OPENAI_COMPAT ->
+            if (useEditsDirectUpload) maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+            else DEFAULT_CLOUD_REFERENCE_LIMIT
+        ImageProviderType.DASHSCOPE_WANX_IMG -> DEFAULT_CLOUD_REFERENCE_LIMIT
+    }
+
+    companion object {
+        const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
+        const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
     }
 }
 

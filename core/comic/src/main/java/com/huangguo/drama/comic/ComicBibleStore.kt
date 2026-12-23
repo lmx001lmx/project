@@ -128,7 +128,7 @@ data class ComicBibleState(
 ) {
     companion object {
         const val DEFAULT_MAX_REFERENCE_IMAGES: Int = 4
-        const val MAX_REFERENCE_IMAGES_LIMIT: Int = 8
+        const val MAX_REFERENCE_IMAGES_LIMIT: Int = 10
     }
 
     fun effectiveMaxReferenceImages(): Int = maxReferenceImages.coerceIn(0, MAX_REFERENCE_IMAGES_LIMIT)

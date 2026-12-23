@@ -175,7 +175,7 @@ class ImageGenerationService(
                 negativePrompt = customNegativePrompt
             )
         }
-        return if (config.usesLocalAssetUpload()) {
+        return if (config.providerType == ImageProviderType.COMFYUI) {
             withContext(
                 ComfyUiPanelContext(
                     characterNames = listOfNotNull(character.name.trim().takeIf(String::isNotEmpty)),
@@ -358,7 +358,7 @@ class ImageGenerationService(
                 negativePrompt = customNegativePrompt
             )
         }
-        return if (config.usesLocalAssetUpload() && refs.isNotEmpty()) {
+        return if (config.providerType == ImageProviderType.COMFYUI && refs.isNotEmpty()) {
             withContext(
                 ComfyUiPanelContext(
                     bindings = refs,
@@ -540,6 +540,17 @@ class ImageGenerationService(
         }
 
         val cappedRemoteRefs = remoteRefUrls.take(effectiveConfig.effectiveReferenceLimit().coerceAtLeast(1))
+        val openAiRefs = if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT && effectiveConfig.useEditsDirectUpload) {
+            referenceImageUrls
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(effectiveConfig.effectiveReferenceLimit())
+                .toList()
+        } else {
+            cappedRemoteRefs
+        }
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
@@ -548,7 +559,7 @@ class ImageGenerationService(
                         "$prompt. Avoid: ${negativePrompt.trim()}"
                     } else prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = cappedRemoteRefs,
+                    referenceImageUrls = openAiRefs,
                     strictReferences = strictReferences,
                     seed = seed
                 )
@@ -942,14 +953,14 @@ class ImageGenerationService(
         return comfyClient.generate(config, compiled, outputFile)
     }
 
-    private suspend fun downloadComfyTempReference(url: String): File = withContext(Dispatchers.IO) {
+    private suspend fun downloadComfyTempReference(url: String, prefix: String = ".comfy_ref_"): File = withContext(Dispatchers.IO) {
         keyframesDir.mkdirs()
         val ext = when {
             url.contains(".jpg", ignoreCase = true) || url.contains(".jpeg", ignoreCase = true) -> ".jpg"
             url.contains(".webp", ignoreCase = true) -> ".webp"
             else -> ".png"
         }
-        val tmp = File.createTempFile(".comfy_ref_", ext, keyframesDir)
+        val tmp = File.createTempFile(prefix, ext, keyframesDir)
         try {
             val request = support.sameOriginRequestBuilder(url).get().build()
             support.executeCancellable(request, support.httpClient) { resp ->
@@ -1001,7 +1012,7 @@ class ImageGenerationService(
                 }
                 .build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "OpenAI 兼容局部重绘接口地址或鉴权头无效")
+            throw AdapterException(0, "OpenAI 兼容 multipart 接口地址或鉴权头无效")
         }
         support.executeCancellable(request) { resp ->
             val raw = resp.body?.boundedText().orEmpty()
@@ -1085,7 +1096,7 @@ class ImageGenerationService(
                 .addFormDataPart("size", size)
                 .addFormDataPart("n", "1")
                 .apply {
-                    if (seed != null) addFormDataPart("seed", seed.toString())
+                    if (seed != null && !config.useEditsDirectUpload) addFormDataPart("seed", seed.toString())
                 }
                 .addFormDataPart(
                     "image",
@@ -1116,54 +1127,144 @@ class ImageGenerationService(
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
-            val respJson = resp.parsedJson as? JsonObject
-                ?: throw AdapterException(resp.code, "OpenAI 兼容局部重绘返回非 JSON 对象响应", resp.body)
-            val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
-            if (imageUrl.isNotBlank()) {
-                downloadImageToFile(imageUrl, outputFile)
-                return GeneratedKeyframeResult(
-                    localFile = outputFile,
-                    remoteUrl = imageUrl,
-                    usedRemote = true
-                )
-            }
-            val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
-            if (b64Json.isNotBlank()) {
-                val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
-                val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
-                    .getOrElse { e ->
-                        throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
-                    }
-                if (decodedBytes.isEmpty()) {
-                    throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
-                }
-                withContext(Dispatchers.IO) {
-                    outputFile.parentFile?.mkdirs()
-                    val tmpFile = File.createTempFile(".image_edit_", ".tmp", outputFile.parentFile ?: keyframesDir)
-                    try {
-                        tmpFile.writeBytes(decodedBytes)
-                        moveFileAtomically(tmpFile, outputFile)
-                    } catch (ce: CancellationException) {
-                        runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                        throw ce
-                    } catch (t: Throwable) {
-                        runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                        throw t
-                    }
-                }
-                return GeneratedKeyframeResult(
-                    localFile = outputFile,
-                    remoteUrl = "",
-                    usedRemote = true
-                )
-            }
-            throw AdapterException(
-                resp.code,
-                "OpenAI 兼容局部重绘响应缺少 data[0].url 或 data[0].b64_json",
-                resp.body
-            )
+            return decodeOpenAiImageResponse(resp, outputFile, "局部重绘", ".image_edit_")
         } finally {
             runCatching { preparedMask?.delete() }
+        }
+    }
+
+    private suspend fun decodeOpenAiImageResponse(
+        resp: HttpCallResult,
+        outputFile: File,
+        label: String,
+        tempPrefix: String
+    ): GeneratedKeyframeResult {
+        val respJson = resp.parsedJson as? JsonObject
+            ?: throw AdapterException(
+                resp.code,
+                "OpenAI 兼容${label}返回非 JSON 对象响应",
+                resp.body
+            )
+        val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
+        if (imageUrl.isNotBlank()) {
+            downloadImageToFile(imageUrl, outputFile)
+            return GeneratedKeyframeResult(
+                localFile = outputFile,
+                remoteUrl = imageUrl,
+                usedRemote = true
+            )
+        }
+        val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
+        if (b64Json.isNotBlank()) {
+            val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
+            val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
+                .getOrElse { e ->
+                    throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
+                }
+            if (decodedBytes.isEmpty()) {
+                throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
+            }
+            withContext(Dispatchers.IO) {
+                outputFile.parentFile?.mkdirs()
+                val tmpFile = File.createTempFile(tempPrefix, ".tmp", outputFile.parentFile ?: keyframesDir)
+                try {
+                    tmpFile.writeBytes(decodedBytes)
+                    moveFileAtomically(tmpFile, outputFile)
+                } catch (ce: CancellationException) {
+                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                    throw ce
+                } catch (t: Throwable) {
+                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                    throw t
+                }
+            }
+            return GeneratedKeyframeResult(
+                localFile = outputFile,
+                remoteUrl = "",
+                usedRemote = true
+            )
+        }
+        throw AdapterException(
+            resp.code,
+            "OpenAI 兼容${label}响应缺少 data[0].url 或 data[0].b64_json",
+            resp.body
+        )
+    }
+
+    private suspend fun generateViaOpenAiCompatEditsUpload(
+        config: ImageModelConfig,
+        normalizedBase: String,
+        prompt: String,
+        outputFile: File,
+        referencePaths: List<String>
+    ): GeneratedKeyframeResult {
+        val endpoint = openAiImagesEndpoint(normalizedBase, "edits")
+        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
+        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
+        val tempDownloads = mutableListOf<File>()
+        try {
+            val filesToUpload = withContext(Dispatchers.IO) {
+                referencePaths.mapIndexed { idx, rawPath ->
+                    val trimmed = rawPath.trim()
+                    val file = if (
+                        trimmed.startsWith("http://", ignoreCase = true) ||
+                        trimmed.startsWith("https://", ignoreCase = true)
+                    ) {
+                        downloadComfyTempReference(trimmed, ".openai_ref_").also { tempDownloads += it }
+                    } else {
+                        val local = File(trimmed.removePrefix("file://"))
+                        if (!local.isFile || local.length() <= 0L) {
+                            throw AdapterException(0, "第 ${idx + 1} 张参考图文件不存在或为空，无法直传 /images/edits")
+                        }
+                        local
+                    }
+                    if (file.length() > IMAGE_LIMIT) {
+                        throw AdapterException(0, "第 ${idx + 1} 张参考图超过 32 MB 上限，无法直传 /images/edits")
+                    }
+                    file
+                }
+            }
+            val fieldName = if (filesToUpload.size > 1) "image[]" else "image"
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", model)
+                .addFormDataPart("prompt", prompt)
+                .addFormDataPart("size", size)
+                .addFormDataPart("n", "1")
+                .apply {
+                    filesToUpload.forEachIndexed { idx, file ->
+                        val ext = com.huangguo.drama.comic.ComicExporter.imageExtension(file)
+                            ?: file.extension.lowercase(Locale.ROOT)
+                        val safeExt = ext.takeIf { it in setOf("png", "jpg", "jpeg", "webp") } ?: "png"
+                        addFormDataPart(
+                            fieldName,
+                            "ref_${idx + 1}.$safeExt",
+                            file.asRequestBody(imageUploadMime(file).toMediaType())
+                        )
+                    }
+                }
+                .build()
+            val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            val retryBudget = PaidRetryBudget(MAX_OPENAI_IMAGE_RETRIES)
+            val resp = try {
+                postMultipartForResultWithRetry(
+                    url = endpoint,
+                    headers = headers,
+                    body = multipart,
+                    providerId = config.providerType.id,
+                    retryBudget = retryBudget
+                )
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "OpenAI 兼容参考图直传接口地址或鉴权头无效")
+            }
+            if (!resp.isSuccessful) {
+                val errMsg = support.extractErrorMessage(resp)
+                val detail = if (resp.code in listOf(400, 422)) "参考图直传 /images/edits 被拒绝：$errMsg" else errMsg
+                throw AdapterException(resp.code, detail, resp.body, retryAfterMs = resp.retryAfterMs)
+            }
+            return decodeOpenAiImageResponse(resp, outputFile, "参考图直传", ".image_edit_")
+        } finally {
+            tempDownloads.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -1178,21 +1279,35 @@ class ImageGenerationService(
         val normalizedBase = support.normalizeBaseUrl(
             config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
         )
-        val endpoint = if (normalizedBase.endsWith("/images/generations", ignoreCase = true)) {
-            normalizedBase
-        } else {
-            "$normalizedBase/images/generations"
+        if (config.useEditsDirectUpload) {
+            val cleanRefs = referenceImageUrls
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(config.effectiveReferenceLimit())
+                .toList()
+            if (cleanRefs.isNotEmpty()) {
+                return generateViaOpenAiCompatEditsUpload(
+                    config = config,
+                    normalizedBase = normalizedBase,
+                    prompt = prompt,
+                    outputFile = outputFile,
+                    referencePaths = cleanRefs
+                )
+            }
         }
+        val endpoint = openAiImagesEndpoint(normalizedBase, "generations")
 
         val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
         val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
-        val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
+        val remoteRefUrls = if (config.useEditsDirectUpload) emptyList() else filterRemoteReferenceUrls(referenceImageUrls)
         fun buildOpenAiImgBody(includeRefs: Boolean, includeMultiRefArray: Boolean = true): String = buildJsonObject {
             put("model", model)
             put("prompt", prompt)
             put("size", size)
             put("n", 1)
-            if (seed != null) {
+            if (seed != null && !config.useEditsDirectUpload) {
                 put("seed", seed)
             }
             if (includeRefs && remoteRefUrls.isNotEmpty()) {
@@ -1256,59 +1371,7 @@ class ImageGenerationService(
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
 
-        val respJson = resp.parsedJson as? JsonObject
-            ?: throw AdapterException(
-                resp.code,
-                "OpenAI 兼容文生图返回非 JSON 对象响应",
-                resp.body
-            )
-
-        val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
-        if (imageUrl.isNotBlank()) {
-            downloadImageToFile(imageUrl, outputFile)
-            return GeneratedKeyframeResult(
-                localFile = outputFile,
-                remoteUrl = imageUrl,
-                usedRemote = true
-            )
-        }
-
-        val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
-        if (b64Json.isNotBlank()) {
-            val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
-            val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
-                .getOrElse { e ->
-                    throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
-                }
-            if (decodedBytes.isEmpty()) {
-                throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
-            }
-            withContext(Dispatchers.IO) {
-                outputFile.parentFile?.mkdirs()
-                val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
-                try {
-                    tmpFile.writeBytes(decodedBytes)
-                    moveFileAtomically(tmpFile, outputFile)
-                } catch (ce: CancellationException) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    throw ce
-                } catch (t: Throwable) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    throw t
-                }
-            }
-            return GeneratedKeyframeResult(
-                localFile = outputFile,
-                remoteUrl = "",
-                usedRemote = true
-            )
-        }
-
-        throw AdapterException(
-            resp.code,
-            "OpenAI 兼容文生图响应缺少 data[0].url 或 data[0].b64_json",
-            resp.body
-        )
+        return decodeOpenAiImageResponse(resp, outputFile, "文生图", ".image_")
     }
 
     private suspend fun generateViaDashScopeWanx(

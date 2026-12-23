@@ -87,6 +87,10 @@ internal fun ImageModelConfigCard(
     var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
     val credential = remember(imageConfig) { ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType) }
     var useImageArray by remember(imageConfig) { mutableStateOf(imageConfig.useImageArray) }
+    var useEditsDirectUpload by remember(imageConfig) { mutableStateOf(imageConfig.useEditsDirectUpload) }
+    var maxReferenceImages by remember(imageConfig) {
+        mutableStateOf(imageConfig.maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT))
+    }
     var imgSize by remember(imageConfig) { mutableStateOf(imageConfig.size.ifBlank { "720x1280" }) }
     var comfyUi by remember(imageConfig) { mutableStateOf(imageConfig.comfyUi) }
     var costPerCallText by remember(imageConfig) {
@@ -106,8 +110,14 @@ internal fun ImageModelConfigCard(
         modelName = imgModel.trim(),
         apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(),
         size = imgSize.trim().ifBlank { "720x1280" },
-        useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && useImageArray,
-        comfyUi = comfyUi
+        useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && !useEditsDirectUpload && useImageArray,
+        comfyUi = comfyUi,
+        useEditsDirectUpload = imgProvider == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload,
+        maxReferenceImages = if (imgProvider == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload) {
+            maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+        } else {
+            ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
+        }
     )
 
     val imageReadyBadge = when {
@@ -185,7 +195,11 @@ internal fun ImageModelConfigCard(
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
                         .clickable {
                             credential.moveTo(p.defaultBaseUrl, p)
-                            if (p != imgProvider) useImageArray = false
+                            if (p != imgProvider) {
+                                useImageArray = false
+                                useEditsDirectUpload = false
+                                maxReferenceImages = ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
+                            }
                             imgProvider = p
                             imgBaseUrl = p.defaultBaseUrl
                             imgModel = p.defaultModel
@@ -316,7 +330,12 @@ internal fun ImageModelConfigCard(
                 }
             }
             AdvancedConnectionParamsSection(
-                summaryHint = "自定义端点：$imgBaseUrl · 分辨率：$imgSize"
+                summaryHint = buildString {
+                    append("自定义端点：$imgBaseUrl · 分辨率：$imgSize")
+                    if (imgProvider == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload) {
+                        append(" · /images/edits 直传(${maxReferenceImages}张)")
+                    }
+                }
             ) {
                 OutlinedTextField(
                     value = imgBaseUrl,
@@ -328,11 +347,55 @@ internal fun ImageModelConfigCard(
                 )
                 if (imgProvider == ImageProviderType.OPENAI_COMPAT) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("多图使用 image 数组", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
-                        Switch(checked = useImageArray, onCheckedChange = { useImageArray = it })
+                        Text("参考图走 /images/edits 直传（免图床）", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
+                        Switch(
+                            checked = useEditsDirectUpload,
+                            onCheckedChange = { enabled ->
+                                useEditsDirectUpload = enabled
+                                if (enabled) useImageArray = false
+                            }
+                        )
                     }
-                    Text("默认用 image 传首图，image_urls 传全部图片。仅当供应商要求 image 数组时开启。单图保持原格式，多图可能按张计费。",
-                        fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                    Text(
+                        "开启后：无参考图继续走 /images/generations；带参考图直接以 multipart（image / image[]）上传本地文件到 /images/edits，不依赖图床且省略 seed，兼容 magpie-gptfree 与 OpenAI 官方 gpt-image 系列（magpie-gptfree 单张 ≤ 10 MB）。",
+                        fontSize = 11.sp,
+                        color = HuangguoColors.TextMuted
+                    )
+                    if (useEditsDirectUpload) {
+                        Text(
+                            "直传参考图上限（${maxReferenceImages} 张）",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0, 2, 3, 4, 5, 6, 8, 10).forEach { count ->
+                                val selected = maxReferenceImages == count
+                                Text(
+                                    text = if (count == 0) "关闭" else "${count} 张",
+                                    color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                        .clickable { maxReferenceImages = count }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("多图使用 image 数组", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
+                            Switch(checked = useImageArray, onCheckedChange = { useImageArray = it })
+                        }
+                        Text("默认用 image 传首图，image_urls 传全部图片。仅当供应商要求 image 数组时开启。单图保持原格式，多图可能按张计费。",
+                            fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                    }
                 }
                 OutlinedTextField(
                     value = imgSize,

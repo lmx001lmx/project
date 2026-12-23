@@ -158,6 +158,7 @@ private fun referenceRequestKey(digests: List<String>, bindings: List<ComicImage
     if (bindings.isEmpty() && comfyWire.isEmpty()) return content
     val wire = when {
         config?.providerType == ImageProviderType.COMFYUI -> "comfy:$comfyWire"
+        config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useEditsDirectUpload -> "edits-direct"
         config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useImageArray &&
             bindings.size > 1 -> "image-array"
         else -> "default"
@@ -2530,12 +2531,13 @@ class ComicGenerationPipeline(
                 val effective = currentCoroutineContext()[ComicImageRoute]?.config ?: imageConfig
                 checkRemoteProvider(effective)
                 val useLocalAssets = effective.usesLocalAssetUpload()
+                val isComfyUi = effective.providerType == ImageProviderType.COMFYUI
                 val regionEdit = currentCoroutineContext()[ComicRegionEditElement]
                 val order = currentCoroutineContext()[ComicReferenceOrder]
                 val negative = artStyle.effectiveNegativePrompt(panel)
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
-                val comfyContext = if (useLocalAssets) {
+                val comfyContext = if (isComfyUi) {
                     ComfyUiPanelContext(
                         panelIndex = panel.panelIndex,
                         characterNames = panel.characterNames,
@@ -2596,7 +2598,7 @@ class ComicGenerationPipeline(
                         originalImageFile = originalFile,
                         maskImageFile = maskFile,
                         referenceImageUrls = resolvedRefs,
-                        referenceInstructions = if (!useLocalAssets && resolvedRefs.size == referenceImagePaths.size)
+                        referenceInstructions = if (!isComfyUi && resolvedRefs.size == referenceImagePaths.size)
                             order?.directions(resolvedRefs).orEmpty() else emptyList(),
                         referenceFallbackBlockedReason = if (!useLocalAssets && (regionEdit.referenceUploadFailed ||
                             resolvedRefs.size != referenceImagePaths.size ||
@@ -2638,7 +2640,7 @@ class ComicGenerationPipeline(
                             check(uploaded.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
                         }
                     }
-                    val promptPanel = if (useLocalAssets) {
+                    val promptPanel = if (isComfyUi) {
                         val roles = order?.roleInstructions().orEmpty()
                         if (roles.isEmpty()) panel else panel.copy(visualPrompt = (roles + panel.visualPrompt).joinToString(". "))
                     } else (order?.annotated(resolvedRefs) ?: panel)

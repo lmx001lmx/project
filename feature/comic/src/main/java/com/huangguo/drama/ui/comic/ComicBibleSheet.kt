@@ -301,7 +301,7 @@ fun ComicBibleSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(0, 1, 2, 3, 4, 6, 8).forEach { count ->
+                                listOf(0, 1, 2, 3, 4, 5, 6, 8, 10).forEach { count ->
                                     val selected = currentLimit == count
                                     Box(
                                         modifier = Modifier
@@ -325,7 +325,7 @@ fun ComicBibleSheet(
                                 }
                             }
                             Text(
-                                "超限时按优先级自动去重裁剪：强制锚点 > 主画风 > 主角色 > 上一格 > 跨话尾格 > 道具 > 场景（实际还会受生图后端上限约束，云端最多 4 张，ComfyUI 最高 8 张）。",
+                                "超限时按优先级自动去重裁剪：强制锚点 > 主画风 > 主角色 > 上一格 > 跨话尾格 > 道具 > 场景（实际还会受生图后端上限约束，云端默认最多 4 张，ComfyUI 最高 8 张，/images/edits 直传最高 10 张）。",
                                 fontSize = 11.5.sp,
                                 color = HuangguoColors.TextMuted
                             )
