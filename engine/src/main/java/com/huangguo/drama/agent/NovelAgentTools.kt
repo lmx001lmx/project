@@ -19,6 +19,8 @@ import com.huangguo.drama.data.batchCostCny
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.ImageFailureThresholdExceeded
+import com.huangguo.drama.data.remote.ImageGenerationFailureGate
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.withModelCallBudget
 import com.huangguo.drama.domain.DialogueStatus
@@ -726,7 +728,7 @@ class RepositoryNovelToolExecutor(
             withContext(plan) {
                 generatePortraits(
                     projectId, context, specificCharacter != null, appearanceFeedback,
-                    expectedCharacters, expectedScenes, maxConcurrency
+                    expectedCharacters, expectedScenes, maxConcurrency, image.effectiveMaxConsecutiveFailures()
                 )
             }
         }
@@ -739,19 +741,24 @@ class RepositoryNovelToolExecutor(
         appearanceFeedback: String,
         characters: MutableMap<String, CharacterAsset>,
         scenes: MutableMap<String, SceneAsset>,
-        maxConcurrency: Int
+        maxConcurrency: Int,
+        maxConsecutiveFailures: Int
     ): AgentToolExecutionResult {
         val pendingImageCalls = characters.size + scenes.size
         val adjustment = if (singleCharacter) "用户指定调整" else "统一风格调整"
         val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
         val started = AtomicInteger()
+        val completedSuccesses = AtomicInteger()
         val fatalFailure = AtomicReference<Throwable?>()
         val outcomes = coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<PortraitImageGenerationResult>>()
             characters.values.toList().forEach { character ->
                 tasks += async {
                     semaphore.withPermit {
-                        if (fatalFailure.get() != null) return@withPermit PortraitImageGenerationResult()
+                        if (fatalFailure.get() != null || failureGate.isTripped()) {
+                            return@withPermit PortraitImageGenerationResult()
+                        }
                         val appearance = appearanceFeedback.takeIf { it.isNotEmpty() }?.let {
                             "${character.appearancePrompt}；$adjustment：$it"
                         }
@@ -761,15 +768,28 @@ class RepositoryNovelToolExecutor(
                             repository.generateCharacterPortraitImpl(character.id, character, appearance)
                         } catch (ce: CancellationException) {
                             throw ce
-                        } catch (err: Exception) {
+                        } catch (err: BudgetExceededException) {
                             fatalFailure.compareAndSet(null, err)
                             return@withPermit PortraitImageGenerationResult()
+                        } catch (err: Exception) {
+                            Result.failure<CharacterAsset>(err)
                         }
                         val failure = result.exceptionOrNull()
-                        if (failure != null &&
-                            (failure is BudgetExceededException || singleCharacter || appearance != null)
-                        ) {
-                            fatalFailure.compareAndSet(null, failure)
+                        if (result.isSuccess) {
+                            completedSuccesses.incrementAndGet()
+                            failureGate.recordSuccess()
+                        } else if (failure is BudgetExceededException || singleCharacter) {
+                            fatalFailure.compareAndSet(null, failure ?: IllegalStateException("角色定妆失败"))
+                        } else if (failureGate.recordFailure()) {
+                            fatalFailure.compareAndSet(
+                                null,
+                                ImageFailureThresholdExceeded(
+                                    maxConsecutiveFailures,
+                                    completedCount = completedSuccesses.get(),
+                                    failedCount = failureGate.consecutiveFailures(),
+                                    lastError = failure
+                                )
+                            )
                         }
                         PortraitImageGenerationResult(character = result.getOrNull())
                     }
@@ -778,19 +798,38 @@ class RepositoryNovelToolExecutor(
             scenes.values.toList().forEach { scene ->
                 tasks += async {
                     semaphore.withPermit {
-                        if (fatalFailure.get() != null) return@withPermit PortraitImageGenerationResult()
+                        if (fatalFailure.get() != null || failureGate.isTripped()) {
+                            return@withPermit PortraitImageGenerationResult()
+                        }
                         val ordinal = started.incrementAndGet()
                         context.onStatusUpdate("正在并发生成场景概念图 ($ordinal/$pendingImageCalls)：${scene.name}...")
                         val result = try {
                             repository.generateSceneConceptArtImpl(scene.id, scene)
                         } catch (ce: CancellationException) {
                             throw ce
-                        } catch (err: Exception) {
+                        } catch (err: BudgetExceededException) {
                             fatalFailure.compareAndSet(null, err)
                             return@withPermit PortraitImageGenerationResult()
+                        } catch (err: Exception) {
+                            Result.failure<SceneAsset>(err)
                         }
                         val failure = result.exceptionOrNull()
-                        if (failure is BudgetExceededException) fatalFailure.compareAndSet(null, failure)
+                        if (result.isSuccess) {
+                            completedSuccesses.incrementAndGet()
+                            failureGate.recordSuccess()
+                        } else if (failure is BudgetExceededException) {
+                            fatalFailure.compareAndSet(null, failure)
+                        } else if (failureGate.recordFailure()) {
+                            fatalFailure.compareAndSet(
+                                null,
+                                ImageFailureThresholdExceeded(
+                                    maxConsecutiveFailures,
+                                    completedCount = completedSuccesses.get(),
+                                    failedCount = failureGate.consecutiveFailures(),
+                                    lastError = failure
+                                )
+                            )
+                        }
                         PortraitImageGenerationResult(scene = result.getOrNull())
                     }
                 }
@@ -969,19 +1008,32 @@ class RepositoryNovelToolExecutor(
             context = context,
             chapterNumber = episode.episodeNumber
         ) {
-            withContext(plan) { generateShotAssets(episode, shots, context, maxConcurrency) }
+            withContext(plan) {
+                generateShotAssets(
+                    episode = episode,
+                    shots = shots,
+                    context = context,
+                    maxConcurrency = maxConcurrency,
+                    maxConsecutiveFailures = image.effectiveMaxConsecutiveFailures()
+                )
+            }
         }
     }
 
     private fun hasMedia(path: String): Boolean = path.isNotBlank() && File(path).let { it.isFile && it.canRead() && it.length() > 0L }
 
     private suspend fun generateShotAssets(
-        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext, maxConcurrency: Int
+        episode: Episode,
+        shots: List<StoryboardShot>,
+        context: ToolExecutionContext,
+        maxConcurrency: Int,
+        maxConsecutiveFailures: Int
     ): AgentToolExecutionResult {
         fun pathOf(shot: StoryboardShot) = shot.keyframeLocalPath
         val approved = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[MediaGenerationPlan]).shots.toSet()
         val label = "分镜首帧"
         val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
         val started = AtomicInteger()
         val budgetFailure = AtomicReference<BudgetExceededException?>()
         val outcomes = coroutineScope {
@@ -1000,6 +1052,11 @@ class RepositoryNovelToolExecutor(
                                     shot.id, error = "费用上限已触发，跳过排队任务"
                                 )
                             }
+                            if (failureGate.isTripped()) {
+                                return@withPermit KeyframeImageGenerationResult(
+                                    shot.id, error = "连续生图失败达到 ${maxConsecutiveFailures} 次，跳过排队任务"
+                                )
+                            }
                             val ordinal = started.incrementAndGet()
                             context.onStatusUpdate(
                                 "正在并发生成第 ${episode.episodeNumber} 章$label ($ordinal/${shots.size})..."
@@ -1007,8 +1064,10 @@ class RepositoryNovelToolExecutor(
                             try {
                                 val generated = pathOf(repository.generateShotKeyframeImpl(shot.id, shot).getOrThrow())
                                 if (hasMedia(generated)) {
+                                    failureGate.recordSuccess()
                                     KeyframeImageGenerationResult(shot.id, imagePath = generated)
                                 } else {
+                                    failureGate.recordFailure()
                                     KeyframeImageGenerationResult(shot.id, error = "未生成有效文件")
                                 }
                             } catch (ce: CancellationException) {
@@ -1019,6 +1078,7 @@ class RepositoryNovelToolExecutor(
                                     shot.id, error = stop.message.orEmpty().ifBlank { "费用额度不足" }
                                 )
                             } catch (err: Exception) {
+                                failureGate.recordFailure()
                                 KeyframeImageGenerationResult(
                                     shot.id, error = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
                                 )
@@ -1031,9 +1091,12 @@ class RepositoryNovelToolExecutor(
         budgetFailure.get()?.let { throw it }
         val paths = outcomes.mapNotNull { it.imagePath }
         val failures = outcomes.filter { it.error != null }.associate { it.shotId to it.error.orEmpty() }
+        val stoppedNote = if (failureGate.isTripped()) {
+            "；连续生图失败达到 ${maxConsecutiveFailures} 次，已停止排队任务"
+        } else ""
         return AgentToolExecutionResult(
             ok = failures.isEmpty(),
-            summary = "第 ${episode.episodeNumber} 章${label}就绪 ${paths.size}/${shots.size} 镜，失败 ${failures.size} 镜",
+            summary = "第 ${episode.episodeNumber} 章${label}就绪 ${paths.size}/${shots.size} 镜，失败 ${failures.size} 镜$stoppedNote",
             payloadJson = buildJsonObject {
                 put("episode_id", episode.id)
                 put("chapter_number", episode.episodeNumber)
@@ -1307,9 +1370,9 @@ class RepositoryNovelToolExecutor(
             aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
         )
 
-    private fun resolveImageGenerationConcurrency(requested: Int? = null): Int {
-        val configuredLimit = modelSlotStore.resolveProfile(AgentModelSlot.IMAGE)
-            ?.maxConcurrency?.coerceIn(1, 8) ?: 2
+    private suspend fun resolveImageGenerationConcurrency(requested: Int? = null): Int {
+        val configuredLimit = repository.resolveImageGenerationConcurrency()
+            .coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
         return (requested ?: configuredLimit).coerceIn(1, configuredLimit)
     }
 

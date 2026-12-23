@@ -160,8 +160,8 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
     }
 }
 
-internal fun AgentComicRuntime.configuredImageGenerationConcurrency(): Int =
-    modelSlotStore.resolveProfile(AgentModelSlot.IMAGE)?.maxConcurrency?.coerceIn(1, 8) ?: 2
+internal suspend fun AgentComicRuntime.configuredImageGenerationConcurrency(): Int =
+    repository.resolveImageGenerationConcurrency().coerceIn(1, 8)
 
 internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: Int) {
     val pipeline = comicGenerationPipeline ?: return
@@ -194,7 +194,8 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
                 baseSeed = null,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
-                qualityApiKey = vision?.second.orEmpty()
+                qualityApiKey = vision?.second.orEmpty(),
+                maxConcurrency = configuredImageGenerationConcurrency()
             )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
@@ -206,7 +207,7 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
             fresh.all { it.imagePath.isNotBlank() && ComicExporter.isDecodableImage(File(it.imagePath)) }
         }
         check(succeeded) {
-            "候选图未全部保存（期望 $count 张，实际 ${fresh.size} 张），请检查候选列表"
+            "候选图批次结束：已生成并保留 ${fresh.size}/$count 张，失败或跳过 ${maxOf(count - fresh.size, 0)} 张；可检查绘图模型设置后重试"
         }
         val visionScored = fresh.count {
             it.qualityStatus == ComicQualityStatus.VISION_PASSED ||

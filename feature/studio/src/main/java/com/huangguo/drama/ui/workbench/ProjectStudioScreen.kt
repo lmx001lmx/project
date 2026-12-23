@@ -151,7 +151,9 @@ fun ProjectStudioScreen(
     onOpenGlobalAssetLibrary: (() -> Unit)? = null,
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
     onOpenCharacterVariants: ((String) -> Unit)? = null,
-    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
+    imageMaxConcurrency: Int = 2,
+    imageMaxConsecutiveFailures: Int = 4
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
@@ -303,7 +305,9 @@ fun ProjectStudioScreen(
                 onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
                 onOpenCharacterVariants = onOpenCharacterVariants,
                 onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary,
-                onOpenGlobalStyle = onOpenGlobalStyle
+                onOpenGlobalStyle = onOpenGlobalStyle,
+                imageMaxConcurrency = imageMaxConcurrency,
+                imageMaxConsecutiveFailures = imageMaxConsecutiveFailures
             )
             2 -> ProjectStudioStoryboardTabHost(
                 onOpenQueue = onOpenQueue,

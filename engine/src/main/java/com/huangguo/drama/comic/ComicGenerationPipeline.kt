@@ -13,6 +13,8 @@ import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.ImageGenerationFailureGate
+import com.huangguo.drama.data.remote.isDeterministicImageRejection
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ModelSubmission
 import kotlinx.coroutines.Dispatchers
@@ -833,7 +835,8 @@ class ComicGenerationPipeline(
         qualityApiKey: String = "",
         expectedChapter: ComicChapter? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
-        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
+        maxConcurrency: Int = ImageModelConfig.DEFAULT_MAX_CONCURRENCY
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val count = candidateCount.coerceIn(2, 4)
@@ -896,61 +899,109 @@ class ComicGenerationPipeline(
                     summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"))
             }.toMutableMap()
             val results = mutableListOf<ComicPanelCandidate>()
+            val checkpointMutex = Mutex()
             suspend fun checkpoint(index: Int, candidate: ComicPanelCandidate, source: File? = null) =
-                withContext(NonCancellable + Dispatchers.IO) {
-                    withComicCheckpoint("漫画候选图") {
-                        val digest = source?.let { ComicPublishManifest.sha256Hex(it) } ?: savedByIndex.getValue(index).imageDigest
-                        savedByIndex[index] = PaidCandidate(candidate, digest)
-                        val manifest = CandidateResumeCheckpoint(candRequestDigest, reviewDigest, rootSeed, savedByIndex.toMap())
-                        comicStore.withCheckpointOwner(task) {
-                            if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
-                                source.inputStream().use { it.copyTo(sink) }
+                checkpointMutex.withLock {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        withComicCheckpoint("漫画候选图") {
+                            val digest = source?.let { ComicPublishManifest.sha256Hex(it) }
+                                ?: savedByIndex.getValue(index).imageDigest
+                            savedByIndex[index] = PaidCandidate(candidate, digest)
+                            val manifest = CandidateResumeCheckpoint(
+                                candRequestDigest, reviewDigest, rootSeed, savedByIndex.toMap()
+                            )
+                            comicStore.withCheckpointOwner(task) {
+                                if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
+                                    source.inputStream().use { it.copyTo(sink) }
+                                }
+                                resumeManifestFile.writePaidCheckpoint(Json.encodeToString(manifest))
                             }
-                            resumeManifestFile.writePaidCheckpoint(Json.encodeToString(manifest))
                         }
                     }
                 }
+            val cachedByIndex = savedByIndex.mapValues { (_, entry) ->
+                entry.candidate.copy(drawnStyle = template.drawnStyle)
+            }
+            val hasUncachedCandidates = (0 until count).any { cachedByIndex[it] == null }
+            val candidateReferences = if (!hasUncachedCandidates || useLocalAssets) references else
+                uploads.resolveAll(references, expectedDigests = referenceDigests) {
+                    comicStore.verifyPanel(task, original)
+                }
+            val generationLimit = minOf(
+                maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+                config?.effectiveMaxConcurrency() ?: ImageModelConfig.MAX_CONCURRENCY_LIMIT
+            )
+            val generationSemaphore = Semaphore(generationLimit)
+            val failureLimit = config?.effectiveMaxConsecutiveFailures()
+                ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
+            val failureGate = ImageGenerationFailureGate(failureLimit)
+            val candidateByIndex = coroutineScope {
+                (0 until count).map { index ->
+                    async {
+                        currentCoroutineContext().ensureActive()
+                        comicStore.verifyPanel(task, original)
+                        val cached = cachedByIndex[index]
+                        if (cached != null) return@async index to cached
+                        generationSemaphore.withPermit {
+                            if (failureGate.isTripped()) return@withPermit index to null
+                            val candSeed = rootSeed + (index + 1) * 97L
+                            val draftPanel = template.copy(seed = candSeed)
+                            try {
+                                val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${index + 1}"
+                                val target = File(dir, "cand_${candRequestDigest}_$id.png")
+                                val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
+                                    ?: when (config.providerType) {
+                                        ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
+                                        ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+                                        else -> 0.15
+                                    }
+                                val generated = remoteCall(
+                                    projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
+                                    amount, panelId, index + 1, config, action = "COMIC_CANDIDATE",
+                                    verifyTarget = { comicStore.verifyPanel(task, original) }
+                                ) {
+                                    suspend fun invoke() = invokePanelGenerator(
+                                        draftPanel, chapter.artStyle, candidateReferences, bindings, target, candSeed
+                                    )
+                                    if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
+                                }
+                                check(ComicExporter.isDecodableImage(generated)) {
+                                    "第 ${index + 1} 张候选图无法解码"
+                                }
+                                ComicPanelCandidate(
+                                    id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                                    drawnStyle = template.drawnStyle,
+                                    summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"
+                                ).also { candidate ->
+                                    checkpoint(index, candidate, generated)
+                                    failureGate.recordSuccess()
+                                }.let { index to it }
+                            } catch (stop: CancellationException) {
+                                throw stop
+                            } catch (stop: BudgetExceededException) {
+                                throw stop
+                            } catch (error: Exception) {
+                                error.rethrowComicStop()
+                                failureGate.recordFailure()
+                                index to null
+                            }
+                        }
+                    }
+                }.awaitAll().filter { it.second != null }.associate { (index, candidate) ->
+                    index to checkNotNull(candidate)
+                }
+            }
             for (i in 0 until count) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
-                val cachedCand = savedByIndex[i]?.candidate?.copy(drawnStyle = template.drawnStyle)
-                // An exceptional review is unfinished, unlike a conclusive local/vision result.
-                // Resume that review against the saved paid image instead of committing it unchecked.
-                if (cachedCand != null && cachedCand.qualityStatus != ComicQualityStatus.VISION_ERROR &&
-                    (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
-                    results += cachedCand
+                val candidate = candidateByIndex[i] ?: continue
+                val draftPanel = template.copy(seed = rootSeed + (i + 1) * 97L)
+                if (qualityGate == null) {
+                    results += candidate
                     continue
                 }
-                val candSeed = rootSeed + (i + 1) * 97L
-                val draftPanel = template.copy(seed = candSeed)
-                val candidate = cachedCand ?: run {
-                    val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}"
-                    val target = File(dir, "cand_${candRequestDigest}_$id.png")
-                    val refs = if (useLocalAssets) references else uploads.resolveAll(references, expectedDigests = referenceDigests) {
-                        comicStore.verifyPanel(task, original)
-                    }
-                    val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                        ?: when (config.providerType) {
-                            ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
-                            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
-                            else -> 0.15
-                        }
-                    val generated = remoteCall(
-                        projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
-                        amount, panelId, i + 1, config, action = "COMIC_CANDIDATE",
-                        verifyTarget = { comicStore.verifyPanel(task, original) }
-                    ) {
-                        suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, bindings, target, candSeed)
-                        if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
-                    }
-                    check(ComicExporter.isDecodableImage(generated)) { "第 ${i + 1} 张候选图无法解码" }
-                    // Persist the paid image before the separately billed inspection can pause or fail.
-                    ComicPanelCandidate(id, File(resumeDir, target.name).absolutePath, seed = candSeed,
-                        drawnStyle = template.drawnStyle,
-                        summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检")
-                        .also { checkpoint(i, it, generated) }
-                }
-                if (qualityGate == null) {
+                if (candidate.qualityStatus != ComicQualityStatus.VISION_ERROR &&
+                    candidate.qualityStatus != ComicQualityStatus.NOT_CHECKED) {
                     results += candidate
                     continue
                 }
@@ -1226,6 +1277,9 @@ class ComicGenerationPipeline(
             val config = budgetRepository?.resolveImageConfigForProject(projectId)
                 ?: (panelImageGenerator as? ConfiguredGenerator)?.config
                 ?: (seededPanelImageGenerator as? ConfiguredGenerator)?.config
+            val failureLimit = config?.effectiveMaxConsecutiveFailures()
+                ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
+            val failureGate = ImageGenerationFailureGate(failureLimit)
             val uploads = ReferenceUploadSession(referenceImageUploader)
             val useLocalAssets = config?.usesLocalAssetUpload() == true
             val previousChapter = resolvePreviousChapter(
@@ -1239,6 +1293,20 @@ class ComicGenerationPipeline(
                 semaphore.withPermit {
                     currentCoroutineContext().ensureActive()
                     comicStore.verifyPanel(task, source)
+                    if (!inspectExistingOnly && failureGate.isTripped()) {
+                        val stopped = if (source.hasReadableImage() && !source.needsRedraw) {
+                            source
+                        } else {
+                            source.failed("连续生图失败达到 ${failureLimit} 次，已停止提交后续分格")
+                        }
+                        val committed = if (stopped == source) source else comicStore.commitPanel(task, source, stopped)
+                        progressLock.withLock {
+                            currentCoroutineContext().ensureActive()
+                            comicStore.current(task)
+                            progress(++completed, panels.size, committed)
+                        }
+                        return@withPermit
+                    }
                     var original = source
                     var fix = promptOverride
                     var repair = repairOf != null
@@ -1316,6 +1384,13 @@ class ComicGenerationPipeline(
                                 candidate.qualityStatus != ComicQualityStatus.VISION_ERROR) {
                                 clearPaidPanelCheckpoints(task, paidCheckpoints)
                             }
+                        }
+                    }
+                    if (!inspectExistingOnly) {
+                        if (result.status == ComicPanelStatus.FAILED) {
+                            failureGate.recordFailure()
+                        } else if (result.status == ComicPanelStatus.READY) {
+                            failureGate.recordSuccess()
                         }
                     }
                     progressLock.withLock {
@@ -1460,6 +1535,9 @@ class ComicGenerationPipeline(
                 } catch (error: Exception) {
                     error.rethrowComicStop()
                     if (paidImageSaved) throw error
+                    if (error.isDeterministicImageRejection()) {
+                        return panel.failed(error.message ?: "生图请求被拒绝")
+                    }
                     if (attempt == attempts) return panel.failed(error.message ?: "生图失败")
                     delay(RETRY_BACKOFF_BASE_MS * attempt)
                 }

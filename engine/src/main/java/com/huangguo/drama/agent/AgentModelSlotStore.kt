@@ -431,7 +431,15 @@ class AgentModelSlotStore(
     }
 
     suspend fun syncImageSlotMaxConcurrency(maxConcurrency: Int) {
-        val target = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+        syncImageSlotGenerationSettings(maxConcurrency = maxConcurrency)
+    }
+
+    suspend fun syncImageSlotGenerationSettings(
+        maxConcurrency: Int,
+        maxConsecutiveFailures: Int? = null
+    ) {
+        val targetConcurrency = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+        val targetFailureLimit = maxConsecutiveFailures?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
         awaitBootstrap()
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
@@ -442,9 +450,13 @@ class AgentModelSlotStore(
                 val idx = current.registry.profiles.indexOfFirst { it.id == assignedId }
                 if (idx < 0) return@withContext
                 val existing = current.registry.profiles[idx]
-                if (existing.maxConcurrency == target) return@withContext
+                val updated = existing.copy(
+                    maxConcurrency = targetConcurrency,
+                    maxConsecutiveFailures = targetFailureLimit ?: existing.maxConsecutiveFailures
+                )
+                if (existing == updated) return@withContext
                 val updatedProfiles = current.registry.profiles.toMutableList()
-                updatedProfiles[idx] = existing.copy(maxConcurrency = target)
+                updatedProfiles[idx] = updated
                 val updatedRegistry = current.registry.copy(profiles = updatedProfiles)
                 writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
                 _registryState.value = updatedRegistry
@@ -610,6 +622,7 @@ class AgentModelSlotStore(
                     modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
                     apiKeyAlias = ALIAS_IMAGE_KEY,
                     maxConcurrency = imageCfg.effectiveMaxConcurrency(),
+                    maxConsecutiveFailures = imageCfg.effectiveMaxConsecutiveFailures(),
                     rpmLimit = 20,
                     timeoutSec = 120
                 )
@@ -800,8 +813,11 @@ class AgentModelSlotStore(
                 modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
                 apiKey = resolvedKey,
                 maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
-                    ?: existingImg.maxRetries,
-                maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+                    ?: existingImg.effectiveMaxRetries(),
+                maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+                maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
+                    ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+                    ?: existingImg.effectiveMaxConsecutiveFailures()
             )
         }
 

@@ -301,6 +301,12 @@ internal fun StudioRouteContent(
                 val epShots = shots.filter { it.episodeId == epId && it.id !in status.lockedShotIds }
                 val targets = epShots.filter { it.keyframeLocalPath.isBlank() }.ifEmpty { epShots }
                 val result = repository.batchGenerateShotKeyframes(targets.map { it.id })
+                if (result.stoppedAfterConsecutiveFailures) {
+                    throw IllegalStateException(
+                        "连续生图失败达到 ${result.failureThreshold} 次，" +
+                            "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。"
+                    )
+                }
                 result.successCount to result.failureCount
             },
             onGoToModelHub = onGoToModelHub,
@@ -337,6 +343,12 @@ internal fun StudioRouteContent(
                 runCatchingCancellable {
                     val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED }
                     val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id })
+                    if (result.stoppedAfterConsecutiveFailures) {
+                        throw IllegalStateException(
+                            "连续生图失败达到 ${result.failureThreshold} 次，" +
+                                "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。"
+                        )
+                    }
                     val lastError = result.lastError
                     if (result.successCount == 0 && lastError != null) throw lastError
                     result.successCount
@@ -487,6 +499,8 @@ internal fun StudioRouteContent(
                 onOpenProjectModelRouting = { showWave8ModelRouting = true },
             ),
             projectRoutingConfig = wave8ProjectRouting,
+            imageMaxConcurrency = studioImageConfig.effectiveMaxConcurrency(),
+            imageMaxConsecutiveFailures = studioImageConfig.effectiveMaxConsecutiveFailures(),
             isRoutingCorrupted = routingHealthError != null,
             jumpToEpisodeAndShot = wave8JumpTarget,
             onConsumedJumpTarget = { wave8JumpTarget = null },

@@ -9,10 +9,35 @@ import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+private data class TurnaroundBatchOutcome(val file: File? = null)
+
+private class TurnaroundFailureGate(private val limit: Int) {
+    private val streak = AtomicInteger()
+    private val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun isStopped(): Boolean = stopped.get()
+
+    fun recordSuccess() {
+        if (!stopped.get()) streak.set(0)
+    }
+
+    fun recordFailure(): Boolean {
+        if (!stopped.get() && streak.incrementAndGet() >= limit) stopped.set(true)
+        return stopped.get()
+    }
+}
 
 @Composable
 internal fun ProjectStudioAssetsTabHost(
@@ -46,14 +71,20 @@ internal fun ProjectStudioAssetsTabHost(
     onOpenCharacterVariants: ((String) -> Unit)? = null,
     onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
-    onOpenGlobalStyle: (() -> Unit)? = null
+    onOpenGlobalStyle: (() -> Unit)? = null,
+    imageMaxConcurrency: Int = 2,
+    imageMaxConsecutiveFailures: Int = 4
 ) {
     var confirmBatchTurnarounds by remember(project.id) { mutableStateOf(false) }
     if (confirmBatchTurnarounds) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmBatchTurnarounds = false },
             title = { androidx.compose.material3.Text("补齐角色四视图？") },
-            text = { androidx.compose.material3.Text("仅生成尚无四视图的角色，调用已配置的生图服务并计入项目预算。生成失败或预算不足时会停止，已完成的图片会保留。") },
+            text = {
+                androidx.compose.material3.Text(
+                    "仅生成尚无四视图的角色，按绘图模型并发设置批量生成。单张失败会继续；连续失败达到 $imageMaxConsecutiveFailures 次或费用不足时停止新请求，已完成图片会保留。"
+                )
+            },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     confirmBatchTurnarounds = false
@@ -64,19 +95,50 @@ internal fun ProjectStudioAssetsTabHost(
                         session.busyAssetActions = session.busyAssetActions + locks
                         session.isBatchGeneratingAssets = true
                         scope.launch {
-                            var completed = 0
+                            val failureGate = TurnaroundFailureGate(imageMaxConsecutiveFailures.coerceIn(1, 20))
+                            val semaphore = Semaphore(imageMaxConcurrency.coerceIn(1, 8))
+                            val started = AtomicInteger()
                             try {
-                                pending.forEach { character ->
-                                    session.statusBanner = "正在补齐四视图：${character.name}（${completed + 1}/${pending.size}）"
-                                    val file = generator(project.id, character.id).getOrThrow()
-                                    session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
-                                    session.turnaroundFilePaths = session.turnaroundFilePaths + (character.id to file.absolutePath)
-                                    completed++
+                                val outcomes = coroutineScope {
+                                    pending.map { character ->
+                                        async {
+                                            semaphore.withPermit {
+                                                if (failureGate.isStopped()) {
+                                                    return@withPermit TurnaroundBatchOutcome()
+                                                }
+                                                val ordinal = started.incrementAndGet()
+                                                session.statusBanner = "正在并发补齐四视图：${character.name}（$ordinal/${pending.size}）"
+                                                try {
+                                                    val file = generator(project.id, character.id).getOrThrow()
+                                                    failureGate.recordSuccess()
+                                                    session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
+                                                    session.turnaroundFilePaths = session.turnaroundFilePaths +
+                                                        (character.id to file.absolutePath)
+                                                    TurnaroundBatchOutcome(file = file)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: BudgetExceededException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    failureGate.recordFailure()
+                                                    TurnaroundBatchOutcome()
+                                                }
+                                            }
+                                        }
+                                    }.awaitAll()
                                 }
-                                session.statusBanner = "已补齐 $completed 个角色四视图"
+                                val completed = outcomes.count { it.file != null }
+                                val failed = outcomes.size - completed
+                                session.statusBanner = when {
+                                    failureGate.isStopped() ->
+                                        "连续生图失败达到 ${imageMaxConsecutiveFailures} 次，已停止后续请求：成功 $completed 个，失败或跳过 $failed 个"
+                                    failed > 0 -> "四视图批量生成结束：成功 $completed 个，失败 $failed 个"
+                                    else -> "已补齐 $completed 个角色四视图"
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
+                                val completed = pending.count { it.id in session.turnaroundCharacterIds }
                                 session.statusBanner = "已完成 $completed 个四视图，后续生成停止：${e.message ?: "未知错误"}"
                             } finally {
                                 session.busyAssetActions = session.busyAssetActions - locks

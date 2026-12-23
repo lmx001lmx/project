@@ -54,7 +54,9 @@ data class ImageModelConfig(
     /** Configurable retry count (0..10) for retryable image generation failures. */
     val maxRetries: Int = DEFAULT_MAX_RETRIES,
     /** Configurable max concurrent image generation requests (1..8). */
-    val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY
+    val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    /** Stop scheduling a batch after this many consecutive image failures (1..20). */
+    val maxConsecutiveFailures: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
@@ -81,6 +83,9 @@ data class ImageModelConfig(
 
     fun effectiveMaxConcurrency(): Int = maxConcurrency.coerceIn(1, MAX_CONCURRENCY_LIMIT)
 
+    fun effectiveMaxConsecutiveFailures(): Int =
+        maxConsecutiveFailures.coerceIn(1, MAX_CONSECUTIVE_FAILURES_LIMIT)
+
     companion object {
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
@@ -88,6 +93,8 @@ data class ImageModelConfig(
         const val MAX_RETRIES_LIMIT: Int = 10
         const val DEFAULT_MAX_CONCURRENCY: Int = 2
         const val MAX_CONCURRENCY_LIMIT: Int = 8
+        const val DEFAULT_MAX_CONSECUTIVE_FAILURES: Int = 4
+        const val MAX_CONSECUTIVE_FAILURES_LIMIT: Int = 20
     }
 }
 

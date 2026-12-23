@@ -118,7 +118,7 @@ fun ModelCenterScreen(
         WarmPaperSettingRow("导演与模型分工", "管理服务商、自定义地址、密钥和连接检测。",
             "已配置 $count / ${AgentModelSlot.entries.size} 项 · 编剧${if (scriptReady) "已配置" else "待配置"}", onRoles)
         DirectorDisclosureCard("引擎、诊断与备份", "连通性体检、费用统计、手动制作引擎设置与 .hgcfg 配置备份") {
-            Text("AI 对话与工作台文本生成共用总导演模型；工作台项目可按需覆盖模型名。角色、场景等资源按项目实时同步。导演、编剧、绘图和视觉分工统一在模型中心配置，绘图并发设置会同步到绘图槽位。",
+            Text("AI 对话与工作台文本生成共用总导演模型；工作台项目可按需覆盖模型名。角色、场景等资源按项目实时同步。导演、编剧、绘图和视觉分工统一在模型中心配置，绘图并发数和连续失败中断阈值会同步到工作台生图设置。",
                 style = MaterialTheme.typography.bodyMedium)
             OutlinedButton(onClick = onWorkbench, modifier = Modifier.fillMaxWidth()) { Text("打开引擎、诊断与备份") }
         }

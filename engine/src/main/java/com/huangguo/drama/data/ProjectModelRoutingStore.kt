@@ -37,7 +37,12 @@ data class ProjectModelRoutingConfig(
         val provider = imageProviderId.trim()
         val config = when {
             provider.isEmpty() -> global
-            provider == ImageProviderType.LOCAL_KEYFRAME.id -> ImageModelConfig(size = global.size)
+            provider == ImageProviderType.LOCAL_KEYFRAME.id -> ImageModelConfig(
+                size = global.size,
+                maxRetries = global.effectiveMaxRetries(),
+                maxConcurrency = global.effectiveMaxConcurrency(),
+                maxConsecutiveFailures = global.effectiveMaxConsecutiveFailures()
+            )
             provider == global.providerType.id && global.isReadyForRemote() -> global
             else -> error("项目指定的生图服务不可用，请在模型中心配置该服务或修改项目路由")
         }

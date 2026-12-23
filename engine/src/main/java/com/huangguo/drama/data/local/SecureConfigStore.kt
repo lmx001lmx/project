@@ -254,8 +254,19 @@ class SecureConfigStore(
         }
     }
 
-    val imageConfigFlow: Flow<ImageModelConfig> = safeDataFlow.map { prefs ->
-        currentCoroutineContext()[AgentExecutionConfig]?.selectedImage ?: decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+    val imageConfigFlow: Flow<ImageModelConfig> = combine(safeDataFlow, boundAgentRegistryFlow) { prefs, slotBinding ->
+        val execution = currentCoroutineContext()[AgentExecutionConfig]
+        val fallback = decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+        if (execution != null) return@combine execution.selectedImage
+        val imageProfile = slotBinding?.second?.profileFor(AgentModelSlot.IMAGE) ?: return@combine fallback
+        fallback.copy(
+            maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+                ?: fallback.effectiveMaxRetries(),
+            maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+            maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
+                ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+                ?: fallback.effectiveMaxConsecutiveFailures()
+        )
     }
 
 
@@ -415,14 +426,18 @@ class SecureConfigStore(
     suspend fun saveImageConfig(config: ImageModelConfig, syncToAgentSlots: Boolean = true) {
         val normalized = config.copy(
             maxRetries = config.effectiveMaxRetries(),
-            maxConcurrency = config.effectiveMaxConcurrency()
+            maxConcurrency = config.effectiveMaxConcurrency(),
+            maxConsecutiveFailures = config.effectiveMaxConsecutiveFailures()
         )
         appContext.modelConfigDataStore.edit { prefs ->
             putEncrypted(prefs, imageConfigKey, normalized, allowOverwriteInvalidated = false)
             prefs[activeProviderIdKey] = normalized.providerType.id
         }
         if (syncToAgentSlots) {
-            agentSlots?.syncImageSlotMaxConcurrency(normalized.effectiveMaxConcurrency())
+            agentSlots?.syncImageSlotGenerationSettings(
+                maxConcurrency = normalized.effectiveMaxConcurrency(),
+                maxConsecutiveFailures = normalized.effectiveMaxConsecutiveFailures()
+            )
         }
     }
 
@@ -435,6 +450,17 @@ class SecureConfigStore(
             }
         }
         return getImageConfig().effectiveMaxConcurrency()
+    }
+
+    suspend fun resolveImageGenerationFailureThreshold(): Int {
+        val slots = agentSlots
+        if (slots != null) {
+            slots.awaitBootstrap()
+            slots.resolveProfile(AgentModelSlot.IMAGE)?.maxConsecutiveFailures?.let {
+                return it.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+            }
+        }
+        return getImageConfig().effectiveMaxConsecutiveFailures()
     }
 
 

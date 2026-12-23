@@ -101,6 +101,9 @@ internal fun ImageModelConfigCard(
     var maxConcurrency by draftMemory.state("image.maxConcurrency", imageConfig) {
         imageConfig.effectiveMaxConcurrency()
     }
+    var maxConsecutiveFailures by draftMemory.state("image.maxConsecutiveFailures", imageConfig) {
+        imageConfig.effectiveMaxConsecutiveFailures()
+    }
     var imgSize by draftMemory.state("image.size", imageConfig) { imageConfig.size.ifBlank { "720x1280" } }
     var comfyUi by draftMemory.state("image.comfyUi", imageConfig) { imageConfig.comfyUi }
     var costPerCallText by draftMemory.state("image.costPerCall", imageConfig) {
@@ -127,7 +130,8 @@ internal fun ImageModelConfigCard(
             ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
         },
         maxRetries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT),
-        maxConcurrency = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+        maxConcurrency = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+        maxConsecutiveFailures = maxConsecutiveFailures.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
     )
 
     val imageReadyBadge = when {
@@ -478,6 +482,37 @@ internal fun ImageModelConfigCard(
             }
             Text(
                 text = "仅对 429 限流、503 繁忙、建连前网络失败及图片下载抖动退避重试（不会重复提交结果未决的付费请求）。",
+                fontSize = 11.sp,
+                color = HuangguoColors.TextMuted
+            )
+            Text(
+                text = "连续生图失败中断阈值（${maxConsecutiveFailures} 次）",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                (1..ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT).forEach { count ->
+                    val selected = maxConsecutiveFailures == count
+                    Text(
+                        text = "${count} 次",
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { maxConsecutiveFailures = count }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Text(
+                text = "按绘图模型设置计数；单张图片失败后继续批次，连续失败达到阈值才停止新请求。此设置与导演绘图槽位同步。",
                 fontSize = 11.sp,
                 color = HuangguoColors.TextMuted
             )

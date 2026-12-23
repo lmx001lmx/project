@@ -123,6 +123,9 @@ internal fun AgentModelProfileEditorDialog(
     var maxRetriesText by rememberSaveable(editorId) {
         mutableStateOf(seed?.maxRetries?.toString().orEmpty())
     }
+    var maxConsecutiveFailuresText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.maxConsecutiveFailures?.toString().orEmpty())
+    }
     var showAdvanced by rememberSaveable(editorId) { mutableStateOf(false) }
     var providerMenuExpanded by rememberSaveable(editorId) { mutableStateOf(false) }
 
@@ -171,10 +174,15 @@ internal fun AgentModelProfileEditorDialog(
     val showImageRetryField = boundSlots.isEmpty() ||
         AgentModelSlot.IMAGE in boundSlots ||
         providerKind == AgentProviderKind.COMFYUI ||
-        seed?.maxRetries != null
+        seed?.maxRetries != null ||
+        seed?.maxConsecutiveFailures != null
     val parsedMaxRetries = maxRetriesText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
     val isMaxRetriesOutOfRange = showImageRetryField && maxRetriesText.isNotBlank() &&
         (parsedMaxRetries == null || parsedMaxRetries !in 0..ImageModelConfig.MAX_RETRIES_LIMIT)
+    val parsedMaxConsecutiveFailures = maxConsecutiveFailuresText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+    val isMaxConsecutiveFailuresOutOfRange = showImageRetryField && maxConsecutiveFailuresText.isNotBlank() &&
+        (parsedMaxConsecutiveFailures == null ||
+            parsedMaxConsecutiveFailures !in 1..ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -186,7 +194,8 @@ internal fun AgentModelProfileEditorDialog(
         !isTempOutOfRange &&
         !isMaxTokensOutOfRange &&
         !isManualCompactionInvalid &&
-        !isMaxRetriesOutOfRange
+        !isMaxRetriesOutOfRange &&
+        !isMaxConsecutiveFailuresOutOfRange
 
     val effectiveAlias = rememberSaveable(editorId, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
@@ -683,6 +692,27 @@ internal fun AgentModelProfileEditorDialog(
                                     },
                                     modifier = Modifier.fillMaxWidth().testTag("agentImageMaxRetriesInput")
                                 )
+                                OutlinedTextField(
+                                    value = maxConsecutiveFailuresText,
+                                    onValueChange = { maxConsecutiveFailuresText = it },
+                                    label = {
+                                        Text("连续生图失败中断阈值 (1-${ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT}，留空跟随全局)")
+                                    },
+                                    singleLine = true,
+                                    isError = isMaxConsecutiveFailuresOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    supportingText = {
+                                        Text(
+                                            if (isMaxConsecutiveFailuresOutOfRange) {
+                                                "请输入 1-${ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT} 的整数，或留空跟随全局生图配置"
+                                            } else {
+                                                "批量生图遇到单张失败会继续；连续达到该次数后停止提交排队图片"
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("agentImageMaxConsecutiveFailuresInput")
+                                )
                             }
                         }
                     }
@@ -724,6 +754,11 @@ internal fun AgentModelProfileEditorDialog(
                                     parsedMaxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                                 } else {
                                     seed?.maxRetries
+                                },
+                                maxConsecutiveFailures = if (showImageRetryField) {
+                                    parsedMaxConsecutiveFailures?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+                                } else {
+                                    seed?.maxConsecutiveFailures
                                 }
                             )
                             val keyToSave = when {

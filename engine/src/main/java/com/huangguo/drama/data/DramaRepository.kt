@@ -1397,6 +1397,9 @@ class DramaRepository(
     suspend fun resolveImageGenerationConcurrency(): Int =
         configStore.resolveImageGenerationConcurrency()
 
+    suspend fun resolveImageGenerationFailureThreshold(): Int =
+        configStore.resolveImageGenerationFailureThreshold()
+
     suspend fun batchGenerateShotKeyframes(shotIds: List<String>): BatchShotGenerationResult =
         batchGenerateShotKeyframesImpl(shotIds)
 

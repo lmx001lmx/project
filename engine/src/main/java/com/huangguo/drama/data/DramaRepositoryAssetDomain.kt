@@ -17,6 +17,8 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.ImageFailureThresholdExceeded
+import com.huangguo.drama.data.remote.ImageGenerationFailureGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -458,16 +460,20 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
 data class BatchShotGenerationResult(
     val successCount: Int,
     val failureCount: Int,
-    val lastError: Throwable? = null
+    val lastError: Throwable? = null,
+    val stoppedAfterConsecutiveFailures: Boolean = false,
+    val failureThreshold: Int = ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
 )
 
 internal suspend fun runBoundedShotKeyframes(
     shotIds: List<String>,
     maxConcurrency: Int,
+    maxConsecutiveFailures: Int = ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
     generate: suspend (String) -> Result<*>
 ): BatchShotGenerationResult {
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
     val semaphore = Semaphore(maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
+    val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
     val ok = AtomicInteger()
     val fail = AtomicInteger()
     val lastError = AtomicReference<Throwable?>(null)
@@ -478,9 +484,9 @@ internal suspend fun runBoundedShotKeyframes(
                 semaphore.withPermit {
                     currentCoroutineContext().ensureActive()
                     val stop = budgetStop.get()
-                    if (stop != null) {
+                    if (stop != null || failureGate.isTripped()) {
                         fail.incrementAndGet()
-                        lastError.compareAndSet(null, stop)
+                        lastError.compareAndSet(null, stop ?: lastError.get())
                         return@withPermit
                     }
                     val res = try {
@@ -494,20 +500,31 @@ internal suspend fun runBoundedShotKeyframes(
                     if (err is CancellationException) throw err
                     if (res.isSuccess) {
                         ok.incrementAndGet()
+                        failureGate.recordSuccess()
                     } else {
                         fail.incrementAndGet()
                         if (err != null) {
                             lastError.set(err)
                             if (err is BudgetExceededException) {
                                 budgetStop.compareAndSet(null, err)
+                            } else {
+                                failureGate.recordFailure()
                             }
+                        } else {
+                            failureGate.recordFailure()
                         }
                     }
                 }
             }
         }.awaitAll()
     }
-    return BatchShotGenerationResult(ok.get(), fail.get(), lastError.get())
+    return BatchShotGenerationResult(
+        successCount = ok.get(),
+        failureCount = fail.get(),
+        lastError = lastError.get(),
+        stoppedAfterConsecutiveFailures = failureGate.isTripped(),
+        failureThreshold = maxConsecutiveFailures.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+    )
 }
 
 internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
@@ -515,7 +532,8 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
 ): BatchShotGenerationResult {
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
     val maxConcurrency = resolveImageGenerationConcurrency()
-    return runBoundedShotKeyframes(shotIds, maxConcurrency) { shotId ->
+    val maxConsecutiveFailures = resolveImageGenerationFailureThreshold()
+    return runBoundedShotKeyframes(shotIds, maxConcurrency, maxConsecutiveFailures) { shotId ->
         generateShotKeyframe(shotId)
     }
 }
@@ -526,7 +544,8 @@ internal suspend fun generateProjectAssetsConcurrently(
     maxConcurrency: Int,
     onProgress: (completedStep: Int, total: Int, message: String) -> Unit = { _, _, _ -> },
     generateCharacter: suspend (String) -> Result<*>,
-    generateScene: suspend (String) -> Result<*>
+    generateScene: suspend (String) -> Result<*>,
+    maxConsecutiveFailures: Int = ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
 ): Pair<Int, Int> {
     val total = characterTargets.size + sceneTargets.size
     if (total == 0) {
@@ -539,12 +558,15 @@ internal suspend fun generateProjectAssetsConcurrently(
     val completedSteps = AtomicInteger()
     val charSuccessCount = AtomicInteger()
     val sceneSuccessCount = AtomicInteger()
+    val failedCount = AtomicInteger()
+    val lastFailure = AtomicReference<Throwable?>(null)
     val budgetStop = AtomicReference<BudgetExceededException?>(null)
+    val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
 
     suspend fun runAsset(isCharacter: Boolean, id: String, label: String) {
         semaphore.withPermit {
             currentCoroutineContext().ensureActive()
-            if (budgetStop.get() != null) return@withPermit
+            if (budgetStop.get() != null || failureGate.isTripped()) return@withPermit
             val step = completedSteps.incrementAndGet()
             val kind = if (isCharacter) "角色定妆" else "场景概念"
             progressLock.withLock {
@@ -562,8 +584,15 @@ internal suspend fun generateProjectAssetsConcurrently(
             if (err is CancellationException) throw err
             if (res.isSuccess) {
                 if (isCharacter) charSuccessCount.incrementAndGet() else sceneSuccessCount.incrementAndGet()
-            } else if (err is BudgetExceededException) {
-                budgetStop.compareAndSet(null, err)
+                failureGate.recordSuccess()
+            } else {
+                failedCount.incrementAndGet()
+                if (err is BudgetExceededException) {
+                    budgetStop.compareAndSet(null, err)
+                } else {
+                    lastFailure.set(err)
+                    failureGate.recordFailure()
+                }
             }
         }
     }
@@ -580,6 +609,15 @@ internal suspend fun generateProjectAssetsConcurrently(
         jobs.awaitAll()
     }
 
+    budgetStop.get()?.let { throw it }
+    if (failureGate.isTripped()) {
+        throw ImageFailureThresholdExceeded(
+            threshold = maxConsecutiveFailures,
+            completedCount = charSuccessCount.get() + sceneSuccessCount.get(),
+            failedCount = failedCount.get(),
+            lastError = lastFailure.get()
+        )
+    }
     return charSuccessCount.get() to sceneSuccessCount.get()
 }
 
@@ -596,13 +634,15 @@ internal suspend fun DramaRepository.generateAllProjectCharacterPortraitsAndScen
         .filter { it.referenceImageUrl.isBlank() && it.localImagePath.isBlank() }
 
     val maxConcurrency = resolveImageGenerationConcurrency()
+    val maxConsecutiveFailures = resolveImageGenerationFailureThreshold()
     generateProjectAssetsConcurrently(
         characterTargets = missingCharacters.map { it.id to it.name.trim().ifBlank { it.id } },
         sceneTargets = missingScenes.map { it.id to it.name.trim().ifBlank { it.id } },
         maxConcurrency = maxConcurrency,
         onProgress = { _, _, message -> onProgress(message) },
         generateCharacter = { generateCharacterPortrait(it) },
-        generateScene = { generateSceneConceptArt(it) }
+        generateScene = { generateSceneConceptArt(it) },
+        maxConsecutiveFailures = maxConsecutiveFailures
     )
 }
 
@@ -625,13 +665,15 @@ internal suspend fun DramaRepository.batchGenerateProjectVisualAssetsImpl(
     }
 
     val maxConcurrency = resolveImageGenerationConcurrency()
+    val maxConsecutiveFailures = resolveImageGenerationFailureThreshold()
     generateProjectAssetsConcurrently(
         characterTargets = missingCharacters.map { it.id to it.name.trim().ifBlank { it.id } },
         sceneTargets = missingScenes.map { it.id to it.name.trim().ifBlank { it.id } },
         maxConcurrency = maxConcurrency,
         onProgress = onProgress,
         generateCharacter = { generateCharacterPortrait(it) },
-        generateScene = { generateSceneConceptArt(it) }
+        generateScene = { generateSceneConceptArt(it) },
+        maxConsecutiveFailures = maxConsecutiveFailures
     )
 }
 

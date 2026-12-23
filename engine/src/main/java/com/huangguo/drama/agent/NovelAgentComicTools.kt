@@ -1366,7 +1366,9 @@ class NovelAgentComicToolExecutor(
             return errorResult("参数校验失败：max_concurrency 必须是大于等于 1 的整数")
         }
         val configuredLimit = modelSlotStore?.resolveProfile(AgentModelSlot.IMAGE)
-            ?.maxConcurrency?.coerceIn(1, 8) ?: 2
+            ?.maxConcurrency?.coerceIn(1, 8)
+            ?: repository?.resolveImageGenerationConcurrency()?.coerceIn(1, 8)
+            ?: 2
         val maxConcurrency = (requestedConcurrency ?: configuredLimit).coerceIn(1, configuredLimit)
 
         val creationContext = loadCreationContextMaps(args, context, chapter.selectedCharacterNames)
@@ -1385,21 +1387,29 @@ class NovelAgentComicToolExecutor(
                 sceneReferenceMap = creationContext.sceneReferenceMap,
                 characterAppearanceAnchors = creationContext.characterAppearanceAnchors,
                 qualityGate = effectiveGate, qualityLlmProfile = visionSlot?.first, qualityApiKey = visionSlot?.second.orEmpty(),
-                referenceContext = ComicRenderReferenceContext.from(creationContext)
+                referenceContext = ComicRenderReferenceContext.from(creationContext),
+                maxConcurrency = maxConcurrency
             )
             val oldIds = target.candidates.map { it.id }.toSet()
             val fresh = updated.panels.single { it.id == target.id }.candidates.filterNot { it.id in oldIds }
-            check(fresh.size == candidateCount) { "候选图未全部保存，请检查候选列表" }
-            return AgentToolExecutionResult(true, "已生成 ${fresh.size} 张候选图，原图保留，等待选择", buildJsonObject {
-                put("project_id", projectId)
-                put("chapter_id", chapter.id)
-                put("chapter_number", chapter.chapterNumber)
-                put("title", chapter.title)
-                putChapterProgress(updated, visionSlot != null, freshCandidatePanelId = target.id)
-                put("panel_index", target.panelIndex + 1)
-                put("panel_id", target.id)
-                put("candidates", JsonArray(fresh.map(::candidatePayload)))
-            }.toString(), artifactPaths = fresh.map { it.imagePath })
+            val succeededCount = fresh.size.coerceAtMost(candidateCount)
+            val failedCount = (candidateCount - succeededCount).coerceAtLeast(0)
+            return AgentToolExecutionResult(succeededCount == candidateCount,
+                if (failedCount == 0) "已生成 ${fresh.size} 张候选图，原图保留，等待选择"
+                else "候选图批次结束：成功 $succeededCount/$candidateCount 张，失败或跳过 $failedCount 张；已生成的候选图已保留",
+                buildJsonObject {
+                    put("project_id", projectId)
+                    put("chapter_id", chapter.id)
+                    put("chapter_number", chapter.chapterNumber)
+                    put("title", chapter.title)
+                    putChapterProgress(updated, visionSlot != null, freshCandidatePanelId = target.id)
+                    put("panel_index", target.panelIndex + 1)
+                    put("panel_id", target.id)
+                    put("requested_candidate_count", candidateCount)
+                    put("generated_candidate_count", succeededCount)
+                    put("failed_candidate_count", failedCount)
+                    put("candidates", JsonArray(fresh.map(::candidatePayload)))
+                }.toString(), artifactPaths = fresh.map { it.imagePath })
         }
         context.onStatusUpdate("正在绘制《${chapter.title}》漫画分格（共 ${selected.size} 格）...")
 
