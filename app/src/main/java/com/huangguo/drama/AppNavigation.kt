@@ -35,19 +35,21 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 internal enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
-    DIRECTOR("agent_director", "AI 导演", HuangguoIcons.AutoAwesome),
+    DIRECTOR("agent_director", "AI 对话", HuangguoIcons.AutoAwesome),
     WORKBENCH("workbench", "书架", HuangguoIcons.Bookmark),
     QUEUE("queue", "任务队列", HuangguoIcons.CloudQueue),
     MODELS("models", "模型与设置", HuangguoIcons.Tune)
 }
 
 /**
- * 顶层导航统一为「书架 / 任务队列 / 模型与设置」。
- * AI 导演作为项目工作区能力保留 `agent_director` 路由，从书架与项目工作区进入，
- * 不再占用底部导航槽位。
+ * Agent 可用时同时保留 AI 对话与项目书架；两处共用项目数据，并在工作台进入时同步导演会话。
  */
-internal fun mainTabs(@Suppress("UNUSED_PARAMETER") agentEnabled: Boolean): List<TopTab> =
-    listOf(TopTab.WORKBENCH, TopTab.QUEUE, TopTab.MODELS)
+internal fun mainTabs(agentEnabled: Boolean): List<TopTab> = buildList {
+    if (agentEnabled) add(TopTab.DIRECTOR)
+    add(TopTab.WORKBENCH)
+    add(TopTab.QUEUE)
+    add(TopTab.MODELS)
+}
 
 internal const val ROUTE_ROLES = "model_roles"
 internal const val ROUTE_ENGINES = "workbench_engines"

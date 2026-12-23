@@ -183,14 +183,14 @@ class WorkbenchPureModeAndQueueTest {
     @Test
     fun mainNavigationIncludesDirectorOnlyWhenAvailable() {
         val tabs = mainTabs(agentEnabled = true)
-        assertEquals(listOf("workbench", "queue", "models"), tabs.map { it.route })
-        assertEquals(listOf("书架", "任务队列", "模型与设置"), tabs.map { it.label })
+        assertEquals(listOf("agent_director", "workbench", "queue", "models"), tabs.map { it.route })
+        assertEquals(listOf("AI 对话", "书架", "任务队列", "模型与设置"), tabs.map { it.label })
         assertEquals(listOf(TopTab.WORKBENCH, TopTab.QUEUE, TopTab.MODELS), mainTabs(agentEnabled = false))
 
         assertFalse(tabs.any { it.label.contains("剧场") || it.label.contains("刷剧") })
         assertFalse(tabs.any { it.route == "theater" || it.route == "feed" })
 
-        // AI 导演作为项目工作区路由保留，供书架与项目工作区进入
+        assertEquals(TopTab.DIRECTOR, tabs.first())
         assertEquals("agent_director", TopTab.DIRECTOR.route)
 
         // Verify route helper functions remain intact for backward compatibility
