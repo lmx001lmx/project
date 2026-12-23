@@ -54,7 +54,7 @@ class NovelAgentCore(
     private val llmBackend: AgentLlmBackend,
     private val toolExecutor: NovelToolExecutor,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val maxToolIterations: Int = 32,
+    private val maxToolIterations: Int = UNLIMITED_TOOL_ITERATIONS,
     initialSession: AgentSessionState? = null,
     private val skillCatalogProvider: (() -> String)? = null,
     private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null,
@@ -762,7 +762,10 @@ class NovelAgentCore(
                         .toMutableSet()
 
                     try {
-                        for (iteration in 0 until maxToolIterations) {
+                        val unlimitedIterations = maxToolIterations <= 0
+                        var nextIteration = 0
+                        while (unlimitedIterations || nextIteration < maxToolIterations) {
+                            val iteration = nextIteration++
                             currentCoroutineContext().ensureActive()
                             if (!isGenerationActive(runGen)) return@launch
 
@@ -1103,19 +1106,21 @@ class NovelAgentCore(
                             }
                         }
 
-                        // 达到最大步数保护上限，优雅停机
-                        val limitMsg = AgentChatMessage(
-                            id = newMessageId(),
-                            role = AgentMessageRole.ASSISTANT,
-                            content = "已连续自动执行 $maxToolIterations 步工具调用，为防止无限循环已暂时停驻。如需继续推进剩余章节，请回复「继续」。",
-                        )
-                        updateAndPersistForGeneration(runGen) { state ->
-                            state.copy(
-                                messages = state.messages + limitMsg,
-                                isRunning = false,
-                                activeStatusText = "已达单轮步数上限",
-                                updatedAtMs = System.currentTimeMillis()
+                        // 仅在显式配置了有限步数上限时优雅停机
+                        if (!unlimitedIterations) {
+                            val limitMsg = AgentChatMessage(
+                                id = newMessageId(),
+                                role = AgentMessageRole.ASSISTANT,
+                                content = "已连续自动执行 $maxToolIterations 步工具调用，为防止无限循环已暂时停驻。如需继续推进剩余章节，请回复「继续」。",
                             )
+                            updateAndPersistForGeneration(runGen) { state ->
+                                state.copy(
+                                    messages = state.messages + limitMsg,
+                                    isRunning = false,
+                                    activeStatusText = "已达单轮步数上限",
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            }
                         }
                     } catch (ce: CancellationException) {
                         if (ce !is PauseRequestedException && isGenerationActive(runGen)) {
@@ -1345,7 +1350,12 @@ class NovelAgentCore(
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
         appendLine("   - 费用仅用于统计，无需请求预算审批。覆盖或删除漫画仍需按工具要求确认。")
         appendLine("6. 推荐使用标准漫画流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认角色定妆) -> adapt_comic_chapter -> render_comic_panels -> inspect_comic_quality -> export_comic_chapter（多章合订时调用 export_comic_omnibus）。")
-        appendLine("7. 工具调用边界：本轮传入的工具定义就是全部可用工具。只能使用其中名字完全匹配的工具；不要调用 ToolSearch、工具搜索、MCP、Task、Agent、subagent 或委派工具，也不要声称已创建子任务。本应用没有工具发现或子 Agent 调度能力。收到 unknown_tool 后，不得再次调用该名称，应改用已提供的合适工具，或直接说明当前缺少对应能力。全书角色与场景提取请直接调用 build_story_bible，并依据 sample_coverage 继续，直到工具结果显示覆盖完整。达到本轮工具步数上限时，说明已完成与待覆盖的范围，等待用户回复「继续」后再推进。")
+        val stepLimitHint = if (maxToolIterations > 0) {
+            "达到本轮工具步数上限时，说明已完成与待覆盖的范围，等待用户回复「继续」后再推进。"
+        } else {
+            ""
+        }
+        appendLine("7. 工具调用边界：本轮传入的工具定义就是全部可用工具。只能使用其中名字完全匹配的工具；不要调用 ToolSearch、工具搜索、MCP、Task、Agent、subagent 或委派工具，也不要声称已创建子任务。本应用没有工具发现或子 Agent 调度能力。收到 unknown_tool 后，不得再次调用该名称，应改用已提供的合适工具，或直接说明当前缺少对应能力。全书角色与场景提取请直接调用 build_story_bible，并依据 sample_coverage 继续，直到工具结果显示覆盖完整。$stepLimitHint")
         appendLine("8. 项目绑定：除 import_novel_text 按用户明确指定的目标导入外，只要 active_project_id 非空，项目与漫画工具都必须操作该 ID；调用时省略 project_id，绝不要从旧消息、工具结果或猜测中复制另一个项目 ID。运行时会把其余请求绑定到当前会话项目。仅在尚未绑定项目且用户明确指定目标时，才从项目查询结果中选择 project_id。")
         appendLine("9. 批量图片任务使用绘图槽位配置的 maxConcurrency 进行有界并发；只有用户明确要求降低速度或并发时才传入更小的 max_concurrency，不要超过配置上限。单图失败时保留成功图片并报告失败项；费用上限触发后不要重试或继续提交排队任务。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
@@ -1667,6 +1677,7 @@ class NovelAgentCore(
         const val SKIPPED_CANCELLED_JSON = """{"skipped":true,"reason":"cancelled"}"""
         const val SKIPPED_CIRCUIT_BREAKER_JSON = """{"skipped":true,"reason":"circuit_breaker"}"""
         const val SKIPPED_APPROVAL_SUPERSEDED_JSON = """{"skipped":true,"reason":"approval_superseded_by_user_message"}"""
+        const val UNLIMITED_TOOL_ITERATIONS = 0
         const val MAX_CONSECUTIVE_FAILURES = 4
         private const val SKIPPED_FALLBACK_JSON = """{"skipped":true}"""
         private const val LARGE_NOVEL_INLINE_THRESHOLD = 2_000

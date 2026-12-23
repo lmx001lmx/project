@@ -1018,4 +1018,53 @@ class NovelAgentCoreStateMachineTest {
             .firstOrNull { it.id == "approval_call" }
         assertEquals(ToolCallStatus.FAILED, approvalInvocation?.status)
     }
+
+    @Test
+    fun defaultUnlimitedToolIterations_executesPast32StepsWithoutStopping() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val filesDir = tempFolder.newFolder("unlimited_tool_iterations")
+        val slotStore = setupSlotStore(filesDir)
+        val sessionStore = AgentSessionStore(filesDir)
+
+        val targetToolSteps = 40
+        val turn = AtomicInteger(0)
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            val current = turn.incrementAndGet()
+            if (current <= targetToolSteps) {
+                AgentLlmTurnResult(
+                    content = "继续第 $current 步",
+                    toolCalls = listOf(
+                        AgentLlmToolCall("step_$current", "build_story_bible", """{"step":$current}""")
+                    )
+                )
+            } else {
+                AgentLlmTurnResult(content = "全部 $targetToolSteps 步已自动完成。")
+            }
+        }
+        val executor = LambdaToolExecutor { _, _, _ ->
+            AgentToolExecutionResult(
+                ok = true,
+                summary = "ok",
+                payloadJson = buildJsonObject { put("ok", true) }.toString()
+            )
+        }
+
+        val core = NovelAgentCore(
+            modelSlotStore = slotStore,
+            sessionStore = sessionStore,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher
+        )
+
+        core.sendUserMessage("全书自动提取故事圣经")
+
+        val finalState = core.sessionState.value
+        assertFalse(finalState.isRunning)
+        assertEquals(targetToolSteps + 1, turn.get())
+        assertEquals(targetToolSteps, executor.executedTools.size)
+        assertEquals("已完成", finalState.activeStatusText)
+        assertEquals("全部 $targetToolSteps 步已自动完成。", finalState.messages.last().content)
+        assertFalse(core.buildSystemPrompt(finalState).contains("达到本轮工具步数上限"))
+    }
 }
