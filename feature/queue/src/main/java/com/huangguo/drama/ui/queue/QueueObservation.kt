@@ -155,7 +155,11 @@ internal fun readBackgroundDeviceState(context: Context): BackgroundDeviceState 
             if (level >= 0 && scale > 0) {
                 batteryPercent = ((level.toLong() * 100L) / scale.toLong()).toInt().coerceIn(0, 100)
             }
-            isBatteryLow = intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false)
+            isBatteryLow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false)
+            } else {
+                false
+            }
         }
     }
     var hasNetwork = true

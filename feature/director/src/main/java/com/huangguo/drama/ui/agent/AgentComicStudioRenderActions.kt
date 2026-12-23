@@ -69,6 +69,7 @@ internal fun AgentComicRuntime.renderSelectedPanels(selectedIds: Set<String>) {
                 qualityLlmProfile = vision?.first,
                 qualityApiKey = vision?.second.orEmpty(),
                 autoHealFailedPanels = current.enableQualityGate,
+                maxConcurrency = configuredImageGenerationConcurrency(),
                 panelIds = selectedIds
             )
             if (rendered.panels.all { it.meetsQuality(gate, vision?.first) && !it.needsRedraw }) {
@@ -159,6 +160,9 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
     }
 }
 
+internal fun AgentComicRuntime.configuredImageGenerationConcurrency(): Int =
+    modelSlotStore.resolveProfile(AgentModelSlot.IMAGE)?.maxConcurrency?.coerceIn(1, 8) ?: 2
+
 internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: Int) {
     val pipeline = comicGenerationPipeline ?: return
     val store = comicBookStore ?: return
@@ -190,7 +194,8 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
                 baseSeed = null,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
-                qualityApiKey = vision?.second.orEmpty()
+                qualityApiKey = vision?.second.orEmpty(),
+                maxConcurrency = configuredImageGenerationConcurrency()
             )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
@@ -299,6 +304,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
                         qualityLlmProfile = vision?.first,
                         qualityApiKey = vision?.second.orEmpty(),
                         autoHealFailedPanels = ch.enableQualityGate,
+                        maxConcurrency = configuredImageGenerationConcurrency(),
                         panelIds = targetIds
                     )
                 }

@@ -42,6 +42,7 @@ import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.data.ProjectTemplateManager
 import com.huangguo.drama.data.toProjectDraft
 import com.huangguo.drama.domain.model.ComicAspectRatio
@@ -65,6 +66,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HuangguoRootApp(
     repository: DramaRepository,
+    singleShotAiRewriter: SingleShotAiRewriter? = null,
     pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {},
@@ -412,6 +414,7 @@ fun HuangguoRootApp(
                     StudioRouteContent(
                         projectId = studioId,
                         repository = repository,
+                        singleShotAiRewriter = singleShotAiRewriter,
                         context = context,
                         scope = scope,
                         backgroundPolicy = backgroundPolicy,

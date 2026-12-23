@@ -32,8 +32,13 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okio.ByteString.Companion.encodeUtf8
@@ -52,6 +57,8 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import okio.HashingSource
 import okio.blackholeSink
 import okio.buffer
@@ -137,6 +144,17 @@ interface NovelToolExecutor {
         context: ToolExecutionContext
     ): AgentToolExecutionResult
 }
+
+private data class PortraitImageGenerationResult(
+    val character: CharacterAsset? = null,
+    val scene: SceneAsset? = null
+)
+
+private data class KeyframeImageGenerationResult(
+    val shotId: String,
+    val imagePath: String? = null,
+    val error: String? = null
+)
 
 fun portraitVersion(projectId: String, characters: List<CharacterAsset>, scenes: List<SceneAsset>): String {
     val sortedCharacters = characters.sortedBy { it.id }
@@ -294,11 +312,24 @@ class RepositoryNovelToolExecutor(
                             pageBudgetChars = context.pageBudgetChars,
                             context = context
                         ).toAgentToolExecutionResult()
-                    } else AgentToolExecutionResult(
-                        ok = false,
-                        summary = "未知工具: $toolName",
-                        payloadJson = buildJsonObject { put("error", "unknown_tool:$toolName") }.toString()
-                    )
+                    } else {
+                        val unsupportedDelegation = toolName.equals("Task", ignoreCase = true) ||
+                            toolName.equals("Agent", ignoreCase = true) ||
+                            toolName.equals("delegate_task", ignoreCase = true)
+                        val hint = if (unsupportedDelegation) {
+                            "本应用不支持子 Agent/Task 派发。请直接调用 $TOOL_BUILD_STORY_BIBLE，并依据 sample_coverage 继续提取。"
+                        } else {
+                            "本应用没有工具发现功能（包括 ToolSearch/MCP）。请勿重试该工具名；只能选择本轮工具定义中精确列出的工具，或说明当前缺少对应能力。"
+                        }
+                        AgentToolExecutionResult(
+                            ok = false,
+                            summary = if (unsupportedDelegation) hint else "未知工具: $toolName。$hint",
+                            payloadJson = buildJsonObject {
+                                put("error", "unknown_tool:$toolName")
+                                put("hint", hint)
+                            }.toString()
+                        )
+                    }
                 }
             }
         } catch (ce: CancellationException) {
@@ -587,6 +618,11 @@ class RepositoryNovelToolExecutor(
     ): AgentToolExecutionResult {
         val projectId = resolveProjectId(args, context)
         if (projectId.isBlank()) return errorResult("缺少 project_id")
+        val requestedConcurrency = args.int("max_concurrency")
+        if (requestedConcurrency != null && requestedConcurrency < 1) {
+            return errorResult("max_concurrency 必须大于等于 1")
+        }
+        val maxConcurrency = resolveImageGenerationConcurrency(requestedConcurrency)
 
         val targetCharId = args.str("character_id").trim()
         val targetCharName = args.str("character_name").trim()
@@ -646,7 +682,10 @@ class RepositoryNovelToolExecutor(
             context = context
         ) {
             withContext(plan) {
-                generatePortraits(projectId, context, specificCharacter != null, appearanceFeedback, expectedCharacters, expectedScenes)
+                generatePortraits(
+                    projectId, context, specificCharacter != null, appearanceFeedback,
+                    expectedCharacters, expectedScenes, maxConcurrency
+                )
             }
         }
     }
@@ -657,33 +696,72 @@ class RepositoryNovelToolExecutor(
         singleCharacter: Boolean,
         appearanceFeedback: String,
         characters: MutableMap<String, CharacterAsset>,
-        scenes: MutableMap<String, SceneAsset>
+        scenes: MutableMap<String, SceneAsset>,
+        maxConcurrency: Int
     ): AgentToolExecutionResult {
         val pendingImageCalls = characters.size + scenes.size
-        var generatedCharsCount = 0
-        var generatedScenesCount = 0
         val adjustment = if (singleCharacter) "用户指定调整" else "统一风格调整"
-        characters.values.toList().forEachIndexed { idx, character ->
-            val appearance = appearanceFeedback.takeIf { it.isNotEmpty() }?.let {
-                "${character.appearancePrompt}；$adjustment：$it"
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val started = AtomicInteger()
+        val fatalFailure = AtomicReference<Throwable?>()
+        val outcomes = coroutineScope {
+            val tasks = mutableListOf<kotlinx.coroutines.Deferred<PortraitImageGenerationResult>>()
+            characters.values.toList().forEach { character ->
+                tasks += async {
+                    semaphore.withPermit {
+                        if (fatalFailure.get() != null) return@withPermit PortraitImageGenerationResult()
+                        val appearance = appearanceFeedback.takeIf { it.isNotEmpty() }?.let {
+                            "${character.appearancePrompt}；$adjustment：$it"
+                        }
+                        val ordinal = started.incrementAndGet()
+                        context.onStatusUpdate("正在并发生成角色定妆照 ($ordinal/$pendingImageCalls)：${character.name}...")
+                        val result = try {
+                            repository.generateCharacterPortraitImpl(character.id, character, appearance)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Exception) {
+                            fatalFailure.compareAndSet(null, err)
+                            return@withPermit PortraitImageGenerationResult()
+                        }
+                        val failure = result.exceptionOrNull()
+                        if (failure != null &&
+                            (failure is BudgetExceededException || singleCharacter || appearance != null)
+                        ) {
+                            fatalFailure.compareAndSet(null, failure)
+                        }
+                        PortraitImageGenerationResult(character = result.getOrNull())
+                    }
+                }
             }
-            context.onStatusUpdate("正在生成角色定妆照 (${idx + 1}/$pendingImageCalls)：${character.name}...")
-            val result = repository.generateCharacterPortraitImpl(character.id, character, appearance)
-            if (result.isSuccess) {
-                characters[character.id] = result.getOrThrow()
-                generatedCharsCount++
-            } else if (singleCharacter || appearance != null || result.exceptionOrNull() is BudgetExceededException) {
-                result.getOrThrow()
+            scenes.values.toList().forEach { scene ->
+                tasks += async {
+                    semaphore.withPermit {
+                        if (fatalFailure.get() != null) return@withPermit PortraitImageGenerationResult()
+                        val ordinal = started.incrementAndGet()
+                        context.onStatusUpdate("正在并发生成场景概念图 ($ordinal/$pendingImageCalls)：${scene.name}...")
+                        val result = try {
+                            repository.generateSceneConceptArtImpl(scene.id, scene)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Exception) {
+                            fatalFailure.compareAndSet(null, err)
+                            return@withPermit PortraitImageGenerationResult()
+                        }
+                        val failure = result.exceptionOrNull()
+                        if (failure is BudgetExceededException) fatalFailure.compareAndSet(null, failure)
+                        PortraitImageGenerationResult(scene = result.getOrNull())
+                    }
+                }
             }
+            tasks.awaitAll()
         }
-        scenes.values.toList().forEachIndexed { idx, scene ->
-            context.onStatusUpdate("正在生成场景概念图 (${characters.size + idx + 1}/$pendingImageCalls)：${scene.name}...")
-            val result = repository.generateSceneConceptArtImpl(scene.id, scene)
-            if (result.isSuccess) {
-                scenes[scene.id] = result.getOrThrow()
-                generatedScenesCount++
-            } else if (result.exceptionOrNull() is BudgetExceededException) result.getOrThrow()
+        fatalFailure.get()?.let { throw it }
+        outcomes.forEach { outcome ->
+            outcome.character?.let { characters[it.id] = it }
+            outcome.scene?.let { scenes[it.id] = it }
         }
+        val generatedCharsCount = outcomes.count { it.character != null }
+        val generatedScenesCount = outcomes.count { it.scene != null }
 
         val refreshedCharacters = repository.observeCharacters(projectId).first()
         val refreshedScenes = repository.observeScenes(projectId).first()
@@ -829,6 +907,11 @@ class RepositoryNovelToolExecutor(
         val episode = resolveEpisode(args, context)
             ?: return errorResult("未找到目标章节")
 
+        val requestedConcurrency = args.int("max_concurrency")
+        if (requestedConcurrency != null && requestedConcurrency < 1) {
+            return errorResult("max_concurrency 必须大于等于 1")
+        }
+        val maxConcurrency = resolveImageGenerationConcurrency(requestedConcurrency)
         val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
         val pendingShots = shots.filter { !hasMedia(it.keyframeLocalPath) && !repository.isShotLocked(it.id) }
         val pendingShotsCount = pendingShots.size
@@ -844,42 +927,68 @@ class RepositoryNovelToolExecutor(
             context = context,
             chapterNumber = episode.episodeNumber
         ) {
-            withContext(plan) { generateShotAssets(episode, shots, context) }
+            withContext(plan) { generateShotAssets(episode, shots, context, maxConcurrency) }
         }
     }
 
     private fun hasMedia(path: String): Boolean = path.isNotBlank() && File(path).let { it.isFile && it.canRead() && it.length() > 0L }
 
     private suspend fun generateShotAssets(
-        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext
+        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext, maxConcurrency: Int
     ): AgentToolExecutionResult {
         fun pathOf(shot: StoryboardShot) = shot.keyframeLocalPath
         val approved = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[MediaGenerationPlan]).shots.toSet()
         val label = "分镜首帧"
-        val paths = mutableListOf<String>()
-        val failures = linkedMapOf<String, String>()
-        for ((index, shot) in shots.withIndex()) {
-            val path = pathOf(shot)
-            when {
-                hasMedia(path) -> paths += path
-                repository.isShotLocked(shot.id) -> failures[shot.id] = "分镜已锁定"
-                shot !in approved -> failures[shot.id] = "分镜已有任务或不在本次生成计划内"
-                else -> {
-                    context.onStatusUpdate("正在生成第 ${episode.episodeNumber} 章$label (${index + 1}/${shots.size})...")
-                    try {
-                        val result = repository.generateShotKeyframeImpl(shot.id, shot)
-                        val generated = pathOf(result.getOrThrow())
-                        if (hasMedia(generated)) paths += generated else failures[shot.id] = "未生成有效文件"
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (stop: BudgetExceededException) {
-                        throw stop
-                    } catch (err: Exception) {
-                        failures[shot.id] = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val started = AtomicInteger()
+        val budgetFailure = AtomicReference<BudgetExceededException?>()
+        val outcomes = coroutineScope {
+            shots.map { shot ->
+                async {
+                    val currentPath = pathOf(shot)
+                    when {
+                        hasMedia(currentPath) -> KeyframeImageGenerationResult(shot.id, imagePath = currentPath)
+                        repository.isShotLocked(shot.id) -> KeyframeImageGenerationResult(shot.id, error = "分镜已锁定")
+                        shot !in approved -> KeyframeImageGenerationResult(
+                            shot.id, error = "分镜已有任务或不在本次生成计划内"
+                        )
+                        else -> semaphore.withPermit {
+                            budgetFailure.get()?.let {
+                                return@withPermit KeyframeImageGenerationResult(
+                                    shot.id, error = "费用上限已触发，跳过排队任务"
+                                )
+                            }
+                            val ordinal = started.incrementAndGet()
+                            context.onStatusUpdate(
+                                "正在并发生成第 ${episode.episodeNumber} 章$label ($ordinal/${shots.size})..."
+                            )
+                            try {
+                                val generated = pathOf(repository.generateShotKeyframeImpl(shot.id, shot).getOrThrow())
+                                if (hasMedia(generated)) {
+                                    KeyframeImageGenerationResult(shot.id, imagePath = generated)
+                                } else {
+                                    KeyframeImageGenerationResult(shot.id, error = "未生成有效文件")
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (stop: BudgetExceededException) {
+                                budgetFailure.compareAndSet(null, stop)
+                                KeyframeImageGenerationResult(
+                                    shot.id, error = stop.message.orEmpty().ifBlank { "费用额度不足" }
+                                )
+                            } catch (err: Exception) {
+                                KeyframeImageGenerationResult(
+                                    shot.id, error = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
+                                )
+                            }
+                        }
                     }
                 }
-            }
+            }.awaitAll()
         }
+        budgetFailure.get()?.let { throw it }
+        val paths = outcomes.mapNotNull { it.imagePath }
+        val failures = outcomes.filter { it.error != null }.associate { it.shotId to it.error.orEmpty() }
         return AgentToolExecutionResult(
             ok = failures.isEmpty(),
             summary = "第 ${episode.episodeNumber} 章${label}就绪 ${paths.size}/${shots.size} 镜，失败 ${failures.size} 镜",
@@ -1156,14 +1265,16 @@ class RepositoryNovelToolExecutor(
             aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
         )
 
+    private fun resolveImageGenerationConcurrency(requested: Int? = null): Int {
+        val configuredLimit = modelSlotStore.resolveProfile(AgentModelSlot.IMAGE)
+            ?.maxConcurrency?.coerceIn(1, 8) ?: 2
+        return (requested ?: configuredLimit).coerceIn(1, configuredLimit)
+    }
+
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {
         val bound = context.projectId.trim()
-        val requested = args.str("project_id").trim()
-        if (bound.isNotEmpty()) {
-            require(requested.isEmpty() || requested == bound) { "project_id 与当前会话项目不一致" }
-            return bound
-        }
-        return requested
+        if (bound.isNotEmpty()) return bound
+        return args.str("project_id").trim()
     }
 
     private suspend fun currentEpisode(projectId: String, id: String): Episode =
@@ -1301,7 +1412,8 @@ class RepositoryNovelToolExecutor(
                         "project_id": { "type": "string" },
                         "character_id": { "type": "string", "description": "可选，仅重绘单个角色 ID" },
                         "character_name": { "type": "string", "description": "可选，按角色名重绘" },
-                        "appearance_feedback": { "type": "string", "description": "可选，用户反馈的造型修改要求，会更新角色外貌提示词并强制重绘" }
+                        "appearance_feedback": { "type": "string", "description": "可选，用户反馈的造型修改要求，会更新角色外貌提示词并强制重绘" },
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 8, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
                       }
                     }
                 """.trimIndent()
@@ -1351,7 +1463,8 @@ class RepositoryNovelToolExecutor(
                         "project_id": { "type": "string" },
                         "episode_id": { "type": "string" },
                         "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
-                        "chapter_number": { "type": "integer" }
+                        "chapter_number": { "type": "integer" },
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 8, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
                       }
                     }
                 """.trimIndent()

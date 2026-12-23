@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
             HuangguoTheme {
                 HuangguoRootApp(
                     repository = app.repository,
+                    singleShotAiRewriter = app.singleShotAiRewriter,
                     agentCore = app.novelAgentCore,
                     agentClient = app.novelAgentClient,
                     comicBookStore = app.comicBookStore,
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
                             pendingSharedText = null
                             sharedTextStore.remove(pendingSharedTextKey)
                             pendingSharedTextKey = null
+                            if (pendingExternalUri == null) pendingExternalUri = pendingExternalQueue.pollFirst()
                         }
                     },
                     onExternalUriConsumed = { consumedUri ->
@@ -112,6 +114,7 @@ class MainActivity : ComponentActivity() {
                             consumedUri = consumedUri
                         )
                         if (wasCurrent) pendingExternalUri = pendingExternalQueue.pollFirst()
+                        else pendingExternalQueue.remove(consumedUri)
                     },
                     onRenderingActiveChanged = { rendering ->
                         if (rendering) {
@@ -181,6 +184,9 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
                 return
             }
+            sharedTextStore.remove(pendingSharedTextKey)
+            pendingSharedTextKey = null
+            pendingSharedText = null
             val generation = ++receiveImportGeneration
             receiveImportJob?.cancel()
             receiveImportJob = lifecycleScope.launch {
@@ -212,6 +218,7 @@ class MainActivity : ComponentActivity() {
             }
             sharedTextStore.remove(pendingSharedTextKey)
             pendingSharedTextKey = savedKey
+            pendingExternalUri?.let { pendingExternalQueue.addFirst(it) }
             pendingExternalUri = null
             pendingSharedText = text
         } else if (uri != null) {

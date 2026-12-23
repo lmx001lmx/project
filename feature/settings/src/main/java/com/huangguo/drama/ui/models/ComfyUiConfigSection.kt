@@ -22,6 +22,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,15 +50,50 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_WORKFLOW_JSON_BYTES = 2 * 1024 * 1024
 
+private class FloatConfigDraft(initialValue: Float) {
+    var text by mutableStateOf(initialValue.toString())
+        private set
+    private var lastConfigValue = initialValue
+
+    fun updateFromConfig(value: Float) {
+        if (value != lastConfigValue) {
+            lastConfigValue = value
+            text = value.toString()
+        }
+    }
+
+    fun updateFromUser(raw: String, min: Float, max: Float, onValue: (Float) -> Unit) {
+        text = raw
+        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let { parsed ->
+            val clamped = parsed.coerceIn(min, max)
+            lastConfigValue = clamped
+            onValue(clamped)
+        }
+    }
+}
+
+@Composable
+private fun rememberFloatConfigDraft(
+    draftMemory: ModelHubDraftMemory,
+    key: String,
+    value: Float,
+    resetKey: Any? = Unit
+): FloatConfigDraft {
+    val draft = draftMemory.state(key, resetKey) { FloatConfigDraft(value) }.value
+    LaunchedEffect(key, value) { draft.updateFromConfig(value) }
+    return draft
+}
+
 @Composable
 internal fun ComfyUiConfigSection(
+    draftMemory: ModelHubDraftMemory,
     config: ComfyUiConfig,
     onChange: (ComfyUiConfig) -> Unit,
     onNotice: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showWorkflowEditor by remember { mutableStateOf(false) }
+    var showWorkflowEditor by draftMemory.state("comfy.showWorkflowEditor", null) { false }
 
     val workflowInspection = remember(config.workflowJson) {
         if (config.workflowJson.isBlank()) null else ComfyUiWorkflowBuilder.inspectWorkflow(config.workflowJson)
@@ -179,9 +215,11 @@ internal fun ComfyUiConfigSection(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            var stepsText by remember(config.steps) { mutableStateOf(config.steps.toString()) }
-            var cfgText by remember(config.cfg) { mutableStateOf(config.cfg.toString()) }
-            var refBudgetText by remember(config.referenceBudget) { mutableStateOf(config.referenceBudget.toString()) }
+            var stepsText by draftMemory.state("comfy.steps", config.steps) { config.steps.toString() }
+            val cfgText = rememberFloatConfigDraft(draftMemory, "comfy.cfg", config.cfg)
+            var refBudgetText by draftMemory.state("comfy.referenceBudget", config.referenceBudget) {
+                config.referenceBudget.toString()
+            }
             OutlinedTextField(
                 value = stepsText,
                 onValueChange = { raw ->
@@ -195,10 +233,9 @@ internal fun ComfyUiConfigSection(
                 modifier = Modifier.weight(1f)
             )
             OutlinedTextField(
-                value = cfgText,
+                value = cfgText.text,
                 onValueChange = { raw ->
-                    cfgText = raw
-                    raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let { onChange(config.copy(cfg = it.coerceIn(1f, 30f))) }
+                    cfgText.updateFromUser(raw, 1f, 30f) { onChange(config.copy(cfg = it)) }
                 },
                 label = { Text("CFG") },
                 singleLine = true,
@@ -290,14 +327,17 @@ internal fun ComfyUiConfigSection(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    var mwText by remember(index, lora.modelWeight) { mutableStateOf(lora.modelWeight.toString()) }
-                    var cwText by remember(index, lora.clipWeight) { mutableStateOf(lora.clipWeight.toString()) }
+                    val mwText = rememberFloatConfigDraft(
+                        draftMemory, "comfy.lora.$index.modelWeight", lora.modelWeight, config.loras.size
+                    )
+                    val cwText = rememberFloatConfigDraft(
+                        draftMemory, "comfy.lora.$index.clipWeight", lora.clipWeight, config.loras.size
+                    )
                     OutlinedTextField(
-                        value = mwText,
+                        value = mwText.text,
                         onValueChange = { raw ->
-                            mwText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                updateLora(lora.copy(modelWeight = it.coerceIn(-2f, 2f)))
+                            mwText.updateFromUser(raw, -2f, 2f) {
+                                updateLora(lora.copy(modelWeight = it))
                             }
                         },
                         label = { Text("Model权重") },
@@ -307,11 +347,10 @@ internal fun ComfyUiConfigSection(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = cwText,
+                        value = cwText.text,
                         onValueChange = { raw ->
-                            cwText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                updateLora(lora.copy(clipWeight = it.coerceIn(-2f, 2f)))
+                            cwText.updateFromUser(raw, -2f, 2f) {
+                                updateLora(lora.copy(clipWeight = it))
                             }
                         },
                         label = { Text("CLIP权重") },
@@ -341,7 +380,7 @@ internal fun ComfyUiConfigSection(
             )
         }
         if (config.controlNet.enabled) {
-            var strengthText by remember(config.controlNet.strength) { mutableStateOf(config.controlNet.strength.toString()) }
+            val strengthText = rememberFloatConfigDraft(draftMemory, "comfy.controlNet.strength", config.controlNet.strength)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = config.controlNet.modelName,
@@ -352,11 +391,10 @@ internal fun ComfyUiConfigSection(
                     modifier = Modifier.weight(2f)
                 )
                 OutlinedTextField(
-                    value = strengthText,
+                    value = strengthText.text,
                     onValueChange = { raw ->
-                        strengthText = raw
-                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                            onChange(config.copy(controlNet = config.controlNet.copy(strength = it.coerceIn(0f, 2f))))
+                        strengthText.updateFromUser(raw, 0f, 2f) {
+                            onChange(config.copy(controlNet = config.controlNet.copy(strength = it)))
                         }
                     },
                     label = { Text("强度") },
@@ -416,16 +454,17 @@ internal fun ComfyUiConfigSection(
             )
         }
         if (config.ipAdapter.enabled) {
-            var ipWeightText by remember(config.ipAdapter.weight) { mutableStateOf(config.ipAdapter.weight.toString()) }
-            var ipMaxText by remember(config.ipAdapter.maxImages) { mutableStateOf(config.ipAdapter.maxImages.toString()) }
+            val ipWeightText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.weight", config.ipAdapter.weight)
+            var ipMaxText by draftMemory.state("comfy.ipAdapter.maxImages", config.ipAdapter.maxImages) {
+                config.ipAdapter.maxImages.toString()
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!config.ipAdapter.splitStyleAndIdentity) {
                     OutlinedTextField(
-                        value = ipWeightText,
+                        value = ipWeightText.text,
                         onValueChange = { raw ->
-                            ipWeightText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(weight = it.coerceIn(0f, 2f))))
+                            ipWeightText.updateFromUser(raw, 0f, 2f) {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(weight = it)))
                             }
                         },
                         label = { Text("权重") },
@@ -466,12 +505,12 @@ internal fun ComfyUiConfigSection(
                 )
             }
             if (config.ipAdapter.splitStyleAndIdentity) {
-                var styleWText by remember(config.ipAdapter.styleWeight) { mutableStateOf(config.ipAdapter.styleWeight.toString()) }
-                var styleStartText by remember(config.ipAdapter.styleStartAt) { mutableStateOf(config.ipAdapter.styleStartAt.toString()) }
-                var styleEndText by remember(config.ipAdapter.styleEndAt) { mutableStateOf(config.ipAdapter.styleEndAt.toString()) }
-                var idWText by remember(config.ipAdapter.identityWeight) { mutableStateOf(config.ipAdapter.identityWeight.toString()) }
-                var idStartText by remember(config.ipAdapter.identityStartAt) { mutableStateOf(config.ipAdapter.identityStartAt.toString()) }
-                var idEndText by remember(config.ipAdapter.identityEndAt) { mutableStateOf(config.ipAdapter.identityEndAt.toString()) }
+                val styleWText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.styleWeight", config.ipAdapter.styleWeight)
+                val styleStartText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.styleStartAt", config.ipAdapter.styleStartAt)
+                val styleEndText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.styleEndAt", config.ipAdapter.styleEndAt)
+                val idWText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.identityWeight", config.ipAdapter.identityWeight)
+                val idStartText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.identityStartAt", config.ipAdapter.identityStartAt)
+                val idEndText = rememberFloatConfigDraft(draftMemory, "comfy.ipAdapter.identityEndAt", config.ipAdapter.identityEndAt)
                 val weightTypes = remember { listOf("style transfer", "strong style transfer", "linear", "ease in-out", "composition") }
                 val combineModes = remember { listOf("concat", "add", "subtract", "average", "norm average") }
                 val scalingModes = remember { listOf("V only", "K+V", "K+V w/ C penalty", "K+mean(V) w/ C penalty") }
@@ -479,11 +518,10 @@ internal fun ComfyUiConfigSection(
                 Text("画风支路（STYLE）", color = HuangguoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
-                        value = styleWText,
+                        value = styleWText.text,
                         onValueChange = { raw ->
-                            styleWText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleWeight = it.coerceIn(0f, 2f))))
+                            styleWText.updateFromUser(raw, 0f, 2f) {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleWeight = it)))
                             }
                         },
                         label = { Text("权重") },
@@ -493,11 +531,9 @@ internal fun ComfyUiConfigSection(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = styleStartText,
+                        value = styleStartText.text,
                         onValueChange = { raw ->
-                            styleStartText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                val nextStart = it.coerceIn(0f, 1f)
+                            styleStartText.updateFromUser(raw, 0f, 1f) { nextStart ->
                                 onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleStartAt = nextStart, styleEndAt = maxOf(config.ipAdapter.styleEndAt, nextStart))))
                             }
                         },
@@ -508,11 +544,9 @@ internal fun ComfyUiConfigSection(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = styleEndText,
+                        value = styleEndText.text,
                         onValueChange = { raw ->
-                            styleEndText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                val nextEnd = it.coerceIn(0f, 1f)
+                            styleEndText.updateFromUser(raw, 0f, 1f) { nextEnd ->
                                 onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleEndAt = nextEnd, styleStartAt = minOf(config.ipAdapter.styleStartAt, nextEnd))))
                             }
                         },
@@ -546,11 +580,10 @@ internal fun ComfyUiConfigSection(
                 Text("角色/场景/衔接支路（IDENTITY）", color = HuangguoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
-                        value = idWText,
+                        value = idWText.text,
                         onValueChange = { raw ->
-                            idWText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityWeight = it.coerceIn(0f, 2f))))
+                            idWText.updateFromUser(raw, 0f, 2f) {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityWeight = it)))
                             }
                         },
                         label = { Text("权重") },
@@ -560,11 +593,9 @@ internal fun ComfyUiConfigSection(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = idStartText,
+                        value = idStartText.text,
                         onValueChange = { raw ->
-                            idStartText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                val nextStart = it.coerceIn(0f, 1f)
+                            idStartText.updateFromUser(raw, 0f, 1f) { nextStart ->
                                 onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityStartAt = nextStart, identityEndAt = maxOf(config.ipAdapter.identityEndAt, nextStart))))
                             }
                         },
@@ -575,11 +606,9 @@ internal fun ComfyUiConfigSection(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = idEndText,
+                        value = idEndText.text,
                         onValueChange = { raw ->
-                            idEndText = raw
-                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                                val nextEnd = it.coerceIn(0f, 1f)
+                            idEndText.updateFromUser(raw, 0f, 1f) { nextEnd ->
                                 onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityEndAt = nextEnd, identityStartAt = minOf(config.ipAdapter.identityStartAt, nextEnd))))
                             }
                         },
@@ -660,16 +689,17 @@ internal fun ComfyUiConfigSection(
             )
         }
         if (config.hiresFix.enabled) {
-            var scaleText by remember(config.hiresFix.scale) { mutableStateOf(config.hiresFix.scale.toString()) }
-            var hiresStepsText by remember(config.hiresFix.steps) { mutableStateOf(config.hiresFix.steps.toString()) }
-            var denoiseText by remember(config.hiresFix.denoise) { mutableStateOf(config.hiresFix.denoise.toString()) }
+            val scaleText = rememberFloatConfigDraft(draftMemory, "comfy.hiresFix.scale", config.hiresFix.scale)
+            var hiresStepsText by draftMemory.state("comfy.hiresFix.steps", config.hiresFix.steps) {
+                config.hiresFix.steps.toString()
+            }
+            val denoiseText = rememberFloatConfigDraft(draftMemory, "comfy.hiresFix.denoise", config.hiresFix.denoise)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
-                    value = scaleText,
+                    value = scaleText.text,
                     onValueChange = { raw ->
-                        scaleText = raw
-                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                            onChange(config.copy(hiresFix = config.hiresFix.copy(scale = it.coerceIn(1.1f, 3.0f))))
+                        scaleText.updateFromUser(raw, 1.1f, 3.0f) {
+                            onChange(config.copy(hiresFix = config.hiresFix.copy(scale = it)))
                         }
                     },
                     label = { Text("倍率") },
@@ -693,11 +723,10 @@ internal fun ComfyUiConfigSection(
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
-                    value = denoiseText,
+                    value = denoiseText.text,
                     onValueChange = { raw ->
-                        denoiseText = raw
-                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                            onChange(config.copy(hiresFix = config.hiresFix.copy(denoise = it.coerceIn(0.1f, 0.9f))))
+                        denoiseText.updateFromUser(raw, 0.1f, 0.9f) {
+                            onChange(config.copy(hiresFix = config.hiresFix.copy(denoise = it)))
                         }
                     },
                     label = { Text("重绘幅度") },
@@ -719,7 +748,7 @@ internal fun ComfyUiConfigSection(
     }
 
     if (showWorkflowEditor) {
-        var jsonDraft by remember(config.workflowJson) { mutableStateOf(config.workflowJson) }
+        var jsonDraft by draftMemory.state("comfy.workflowJson", config.workflowJson) { config.workflowJson }
         val checkResult = remember(jsonDraft) {
             if (jsonDraft.isBlank()) null else ComfyUiWorkflowBuilder.inspectWorkflow(jsonDraft)
         }
@@ -728,7 +757,10 @@ internal fun ComfyUiConfigSection(
             containerColor = HuangguoColors.SurfaceCard,
             title = { Text("编辑 API 格式工作流 JSON", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = "请使用 ComfyUI Dev Mode 的「Save (API Format)」导出内容，支持 {{positive_prompt}} / {{seed}} / {{width}} / {{height}} 等占位符。",
                         fontSize = 11.5.sp,

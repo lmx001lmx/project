@@ -19,6 +19,7 @@ import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.work.BackgroundNetworkPolicy
 import com.huangguo.drama.work.BackgroundWorkPolicy
@@ -362,8 +363,13 @@ class SecureConfigStore(
 
     suspend fun setActiveDefaultProvider(providerId: String) {
         val normalized = providerId.trim()
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[activeProviderIdKey] = normalized.ifBlank { "local_keyframe" }
+        val provider = ImageProviderType.entries.firstOrNull { it.id == normalized }
+        if (provider != null) {
+            saveImageConfig(getImageConfig().copy(providerType = provider))
+        } else {
+            appContext.modelConfigDataStore.edit { prefs ->
+                prefs[activeProviderIdKey] = normalized.ifBlank { ImageProviderType.LOCAL_KEYFRAME.id }
+            }
         }
     }
 
@@ -376,7 +382,10 @@ class SecureConfigStore(
     suspend fun getImageConfig(): ImageModelConfig = imageConfigFlow.first()
 
     suspend fun saveImageConfig(config: ImageModelConfig) {
-        saveEncryptedConfigInternal(imageConfigKey, config, allowOverwriteInvalidated = false)
+        appContext.modelConfigDataStore.edit { prefs ->
+            putEncrypted(prefs, imageConfigKey, config, allowOverwriteInvalidated = false)
+            prefs[activeProviderIdKey] = config.providerType.id
+        }
     }
 
 

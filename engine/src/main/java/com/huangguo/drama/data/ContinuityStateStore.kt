@@ -66,7 +66,10 @@ data class ContinuityWarning(
     val severity: String,
     val title: String,
     val detail: String,
-    val episodeIndex: Int
+    val episodeIndex: Int,
+    val entryId: String? = null,
+    val category: ContinuityCategory? = null,
+    val subjectName: String? = null
 )
 
 /**
@@ -385,7 +388,10 @@ class ContinuityStateStore(private val baseDir: File) {
                     severity = SEVERITY_ERROR,
                     title = "起始集数无效",
                     detail = "「${entry.subjectName} - ${entry.category.displayName}」的起始集数 (${entry.startEpisodeIndex}) 必须大于 0。",
-                    episodeIndex = entry.startEpisodeIndex
+                    episodeIndex = entry.startEpisodeIndex,
+                    entryId = entry.id,
+                    category = entry.category,
+                    subjectName = entry.subjectName
                 )
             }
             if (entry.endEpisodeIndex != null && entry.startEpisodeIndex > entry.endEpisodeIndex) {
@@ -393,7 +399,10 @@ class ContinuityStateStore(private val baseDir: File) {
                     severity = SEVERITY_ERROR,
                     title = "集数区间倒置",
                     detail = "「${entry.subjectName} - ${entry.category.displayName}」起始集数 (第${entry.startEpisodeIndex}集) 大于结束集数 (第${entry.endEpisodeIndex}集)，该条目不会在任何集数生效。",
-                    episodeIndex = entry.startEpisodeIndex
+                    episodeIndex = entry.startEpisodeIndex,
+                    entryId = entry.id,
+                    category = entry.category,
+                    subjectName = entry.subjectName
                 )
             }
             if (maxEpisodeNumber != null && maxEpisodeNumber > 0) {
@@ -402,14 +411,20 @@ class ContinuityStateStore(private val baseDir: File) {
                         severity = SEVERITY_WARNING,
                         title = "起始集数超出当前剧集范围",
                         detail = "「${entry.subjectName} - ${entry.category.displayName}」起始于第${entry.startEpisodeIndex}集，但当前项目仅有 $maxEpisodeNumber 集。",
-                        episodeIndex = entry.startEpisodeIndex
+                        episodeIndex = entry.startEpisodeIndex,
+                        entryId = entry.id,
+                        category = entry.category,
+                        subjectName = entry.subjectName
                     )
                 } else if (entry.endEpisodeIndex != null && entry.endEpisodeIndex > maxEpisodeNumber) {
                     warnings += ContinuityWarning(
                         severity = SEVERITY_WARNING,
                         title = "结束集数超出当前剧集范围",
                         detail = "「${entry.subjectName} - ${entry.category.displayName}」结束于第${entry.endEpisodeIndex}集，超过当前项目总集数 ($maxEpisodeNumber)。",
-                        episodeIndex = entry.endEpisodeIndex
+                        episodeIndex = entry.endEpisodeIndex,
+                        entryId = entry.id,
+                        category = entry.category,
+                        subjectName = entry.subjectName
                     )
                 }
             }
@@ -454,7 +469,9 @@ class ContinuityStateStore(private val baseDir: File) {
                         severity = SEVERITY_WARNING,
                         title = "第${epIndex}集存在${category.displayName}状态冲突",
                         detail = "主体「$subjectLabel」在第${epIndex}集同时命中 ${distinctDescriptions.size} 条有效${category.displayName}状态：$joinedStates，请检查集数区间或停用旧状态。",
-                        episodeIndex = epIndex
+                        episodeIndex = epIndex,
+                        category = category,
+                        subjectName = subjectLabel
                     )
                 }
             }

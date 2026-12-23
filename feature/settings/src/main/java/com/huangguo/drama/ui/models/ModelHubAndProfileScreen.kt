@@ -95,6 +95,7 @@ fun ModelHubAndProfileScreen(
     onResetCorruptedConfigs: (suspend () -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
+    val draftMemory = remember { ModelHubDraftMemory() }
     var selectedTab by remember { mutableIntStateOf(0) }
 
     var testNotice by remember { mutableStateOf<String?>(null) }
@@ -324,6 +325,7 @@ fun ModelHubAndProfileScreen(
                 }
 
                 1 -> ImageAndHostTab(
+                    draftMemory = draftMemory,
                     imageConfig = imageConfig,
                     imageHostConfig = imageHostConfig,
                     onSaveImage = { save("文生图关键帧配置") { onSaveImageConfig(it) } },
@@ -334,6 +336,7 @@ fun ModelHubAndProfileScreen(
                 )
 
                 else -> LlmAndLogsTab(
+                    draftMemory = draftMemory,
                     llmConfig = llmConfig,
                     taskLogs = taskLogs,
                     onSaveLlm = { save("AI 编剧模型配置") { onSaveLlmConfig(it) } },

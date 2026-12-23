@@ -43,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +73,7 @@ import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,6 +124,10 @@ internal fun AgentModelProfileEditorDialog(
 
     var isProbing by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf(false) }
     var probeResult by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf<AgentProviderProbeResult?>(null) }
+    var probeJob by remember(editorId) { mutableStateOf<Job?>(null) }
+    DisposableEffect(connection, apiKeyInput, clearedExistingKey) {
+        onDispose { probeJob?.cancel() }
+    }
 
     val availableKinds = remember(boundSlots, baseUrl) {
         if (boundSlots.isEmpty()) AgentProviderKind.entries
@@ -419,13 +425,16 @@ internal fun AgentModelProfileEditorDialog(
                                     val rawKey = apiKeyInput.trim().takeIf { it.isNotEmpty() }
                                     val fallback = if (hasStoredKey && !clearedExistingKey) effectiveAlias else null
                                     val kind = providerKind
-                                    scope.launch {
-                                        probeResult = runCatchingCancellable {
-                                            onProbeProvider(kind, trimmedBaseUrl, rawKey, fallback)
-                                        }.getOrElse { err ->
-                                            AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
+                                    probeJob = scope.launch {
+                                        try {
+                                            probeResult = runCatchingCancellable {
+                                                onProbeProvider(kind, trimmedBaseUrl, rawKey, fallback)
+                                            }.getOrElse { err ->
+                                                AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
+                                            }
+                                        } finally {
+                                            isProbing = false
                                         }
-                                        isProbing = false
                                     }
                                 },
                                 enabled = !isProbing && trimmedBaseUrl.isNotBlank() && !isBaseUrlInvalid,

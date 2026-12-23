@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,7 @@ import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,8 +73,12 @@ internal fun ProviderConnectionsTabContent(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val probeResults = remember(savedRevision) { mutableStateMapOf<String, AgentProviderProbeResult>() }
-    val probingKeys = remember(savedRevision) { mutableStateMapOf<String, Boolean>() }
+    val probeResults = remember(savedRevision, connectionGroups) { mutableStateMapOf<String, AgentProviderProbeResult>() }
+    val probingKeys = remember(savedRevision, connectionGroups) { mutableStateMapOf<String, Boolean>() }
+    val probeJobs = remember(savedRevision, connectionGroups) { mutableMapOf<String, Job>() }
+    DisposableEffect(probeJobs) {
+        onDispose { probeJobs.values.forEach { it.cancel() } }
+    }
 
     LazyColumn(
         modifier = modifier,
@@ -157,14 +163,17 @@ internal fun ProviderConnectionsTabContent(
                         val prober = onProbeProvider ?: return@ProviderConnectionCard
                         if (isProbing) return@ProviderConnectionCard
                         probingKeys[group.connectionKey] = true
-                        scope.launch {
-                            val result = runCatchingCancellable {
-                                prober(group.providerKind, group.baseUrl, null, group.apiKeyAlias)
-                            }.getOrElse { err ->
-                                AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
+                        probeJobs[group.connectionKey] = scope.launch {
+                            try {
+                                val result = runCatchingCancellable {
+                                    prober(group.providerKind, group.baseUrl, null, group.apiKeyAlias)
+                                }.getOrElse { err ->
+                                    AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
+                                }
+                                probeResults[group.connectionKey] = result
+                            } finally {
+                                probingKeys[group.connectionKey] = false
                             }
-                            probeResults[group.connectionKey] = result
-                            probingKeys[group.connectionKey] = false
                         }
                     },
                     onAddSiblingModel = { modelId -> onAddSiblingModel(group, modelId) },

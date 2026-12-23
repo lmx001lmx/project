@@ -54,7 +54,8 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
                 qualityApiKey = vision?.second.orEmpty(),
-                autoHealFailedPanels = current.enableQualityGate
+                autoHealFailedPanels = current.enableQualityGate,
+                maxConcurrency = configuredImageGenerationConcurrency()
             )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
@@ -111,7 +112,8 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
                 qualityApiKey = vision?.second.orEmpty(),
-                autoHealFailedPanels = current.enableQualityGate
+                autoHealFailedPanels = current.enableQualityGate,
+                maxConcurrency = configuredImageGenerationConcurrency()
             )
             if (rendered.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) }) {
                 pipeline.composeAndExportChapter(pid, rendered.id, requireVision = comicRequiresVision, expectedChapter = rendered)
@@ -195,6 +197,7 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 autoHealFailedPanels = autoHeal,
                 inspectExistingOnly = !autoHeal,
                 recheckWithReferences = compare,
+                maxConcurrency = configuredImageGenerationConcurrency(),
                 panelIds = ids
             )
             if (autoHeal && res.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) } && res.contentVersion != current.contentVersion) {

@@ -64,6 +64,17 @@ internal fun studioProductionActions(
         wave3ContinuityWarningCount = warnings.size
         wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
         wave3ContinuityItems = entries.map { entry ->
+            val entryWarnings = warnings.filter { warning ->
+                when {
+                    warning.entryId != null -> warning.entryId == entry.id
+                    warning.category != entry.category -> false
+                    !entry.isActive -> false
+                    warning.subjectName?.equals(entry.subjectName, ignoreCase = true) != true -> false
+                    warning.episodeIndex < entry.startEpisodeIndex -> false
+                    entry.endEpisodeIndex != null && warning.episodeIndex > entry.endEpisodeIndex -> false
+                    else -> true
+                }
+            }
             ContinuityStateUiItem(
                 id = entry.id,
                 category = mapContinuityCategoryToUi(entry.category),
@@ -71,8 +82,8 @@ internal fun studioProductionActions(
                 description = entry.description,
                 startEpisodeIndex = entry.startEpisodeIndex,
                 endEpisodeIndex = entry.endEpisodeIndex,
-                isWarning = warnings.any { w -> w.detail.contains(entry.subjectName) },
-                warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
+                isWarning = entryWarnings.isNotEmpty(),
+                warningMessage = entryWarnings.firstOrNull()?.detail.orEmpty()
             )
         }
         wave3PromptPresets = presets.map { it.toPresetUiItem() }

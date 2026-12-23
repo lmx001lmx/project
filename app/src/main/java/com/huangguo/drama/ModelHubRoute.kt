@@ -19,7 +19,6 @@ import com.huangguo.drama.data.DiagnosticBundleExporter
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.cleanupOrphanedStorage
-import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.data.inspectOrphanedStorage
 import com.huangguo.drama.data.local.toEntity
@@ -177,23 +176,23 @@ internal fun ModelHubRoute(
             preflightEpisodes = episodes
             val episodesByNumber = episodes.associateBy { it.episodeNumber }
             preflightContinuityWarnings = withContext(Dispatchers.IO) {
-                runCatchingCancellable { repository.continuityStore(context.filesDir)
-                    .detectContinuityWarnings(pid, episodes.map { it.toEntity() })
-                    .map { warning ->
-                        val target = episodesByNumber[warning.episodeIndex]?.id
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                            ?: warning.episodeIndex.takeIf { it > 0 }?.let { "第${it}集" }
-                            ?: "跨集状态连续性"
-                        "$target|${warning.title}：${warning.detail}"
-                    }
+                runCatchingCancellable {
+                    repository.continuityStateStore.detectContinuityWarnings(pid, episodes.map { it.toEntity() })
+                        .map { warning ->
+                            val target = episodesByNumber[warning.episodeIndex]?.id
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: warning.episodeIndex.takeIf { it > 0 }?.let { "第${it}集" }
+                                ?: "跨集状态连续性"
+                            "$target|${warning.title}：${warning.detail}"
+                        }
                 }.getOrElse { listOf("跨集状态连续性|连续性记录读取失败") }
             }
         }
     }
-    val activeDefaultProviderId by repository.activeProviderIdFlow.collectAsState(
-        initial = inputs.imageConfig.providerType.id
-    )
+    // The configured image provider is the source of truth. The legacy provider ID
+    // is synchronized when the image config is saved, but may be stale on older installs.
+    val activeDefaultProviderId = inputs.imageConfig.providerType.id
     ModelHubAndProfileScreen(
         modifier = Modifier.navigationBarsPadding(),
         onBack = onBack,

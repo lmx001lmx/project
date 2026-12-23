@@ -16,8 +16,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,14 +31,17 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
 internal fun LlmProviderConfigCard(
+    draftMemory: ModelHubDraftMemory,
     llmConfig: LlmModelConfig,
     onSaveLlm: (LlmModelConfig) -> Unit,
     onNotice: (String) -> Unit,
     onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null
 ) {
-    var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
-    var modelName by remember(llmConfig) { mutableStateOf(llmConfig.modelName) }
-    val credential = remember(llmConfig) { ConnectionCredential(llmConfig.baseUrl, llmConfig.apiKey) }
+    var baseUrl by draftMemory.state("llm.baseUrl", llmConfig) { llmConfig.baseUrl }
+    var modelName by draftMemory.state("llm.modelName", llmConfig) { llmConfig.modelName }
+    val credential = draftMemory.state("llm.credential", llmConfig) {
+        ConnectionCredential(llmConfig.baseUrl, llmConfig.apiKey)
+    }.value
     val apiKey = credential.forConnection(baseUrl)
     val draft = llmConfig.copy(baseUrl = baseUrl.trim(), modelName = modelName.trim(), apiKey = apiKey.trim())
 

@@ -20,6 +20,7 @@ import java.util.Locale
 
 @Composable
 internal fun LlmAndLogsTab(
+    draftMemory: ModelHubDraftMemory,
     llmConfig: LlmModelConfig,
     taskLogs: List<TaskLogEntry>,
     onSaveLlm: (LlmModelConfig) -> Unit,
@@ -45,6 +46,7 @@ internal fun LlmAndLogsTab(
     ) {
         item(key = "llm_provider_card") {
             LlmProviderConfigCard(
+                draftMemory = draftMemory,
                 llmConfig = llmConfig,
                 onSaveLlm = onSaveLlm,
                 onNotice = onNotice,

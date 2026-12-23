@@ -82,7 +82,7 @@ fun buildStudioWave8Actions(
 @Composable
 fun Wave8StudioModalHost(
     repo: DramaRepository,
-    rewriter: SingleShotAiRewriter,
+    rewriter: SingleShotAiRewriter?,
     scope: CoroutineScope,
     project: DramaProject,
     episodes: List<Episode>,
@@ -160,7 +160,8 @@ fun Wave8StudioModalHost(
     }
 
     val targetShot = rewriteTargetShotId?.let { id -> allShots.firstOrNull { it.id == id } }
-    if (targetShot != null) {
+    val activeRewriter = rewriter
+    if (targetShot != null && activeRewriter != null) {
         val ep = episodes.firstOrNull { it.id == targetShot.episodeId }
         val epShots = allShots.filter { it.episodeId == targetShot.episodeId }.sortedBy { it.shotIndex }
         val idx = epShots.indexOfFirst { it.id == targetShot.id }
@@ -181,7 +182,7 @@ fun Wave8StudioModalHost(
                 onGenerateProposal = { preset, instruction ->
                     repo.withScriptBilling(project.id) {
                         val resolved = repo.resolveLlmConfigForProject(project.id)
-                        rewriter.rewriteShot(resolved, rewriteContext, preset, instruction) { amount, label ->
+                        activeRewriter.rewriteShot(resolved, rewriteContext, preset, instruction) { amount, label ->
                             repo.assertWithinBudget(project.id, amount, label)
                         }
                     }

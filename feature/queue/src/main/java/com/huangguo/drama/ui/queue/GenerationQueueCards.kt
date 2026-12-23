@@ -54,10 +54,13 @@ private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = "")
     }
 }
 
-internal fun queueTaskProgressColor(task: QueueTaskItem): Color = when {
+internal fun queueTaskProgressColor(
+    task: QueueTaskItem,
+    pausedWorkNames: Set<String> = emptySet()
+): Color = when {
     task.isRunning -> HuangguoColors.MangoGold
     isQueueTaskFailed(task) -> HuangguoColors.CrimsonHot
-    isQueueTaskPaused(task) -> HuangguoColors.FlameOrange
+    isQueueTaskPausedWithCheckpoint(task, pausedWorkNames) -> HuangguoColors.FlameOrange
     task.isCancelled -> HuangguoColors.TextMuted
     else -> HuangguoColors.EmeraldDone
 }
@@ -69,14 +72,15 @@ internal fun QueueActiveTaskCard(
     onCancelTask: (String) -> Unit,
     onRetryTask: ((String) -> Unit)?,
     onRemoveHistory: ((String) -> Unit)?,
-    onOpenProject: (String) -> Unit
+    onOpenProject: (String) -> Unit,
+    pausedWorkNames: Set<String> = emptySet()
 ) {
     val clamped = task.progressPercent.coerceIn(0, 100)
     val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
     val modeStyle = resolveQueueModeBadgeStyle(task.workMode, modeLabel.orEmpty())
     val isFailedTask = isQueueTaskFailed(task)
-    val isPausedTask = isQueueTaskPaused(task)
-    val progressColor = queueTaskProgressColor(task)
+    val isPausedTask = isQueueTaskPausedWithCheckpoint(task, pausedWorkNames)
+    val progressColor = queueTaskProgressColor(task, pausedWorkNames)
     Column(
         modifier = Modifier
             .fillMaxWidth()

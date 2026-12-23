@@ -21,8 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +41,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 
 @Composable
 internal fun ImageAndHostTab(
+    draftMemory: ModelHubDraftMemory,
     imageConfig: ImageModelConfig,
     imageHostConfig: ImageHostConfig,
     onSaveImage: (ImageModelConfig) -> Unit,
@@ -58,6 +57,7 @@ internal fun ImageAndHostTab(
     ) {
         item(key = "image_model_card") {
             ImageModelConfigCard(
+                draftMemory = draftMemory,
                 imageConfig = imageConfig,
                 onSaveImage = onSaveImage,
                 onNotice = onNotice,
@@ -66,6 +66,7 @@ internal fun ImageAndHostTab(
         }
         item(key = "image_host_card") {
             ImageHostConfigCard(
+                draftMemory = draftMemory,
                 imageHostConfig = imageHostConfig,
                 onSaveImageHost = onSaveImageHost,
                 onNotice = onNotice,
@@ -77,26 +78,27 @@ internal fun ImageAndHostTab(
 
 @Composable
 internal fun ImageModelConfigCard(
+    draftMemory: ModelHubDraftMemory,
     imageConfig: ImageModelConfig,
     onSaveImage: (ImageModelConfig) -> Unit,
     onNotice: (String) -> Unit,
     onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null
 ) {
-    var imgProvider by remember(imageConfig) { mutableStateOf(imageConfig.providerType) }
-    var imgBaseUrl by remember(imageConfig) { mutableStateOf(imageConfig.baseUrl) }
-    var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
-    val credential = remember(imageConfig) { ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType) }
-    var useImageArray by remember(imageConfig) { mutableStateOf(imageConfig.useImageArray) }
-    var useEditsDirectUpload by remember(imageConfig) { mutableStateOf(imageConfig.useEditsDirectUpload) }
-    var maxReferenceImages by remember(imageConfig) {
-        mutableStateOf(imageConfig.maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT))
+    var imgProvider by draftMemory.state("image.provider", imageConfig) { imageConfig.providerType }
+    var imgBaseUrl by draftMemory.state("image.baseUrl", imageConfig) { imageConfig.baseUrl }
+    var imgModel by draftMemory.state("image.model", imageConfig) { imageConfig.modelName }
+    val credential = draftMemory.state("image.credential", imageConfig) {
+        ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType)
+    }.value
+    var useImageArray by draftMemory.state("image.useImageArray", imageConfig) { imageConfig.useImageArray }
+    var useEditsDirectUpload by draftMemory.state("image.useEditsDirectUpload", imageConfig) { imageConfig.useEditsDirectUpload }
+    var maxReferenceImages by draftMemory.state("image.maxReferenceImages", imageConfig) {
+        imageConfig.maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
     }
-    var imgSize by remember(imageConfig) { mutableStateOf(imageConfig.size.ifBlank { "720x1280" }) }
-    var comfyUi by remember(imageConfig) { mutableStateOf(imageConfig.comfyUi) }
-    var costPerCallText by remember(imageConfig) {
-        mutableStateOf(
-            imageConfig.comfyUi.sanitizedCostPerCallCny().takeIf { it > 0.0 }?.toString().orEmpty()
-        )
+    var imgSize by draftMemory.state("image.size", imageConfig) { imageConfig.size.ifBlank { "720x1280" } }
+    var comfyUi by draftMemory.state("image.comfyUi", imageConfig) { imageConfig.comfyUi }
+    var costPerCallText by draftMemory.state("image.costPerCall", imageConfig) {
+        imageConfig.comfyUi.sanitizedCostPerCallCny().takeIf { it > 0.0 }?.toString().orEmpty()
     }
     LaunchedEffect(comfyUi.costPerCallCny) {
         val currentParsed = costPerCallText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
@@ -124,14 +126,14 @@ internal fun ImageModelConfigCard(
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> "本地演练画稿"
         imageConfig.providerType == ImageProviderType.COMFYUI ->
             if (imageConfig.isReadyForRemote()) "ComfyUI 已配置" else "待填服务地址"
-        imageConfig.apiKey.isNotBlank() -> "云端绘图已配置"
+        imageConfig.isReadyForRemote() -> "云端绘图已配置"
         else -> "待填 API Key"
     }
     val imageReadyColor = when {
         imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME -> HuangguoColors.MangoGold
         imageConfig.providerType == ImageProviderType.COMFYUI ->
             if (imageConfig.isReadyForRemote()) HuangguoColors.EmeraldDone else HuangguoColors.FlameOrange
-        imageConfig.apiKey.isNotBlank() -> HuangguoColors.EmeraldDone
+        imageConfig.isReadyForRemote() -> HuangguoColors.EmeraldDone
         else -> HuangguoColors.FlameOrange
     }
 
@@ -285,6 +287,7 @@ internal fun ImageModelConfigCard(
                 modifier = Modifier.fillMaxWidth()
             )
             ComfyUiConfigSection(
+                draftMemory = draftMemory,
                 config = comfyUi,
                 onChange = { comfyUi = it },
                 onNotice = onNotice
@@ -433,15 +436,20 @@ internal fun ImageModelConfigCard(
 
 @Composable
 internal fun ImageHostConfigCard(
+    draftMemory: ModelHubDraftMemory,
     imageHostConfig: ImageHostConfig,
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
     onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null
 ) {
-    var hostMode by remember(imageHostConfig) { mutableStateOf(imageHostConfig.mode) }
-    var hostUploadUrl by remember(imageHostConfig) { mutableStateOf(imageHostConfig.uploadUrl) }
-    val credential = remember(imageHostConfig) { ConnectionCredential(imageHostConfig.uploadUrl, imageHostConfig.apiKey, imageHostConfig.mode) }
-    var hostPublicUrlOverride by remember(imageHostConfig) { mutableStateOf(imageHostConfig.publicUrlOverride) }
+    var hostMode by draftMemory.state("imageHost.mode", imageHostConfig) { imageHostConfig.mode }
+    var hostUploadUrl by draftMemory.state("imageHost.uploadUrl", imageHostConfig) { imageHostConfig.uploadUrl }
+    val credential = draftMemory.state("imageHost.credential", imageHostConfig) {
+        ConnectionCredential(imageHostConfig.uploadUrl, imageHostConfig.apiKey, imageHostConfig.mode)
+    }.value
+    var hostPublicUrlOverride by draftMemory.state("imageHost.publicUrlOverride", imageHostConfig) {
+        imageHostConfig.publicUrlOverride
+    }
     val hostKey = credential.forConnection(hostUploadUrl, hostMode)
     val sameHost = hostMode == imageHostConfig.mode && hostUploadUrl.trim() == imageHostConfig.uploadUrl.trim()
     val draft = (if (sameHost) imageHostConfig else ImageHostConfig()).copy(

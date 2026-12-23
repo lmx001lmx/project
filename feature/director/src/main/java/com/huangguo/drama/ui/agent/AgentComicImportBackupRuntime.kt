@@ -217,6 +217,7 @@ internal fun AgentComicRuntime.onGalleryPickerResult(pickedUri: Uri?) {
                                 qualityApiKey = vision.second,
                                 autoHealFailedPanels = false,
                                 inspectExistingOnly = true,
+                                maxConcurrency = configuredImageGenerationConcurrency(),
                                 panelIds = setOf(panelId)
                             )
                         }

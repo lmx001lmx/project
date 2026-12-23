@@ -664,12 +664,8 @@ class NovelAgentSkillAndCheckTools(
 
     private fun resolveProjectId(arguments: JsonObject, fallbackProjectId: String): String {
         val bound = fallbackProjectId.trim()
-        val requested = arguments.str("project_id").trim()
-        if (bound.isNotEmpty()) {
-            require(requested.isEmpty() || requested == bound) { "project_id 与当前会话项目不一致" }
-            return bound
-        }
-        return requested
+        if (bound.isNotEmpty()) return bound
+        return arguments.str("project_id").trim()
     }
 
     private fun errorResult(message: String): ExtendedToolResult = ExtendedToolResult(

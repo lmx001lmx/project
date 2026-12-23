@@ -629,7 +629,8 @@ fun GenerationQueueScreen(
                     onCancelTask = onCancelTask,
                     onRetryTask = onRetryTask,
                     onRemoveHistory = onRemoveHistory.takeUnless { isQueueTaskPausedWithCheckpoint(task, pausedWorkNames) },
-                    onOpenProject = onOpenProject
+                    onOpenProject = onOpenProject,
+                    pausedWorkNames = pausedWorkNames
                 )
             }
         }

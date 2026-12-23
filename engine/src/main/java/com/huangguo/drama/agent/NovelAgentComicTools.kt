@@ -114,7 +114,7 @@ object NovelAgentComicTools {
                   "properties": {
                     "project_id": {
                       "type": "string",
-                      "description": "可选，项目 ID；留空则使用当前会话绑定的项目（未绑定时默认 default_comic_project）"
+                      "description": "可选；有绑定项目时始终使用当前会话项目，请省略此字段。未绑定时省略则默认 default_comic_project。"
                     }
                   }
                 }
@@ -231,8 +231,8 @@ object NovelAgentComicTools {
                     "max_concurrency": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 4,
-                      "description": "可选，最大并发出图数量（1-4，默认 2）"
+                      "maximum": 8,
+                      "description": "可选，最大并发出图数量（1-8）；实际并发不会超过绘图模型配置的 maxConcurrency，省略时使用该配置"
                     }
                   }
                 }
@@ -587,8 +587,11 @@ class NovelAgentComicToolExecutor(
         if (!supports(toolName)) {
             return AgentToolExecutionResult(
                 ok = false,
-                summary = "未知漫画工具: $toolName",
-                payloadJson = buildJsonObject { put("error", "unknown_tool:$toolName") }.toString()
+                summary = "未知漫画工具: $toolName。本应用没有工具发现功能；请只使用本轮提供的漫画工具定义，不要重试该名称。",
+                payloadJson = buildJsonObject {
+                    put("error", "unknown_tool:$toolName")
+                    put("hint", "本应用没有工具发现功能；请只使用本轮提供的漫画工具定义，不要重试该名称。")
+                }.toString()
             )
         }
 
@@ -1362,7 +1365,9 @@ class NovelAgentComicToolExecutor(
         if (requestedConcurrency != null && requestedConcurrency < 1) {
             return errorResult("参数校验失败：max_concurrency 必须是大于等于 1 的整数")
         }
-        val maxConcurrency = (requestedConcurrency ?: 2).coerceIn(1, 4)
+        val configuredLimit = modelSlotStore?.resolveProfile(AgentModelSlot.IMAGE)
+            ?.maxConcurrency?.coerceIn(1, 8) ?: 2
+        val maxConcurrency = (requestedConcurrency ?: configuredLimit).coerceIn(1, configuredLimit)
 
         val creationContext = loadCreationContextMaps(args, context, chapter.selectedCharacterNames)
         val effectiveGate = if (chapter.enableQualityGate) qualityGate ?: ComicQualityGate(llmBackend = null) else null
@@ -1380,7 +1385,8 @@ class NovelAgentComicToolExecutor(
                 sceneReferenceMap = creationContext.sceneReferenceMap,
                 characterAppearanceAnchors = creationContext.characterAppearanceAnchors,
                 qualityGate = effectiveGate, qualityLlmProfile = visionSlot?.first, qualityApiKey = visionSlot?.second.orEmpty(),
-                referenceContext = ComicRenderReferenceContext.from(creationContext)
+                referenceContext = ComicRenderReferenceContext.from(creationContext),
+                maxConcurrency = maxConcurrency
             )
             val oldIds = target.candidates.map { it.id }.toSet()
             val fresh = updated.panels.single { it.id == target.id }.candidates.filterNot { it.id in oldIds }
@@ -2467,10 +2473,10 @@ class NovelAgentComicToolExecutor(
 
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {
         val bound = context.projectId.trim().ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
-        val requested = args.optionalStr("project_id").trim().ifBlank { bound }
-        require(requested == bound) { "project_id 与当前会话工程不一致" }
-        validateSafeIdentifier(requested, "project_id")
-        return requested
+        // A bound session is authoritative. LLM-supplied project IDs are untrusted and may
+        // be stale or hallucinated; silently scope the operation to the active project.
+        validateSafeIdentifier(bound, "project_id")
+        return bound
     }
 
     private fun resolveChapter(projectId: String, args: JsonObject): ComicChapter? {

@@ -102,6 +102,7 @@ internal fun AgentComicRuntime.launchForegroundComicBatch(
                         previousContinuity = previousContinuity,
                         reportStage = reportStage,
                         onRenderProgress = { done, total -> progress("$model · 第 ${input.chapterNumber} 话绘制分格 ($done/$total)") },
+                        imageMaxConcurrency = configuredImageGenerationConcurrency(),
                         onChapterUpdated = { updated ->
                             withContext(Dispatchers.Main.immediate) {
                                 if (!isCurrent()) throw CancellationException()

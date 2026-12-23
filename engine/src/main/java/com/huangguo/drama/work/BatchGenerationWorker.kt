@@ -1918,6 +1918,8 @@ class BatchGenerationWorker(
                                 imageCostCny = imageCost,
                                 modelDisplayLabel = imageConfig.modelName,
                                 previousContinuity = previousContinuity,
+                                imageMaxConcurrency = slotStore.resolveProfile(AgentModelSlot.IMAGE)
+                                    ?.maxConcurrency?.coerceIn(1, 8) ?: 2,
                                 reportStage = reportStage,
                                 onChapterUpdated = { chapter ->
                                     if (comicTarget?.chapter != chapter.id) {

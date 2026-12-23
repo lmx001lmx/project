@@ -39,6 +39,7 @@ import com.huangguo.drama.data.saveSceneToGlobalLibrary
 import com.huangguo.drama.ui.workbench.StudioGlobalAssetLibraryDialog
 import com.huangguo.drama.ui.workbench.StudioCharacterVariantsDialog
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.storyBibleCoverage
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -59,6 +60,7 @@ import kotlinx.coroutines.withContext
 internal fun StudioRouteContent(
     projectId: String,
     repository: DramaRepository,
+    singleShotAiRewriter: SingleShotAiRewriter?,
     context: Context,
     scope: CoroutineScope,
     backgroundPolicy: BackgroundWorkPolicy,
@@ -580,7 +582,7 @@ internal fun StudioRouteContent(
         )
         Wave8StudioModalHost(
             repo = repository,
-            rewriter = (context.applicationContext as HuangguoApp).singleShotAiRewriter,
+            rewriter = singleShotAiRewriter,
             scope = scope,
             project = activeProj,
             episodes = eps,
