@@ -168,7 +168,7 @@ fun ModelHubAndProfileScreen(
                         androidx.compose.material3.TextButton(onClick = onOpenModelRoles) { Text("编辑导演 / 编剧 / 绘图 / 视觉四槽位") }
                     }
                     item(key = "production_preflight_card") {
-                        val target = activeProject?.let { "工作台项目「${it.title}」的模型路由和全局默认配置" } ?: "工作台全局默认配置"
+                        val target = activeProject?.let { "工作台项目「${it.title}」的项目路由与共享总导演模型" } ?: "工作台共享总导演模型与生图默认配置"
                         Text("体检范围为$target。总导演 / 编剧 / 绘图 / 视觉四槽位在“导演与模型分工”中统一配置。",
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                         ProductionPreflightCard(
@@ -351,7 +351,9 @@ fun ModelHubAndProfileScreen(
                     ledgerRepository = ledgerRepository,
                     onRefreshLedger = onRefreshLedger,
                     onExportLedgerCsv = onExportLedgerCsv,
-                    onClearLedger = onClearLedger
+                    onClearLedger = onClearLedger,
+                    modelSettingsManagedElsewhere = onOpenModelRoles != null,
+                    onOpenModelRoles = onOpenModelRoles
                 )
             }
         }

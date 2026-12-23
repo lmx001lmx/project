@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.huangguo.drama.agent.AgentExecutionConfig
 import com.huangguo.drama.agent.AgentConfigBackup
+import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.data.remote.BudgetExceededException
@@ -27,8 +28,12 @@ import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -190,9 +195,21 @@ class SecureConfigStore(
 
     @Volatile
     private var agentSlots: AgentModelSlotStore? = null
+    private val agentSlotsBinding = MutableStateFlow<AgentModelSlotStore?>(null)
+    private val boundAgentRegistryFlow: Flow<Pair<AgentModelSlotStore, AgentModelRegistryState>?> =
+        agentSlotsBinding.flatMapLatest { store ->
+            if (store == null) {
+                flowOf(null)
+            } else {
+                combine(store.registryState, store.configuredKeyAliasesState) { registry, _ ->
+                    store to registry
+                }
+            }
+        }
 
     fun bindAgentSlots(store: AgentModelSlotStore) {
         agentSlots = store
+        agentSlotsBinding.value = store
     }
 
     private val activeProviderIdKey = stringPreferencesKey("active_default_provider_id")
@@ -218,10 +235,23 @@ class SecureConfigStore(
     }
 
 
-    val llmConfigFlow: Flow<LlmModelConfig> = safeDataFlow.map { prefs ->
+    val llmConfigFlow: Flow<LlmModelConfig> = combine(safeDataFlow, boundAgentRegistryFlow) { prefs, slotBinding ->
         val execution = currentCoroutineContext()[AgentExecutionConfig]
-        if (execution == null) decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
-        else checkNotNull(execution.script) { "请先为编剧槽绑定可用的文本模型" }
+        if (execution != null) {
+            checkNotNull(execution.script) { "请先为编剧槽绑定可用的文本模型" }
+        } else {
+            val fallback = decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
+            val (slots, registry) = slotBinding ?: return@combine fallback
+            val director = registry.profileFor(AgentModelSlot.DIRECTOR) ?: return@combine fallback
+            fallback.copy(
+                providerLabel = director.name.ifBlank { fallback.providerLabel },
+                baseUrl = director.baseUrl.trim().ifBlank { fallback.baseUrl },
+                modelName = director.modelName.trim().ifBlank { fallback.modelName },
+                apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
+                temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
+                providerKindId = director.providerKind.name
+            )
+        }
     }
 
     val imageConfigFlow: Flow<ImageModelConfig> = safeDataFlow.map { prefs ->

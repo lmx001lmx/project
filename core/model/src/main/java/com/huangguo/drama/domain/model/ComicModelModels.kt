@@ -116,7 +116,8 @@ data class LlmModelConfig(
     val baseUrl: String = "https://api.deepseek.com/v1",
     val modelName: String = "deepseek-chat",
     val apiKey: String = "",
-    val temperature: Float = 0.8f
+    val temperature: Float = 0.8f,
+    val providerKindId: String = ""
 )
 
 @Serializable

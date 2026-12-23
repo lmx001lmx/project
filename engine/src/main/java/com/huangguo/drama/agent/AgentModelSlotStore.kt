@@ -577,7 +577,7 @@ class AgentModelSlotStore(
                 val directorProfile = AgentModelProfile(
                     id = "profile_director_default",
                     name = llmCfg.providerLabel.ifBlank { "总控导演模型" },
-                    providerKind = inferLlmProviderKind(llmCfg.baseUrl),
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.providerKindId),
                     baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
                     modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
                     apiKeyAlias = ALIAS_DIRECTOR_KEY,
@@ -591,7 +591,7 @@ class AgentModelSlotStore(
                 val scriptProfile = AgentModelProfile(
                     id = "profile_script_default",
                     name = llmCfg.providerLabel.ifBlank { "编剧改编模型" },
-                    providerKind = inferLlmProviderKind(llmCfg.baseUrl),
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.providerKindId),
                     baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
                     modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
                     apiKeyAlias = ALIAS_SCRIPT_KEY,
@@ -759,7 +759,7 @@ class AgentModelSlotStore(
         val script = scriptProfile?.let {
             val existingLlm = secureConfigStore.getLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
-            val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl)
+            val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl, existingLlm.providerKindId)
             val resolvedKey = resolveLegacySyncApiKey(
                 profile = scriptProfile,
                 targetBaseUrl = targetBaseUrl,
@@ -772,7 +772,8 @@ class AgentModelSlotStore(
                 baseUrl = targetBaseUrl,
                 modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
                 apiKey = resolvedKey,
-                temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f)
+                temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f),
+                providerKindId = scriptProfile.providerKind.name
             )
         }
 

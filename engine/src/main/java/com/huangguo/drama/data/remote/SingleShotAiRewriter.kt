@@ -119,7 +119,7 @@ class SingleShotAiRewriter(
             val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
             val execution = currentCoroutineContext()[AgentExecutionConfig]
             val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
-            val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+            val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl, config.providerKindId))
             val endpoint = when (protocol) {
                 ScriptChatProtocol.OPENAI -> {
                     val base = support.normalizeBaseUrl(config.baseUrl)

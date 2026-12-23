@@ -47,8 +47,11 @@ internal fun confidentProviderKindFromUrl(baseUrl: String): AgentProviderKind? {
     }
 }
 
-internal fun inferLlmProviderKind(baseUrl: String): AgentProviderKind =
-    confidentProviderKindFromUrl(baseUrl) ?: AgentProviderKind.OPENAI_COMPATIBLE
+internal fun inferLlmProviderKind(baseUrl: String, providerKindId: String = ""): AgentProviderKind {
+    val configuredKind = AgentProviderKind.entries.firstOrNull { it.name == providerKindId }
+        ?.takeIf { it in setOf(AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.GEMINI, AgentProviderKind.ANTHROPIC) }
+    return configuredKind ?: confidentProviderKindFromUrl(baseUrl) ?: AgentProviderKind.OPENAI_COMPATIBLE
+}
 
 /**
  * The script pipeline speaks OpenAI, Anthropic and Gemini natively (see [ScriptProviderProtocol]), so

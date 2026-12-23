@@ -235,7 +235,7 @@ class LlmScriptGenerator(
     private suspend fun scriptProtocolFor(config: LlmModelConfig): ScriptChatProtocol {
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
-        return scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+        return scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl, config.providerKindId))
     }
 
     private suspend fun scriptEndpoint(config: LlmModelConfig): String =
@@ -275,7 +275,7 @@ class LlmScriptGenerator(
         val providerId = config.providerLabel.trim().ifEmpty { model }
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
-        val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl))
+        val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl, config.providerKindId))
         // The OpenAI-compatible body is posted byte-for-byte; only the native protocols are translated.
         val requestBody = if (protocol == ScriptChatProtocol.OPENAI) {
             body
