@@ -69,6 +69,7 @@ fun WorkbenchProjectsScreen(
     onImportPortableZip: (suspend (zipFile: File) -> Result<DramaProject>)? = null,
     projectProgressMap: Map<String, Pair<Int, Int>> = emptyMap(),
     onUpdateProjectMetadata: (suspend (projectId: String, title: String, genre: DramaGenre, aspectRatio: String) -> Result<DramaProject>)? = null,
+    onUpdateProjectMetadataWithStyle: (suspend (projectId: String, title: String, genre: DramaGenre, aspectRatio: String, visualStyle: String) -> Result<DramaProject>)? = null,
     projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
     modifier: Modifier = Modifier,
     templateDrafts: List<ProjectTemplateDraft> = emptyList(),
@@ -110,6 +111,7 @@ fun WorkbenchProjectsScreen(
     var editTitle by remember { mutableStateOf("") }
     var editGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var editAspectRatio by remember { mutableStateOf(ComicAspectRatio.PORTRAIT_3_4.ratio) }
+    var editVisualStyle by remember { mutableStateOf("") }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
     var pendingPurgeProject by remember { mutableStateOf<DramaProject?>(null) }
@@ -479,10 +481,12 @@ fun WorkbenchProjectsScreen(
                     editTitle = editTitle,
                     editGenre = editGenre,
                     editAspectRatio = editAspectRatio,
+                    editVisualStyle = editVisualStyle,
                     isSavingMetadata = isSavingMetadata,
                     onEditTitleChange = { editTitle = it },
                     onEditGenreChange = { editGenre = it },
                     onEditAspectRatioChange = { editAspectRatio = it },
+                    onEditVisualStyleChange = { editVisualStyle = it },
                     onOpenProject = { onOpenProject(proj.id) },
                     onTrashedCardClick = {
                         statusBanner = "项目「${proj.title}」在回收站中，请先点击「恢复项目」后再进入导演台"
@@ -506,6 +510,7 @@ fun WorkbenchProjectsScreen(
                             editTitle = proj.title
                             editGenre = proj.genre
                             editAspectRatio = proj.aspectRatio
+                            editVisualStyle = proj.visualStyle
                         }
                     },
                     onDuplicateClick = {
@@ -563,16 +568,22 @@ fun WorkbenchProjectsScreen(
                     onCancelEdit = { editingProjectId = null },
                     onSaveMetadata = {
                         val cleanTitle = editTitle.trim()
+                        val styleUpdater = onUpdateProjectMetadataWithStyle
                         val updater = onUpdateProjectMetadata
                         if (cleanTitle.isBlank()) {
                             statusBanner = "项目书名不能为空"
-                        } else if (updater == null) {
+                        } else if (styleUpdater == null && updater == null) {
                             statusBanner = "当前环境暂未接入项目元数据编辑服务"
                         } else {
                             scope.launch {
                                 isSavingMetadata = true
                                 try {
-                                    updater(proj.id, cleanTitle, editGenre, editAspectRatio)
+                                    val result = if (styleUpdater != null) {
+                                        styleUpdater(proj.id, cleanTitle, editGenre, editAspectRatio, editVisualStyle)
+                                    } else {
+                                        updater!!(proj.id, cleanTitle, editGenre, editAspectRatio)
+                                    }
+                                    result
                                         .onSuccess { updated ->
                                             statusBanner = "已更新项目：${updated.title}"
                                             editingProjectId = null

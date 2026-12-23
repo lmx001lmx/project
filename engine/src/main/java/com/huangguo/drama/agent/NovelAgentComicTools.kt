@@ -114,7 +114,7 @@ object NovelAgentComicTools {
                   "properties": {
                     "project_id": {
                       "type": "string",
-                      "description": "可选；有绑定项目时始终使用当前会话项目，请省略此字段。未绑定时省略则默认 default_comic_project。"
+                      "description": "有绑定项目时始终使用当前会话项目，请省略此字段；未绑定时仅可传入经当前项目查询确认且用户明确指定的项目 ID。"
                     }
                   }
                 }
@@ -2471,11 +2471,13 @@ class NovelAgentComicToolExecutor(
     }
 
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {
-        val bound = context.projectId.trim().ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
-        // A bound session is authoritative. LLM-supplied project IDs are untrusted and may
-        // be stale or hallucinated; silently scope the operation to the active project.
-        validateSafeIdentifier(bound, "project_id")
-        return bound
+        val bound = context.projectId.trim()
+        // Bound sessions are authoritative. An unbound session may target only a project ID
+        // explicitly supplied by the user/model from current project-query results.
+        val target = bound.ifBlank { args.optionalStr("project_id").trim() }
+        require(target.isNotEmpty()) { "当前会话尚未绑定项目；请先选择项目，或明确指定有效的 project_id" }
+        validateSafeIdentifier(target, "project_id")
+        return target
     }
 
     private fun resolveChapter(projectId: String, args: JsonObject): ComicChapter? {

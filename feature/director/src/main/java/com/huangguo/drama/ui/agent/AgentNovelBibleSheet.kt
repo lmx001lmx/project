@@ -62,6 +62,7 @@ fun AgentNovelBibleSheet(
     onOpenComicFile: (String) -> Unit,
     studio: com.huangguo.drama.ui.comic.ComicStudioCallbacks,
     onEditOutfits: () -> Unit,
+    onOpenGlobalStyle: () -> Unit = onEditOutfits,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -103,6 +104,9 @@ fun AgentNovelBibleSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                TextButton(onClick = onOpenGlobalStyle) {
+                    Text("全局画风", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(

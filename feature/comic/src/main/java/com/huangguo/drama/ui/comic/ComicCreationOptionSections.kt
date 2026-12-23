@@ -165,14 +165,34 @@ internal fun ComicCreationFormatSection(
 @Composable
 internal fun ComicCreationArtStyleSection(
     selectedStyle: ComicArtStyle,
-    onSelectedStyleChange: (ComicArtStyle) -> Unit
+    onSelectedStyleChange: (ComicArtStyle) -> Unit,
+    onOpenGlobalStyleBible: (() -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionHeading(
-            step = "3",
-            title = "漫画画风",
-            hint = "${ComicArtStyle.entries.size} 种内置风格"
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SectionHeading(
+                step = "3",
+                title = "漫画画风",
+                hint = "${ComicArtStyle.entries.size} 种内置风格"
+            )
+            if (onOpenGlobalStyleBible != null) {
+                TextButton(
+                    onClick = onOpenGlobalStyleBible,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "全局画风锁",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
         val styleRows = remember { ComicArtStyle.entries.chunked(2) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             styleRows.forEach { rowStyles ->

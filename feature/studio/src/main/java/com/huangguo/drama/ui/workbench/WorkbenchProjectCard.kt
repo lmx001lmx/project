@@ -65,10 +65,12 @@ internal fun WorkbenchProjectCard(
     editTitle: String,
     editGenre: DramaGenre,
     editAspectRatio: String,
+    editVisualStyle: String,
     isSavingMetadata: Boolean,
     onEditTitleChange: (String) -> Unit,
     onEditGenreChange: (DramaGenre) -> Unit,
     onEditAspectRatioChange: (String) -> Unit,
+    onEditVisualStyleChange: (String) -> Unit,
     onOpenProject: () -> Unit,
     onTrashedCardClick: () -> Unit,
     onToggleTagFilter: (String) -> Unit,
@@ -350,10 +352,12 @@ internal fun WorkbenchProjectCard(
                 editTitle = editTitle,
                 editGenre = editGenre,
                 editAspectRatio = editAspectRatio,
+                editVisualStyle = editVisualStyle,
                 isSavingMetadata = isSavingMetadata,
                 onEditTitleChange = onEditTitleChange,
                 onEditGenreChange = onEditGenreChange,
                 onEditAspectRatioChange = onEditAspectRatioChange,
+                onEditVisualStyleChange = onEditVisualStyleChange,
                 onCancelEdit = onCancelEdit,
                 onSaveMetadata = onSaveMetadata
             )
@@ -550,10 +554,12 @@ internal fun ProjectInlineMetadataEditor(
     editTitle: String,
     editGenre: DramaGenre,
     editAspectRatio: String,
+    editVisualStyle: String,
     isSavingMetadata: Boolean,
     onEditTitleChange: (String) -> Unit,
     onEditGenreChange: (DramaGenre) -> Unit,
     onEditAspectRatioChange: (String) -> Unit,
+    onEditVisualStyleChange: (String) -> Unit,
     onCancelEdit: () -> Unit,
     onSaveMetadata: () -> Unit
 ) {
@@ -634,6 +640,16 @@ internal fun ProjectInlineMetadataEditor(
                 )
             }
         }
+        OutlinedTextField(
+            value = editVisualStyle,
+            onValueChange = onEditVisualStyleChange,
+            label = { Text("全局画风描述") },
+            placeholder = { Text("例如：清晰漫画线稿、柔和光影、统一角色造型") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+            colors = workbenchFieldColors()
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,

@@ -1224,24 +1224,32 @@ class NovelAgentComicToolsTest {
     fun invalidArgumentsAndMissingResources_returnErrorWithoutCrashing() = runTest {
         val (executor, _) = createExecutor()
         val emptyProjectCtx = testContext(projectId = "")
+        val boundProjectCtx = testContext(projectId = "proj_invalid_args")
 
-        // 空 projectId 时 list_comic_chapters 应回退到 default_comic_project
-        val defaultList = executor.execute(
+        // 空 projectId 必须拒绝，不能静默读写默认项目
+        val unboundList = executor.execute(
             toolName = NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
             argumentsJson = "",
             context = emptyProjectCtx
         )
-        assertTrue(defaultList.ok)
+        assertFalse(unboundList.ok)
+        assertTrue(unboundList.summary.contains("尚未绑定项目"))
+        val explicitlyTargeted = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
+            argumentsJson = """{"project_id":"proj_explicit_unbound"}""",
+            context = emptyProjectCtx
+        )
+        assertTrue(explicitlyTargeted.summary, explicitlyTargeted.ok)
         assertEquals(
-            NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID,
-            json.parseToJsonElement(defaultList.payloadJson).jsonObject["project_id"]?.jsonPrimitive?.contentOrNull
+            "proj_explicit_unbound",
+            json.parseToJsonElement(explicitlyTargeted.payloadJson).jsonObject["project_id"]?.jsonPrimitive?.contentOrNull
         )
 
         // 非法 JSON
         val badJson = executor.execute(
             toolName = NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
             argumentsJson = "{invalid_json",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(badJson.ok)
 
@@ -1249,7 +1257,7 @@ class NovelAgentComicToolsTest {
         val arrayJson = executor.execute(
             toolName = NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
             argumentsJson = "[1, 2, 3]",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(arrayJson.ok)
 
@@ -1257,7 +1265,7 @@ class NovelAgentComicToolsTest {
         val unknown = executor.execute(
             toolName = "not_a_comic_tool",
             argumentsJson = "{}",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(unknown.ok)
 
@@ -1265,14 +1273,14 @@ class NovelAgentComicToolsTest {
         val badFormat = executor.execute(
             toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
             argumentsJson = """{"format": "3d_vr_movie", "custom_text": "正文"}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(badFormat.ok)
 
         val badStyle = executor.execute(
             toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
             argumentsJson = """{"art_style": "unknown_style", "custom_text": "正文"}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(badStyle.ok)
 
@@ -1280,7 +1288,7 @@ class NovelAgentComicToolsTest {
         val noText = executor.execute(
             toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
             argumentsJson = """{"chapter_number": 1}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(noText.ok)
 
@@ -1288,7 +1296,7 @@ class NovelAgentComicToolsTest {
         val badChapterNum = executor.execute(
             toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
             argumentsJson = """{"chapter_number": 0, "custom_text": "正文"}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(badChapterNum.ok)
 
@@ -1296,7 +1304,7 @@ class NovelAgentComicToolsTest {
         val traversal = executor.execute(
             toolName = NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
             argumentsJson = """{"chapter_id": "../escape"}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(traversal.ok)
 
@@ -1304,7 +1312,7 @@ class NovelAgentComicToolsTest {
         val adapted = executor.execute(
             toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
             argumentsJson = """{"chapter_number": 1, "format": "页漫", "art_style": "黑白", "custom_text": "第一句。\n第二句。\n第三句。"}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertTrue(adapted.ok)
 
@@ -1312,7 +1320,7 @@ class NovelAgentComicToolsTest {
         val outOfBounds = executor.execute(
             toolName = NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES,
             argumentsJson = """{"chapter_number": 1, "panel_index": 999, "bubbles": []}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(outOfBounds.ok)
 
@@ -1320,7 +1328,7 @@ class NovelAgentComicToolsTest {
         val emptyBubbleText = executor.execute(
             toolName = NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES,
             argumentsJson = """{"chapter_number": 1, "panel_index": 1, "bubbles": [{"speaker": "甲", "text": "   "}]}""",
-            context = emptyProjectCtx
+            context = boundProjectCtx
         )
         assertFalse(emptyBubbleText.ok)
 

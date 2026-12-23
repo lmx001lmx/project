@@ -185,6 +185,11 @@ internal class AgentComicRuntime(
     }
 
     fun reloadComicChapters(preferredChapterId: String? = null) {
+        if (pid.isBlank() || pid != resolvedProjectId || pid != activeProjectId) {
+            comicChapters = emptyList()
+            activeComicChapter = null
+            return
+        }
         reloadIncompleteComicBatches()
         val store = comicBookStore ?: return
         comicReloadJob?.cancel()

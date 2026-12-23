@@ -138,7 +138,7 @@ fun rememberAgentDirectorRoute(
     }.collectAsState(initial = emptyList())
 
     var skillItems by remember { mutableStateOf<List<AgentSkillUiItem>>(emptyList()) }
-    val pid = resolvedProjectId.ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
+    val pid = resolvedProjectId
     val globalImageConfig by repository.imageConfigFlow.collectAsState(initial = null)
     var comicImagePrice by remember(pid) { mutableDoubleStateOf(0.0) }
     val sessionId = sessionState.sessionId

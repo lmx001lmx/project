@@ -93,10 +93,12 @@ fun ComicBibleSheet(
     onSave: suspend (ComicBibleState) -> ComicBibleState,
     onExtractStyle: (suspend (List<String>) -> String)? = null,
     onExtractStyleProfile: (suspend (List<String>) -> ComicStyleExtractionDraft)? = null,
-    onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
+    onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null,
+    initialTab: Int = 0,
+    defaultGlobalStylePrompt: String = ""
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
-    var tabIndex by remember { mutableIntStateOf(0) }
+    var tabIndex by remember(initialState, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     var seriesSeedText by remember(initialState) { mutableStateOf(initialState.seriesSeed?.toString().orEmpty()) }
     val newOutfitNames = remember(initialState) { mutableStateMapOf<String, String>() }
     val pinnedSeedTexts = remember(initialState) { mutableStateMapOf<String, String>() }
@@ -640,6 +642,24 @@ fun ComicBibleSheet(
                         item {
                             Text("角色定妆、四视图和场景共用第一个已开启的全书画风包。分格优先采用指定范围的画风，同级取最靠前的包。云端生图会上传绑定的本地图，输入图片可能单独计费。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                            if (state.stylePacks.none { it.enabled && it.scope.isBlank() }) {
+                                OutlinedButton(
+                                    enabled = !submission.busy,
+                                    onClick = {
+                                        val occupiedNames = state.stylePacks.map { it.name.lowercase() }.toSet()
+                                        val uniqueName = generateSequence(1) { it + 1 }
+                                            .map { suffix -> if (suffix == 1) "全书画风" else "全书画风_$suffix" }
+                                            .first { candidate -> candidate.lowercase() !in occupiedNames }
+                                        val starter = ComicStylePack(
+                                            name = uniqueName,
+                                            scope = "",
+                                            prompt = defaultGlobalStylePrompt.trim().ifBlank { ComicArtStyle.ANIME_CEL.promptPrefix },
+                                            enabled = true
+                                        )
+                                        state = state.copy(stylePacks = listOf(starter) + state.stylePacks)
+                                    }
+                                ) { Text("一键创建全书画风包（沿用当前项目画风）") }
+                            }
                         }
                         items(state.stylePacks, key = { "style_${it.name}" }) { pack ->
                             fun update(next: ComicStylePack) {

@@ -581,7 +581,8 @@ fun ComicCreationDialog(
 
                                 ComicCreationArtStyleSection(
                                     selectedStyle = selectedStyle,
-                                    onSelectedStyleChange = { selectedStyle = it }
+                                    onSelectedStyleChange = { selectedStyle = it },
+                                    onOpenGlobalStyleBible = onOpenComicBible
                                 )
 
                                 ComicCreationPanelCountSection(

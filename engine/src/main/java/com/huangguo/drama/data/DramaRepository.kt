@@ -1699,7 +1699,8 @@ class DramaRepository(
         projectId: String,
         title: String,
         genre: DramaGenre,
-        aspectRatio: String
+        aspectRatio: String,
+        visualStyle: String? = null
     ): Result<DramaProject> = runSuspendCatching {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
         val cleanTitle = title.trim()
@@ -1707,10 +1708,12 @@ class DramaRepository(
         runInRoomTransaction {
             val existing = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
             val resolvedRatio = if (aspectRatio.isNotBlank()) ComicAspectRatio.fromRatio(aspectRatio).ratio else existing.aspectRatio
+            val resolvedStyle = visualStyle?.trim()?.takeIf { it.isNotEmpty() } ?: existing.visualStyle
             val updated = existing.copy(
                 title = cleanTitle,
                 genre = genre,
                 aspectRatio = resolvedRatio,
+                visualStyle = resolvedStyle,
                 updatedAt = System.currentTimeMillis()
             )
             dao.upsertProject(updated.toEntity())

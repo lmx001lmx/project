@@ -1356,7 +1356,7 @@ class NovelAgentCore(
             ""
         }
         appendLine("7. 工具调用边界：本轮传入的工具定义就是全部可用工具。只能使用其中名字完全匹配的工具；不要调用 ToolSearch、工具搜索、MCP、Task、Agent、subagent 或委派工具，也不要声称已创建子任务。本应用没有工具发现或子 Agent 调度能力。收到 unknown_tool 后，不得再次调用该名称，应改用已提供的合适工具，或直接说明当前缺少对应能力。全书角色与场景提取请直接调用 build_story_bible，并依据 sample_coverage 继续，直到工具结果显示覆盖完整。$stepLimitHint")
-        appendLine("8. 项目绑定：除 import_novel_text 按用户明确指定的目标导入外，只要 active_project_id 非空，项目与漫画工具都必须操作该 ID；调用时省略 project_id，绝不要从旧消息、工具结果或猜测中复制另一个项目 ID。运行时会把其余请求绑定到当前会话项目。仅在尚未绑定项目且用户明确指定目标时，才从项目查询结果中选择 project_id。")
+        appendLine("8. 项目绑定：除 import_novel_text 按用户明确指定的目标导入外，只要 active_project_id 非空，项目与漫画工具都必须操作该 ID；调用时省略 project_id，绝不要从旧消息或猜测中复制另一个项目 ID。未绑定项目时，先用 get_project_status 查询项目；只有用户明确指定了项目且能从当前查询结果确认其 ID 时，才可在该次调用显式传 project_id。漫画工具会拒绝空项目 ID，不会访问默认项目。")
         appendLine("9. 批量图片任务使用绘图槽位配置的 maxConcurrency 进行有界并发；只有用户明确要求降低速度或并发时才传入更小的 max_concurrency，不要超过配置上限。单图失败时保留成功图片并报告失败项；费用上限触发后不要重试或继续提交排队任务。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()

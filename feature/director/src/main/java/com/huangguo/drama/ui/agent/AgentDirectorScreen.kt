@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -217,6 +218,7 @@ fun AgentDirectorScreen(
     var showPlusMenuDialog by rememberSaveable { mutableStateOf(false) }
     var showComicCreationDialog by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
     var showComicBibleFromDirector by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(false) }
+    var showComicBibleInitialTab by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableIntStateOf(0) }
     var initialComicTarget by rememberSaveable(sessionState.projectId, sessionState.sessionId, saver = ComicThumbnailStateSaver) { mutableStateOf<ComicThumbnail?>(null) }
 
     val openModelSettings: () -> Unit = {
@@ -992,7 +994,10 @@ fun AgentDirectorScreen(
             },
             chapterTextPreviewProvider = comicStudioCallbacks.chapterTextProvider,
             estimatedImageCostPerPanelCny = comicStudioCallbacks.estimatedCostPerPanelCny,
-            onOpenComicBible = { showComicBibleFromDirector = true },
+            onOpenComicBible = {
+                showComicBibleInitialTab = 0
+                showComicBibleFromDirector = true
+            },
             onResumeIncompleteBatch = onResumeIncompleteComicBatch?.let { resume ->
                 { batch, background ->
                     showComicCreationDialog = false
@@ -1015,7 +1020,9 @@ fun AgentDirectorScreen(
             load = { checkNotNull(comicStudioCallbacks.loadComicBible()) { "无法读取角色和场景设定" } }) { bibleState ->
             ComicBibleSheet(
                 initialState = bibleState,
-                onDismiss = { showComicBibleFromDirector = false },
+                initialTab = showComicBibleInitialTab,
+                defaultGlobalStylePrompt = activeProject?.visualStyle.orEmpty(),
+                onDismiss = { showComicBibleFromDirector = false; showComicBibleInitialTab = 0 },
                 onSave = comicStudioCallbacks.onSaveComicBible,
                 onExtractStyle = comicStudioCallbacks.onExtractComicStyle,
                 onExtractStyleProfile = comicStudioCallbacks.onExtractComicStyleProfile,
@@ -1027,7 +1034,8 @@ fun AgentDirectorScreen(
     if (showBibleSheet) {
         AgentNovelBibleSheet(
             studio = comicStudioCallbacks,
-            onEditOutfits = { showBibleSheet = false; showComicBibleFromDirector = true },
+            onEditOutfits = { showBibleSheet = false; showComicBibleInitialTab = 0; showComicBibleFromDirector = true },
+            onOpenGlobalStyle = { showBibleSheet = false; showComicBibleInitialTab = 3; showComicBibleFromDirector = true },
             activeProject = activeProject,
             characters = characters,
             scenes = scenes,

@@ -147,6 +147,9 @@ internal fun ProjectLibraryRoute(
         onUpdateProjectMetadata = { projectId, title, genre, aspectRatio ->
             repository.updateProjectMetadata(projectId, title, genre, aspectRatio)
         },
+        onUpdateProjectMetadataWithStyle = { projectId, title, genre, aspectRatio, visualStyle ->
+            repository.updateProjectMetadata(projectId, title, genre, aspectRatio, visualStyle)
+        },
         projectShotProgress = projectShotProgress,
         templateDrafts = availableStyleTemplates,
         onCreateProjectWithTemplate = { title, draft ->
