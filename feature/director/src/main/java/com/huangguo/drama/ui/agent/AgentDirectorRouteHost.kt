@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import com.huangguo.drama.comic.ComicBatchCoordinator
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicShareHelper
+import com.huangguo.drama.comic.observeComicStoreEvents
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.isProjectTrashed
@@ -59,7 +61,10 @@ import com.huangguo.drama.work.BackgroundJobSpec
 import java.io.File
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -86,6 +91,7 @@ fun rememberAgentDirectorRoute(
     pendingComicProject: String? = null,
     pendingComicChapter: String? = null,
     pendingComicPanel: String? = null,
+    onExternalWorkBusyChanged: (Boolean) -> Unit = {},
     onComicProjectOpened: () -> Unit = {},
     bottomNavigation: @Composable () -> Unit
 ): @Composable () -> Unit {
@@ -210,8 +216,14 @@ fun rememberAgentDirectorRoute(
     }
     runtime.launchAssetPicker = { type -> comicAssetPicker.launch(type) }
 
+    val externalWorkBusy = runtime.isComicBusy || isImportingNovel
+    SideEffect { onExternalWorkBusyChanged(externalWorkBusy) }
+
     DisposableEffect(pid, sessionId) {
-        onDispose { tasks[pid]?.job?.cancel() }
+        onDispose {
+            tasks[pid]?.job?.cancel()
+            onExternalWorkBusyChanged(false)
+        }
     }
 
     LaunchedEffect(pid, globalImageConfig, registryState) {
@@ -229,6 +241,19 @@ fun rememberAgentDirectorRoute(
         }.getOrElse { flowOf(emptySet()) }
     }.collectAsState(initial = emptySet())
     var openComicTarget by remember(pendingComicProject, pendingComicChapter, pendingComicPanel, pid, sessionId) { mutableStateOf(false) }
+    LaunchedEffect(comicBookStore, resolvedProjectId, sessionEpoch) {
+        val store = comicBookStore ?: return@LaunchedEffect
+        val target = resolvedProjectId
+        if (target.isBlank()) return@LaunchedEffect
+        observeComicStoreEvents(store.rootFilesDir)
+            .filter { it.projectId == target }
+            .collect {
+                if (!runtime.isComicBusy) {
+                    delay(150)
+                    runtime.reloadComicChapters()
+                }
+            }
+    }
     LaunchedEffect(resolvedProjectId, sessionId, sessionEpoch, comicBookStore, comicRequiresVision,
         latestComicResult, finishedComicBatches, pendingComicProject, pendingComicChapter, pendingComicPanel,
         pendingComicProject == resolvedProjectId && runtime.isComicBusy) {

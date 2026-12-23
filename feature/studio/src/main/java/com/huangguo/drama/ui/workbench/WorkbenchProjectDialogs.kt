@@ -173,7 +173,7 @@ internal fun CreateDramaProjectDialog(
                 }
             }
             if (selectedTemplateId == null) {
-                Text("工作台生图服务", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                Text("项目生图服务", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                 ImageProviderChoices(configuredImageProviderId, draftProviderId, onDraftProviderIdChange)
             }
             Row(

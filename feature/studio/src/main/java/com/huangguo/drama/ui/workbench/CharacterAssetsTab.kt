@@ -90,7 +90,8 @@ internal fun CharacterAssetsTab(
     onOpenGlobalAssetLibrary: (() -> Unit)? = null,
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
     onOpenCharacterVariants: ((String) -> Unit)? = null,
-    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
+    onOpenGlobalStyle: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -253,6 +254,37 @@ internal fun CharacterAssetsTab(
                     ) {
                         onExtractStoryBible()
                     }
+                }
+            }
+        }
+        onOpenGlobalStyle?.let { openGlobalStyle ->
+            item(key = "global_style_bible_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "画风与视觉基准",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "编辑全局画风圣经（ComicBible）。未配置时使用项目视觉风格；情绪板和 Seed 会补充到生图提示词。",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    MangoGradientButton(
+                        text = "编辑全局画风圣经",
+                        onClick = openGlobalStyle,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

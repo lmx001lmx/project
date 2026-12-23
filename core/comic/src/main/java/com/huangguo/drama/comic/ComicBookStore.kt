@@ -137,11 +137,18 @@ class ComicBookStore(
         prettyPrint = true
     }
 
+    private fun emitChange(projectId: String, kind: ComicStoreEvent.Kind, chapterId: String? = null) {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return
+        ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(cleanId, kind, chapterId))
+    }
+
     fun saveProductionSettings(projectId: String, settings: ComicProductionSettings) = lock.withLock {
         require(settings.maxBudgetCny.isFinite() && settings.maxBudgetCny >= 0)
         recoverBundleInstallsLocked(projectId)
         val file = safeChild(projectDir(projectId), "production_settings.json")
         writeFileAtomically(file, json.encodeToString(ComicProductionSettings.serializer(), settings), null)
+        emitChange(projectId, ComicStoreEvent.Kind.SETTINGS_SAVED)
     }
 
     fun loadProductionSettings(projectId: String): ComicProductionSettings? = lock.withLock {
@@ -799,6 +806,7 @@ class ComicBookStore(
             // Last cancellation point: the atomic bible merge commits the installation.
             checkActive()
             if (bible != null) ComicBibleStore(rootFilesDir).mergeImportedBible(bible)
+            emitChange(projectId, ComicStoreEvent.Kind.BUNDLE_INSTALLED)
             check(Files.deleteIfExists(journalFile.toPath()) || !journalFile.exists()) {
                 "无法清理工程包导入事务日志"
             }
@@ -806,6 +814,7 @@ class ComicBookStore(
         } catch (error: Throwable) {
             runCatching { rollbackBundleInstallJournalLocked(journalFile, journal, journalDir) }
                 .exceptionOrNull()?.let(error::addSuppressed)
+            emitChange(projectId, ComicStoreEvent.Kind.BUNDLE_ROLLED_BACK)
             throw error
         } finally {
             activeBundleJournals.remove(journalFile)
@@ -836,6 +845,7 @@ class ComicBookStore(
         // A cancelled batch can persist its final checkpoint in finally. Never join while holding the store lock.
         uiJobs.joinAll()
         lock.withLock {
+            emitChange(projectId, ComicStoreEvent.Kind.PROJECT_DETACHED)
             listRecoverableBatches(projectId).forEach { batch ->
                 val recycled = safeChild(comicsRootDir, "$TRASH_DIR_NAME/${batch.batchId}/$projectId")
                 check(recycled.deleteRecursively()) { "无法清理已删除项目的漫画回收站" }
@@ -1335,6 +1345,7 @@ class ComicBookStore(
         if (shotId != null) require(shotId.isNotBlank() && shotId !in links.values) { "分镜已关联其他格" }
         val bound = live.copy(shotLinks = if (shotId == null) links else links + (panelId to shotId))
         writeFileAtomically(file, json.encodeToString(ComicChapter.serializer(), bound), task = null)
+        emitChange(expected.projectId, ComicStoreEvent.Kind.CHAPTER_SAVED, expected.id)
         bound
     }
 
@@ -1754,6 +1765,7 @@ class ComicBookStore(
                 if (file.canonicalPath !in keep) file.delete()
             }
         }
+        emitChange(projectId, ComicStoreEvent.Kind.CHAPTER_DELETED, chapterId)
         true
     }
 
@@ -1844,12 +1856,14 @@ class ComicBookStore(
                 failures += ComicBatchDeleteFailure(safeChapterId, existing.title, error.message ?: "移入回收站失败")
             }
         }
-        ComicBatchDeleteResult(
+        val result = ComicBatchDeleteResult(
             requested = uniqueIds.size,
             succeededIds = succeeded,
             failures = failures,
             trashBatchId = if (succeeded.isEmpty()) "" else batchId
         )
+        if (succeeded.isNotEmpty()) emitChange(projectId, ComicStoreEvent.Kind.CHAPTER_DELETED)
+        result
     }
 
     /** 恢复已删除的记录，保留删除期间用户新指定的主稿。 */
@@ -1912,7 +1926,8 @@ class ComicBookStore(
             val trashRoot = File(comicsRootDir, TRASH_DIR_NAME)
             if (trashRoot.list()?.isEmpty() == true) trashRoot.delete()
         }
-        ComicBatchRestoreResult(batchId = batchId, restoredIds = restored, failures = failures)
+        if (restored.isNotEmpty()) emitChange(projectId, ComicStoreEvent.Kind.CHAPTER_RESTORED)
+        return ComicBatchRestoreResult(batchId = batchId, restoredIds = restored, failures = failures)
     }
 
     /** 列出当前项目在回收站中的可恢复删除批次（按批次时间倒序）。 */
@@ -2325,6 +2340,7 @@ class ComicBookStore(
         val saved = prepareChapterWriteLocked(targetFile, chapter, invalidate, publishing, task)
         writeFileAtomically(targetFile, json.encodeToString(ComicChapter.serializer(), saved), task)
         task?.batch?.saved(saved)
+        emitChange(saved.projectId, ComicStoreEvent.Kind.CHAPTER_SAVED, saved.id)
         return saved
     }
 
@@ -3394,6 +3410,7 @@ class ComicBookStore(
         writeFileAtomically(pendingFile, json.encodeToString(PendingHistoryTransaction.serializer(), tx), task)
         applyPendingTransactionLocked(targetFile, dir, tx, pendingFile)
         task?.batch?.saved(preparedChapter)
+        emitChange(preparedChapter.projectId, ComicStoreEvent.Kind.CHAPTER_SAVED, preparedChapter.id)
         return preparedChapter
     }
 

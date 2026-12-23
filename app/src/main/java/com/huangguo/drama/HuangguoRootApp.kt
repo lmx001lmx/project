@@ -35,13 +35,18 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.comic.ComicBibleState
+import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.observeComicProjectProgress
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.data.ProjectTemplateManager
 import com.huangguo.drama.data.toProjectDraft
@@ -52,6 +57,7 @@ import com.huangguo.drama.data.projectLifecycleStore
 import com.huangguo.drama.ui.agent.AgentModelRoutingRoute
 import com.huangguo.drama.ui.agent.ModelCenterScreen
 import com.huangguo.drama.ui.agent.rememberAgentDirectorRoute
+import com.huangguo.drama.ui.comic.ComicBibleSheet
 import com.huangguo.drama.ui.queue.BackgroundTaskStrip
 import com.huangguo.drama.ui.queue.QueueRoute
 import com.huangguo.drama.ui.queue.rememberQueueState
@@ -60,6 +66,8 @@ import com.huangguo.drama.work.BackgroundWorkPolicy
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -88,18 +96,27 @@ fun HuangguoRootApp(
     val projectShotProgress by repository.observeAllProjectShotProgress().collectAsState(initial = emptyMap())
     val context = LocalContext.current
     val library = remember(repository) { ProjectLibraryState() }
-    var lifecycleRecords by library.records
+    val lifecycleStore = remember(repository, context) {
+        repository.projectLifecycleStore(context.filesDir)
+    }
+    val lifecycleFlow = remember(lifecycleStore) { lifecycleStore.observeAll() }
+    val lifecycleRecords by lifecycleFlow.collectAsState()
+    var lifecycleReady by remember(lifecycleStore) { mutableStateOf(false) }
     val notices = remember { mutableStateOf<String?>(null) }
     var backgroundNotice by notices
-    LaunchedEffect(repository, context) {
+    LaunchedEffect(lifecycleStore) {
         runCatchingCancellable {
-            withContext(Dispatchers.IO) { repository.projectLifecycleStore(context.filesDir).loadAll() }
-        }.onSuccess { loaded ->
-            if (lifecycleRecords == null) lifecycleRecords = loaded
+            withContext(Dispatchers.IO) { lifecycleStore.loadAll() }
+        }.onSuccess {
+            lifecycleReady = true
         }.onFailure { err ->
             backgroundNotice = err.message ?: "项目生命周期文件已损坏，已阻止生产与覆盖写入"
         }
     }
+    val comicProjectIds = remember(projects) { projects.map { it.id } }
+    val comicProgressByProject by remember(repository, comicProjectIds) {
+        repository.observeComicProjectProgress(comicProjectIds)
+    }.collectAsState(initial = emptyMap())
     val modelInputs = collectModelHubInputs(repository)
     val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
     val backgroundPolicy by repository.backgroundWorkPolicyFlow
@@ -108,6 +125,15 @@ fun HuangguoRootApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val agentEnabled = agentCore != null && agentModelSlotStore != null
+    val agentSessionFlow: StateFlow<AgentSessionState?> = remember(agentCore) {
+        agentCore?.sessionState ?: MutableStateFlow<AgentSessionState?>(null)
+    }
+    val agentSession by agentSessionFlow.collectAsState()
+    val agentQueuedCountFlow: StateFlow<Int> = remember(agentCore) {
+        agentCore?.queuedMessageCount ?: MutableStateFlow(0)
+    }
+    val agentQueuedCount by agentQueuedCountFlow.collectAsState()
+    var agentExternalWorkBusy by remember(agentCore) { mutableStateOf(false) }
     val tabs = remember(agentEnabled) { mainTabs(agentEnabled) }
     val enginesRoute = if (agentEnabled) ROUTE_ENGINES else TopTab.MODELS.route
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -192,6 +218,10 @@ fun HuangguoRootApp(
     var pendingComicChapter by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingComicPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingComicProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var globalStyleBible by remember { mutableStateOf<ComicBibleState?>(null) }
+    var globalStyleProjectId by remember { mutableStateOf("") }
+    var globalStyleDefaultPrompt by remember { mutableStateOf("") }
+    var globalStyleLoadingProject by remember { mutableStateOf<String?>(null) }
     var modelProjectId by rememberSaveable { mutableStateOf("") }
     val cleanupPending by repository.pendingDeletionCleanup.collectAsState()
     LaunchedEffect(cleanupPending) {
@@ -299,9 +329,7 @@ fun HuangguoRootApp(
             comicGenerationPipeline = comicGenerationPipeline,
             modelSlotStore = agentModelSlotStore,
             skillStore = agentSkillStore,
-            projects = lifecycleRecords?.let { records ->
-                projects.filterNot { records[it.id]?.isTrashed == true }
-            }.orEmpty(),
+            projects = if (lifecycleReady) projects.filterNot { lifecycleRecords[it.id]?.isTrashed == true } else emptyList(),
             onImportNovelFile = novelImporter.openPicker,
             isImportingNovel = novelImporter.isImporting,
             onOpenProjectStudio = { activeProjectId ->
@@ -314,6 +342,7 @@ fun HuangguoRootApp(
             pendingComicProject = pendingComicProject,
             pendingComicChapter = pendingComicChapter,
             pendingComicPanel = pendingComicPanel,
+            onExternalWorkBusyChanged = { agentExternalWorkBusy = it },
             onComicProjectOpened = {
                 pendingComicProject = null
                 pendingComicChapter = null
@@ -363,10 +392,13 @@ fun HuangguoRootApp(
                         availableStyleTemplates = availableStyleTemplates,
                         projectProgressMap = projectProgressMap,
                         projectShotProgress = projectShotProgress,
+                        comicProgressByProject = comicProgressByProject,
+                        lifecycleRecords = lifecycleRecords,
                         library = library,
                         notices = notices,
                         onOpenProject = { navController.navigate(buildStudioRoute(it)) },
-                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) }
+                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                        onOpenDirector = if (agentEnabled) ({ navigateTopTab(TopTab.DIRECTOR.route) }) else null
                     )
                 }
                 composable(TopTab.QUEUE.route) {
@@ -393,8 +425,8 @@ fun HuangguoRootApp(
                     arguments = listOf(navArgument("projectId") { type = NavType.StringType })
                 ) { entry ->
                     val studioId = entry.arguments?.getString("projectId").orEmpty()
-                    var admitted by rememberSaveable(studioId, lifecycleRecords?.get(studioId)) { mutableStateOf(false) }
-                    LaunchedEffect(studioId, lifecycleRecords?.get(studioId)) {
+                    var admitted by rememberSaveable(studioId, lifecycleRecords[studioId]) { mutableStateOf(false) }
+                    LaunchedEffect(studioId, lifecycleRecords[studioId]) {
                         val result = runCatchingCancellable {
                             !repository.isProjectTrashed(studioId) && repository.observeProject(studioId).first() != null
                         }
@@ -411,10 +443,111 @@ fun HuangguoRootApp(
                     }
                     if (!admitted) return@composable
 
+                    val studioProjectTitle = projects.firstOrNull { it.id == studioId }?.title.orEmpty()
+                    val currentAgentSession = agentSession
+                    val busyOnOtherProject = agentCore != null && currentAgentSession != null &&
+                        currentAgentSession.isBusyOnOtherProject(studioId, agentQueuedCount, agentExternalWorkBusy)
+                    var switchingAgentProject by remember(studioId) { mutableStateOf(false) }
+
+                    LaunchedEffect(
+                        agentCore, studioId, studioProjectTitle, currentAgentSession?.projectId,
+                        currentAgentSession?.projectTitle, currentAgentSession?.isRunning,
+                        currentAgentSession?.pendingApproval?.id, agentQueuedCount, agentExternalWorkBusy
+                    ) {
+                        val core = agentCore ?: return@LaunchedEffect
+                        if (studioId.isBlank()) return@LaunchedEffect
+                        val current = core.sessionState.value
+                        if (current.projectId == studioId) {
+                            if (current.projectTitle.isBlank() && studioProjectTitle.isNotBlank() &&
+                                !current.hasBlockingWork(core.queuedMessageCount.value, agentExternalWorkBusy)) {
+                                runCatchingCancellable { core.switchProjectSession(studioId, studioProjectTitle) }
+                            }
+                            return@LaunchedEffect
+                        }
+                        if (current.hasBlockingWork(core.queuedMessageCount.value, agentExternalWorkBusy)) return@LaunchedEffect
+                        runCatchingCancellable {
+                            core.switchProjectSession(studioId, studioProjectTitle)
+                        }.onFailure { backgroundNotice = it.message ?: "同步导演会话失败，请稍后重试" }
+                    }
+
+                    val openDirectorForStudio: (() -> Unit)? = if (agentEnabled) {
+                        {
+                            scope.launch {
+                                val core = agentCore
+                                if (core != null) {
+                                    val current = core.sessionState.value
+                                    if (current.projectId != studioId &&
+                                        !current.hasBlockingWork(core.queuedMessageCount.value, agentExternalWorkBusy)) {
+                                        runCatchingCancellable { core.switchProjectSession(studioId, studioProjectTitle) }
+                                    }
+                                }
+                                navigateTopTab(TopTab.DIRECTOR.route)
+                            }
+                        }
+                    } else null
+
+                    val openGlobalStyleForStudio: () -> Unit = {
+                        if (globalStyleLoadingProject == null && globalStyleBible == null) {
+                            if (studioId == NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
+                                backgroundNotice = "保留项目不参与工作区画风维护，已有漫画数据未更改"
+                            } else {
+                                globalStyleLoadingProject = studioId
+                                scope.launch {
+                                    try {
+                                        runCatchingCancellable {
+                                            val store = comicBookStore ?: repository.comicBookStore
+                                            val loaded = withContext(Dispatchers.IO) {
+                                                ComicBibleStore(store.rootFilesDir).loadBible(studioId)
+                                                    ?: ComicBibleState(projectId = studioId)
+                                            }
+                                            val liveProject = repository.observeProject(studioId).first()
+                                                ?: error("项目已删除或不可用")
+                                            globalStyleDefaultPrompt = liveProject.visualStyle
+                                            globalStyleProjectId = studioId
+                                            globalStyleBible = loaded
+                                        }.onFailure { backgroundNotice = it.message ?: "无法读取全局画风圣经" }
+                                    } finally {
+                                        globalStyleLoadingProject = null
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     StudioRouteContent(
                         projectId = studioId,
                         repository = repository,
                         singleShotAiRewriter = singleShotAiRewriter,
+                        comicProgress = comicProgressByProject[studioId],
+                        onOpenGlobalStyle = openGlobalStyleForStudio,
+                        onOpenDirector = openDirectorForStudio,
+                        agentSessionBanner = if (busyOnOtherProject && currentAgentSession != null) {
+                            {
+                                ActiveProjectBusyBanner(
+                                    activeProjectTitle = currentAgentSession.projectTitle,
+                                    studioProjectTitle = studioProjectTitle,
+                                    statusText = currentAgentSession.activeStatusText,
+                                    switching = switchingAgentProject,
+                                    onReturnToDirector = { navigateTopTab(TopTab.DIRECTOR.route) },
+                                    onPauseAndSwitch = {
+                                        if (!switchingAgentProject) {
+                                            switchingAgentProject = true
+                                            scope.launch {
+                                                try {
+                                                    runCatchingCancellable {
+                                                        val core = checkNotNull(agentCore) { "漫画工坊未初始化" }
+                                                        core.pauseRun()
+                                                        core.switchProjectSession(studioId, studioProjectTitle)
+                                                    }.onFailure { backgroundNotice = it.message ?: "切换导演会话失败" }
+                                                } finally {
+                                                    switchingAgentProject = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        } else null,
                         context = context,
                         scope = scope,
                         backgroundPolicy = backgroundPolicy,
@@ -479,13 +612,36 @@ fun HuangguoRootApp(
                         inputs = modelInputs,
                         taskLogs = taskLogs,
                         preflightProject = projects.firstOrNull {
-                            it.id == modelProjectId && lifecycleRecords?.get(it.id)?.isTrashed != true
+                            it.id == modelProjectId && lifecycleRecords[it.id]?.isTrashed != true
                         },
                         onOpenModelRoles = if (agentEnabled) ({ navController.navigate(ROUTE_ROLES) { launchSingleTop = true } }) else null,
                         onBack = if (agentEnabled) ({ navController.popBackStack(); Unit }) else null
                     )
                 }
             }
+        }
+
+        globalStyleBible?.let { initialBible ->
+            ComicBibleSheet(
+                initialState = initialBible,
+                initialTab = 3,
+                defaultGlobalStylePrompt = globalStyleDefaultPrompt,
+                onDismiss = {
+                    globalStyleBible = null
+                    globalStyleProjectId = ""
+                    globalStyleDefaultPrompt = ""
+                },
+                onSave = { updated ->
+                    check(updated.projectId == globalStyleProjectId) { "视觉设定与当前项目不匹配" }
+                    check(updated.projectId != NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
+                        "保留项目的漫画数据不可通过工作区画风维护"
+                    }
+                    val store = comicBookStore ?: repository.comicBookStore
+                    withContext(Dispatchers.IO) {
+                        ComicBibleStore(store.rootFilesDir).saveEditedBible(updated)
+                    }
+                }
+            )
         }
 
         AppNotice(externalImportBanner.value, HuangguoColors.MangoGold) { externalImportBanner.value = null }

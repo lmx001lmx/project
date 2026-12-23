@@ -669,7 +669,7 @@ private fun producerTargetTabLabel(targetTab: Int): String = when (targetTab) {
     0 -> "剧本"
     1 -> "资产"
     2 -> "分镜"
-    3 -> "漫画导出"
+    3 -> "漫画成稿"
     else -> "工作台"
 }
 

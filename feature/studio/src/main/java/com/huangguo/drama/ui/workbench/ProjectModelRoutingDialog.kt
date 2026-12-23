@@ -342,7 +342,7 @@ fun ProjectModelRoutingDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    RoutingSectionHeader(title = "工作台生图服务", hint = "导演任务使用模型中心的独立槽位")
+                    RoutingSectionHeader(title = "项目生图服务", hint = "项目级覆盖；全局槽位在模型中心统一配置")
                     ImageProviderChoices(configuredImageProviderId, imageProviderId) { selected ->
                         if (imageProviderId != selected) imageModelName = ""
                         imageProviderId = selected

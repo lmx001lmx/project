@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.ProjectTemplateManager
@@ -40,15 +41,17 @@ internal fun ProjectLibraryRoute(
     availableStyleTemplates: List<ProjectTemplateDraft>,
     projectProgressMap: Map<String, Pair<Int, Int>>,
     projectShotProgress: Map<String, ProjectShotProgressRow>,
+    comicProgressByProject: Map<String, ComicProjectProgressSummary> = emptyMap(),
+    lifecycleRecords: Map<String, ProjectLifecycleRecord> = emptyMap(),
     library: ProjectLibraryState,
     notices: MutableState<String?>,
     onOpenProject: (String) -> Unit,
-    onGoToModelHub: () -> Unit
+    onGoToModelHub: () -> Unit,
+    onOpenDirector: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var backgroundNotice by notices
     val pendingLifecycle = library.pendingLifecycle
-    var lifecycleRecords by library.records
     var isCreatingProject by library.creating
 
     fun updateLifecycleRecord(errorLabel: String, mutate: com.huangguo.drama.data.ProjectLifecycleStore.() -> Unit) {
@@ -57,10 +60,7 @@ internal fun ProjectLibraryRoute(
                 withContext(Dispatchers.IO) {
                     val store = repository.projectLifecycleStore(context.filesDir)
                     store.mutate()
-                    store.loadAll()
                 }
-            }.onSuccess { updated ->
-                lifecycleRecords = updated
             }.onFailure { err ->
                 backgroundNotice = err.message ?: errorLabel
             }
@@ -76,7 +76,6 @@ internal fun ProjectLibraryRoute(
                     runCatchingCancellable { BatchGenerationScheduler.pauseTrashedProject(context, repository, id) }
                         .onFailure { backgroundNotice = "$success，请检查后台任务暂停状态" }
                 }
-                lifecycleRecords = withContext(Dispatchers.IO) { repository.projectLifecycleStore(context.filesDir).loadAll() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -131,6 +130,7 @@ internal fun ProjectLibraryRoute(
             scope.launch { deleteProjectOrNotify(id) }
         },
         onGoToModelHub = onGoToModelHub,
+        onOpenDirector = onOpenDirector,
         onImportProjectBackup = { backupFile ->
             repository.importProjectBackupJson(backupFile)
         },
@@ -181,7 +181,8 @@ internal fun ProjectLibraryRoute(
                 }
             }
         },
-        lifecycleRecords = lifecycleRecords.orEmpty(),
+        lifecycleRecords = lifecycleRecords,
+        comicProgressByProject = comicProgressByProject,
         onTogglePinProject = { projectId, pinned ->
             updateLifecycleRecord("置顶状态保存失败，请重试") { setPinned(projectId, pinned) }
         },
@@ -202,7 +203,7 @@ internal fun ProjectLibraryRoute(
             }
         },
         onPurgeTrashedProject = { projectId ->
-            val candidate = lifecycleRecords?.get(projectId)
+            val candidate = lifecycleRecords[projectId]
             changeLifecycle(projectId, "项目已彻底删除") {
                 check(candidate != null && repository.purgeTrashedProjectIfUnchanged(context.filesDir, candidate)) { "回收站状态已变化" }
             }
@@ -233,5 +234,4 @@ internal fun ProjectLibraryRoute(
 internal class ProjectLibraryState {
     val pendingLifecycle = mutableSetOf<String>()
     val creating = mutableStateOf(false)
-    val records = mutableStateOf<Map<String, ProjectLifecycleRecord>?>(null)
 }

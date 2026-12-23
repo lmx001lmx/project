@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
@@ -59,6 +60,7 @@ internal fun WorkbenchProjectCard(
     progressPair: Pair<Int, Int>?,
     shotProgressRow: ProjectShotProgressRow?,
     lifecycleRecord: ProjectLifecycleRecord?,
+    comicProgress: ComicProjectProgressSummary? = null,
     effectiveSelectedTag: String?,
     isEditingThis: Boolean,
     isDuplicating: Boolean,
@@ -283,6 +285,23 @@ internal fun WorkbenchProjectCard(
                     }
                 }
                 Spacer(modifier = Modifier.height(3.dp))
+                if (comicProgress?.hasComic == true) {
+                    val comicText = buildString {
+                        append("漫画 ${comicProgress.chapterCount} 话 · ${comicProgress.readyPanelCount}/${comicProgress.totalPanelCount} 格就绪")
+                        if (comicProgress.linkedPanelCount > 0) {
+                            append(" · 已关联分镜 ${comicProgress.linkedPanelCount} 格")
+                        }
+                    }
+                    Text(
+                        text = comicText,
+                        color = HuangguoColors.SkyProcessing,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                }
                 LinearProgressIndicator(
                     progress = { progressRatio },
                     modifier = Modifier

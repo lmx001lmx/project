@@ -57,6 +57,7 @@ internal fun ProjectStudioScriptTabHost(
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
     onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onOpenGlobalStyle: (() -> Unit)? = null,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     var cutRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterCutRequired?>(null) }
@@ -567,6 +568,7 @@ internal fun ProjectStudioScriptTabHost(
         onAutoBindMissingCharacters = onAutoBindMissingCharacters,
         onRepairMissingDialogues = onRepairMissingDialogues,
         onImportStoryboardMarkdown = onImportStoryboardMarkdown,
-        onMoveEpisode = onMoveEpisode
+        onMoveEpisode = onMoveEpisode,
+        onOpenGlobalStyle = onOpenGlobalStyle
     )
 }

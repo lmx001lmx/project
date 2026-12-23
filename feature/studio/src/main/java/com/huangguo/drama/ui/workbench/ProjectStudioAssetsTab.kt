@@ -45,7 +45,8 @@ internal fun ProjectStudioAssetsTabHost(
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
     onOpenCharacterVariants: ((String) -> Unit)? = null,
     onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
-    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenGlobalStyle: (() -> Unit)? = null
 ) {
     var confirmBatchTurnarounds by remember(project.id) { mutableStateOf(false) }
     if (confirmBatchTurnarounds) {
@@ -403,7 +404,8 @@ internal fun ProjectStudioAssetsTabHost(
         onOpenGlobalAssetLibrary = onOpenGlobalAssetLibrary,
         onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
         onOpenCharacterVariants = onOpenCharacterVariants,
-        onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary
+        onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary,
+        onOpenGlobalStyle = onOpenGlobalStyle
     )
 
 }

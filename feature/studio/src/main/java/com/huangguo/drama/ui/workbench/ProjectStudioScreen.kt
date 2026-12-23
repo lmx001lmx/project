@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
@@ -62,6 +63,10 @@ fun ProjectStudioScreen(
     characters: List<CharacterAsset>,
     episodes: List<Episode>,
     allShots: List<StoryboardShot>,
+    comicProgress: ComicProjectProgressSummary? = null,
+    agentSessionBanner: (@Composable () -> Unit)? = null,
+    onOpenGlobalStyle: (() -> Unit)? = null,
+    onOpenDirector: (() -> Unit)? = null,
     onBack: () -> Unit,
     onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
     onSaveCharacter: (CharacterAsset) -> Unit,
@@ -150,7 +155,7 @@ fun ProjectStudioScreen(
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
-    val tabs = listOf("剧本拆解", "角色场景", "漫画分格", "漫画导出")
+    val tabs = listOf("剧本拆解", "设定与画风", "剧本分镜", "漫画成稿")
 
     var standaloneEpisodeId by rememberSaveable(project.id, initialEpisodeId) {
         val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
@@ -216,11 +221,14 @@ fun ProjectStudioScreen(
             onOpenGlobalSearch = { wave8Actions.onOpenGlobalSearch() },
             onOpenProjectModelRouting = { wave8Actions.onOpenProjectModelRouting(project.id) },
             onOpenProducerDashboard = onOpenProducerDashboard,
+            onOpenDirector = onOpenDirector,
             onBack = onBack,
             onGoToModelHub = onGoToModelHub,
             onDismissBanner = { session.statusBanner = null },
             onSelectTab = { selectedTab = it }
         )
+
+        agentSessionBanner?.invoke()
 
         when (selectedTab) {
             0 -> ProjectStudioScriptTabHost(
@@ -261,7 +269,8 @@ fun ProjectStudioScreen(
                 onAutoBindMissingCharacters = onAutoBindMissingCharacters,
                 onRepairMissingDialogues = onRepairMissingDialogues,
                 onImportStoryboardMarkdown = onImportStoryboardMarkdown,
-                onMoveEpisode = onMoveEpisode
+                onMoveEpisode = onMoveEpisode,
+                onOpenGlobalStyle = onOpenGlobalStyle
             )
             1 -> ProjectStudioAssetsTabHost(
                 project = project,
@@ -293,7 +302,8 @@ fun ProjectStudioScreen(
                 onOpenGlobalAssetLibrary = onOpenGlobalAssetLibrary,
                 onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
                 onOpenCharacterVariants = onOpenCharacterVariants,
-                onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary
+                onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary,
+                onOpenGlobalStyle = onOpenGlobalStyle
             )
             2 -> ProjectStudioStoryboardTabHost(
                 onOpenQueue = onOpenQueue,
@@ -335,6 +345,7 @@ fun ProjectStudioScreen(
                 project = project,
                 selectedEpisodeId = selectedEpisodeId,
                 episodes = episodes,
+                comicProgress = comicProgress,
                 onExportStoryboardMarkdown = onExportStoryboardMarkdown,
                 onExportProjectBackup = onExportProjectBackup,
                 onExportPortableZip = onExportPortableZip,
@@ -353,6 +364,7 @@ private fun ProjectStudioComicExportTab(
     project: DramaProject,
     selectedEpisodeId: String,
     episodes: List<Episode>,
+    comicProgress: ComicProjectProgressSummary?,
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)?,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)?,
     onExportPortableZip: suspend (String) -> Result<File>,
@@ -392,6 +404,15 @@ private fun ProjectStudioComicExportTab(
                 fontSize = 12.sp,
                 lineHeight = 18.sp
             )
+            if (comicProgress?.hasComic == true) {
+                Text(
+                    text = "当前漫画：${comicProgress.chapterCount} 话 · ${comicProgress.readyPanelCount}/${comicProgress.totalPanelCount} 格就绪" +
+                        if (comicProgress.linkedPanelCount > 0) " · 已关联分镜 ${comicProgress.linkedPanelCount} 格" else "",
+                    color = HuangguoColors.SkyProcessing,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             MangoGradientButton(
                 text = "前往 AI 漫画工坊导出 PDF / CBZ",
                 onClick = onOpenComicStudio,

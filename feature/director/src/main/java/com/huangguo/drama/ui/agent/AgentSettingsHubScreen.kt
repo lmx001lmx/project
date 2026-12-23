@@ -145,7 +145,7 @@ fun AgentSettingsHubScreen(
         ) {
             WarmPaperSettingRow(
                 title = "模型与密钥",
-                subtitle = "总导演负责拆解与调度，编剧负责分镜改编，绘图负责定妆与漫画面板，视觉负责质检；可分槽位独立配置。",
+                subtitle = "总导演负责拆解与调度，编剧负责分镜改编，绘图负责定妆与漫画面板，视觉负责质检；四个槽位统一在模型中心配置，绘图并发会同步到工作台生图设置。",
                 value = modelSummary,
                 onClick = onOpenModelSettings
             )
@@ -153,7 +153,7 @@ fun AgentSettingsHubScreen(
             if (onOpenWorkbenchEngines != null) {
                 WarmPaperSettingRow(
                     title = "引擎诊断、费用与配置备份 (.hgcfg)",
-                    subtitle = "管理工作台引擎、连通性体检、实际费用账本明细与 .hgcfg 加密配置备份恢复。",
+                    subtitle = "统一管理服务商连接、四槽位模型分工、连通性体检、实际费用账本明细与 .hgcfg 加密配置备份恢复。",
                     value = "进入配置与备份",
                     onClick = onOpenWorkbenchEngines
                 )

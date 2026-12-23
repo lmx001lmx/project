@@ -2,6 +2,8 @@ package com.huangguo.drama.data
 
 import android.content.Context
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -12,6 +14,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 单个项目的生命周期与工作台组织状态（软删除回收站 / 冷归档 / 置顶 / 自定义标签）。
@@ -63,8 +66,14 @@ class ProjectLifecycleStore(storagePath: File) {
 
     fun getStorageFile(): File = storageFile
 
+    /**
+     * 共享的响应式生命周期快照：所有指向同一规范化路径的 [ProjectLifecycleStore] 实例共享同一数据源。
+     */
+    fun observeAll(): StateFlow<Map<String, ProjectLifecycleRecord>> =
+        stateFlowForFile(storageFile)
+
     fun loadAll(): Map<String, ProjectLifecycleRecord> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
-        readAllLocked()
+        readAllLocked().also { publishLocked(it) }
     }
 
     fun getRecord(projectId: String): ProjectLifecycleRecord? = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
@@ -360,6 +369,11 @@ class ProjectLifecycleStore(storagePath: File) {
                 runCatching { tempFile.delete() }
             }
         }
+        publishLocked(records)
+    }
+
+    private fun publishLocked(records: Map<String, ProjectLifecycleRecord>) {
+        stateFlowForFile(storageFile).value = records.toMap()
     }
 
     companion object {
@@ -376,6 +390,12 @@ class ProjectLifecycleStore(storagePath: File) {
         }
 
         private val mapSerializer = MapSerializer(String.serializer(), ProjectLifecycleRecord.serializer())
+        private val flowsByCanonicalPath = ConcurrentHashMap<String, MutableStateFlow<Map<String, ProjectLifecycleRecord>>>()
+
+        private fun stateFlowForFile(file: File): MutableStateFlow<Map<String, ProjectLifecycleRecord>> {
+            val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            return flowsByCanonicalPath.computeIfAbsent(key) { MutableStateFlow(emptyMap()) }
+        }
 
         fun inDirectory(baseDir: File): ProjectLifecycleStore =
             ProjectLifecycleStore(File(baseDir, DEFAULT_FILE_NAME))

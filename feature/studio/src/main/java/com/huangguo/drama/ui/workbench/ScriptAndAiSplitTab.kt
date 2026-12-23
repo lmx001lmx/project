@@ -92,6 +92,7 @@ internal fun ScriptAndAiSplitTab(
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
     onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onOpenGlobalStyle: (() -> Unit)? = null,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
@@ -455,7 +456,8 @@ internal fun ScriptAndAiSplitTab(
                         globalSeedDraft = ""
                     },
                     onSaveStyleControls = onSaveStyleControls,
-                    onStatusMessage = onStatusMessage
+                    onStatusMessage = onStatusMessage,
+                    onOpenGlobalStyle = onOpenGlobalStyle
                 )
             }
 

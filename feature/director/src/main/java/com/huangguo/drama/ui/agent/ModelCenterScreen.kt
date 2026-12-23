@@ -117,10 +117,10 @@ fun ModelCenterScreen(
         }
         WarmPaperSettingRow("导演与模型分工", "管理服务商、自定义地址、密钥和连接检测。",
             "已配置 $count / ${AgentModelSlot.entries.size} 项 · 编剧${if (scriptReady) "已配置" else "待配置"}", onRoles)
-        DirectorDisclosureCard("工作台引擎与诊断", "手动制作、连通性体检、费用统计与配置备份") {
-            Text("工作台独立保存手动制作的引擎设置。总导演执行任务时使用上方的模型分工。",
+        DirectorDisclosureCard("引擎、诊断与备份", "连通性体检、费用统计、手动制作引擎设置与 .hgcfg 配置备份") {
+            Text("工作台手动制作使用全局默认和项目路由；总导演任务使用上方四槽位分工。两类设置都保存在本机并纳入 .hgcfg 配置备份，绘图并发设置会同步到导演绘图槽位。",
                 style = MaterialTheme.typography.bodyMedium)
-            OutlinedButton(onClick = onWorkbench, modifier = Modifier.fillMaxWidth()) { Text("管理工作台引擎") }
+            OutlinedButton(onClick = onWorkbench, modifier = Modifier.fillMaxWidth()) { Text("打开引擎、诊断与备份") }
         }
     }
 }

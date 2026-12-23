@@ -143,6 +143,7 @@ internal fun WorkbenchProjectsTopBar(
 internal fun WorkbenchProjectQuickAccessPanel(
     readyRemoteCount: Int,
     onGoToModelHub: () -> Unit,
+    onOpenDirector: (() -> Unit)? = null,
     isImportingBackup: Boolean,
     onImportBackupClick: () -> Unit,
     isImportingPortableZip: Boolean,
@@ -160,6 +161,52 @@ internal fun WorkbenchProjectQuickAccessPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (onOpenDirector != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    .clickable { onOpenDirector() }
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = HuangguoIcons.AutoAwesome,
+                        contentDescription = null,
+                        tint = HuangguoColors.MangoGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "AI 导演 · 对话式漫改",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "与工作台共享当前作品会话，继续拆解、分镜与漫画生成",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "进入 >",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

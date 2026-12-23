@@ -211,7 +211,8 @@ internal fun ProjectStyleControlsCard(
     isSavingStyleControls: Boolean,
     onClearDrafts: () -> Unit,
     onSaveStyleControls: (moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> Unit,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    onOpenGlobalStyle: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -235,7 +236,7 @@ internal fun ProjectStyleControlsCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "风格情绪板 & 全局种子",
+                    text = "画风与风格锚定",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -257,7 +258,37 @@ internal fun ProjectStyleControlsCard(
                 onToggleStyleControlsCard()
             }
         }
+        onOpenGlobalStyle?.let { open ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.SurfaceElevated)
+                    .clickable { open() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "全局画风圣经（ComicBible）",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "编辑 >",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         if (showStyleControlsCard) {
+            Text(
+                text = "生效顺序：全局画风圣经（画风参考与提示词）优先，未配置时使用项目视觉风格；情绪板和全局 Seed 会追加到生图提示词。",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp
+            )
             OutlinedTextField(
                 value = moodboardUrlDraft,
                 onValueChange = onMoodboardUrlDraftChange,

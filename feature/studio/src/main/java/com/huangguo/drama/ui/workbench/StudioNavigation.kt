@@ -68,6 +68,7 @@ internal fun ProjectStudioTopChrome(
     onOpenGlobalSearch: () -> Unit = {},
     onOpenProjectModelRouting: () -> Unit = {},
     onOpenProducerDashboard: (() -> Unit)? = null,
+    onOpenDirector: (() -> Unit)? = null,
     onBack: () -> Unit,
     onGoToModelHub: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -105,6 +106,22 @@ internal fun ProjectStudioTopChrome(
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1
+            )
+        }
+        if (onOpenDirector != null) {
+            Text(
+                text = "AI 导演",
+                color = HuangguoColors.SkyProcessing,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.SurfaceElevated)
+                    .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable { onOpenDirector() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             )
         }
         if (onOpenProducerDashboard != null) {

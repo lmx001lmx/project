@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.ProjectLifecycleRecord
 import com.huangguo.drama.data.ProjectTemplateDraft
 import com.huangguo.drama.data.local.ProjectShotProgressRow
@@ -63,6 +64,7 @@ fun WorkbenchProjectsScreen(
     onCreateProject: (title: String, genre: DramaGenre, logline: String, style: String, providerId: String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onGoToModelHub: () -> Unit,
+    onOpenDirector: (() -> Unit)? = null,
     onImportProjectBackup: (suspend (File) -> Result<DramaProject>)? = null,
     onCreateProjectWithAspectRatio: ((title: String, genre: DramaGenre, logline: String, style: String, providerId: String, aspectRatio: String) -> Unit)? = null,
     onDuplicateProject: (suspend (projectId: String) -> Result<DramaProject>)? = null,
@@ -85,6 +87,7 @@ fun WorkbenchProjectsScreen(
     onImportNovelMarkdown: (suspend (String, String, DramaGenre, String) -> Result<DramaProject>)? = null,
     onImportNovelFileAsProject: (suspend (File, String, DramaGenre, String) -> Result<DramaProject>)? = null,
     configuredImageProviderId: String = "",
+    comicProgressByProject: Map<String, ComicProjectProgressSummary> = emptyMap(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,6 +265,7 @@ fun WorkbenchProjectsScreen(
                     WorkbenchProjectQuickAccessPanel(
                         readyRemoteCount = if (configuredImageProviderId.isNotBlank()) 1 else 0,
                         onGoToModelHub = onGoToModelHub,
+                        onOpenDirector = onOpenDirector,
                         isImportingBackup = isImportingBackup,
                         onImportBackupClick = {
                             importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -475,6 +479,7 @@ fun WorkbenchProjectsScreen(
                     progressPair = projectProgressMap[proj.id],
                     shotProgressRow = projectShotProgress[proj.id],
                     lifecycleRecord = lifecycleRecord,
+                    comicProgress = comicProgressByProject[proj.id],
                     effectiveSelectedTag = effectiveSelectedTag,
                     isEditingThis = isEditingThis,
                     isDuplicating = proj.id in duplicatingProjectIds,

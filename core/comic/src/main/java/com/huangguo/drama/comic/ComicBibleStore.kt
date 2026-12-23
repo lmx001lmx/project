@@ -249,31 +249,44 @@ class ComicBibleStore(private val rootFilesDir: File) {
         )
     }
 
-    fun saveEditedBible(state: ComicBibleState): ComicBibleState = lock.withLock {
-        val stored = archiveBible(state.projectId)
-        check((stored?.updatedAtMs ?: 0L) == state.updatedAtMs) { "视觉设定已变化，请重新打开并核对" }
-        saveBible(state)
+    fun saveEditedBible(state: ComicBibleState): ComicBibleState {
+        val saved = lock.withLock {
+            val stored = archiveBible(state.projectId)
+            check((stored?.updatedAtMs ?: 0L) == state.updatedAtMs) { "视觉设定已变化，请重新打开并核对" }
+            saveBibleLocked(state)
+        }
+        ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(saved.projectId, ComicStoreEvent.Kind.BIBLE_SAVED))
+        return saved
     }
 
-    fun saveBible(state: ComicBibleState): ComicBibleState = lock.withLock {
+    fun saveBible(state: ComicBibleState): ComicBibleState {
+        val saved = lock.withLock { saveBibleLocked(state) }
+        ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(saved.projectId, ComicStoreEvent.Kind.BIBLE_SAVED))
+        return saved
+    }
+
+    private fun saveBibleLocked(state: ComicBibleState): ComicBibleState {
         state.validateVisualSettings()
         check(state.updatedAtMs < Long.MAX_VALUE) { "视觉设定版本无效" }
         val normalized = state.copy(updatedAtMs = maxOf(System.currentTimeMillis(), state.updatedAtMs + 1))
         val file = bibleFile(state.projectId)
         writeAtomically(file, json.encodeToString(ComicBibleState.serializer(), normalized))
-        normalized
+        return normalized
     }
 
     /** Import new references without silently replacing the target project's locked designs. */
-    internal fun mergeImportedBible(incoming: ComicBibleState) = lock.withLock {
-        val existing = archiveBible(incoming.projectId)
-        saveBible(if (existing == null) incoming else existing.copy(
-            seriesSeed = existing.seriesSeed ?: incoming.seriesSeed,
-            props = (existing.props + incoming.props).distinctBy { it.name.trim().lowercase() },
-            stylePacks = (existing.stylePacks + incoming.stylePacks).distinctBy { it.name.trim().lowercase() },
-            characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase() },
-            scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase() }
-        ))
+    internal fun mergeImportedBible(incoming: ComicBibleState) {
+        val merged = lock.withLock {
+            val existing = archiveBible(incoming.projectId)
+            saveBibleLocked(if (existing == null) incoming else existing.copy(
+                seriesSeed = existing.seriesSeed ?: incoming.seriesSeed,
+                props = (existing.props + incoming.props).distinctBy { it.name.trim().lowercase() },
+                stylePacks = (existing.stylePacks + incoming.stylePacks).distinctBy { it.name.trim().lowercase() },
+                characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase() },
+                scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase() }
+            ))
+        }
+        ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(merged.projectId, ComicStoreEvent.Kind.BIBLE_SAVED))
     }
 
     fun allProtectedCanonicalPaths(projectId: String): Set<String> = lock.withLock {
@@ -299,11 +312,16 @@ class ComicBibleStore(private val rootFilesDir: File) {
         paths
     }
 
-    fun deleteBible(projectId: String) = lock.withLock {
+    fun deleteBible(projectId: String) {
         val clean = projectId.trim()
-        if (clean.isEmpty() || clean.contains("..") || clean.contains('/') || clean.contains('\\')) return@withLock
-        val file = bibleFile(clean)
-        java.nio.file.Files.deleteIfExists(file.toPath())
+        val deleted = lock.withLock {
+            if (clean.isEmpty() || clean.contains("..") || clean.contains('/') || clean.contains('\\')) return@withLock false
+            val file = bibleFile(clean)
+            java.nio.file.Files.deleteIfExists(file.toPath())
+        }
+        if (deleted) {
+            ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(clean, ComicStoreEvent.Kind.BIBLE_DELETED))
+        }
     }
 
     private fun bibleFile(projectId: String): File {

@@ -169,7 +169,7 @@ fun ModelHubAndProfileScreen(
                     }
                     item(key = "production_preflight_card") {
                         val target = activeProject?.let { "工作台项目「${it.title}」的模型路由和全局默认配置" } ?: "工作台全局默认配置"
-                        Text("体检范围为$target。总导演的模型分工请在导演设置中检查。",
+                        Text("体检范围为$target。总导演 / 编剧 / 绘图 / 视觉四槽位在“导演与模型分工”中统一配置。",
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                         ProductionPreflightCard(
                             report = preflightReport,

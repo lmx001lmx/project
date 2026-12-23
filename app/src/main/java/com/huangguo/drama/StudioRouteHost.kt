@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
@@ -61,6 +62,10 @@ internal fun StudioRouteContent(
     projectId: String,
     repository: DramaRepository,
     singleShotAiRewriter: SingleShotAiRewriter?,
+    comicProgress: ComicProjectProgressSummary? = null,
+    agentSessionBanner: (@Composable () -> Unit)? = null,
+    onOpenGlobalStyle: (() -> Unit)? = null,
+    onOpenDirector: (() -> Unit)? = null,
     context: Context,
     scope: CoroutineScope,
     backgroundPolicy: BackgroundWorkPolicy,
@@ -202,6 +207,10 @@ internal fun StudioRouteContent(
             characters = chars,
             episodes = eps,
             allShots = shots,
+            comicProgress = comicProgress,
+            agentSessionBanner = agentSessionBanner,
+            onOpenGlobalStyle = onOpenGlobalStyle,
+            onOpenDirector = onOpenDirector,
             onBack = onBack,
             onUpdateProjectSettings = { id, ratio, notes -> repository.updateProjectProductionSettings(id, ratio, notes) },
             onOpenQueue = onOpenQueue,

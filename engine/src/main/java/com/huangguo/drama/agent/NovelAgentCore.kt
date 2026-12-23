@@ -778,6 +778,7 @@ class NovelAgentCore(
                                 }
                             }
                             val snapshot = current.copy(
+                                projectTitle = project?.title?.takeIf { it.isNotBlank() } ?: current.projectTitle,
                                 projectAspectRatio = project?.aspectRatio ?: current.projectAspectRatio,
                                 approvalPolicy = modelSlotStore.approvalPolicyState.value
                             )
