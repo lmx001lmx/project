@@ -1346,6 +1346,54 @@ class NovelAgentComicToolsTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun unboundExplicitProjectId_adaptsAndListsTargetWithoutTouchingLegacyDefault() = runTest {
+        val (executor, store) = createExecutor()
+        val legacyId = NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID
+        val legacyChapter = store.saveChapter(
+            ComicChapter(
+                id = "legacy_ch_2",
+                projectId = legacyId,
+                chapterNumber = 2,
+                title = "历史旧章节",
+                panels = listOf(ComicPanel("legacy_p1", 0, visualPrompt = "旧分格"))
+            )
+        )
+        val unbound = testContext(projectId = "")
+
+        val missingTargetAdapt = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            argumentsJson = """{"chapter_number":2,"custom_text":"雨夜。林晚推开门。"}""",
+            context = unbound
+        )
+        assertFalse(missingTargetAdapt.ok)
+        assertTrue(missingTargetAdapt.summary.contains("尚未绑定项目"))
+
+        val targetId = "proj_explicit_adapt"
+        val adapted = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            argumentsJson = """{"project_id":"$targetId","chapter_number":2,"custom_text":"雨停了。林晚走过石桥。沈砚推开木门。两人一同走进院子。"}""",
+            context = unbound
+        )
+        assertTrue(adapted.summary, adapted.ok)
+        val adaptedPayload = json.parseToJsonElement(adapted.payloadJson).jsonObject
+        val chapterId = adaptedPayload["chapter_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        assertEquals(targetId, adaptedPayload["project_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(targetId, store.loadChapter(targetId, chapterId)?.projectId)
+        assertEquals(listOf(legacyChapter), store.listChapters(legacyId))
+
+        val listed = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
+            argumentsJson = """{"project_id":"$targetId"}""",
+            context = unbound
+        )
+        assertTrue(listed.summary, listed.ok)
+        val listedPayload = json.parseToJsonElement(listed.payloadJson).jsonObject
+        assertEquals(targetId, listedPayload["project_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(listOf(chapterId), listedPayload["chapters"]?.jsonArray?.mapNotNull { it.jsonObject["chapter_id"]?.jsonPrimitive?.contentOrNull })
+        assertEquals(listOf(legacyChapter), store.listChapters(legacyId))
+    }
+
+    @Test
     fun execute_rethrowsCancellationExceptionFromPipeline() = runTest {
         val store = ComicBookStore(tempFolder.root)
         val cancellingPipeline = ComicGenerationPipeline(

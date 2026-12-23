@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import com.huangguo.drama.data.CorruptedProjectLifecycleException
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.domain.ParsedNovelBook
+import com.huangguo.drama.domain.model.ComicAspectRatio
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -1013,19 +1014,43 @@ class NovelAgentCore(
                                         lastFailureDetail = execResult.summary.ifBlank { "工具 ${call.name} 执行失败" }
                                     }
                                 }
+                                val bindingFailed = call.name == RepositoryNovelToolExecutor.TOOL_BIND_PROJECT &&
+                                    !execResult.ok && approvalReq == null
                                 val shouldTripBreaker = approvalReq == null &&
                                     !execResult.ok &&
-                                    (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
+                                    (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES || bindingFailed ||
                                         call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)
 
                                 val importedNovelSucceeded =
                                     call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT &&
                                         execResult.ok && approvalReq == null
+                                val explicitlyBoundProject =
+                                    call.name == RepositoryNovelToolExecutor.TOOL_BIND_PROJECT &&
+                                        execResult.ok && approvalReq == null
                                 val (boundProjectId, boundProjectTitle) = extractProjectBindingFromPayload(
-                                    payloadJson = if (importedNovelSucceeded) execResult.payloadJson else "",
+                                    payloadJson = if (importedNovelSucceeded || explicitlyBoundProject) execResult.payloadJson else "",
                                     fallbackId = currentState.projectId,
                                     fallbackTitle = currentState.projectTitle
                                 )
+                                val boundAspectRatio = if (explicitlyBoundProject && boundProjectId.isNotBlank()) {
+                                    safeRunCatching {
+                                        val obj = json.parseToJsonElement(execResult.payloadJson).jsonObject
+                                        val payloadId = obj["project_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                        if (payloadId != boundProjectId || payloadId == NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
+                                            null
+                                        } else {
+                                            obj["aspect_ratio"]?.jsonPrimitive?.contentOrNull
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { ComicAspectRatio.fromRatio(it).ratio }
+                                        }
+                                    }.getOrNull()
+                                } else null
+                                if (boundProjectId != currentState.projectId) {
+                                    grant.portraitProject = null
+                                    grant.portraitVersion = null
+                                    grant.comicScope = null
+                                    grant.skillScope = null
+                                }
 
                                 updateAndPersistForGeneration(runGen) { state ->
                                     val nextMessages = state.messages.map { msg ->
@@ -1050,7 +1075,7 @@ class NovelAgentCore(
                                                     )
                                                     shouldTripBreaker && inv.status == ToolCallStatus.PENDING -> inv.copy(
                                                         status = ToolCallStatus.FAILED,
-                                                        summary = "因连续失败触发熔断已跳过",
+                                                        summary = if (bindingFailed) "因项目绑定失败已跳过" else "因连续失败触发熔断已跳过",
                                                         payloadJson = SKIPPED_CIRCUIT_BREAKER_JSON,
                                                         finishedAtMs = finishedAt
                                                     )
@@ -1067,6 +1092,7 @@ class NovelAgentCore(
                                     state.copy(
                                         projectId = boundProjectId,
                                         projectTitle = boundProjectTitle,
+                                        projectAspectRatio = boundAspectRatio ?: state.projectAspectRatio,
                                         approvedStoryboards = if (boundProjectId == state.projectId) state.approvedStoryboards else emptyMap(),
                                         messages = nextMessages,
                                         spentCny = if (execResult.operationId in state.settledOperationIds) state.spentCny
@@ -1087,7 +1113,8 @@ class NovelAgentCore(
                                     tripCircuitBreaker(
                                         runGen = runGen,
                                         failureCount = consecutiveFailures,
-                                        lastError = lastFailureDetail
+                                        lastError = lastFailureDetail,
+                                        bindingFailed = bindingFailed
                                     )
                                     return@launch
                                 }
@@ -1207,7 +1234,8 @@ class NovelAgentCore(
     private suspend fun tripCircuitBreaker(
         runGen: Long,
         failureCount: Int,
-        lastError: String
+        lastError: String,
+        bindingFailed: Boolean = false
     ) {
         clearQueuedMessages()
         val detail = lastError.ifBlank { "未知执行错误" }
@@ -1215,9 +1243,15 @@ class NovelAgentCore(
             id = newMessageId(),
             role = AgentMessageRole.ASSISTANT,
             content = buildString {
-                appendLine("连续 $failureCount 次模型或工具调用全部失败，已触发自动熔断停止执行，避免无效消耗 Token。")
-                appendLine("最近一次错误：$detail")
-                append("修复建议：请检查模型设置与 API Key、网络连通性或目标章节/项目状态，修正后再回复「继续」。")
+                if (bindingFailed) {
+                    appendLine("项目绑定失败，已停止本轮后续工具，避免在原项目中误制作。原绑定与已有漫画保持不变。")
+                    appendLine("错误：$detail")
+                    append("请重新查询并确认目标项目后再绑定；绑定不会迁移或重新生成已有漫画。")
+                } else {
+                    appendLine("连续 $failureCount 次模型或工具调用全部失败，已触发自动熔断停止执行，避免无效消耗 Token。")
+                    appendLine("最近一次错误：$detail")
+                    append("修复建议：请检查模型设置与 API Key、网络连通性或目标章节/项目状态，修正后再回复「继续」。")
+                }
             },
         )
         updateAndPersistForGeneration(runGen) { state ->
@@ -1225,7 +1259,7 @@ class NovelAgentCore(
                 state = state.copy(
                     messages = state.messages + breakerMsg,
                     isRunning = false,
-                    activeStatusText = "连续失败已熔断",
+                    activeStatusText = if (bindingFailed) "项目绑定失败，已停止" else "连续失败已熔断",
                     updatedAtMs = System.currentTimeMillis()
                 ),
                 reason = "circuit_breaker"
@@ -1356,7 +1390,7 @@ class NovelAgentCore(
             ""
         }
         appendLine("7. 工具调用边界：本轮传入的工具定义就是全部可用工具。只能使用其中名字完全匹配的工具；不要调用 ToolSearch、工具搜索、MCP、Task、Agent、subagent 或委派工具，也不要声称已创建子任务。本应用没有工具发现或子 Agent 调度能力。收到 unknown_tool 后，不得再次调用该名称，应改用已提供的合适工具，或直接说明当前缺少对应能力。全书角色与场景提取请直接调用 build_story_bible，并依据 sample_coverage 继续，直到工具结果显示覆盖完整。$stepLimitHint")
-        appendLine("8. 项目绑定：除 import_novel_text 按用户明确指定的目标导入外，只要 active_project_id 非空，项目与漫画工具都必须操作该 ID；调用时省略 project_id，绝不要从旧消息或猜测中复制另一个项目 ID。未绑定项目时，先用 get_project_status 查询项目；只有用户明确指定了项目且能从当前查询结果确认其 ID 时，才可在该次调用显式传 project_id。漫画工具会拒绝空项目 ID，不会访问默认项目。")
+        appendLine("8. 项目绑定：除 import_novel_text 明确导入与 bind_project 明确切换外，只要 active_project_id 非空，项目与漫画工具都必须操作该 ID；调用时省略 project_id，绝不要从旧消息或猜测中复制另一个项目 ID。未绑定项目时先用 get_project_status 查询；仅可在用户明确选择项目后用 bind_project 绑定，或对该次只读/改编调用显式传入已确认 ID。漫画工具不访问默认项目。")
         appendLine("9. 批量图片任务使用绘图槽位配置的 maxConcurrency 进行有界并发；只有用户明确要求降低速度或并发时才传入更小的 max_concurrency，不要超过配置上限。单图失败时保留成功图片并报告失败项；费用上限触发后不要重试或继续提交排队任务。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()

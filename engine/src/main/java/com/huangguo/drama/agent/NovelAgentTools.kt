@@ -273,8 +273,8 @@ class RepositoryNovelToolExecutor(
             return errorResult("工具 $toolName 参数 JSON 无效：${err.message.orEmpty()}")
         }
         return try {
-            val projectId = if (toolName == TOOL_IMPORT_NOVEL_TEXT) {
-                // 导入工具显式 project_id 表示向已有项目追加章节；留空才新建项目。
+            val projectId = if (toolName == TOOL_IMPORT_NOVEL_TEXT || toolName == TOOL_BIND_PROJECT) {
+                // 导入和显式绑定均校验参数中的目标项目，而不是旧会话绑定。
                 args.str("project_id").trim()
             } else {
                 resolveProjectId(args, context)
@@ -285,6 +285,7 @@ class RepositoryNovelToolExecutor(
             modelSlotStore.withExecutionConfig(repository.configStore) {
                 when (toolName) {
                     TOOL_GET_PROJECT_STATUS -> handleGetProjectStatus(args, context)
+                    TOOL_BIND_PROJECT -> handleBindProject(args, context)
                     TOOL_IMPORT_NOVEL_TEXT -> handleImportNovelText(args, context)
                     TOOL_READ_CHAPTER_SOURCE -> handleReadChapterSource(args, context)
                     TOOL_BUILD_STORY_BIBLE -> runBudgeted(
@@ -346,6 +347,35 @@ class RepositoryNovelToolExecutor(
         }
     }
 
+    private suspend fun handleBindProject(
+        args: JsonObject,
+        context: ToolExecutionContext
+    ): AgentToolExecutionResult {
+        val projectId = args.str("project_id").trim()
+        if (projectId.isBlank()) return errorResult("绑定项目需要非空 project_id")
+        if (projectId == NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
+            return errorResult("不能绑定历史默认漫画目录，请选择工作台中有效的项目；绑定不会迁移历史漫画")
+        }
+        val project = repository.observeProject(projectId).first()
+            ?: return errorResult("未找到项目: $projectId")
+        if (repository.isProjectTrashed(projectId)) return errorResult("项目已移入回收站，请恢复后再绑定")
+        if (!context.isCurrentProject()) return errorResult("会话已切换，请在当前会话重新绑定")
+        return AgentToolExecutionResult(
+            ok = true,
+            summary = "已绑定当前会话到项目《${project.title}》（不迁移或重新生成已有漫画）",
+            payloadJson = buildJsonObject {
+                put("session_id", context.sessionId)
+                put("has_active_project", true)
+                put("active_project_id", project.id)
+                put("previous_project_id", context.projectId.trim())
+                put("project_id", project.id)
+                put("project_title", project.title)
+                put("aspect_ratio", project.aspectRatio)
+                put("binding_changed", context.projectId.trim() != project.id)
+            }.toString()
+        )
+    }
+
     private suspend fun handleGetProjectStatus(
         args: JsonObject,
         context: ToolExecutionContext
@@ -354,7 +384,12 @@ class RepositoryNovelToolExecutor(
         if (projectId.isBlank()) {
             val allProjects = repository.projectsFlow.first().filterNot { repository.isProjectTrashed(it.id) }
             val payload = buildJsonObject {
+                put("session_id", context.sessionId)
                 put("has_active_project", false)
+                put("active_project_id", "")
+                put("requested_project_id", args.str("project_id").trim())
+                put("resolved_project_id", "")
+                put("binding_required", true)
                 put("project_count", allProjects.size)
                 put(
                     "projects",
@@ -390,6 +425,13 @@ class RepositoryNovelToolExecutor(
         val comicSummaries = comicToolExecutor?.listChapterSummaries(project.id).orEmpty()
 
         val payload = buildJsonObject {
+            // A read may target an explicit project without binding the session. Report both.
+            put("session_id", context.sessionId)
+            put("has_active_project", context.projectId.isNotBlank())
+            put("active_project_id", context.projectId.trim())
+            put("requested_project_id", args.str("project_id").trim())
+            put("resolved_project_id", project.id)
+            put("binding_required", context.projectId.isBlank())
             put("project_id", project.id)
             put("project_title", project.title)
             put("title", project.title)
@@ -1321,6 +1363,7 @@ class RepositoryNovelToolExecutor(
 
     companion object {
         const val TOOL_GET_PROJECT_STATUS = "get_project_status"
+        const val TOOL_BIND_PROJECT = "bind_project"
         const val TOOL_IMPORT_NOVEL_TEXT = "import_novel_text"
         const val TOOL_READ_CHAPTER_SOURCE = "read_chapter_source"
         const val TOOL_BUILD_STORY_BIBLE = "build_story_bible"
@@ -1343,15 +1386,29 @@ class RepositoryNovelToolExecutor(
             AgentToolSpec(
                 name = TOOL_GET_PROJECT_STATUS,
                 displayTitle = "查询项目进度",
-                description = "读取项目进度和漫画导出路径。进度或导入结果含 next_episode_offset 时，传给本工具的 episode_offset 续列章节；漫画同理使用 next_comic_offset。",
+                description = "读取会话绑定信息、实际查询项目的进度和漫画导出路径，不会建立或切换绑定；用户选定项目后用 bind_project。进度或导入结果含 next_episode_offset 时，传给本工具的 episode_offset 续列章节；漫画同理使用 next_comic_offset。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
                       "properties": {
-                        "project_id": { "type": "string", "description": "项目 ID，留空则使用当前会话绑定的项目" },
+                        "project_id": { "type": "string", "description": "未绑定时可显式指定查询目标；已绑定时始终查询当前绑定项目，切换须用 bind_project；省略且未绑定时列出可选项目" },
                         "episode_offset": { "type": "integer", "minimum": 0 },
                         "comic_offset": { "type": "integer", "minimum": 0 }
                       }
+                    }
+                """.trimIndent()
+            ),
+            AgentToolSpec(
+                name = TOOL_BIND_PROJECT,
+                displayTitle = "绑定当前项目",
+                description = "将 Agent 当前会话切换并绑定到用户明确选择的已有项目；先查询项目，再传入精确 project_id。",
+                parametersSchemaJson = """
+                    {
+                      "type": "object",
+                      "properties": {
+                        "project_id": { "type": "string", "minLength": 1, "description": "从当前项目查询中确认、且由用户明确选中的项目 ID" }
+                      },
+                      "required": ["project_id"]
                     }
                 """.trimIndent()
             ),

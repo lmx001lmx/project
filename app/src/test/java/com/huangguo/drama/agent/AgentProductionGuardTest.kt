@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.cleanupOrphanedStorage
@@ -29,6 +30,11 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -212,6 +218,148 @@ class AgentProductionGuardTest {
             lifecycle.restoreProject(project.id)
         }
         assertTrue(executor.execute("get_project_status", "{}", ctx).ok)
+    }
+
+    @Test fun bindProjectValidatesTargetAndStatusSeparatesSessionFromQuery() = runTest {
+        val oldProject = repo.createProject("旧项目", DramaGenre.NOVEL_GENERAL, "旧简介", "写实", "old")
+        val targetProject = repo.createProject("目标项目", DramaGenre.NOVEL_GENERAL, "目标简介", "国风", "target")
+        val unbound = ToolExecutionContext("session", "", AgentApprovalPolicy(), 0.0)
+
+        val bound = executor.execute(
+            RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+            """{"project_id":"${targetProject.id}"}""",
+            unbound
+        )
+        assertTrue(bound.ok)
+        val boundPayload = Json.parseToJsonElement(bound.payloadJson).jsonObject
+        assertEquals(targetProject.id, boundPayload["active_project_id"]?.jsonPrimitive?.content)
+        assertEquals(targetProject.aspectRatio, boundPayload["aspect_ratio"]?.jsonPrimitive?.content)
+        assertTrue(boundPayload["binding_changed"]?.jsonPrimitive?.booleanOrNull == true)
+
+        // A read against another explicit ID is allowed while unbound and must not claim that it bound the session.
+        val status = executor.execute(
+            RepositoryNovelToolExecutor.TOOL_GET_PROJECT_STATUS,
+            """{"project_id":"${oldProject.id}"}""",
+            unbound
+        )
+        assertTrue(status.ok)
+        val statusPayload = Json.parseToJsonElement(status.payloadJson).jsonObject
+        assertEquals(false, statusPayload["has_active_project"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("", statusPayload["active_project_id"]?.jsonPrimitive?.content)
+        assertEquals(oldProject.id, statusPayload["requested_project_id"]?.jsonPrimitive?.content)
+        assertEquals(oldProject.id, statusPayload["resolved_project_id"]?.jsonPrimitive?.content)
+        assertEquals(oldProject.id, statusPayload["project_id"]?.jsonPrimitive?.content)
+
+        assertFalse(executor.execute(RepositoryNovelToolExecutor.TOOL_BIND_PROJECT, "{}", unbound).ok)
+        for (args in listOf("""{"project_id":"   "}""", """{"project_id":7}""",
+            """{"project_id":"default_comic_project"}""")) {
+            assertFalse(executor.execute(RepositoryNovelToolExecutor.TOOL_BIND_PROJECT, args, unbound).ok)
+        }
+        assertFalse(executor.execute(
+            RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+            """{"project_id":"${targetProject.id}"}""",
+            unbound.copy(isCurrentProject = { false })
+        ).ok)
+        val active = unbound.copy(projectId = targetProject.id)
+        val repeated = executor.execute(
+            RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+            """{"project_id":"${targetProject.id}"}""", active
+        )
+        assertTrue(repeated.ok)
+        assertEquals(false, Json.parseToJsonElement(repeated.payloadJson).jsonObject["binding_changed"]?.jsonPrimitive?.booleanOrNull)
+        val activeStatus = executor.execute(
+            RepositoryNovelToolExecutor.TOOL_GET_PROJECT_STATUS,
+            """{"project_id":"${oldProject.id}"}""", active
+        )
+        assertTrue(activeStatus.ok)
+        val activePayload = Json.parseToJsonElement(activeStatus.payloadJson).jsonObject
+        assertEquals(true, activePayload["has_active_project"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(targetProject.id, activePayload["active_project_id"]?.jsonPrimitive?.content)
+        assertEquals(oldProject.id, activePayload["requested_project_id"]?.jsonPrimitive?.content)
+        assertEquals(targetProject.id, activePayload["resolved_project_id"]?.jsonPrimitive?.content)
+        assertFalse(executor.execute(
+            RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+            """{"project_id":"missing-project"}""",
+            unbound
+        ).ok)
+
+        val lifecycle = repo.projectLifecycleStore(repo.primarySidecarStoreDir())
+        lifecycle.softDeleteProject(targetProject.id)
+        try {
+            assertFalse(executor.execute(
+                RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+                """{"project_id":"${targetProject.id}"}""",
+                unbound
+            ).ok)
+            // The target is checked, not a stale session binding.
+            assertTrue(executor.execute(
+                RepositoryNovelToolExecutor.TOOL_BIND_PROJECT,
+                """{"project_id":"${oldProject.id}"}""",
+                ToolExecutionContext("session", targetProject.id, AgentApprovalPolicy(), 0.0)
+            ).ok)
+        } finally {
+            lifecycle.restoreProject(targetProject.id)
+        }
+    }
+
+    @Test fun unboundExplicitComicAdaptationStaysInTargetAndStatusCountsTheSameStore() = runTest {
+        val project = repo.createProject("归途", DramaGenre.NOVEL_GENERAL, "", "国风", "comic_default")
+        val store = repo.comicBookStore
+        val legacyProjectId = NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID
+        val legacy = store.saveChapter(ComicChapter(
+            "legacy", legacyProjectId, 2, "历史漫画", panels = listOf(ComicPanel("old-panel", 0, visualPrompt = "旧画面"))
+        ))
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ ->
+            error("Binding and offline adaptation must not generate images")
+        })
+        val comicExecutor = NovelAgentComicToolExecutor(repo, null, store, pipeline)
+        val client = OkHttpClient.Builder().addInterceptor { error("No remote calls expected") }.build()
+        val routedExecutor = RepositoryNovelToolExecutor(
+            repo, AgentModelSlotStore(files.newFolder("comic_slots")), NovelAgentClient(client),
+            comicToolExecutor = comicExecutor
+        )
+        val bindSpecs = routedExecutor.toolSpecs().filter { it.name == RepositoryNovelToolExecutor.TOOL_BIND_PROJECT }
+        assertEquals(1, bindSpecs.size)
+        val schema = Json.parseToJsonElement(bindSpecs.single().parametersSchemaJson).jsonObject
+        assertEquals(listOf("project_id"), schema["required"]?.jsonArray?.map { it.jsonPrimitive.content })
+        assertEquals("string", schema["properties"]?.jsonObject?.get("project_id")?.jsonObject?.get("type")?.jsonPrimitive?.content)
+        val context = ToolExecutionContext("comic-session", "", AgentApprovalPolicy(), 0.0)
+        val adapted = routedExecutor.execute(
+            NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+            """{"project_id":"${project.id}","chapter_number":2,"custom_text":"雨停了。林晚走过石桥。沈砚推开木门。两人一同走进院子。"}""",
+            context
+        )
+        assertTrue(adapted.summary, adapted.ok)
+        assertEquals(0.0, adapted.costDeltaCny, 0.0)
+        val payload = Json.parseToJsonElement(adapted.payloadJson).jsonObject
+        assertEquals(project.id, payload.str("project_id"))
+        val chapterId = payload.str("chapter_id")
+        assertEquals(project.id, store.loadChapter(project.id, chapterId)?.projectId)
+        assertEquals(listOf(legacy), store.listChapters(legacyProjectId))
+
+        val listed = routedExecutor.execute(
+            NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS, """{"project_id":"${project.id}"}""", context
+        )
+        assertTrue(listed.summary, listed.ok)
+        val listedPayload = Json.parseToJsonElement(listed.payloadJson).jsonObject
+        assertEquals(project.id, listedPayload.str("project_id"))
+        assertEquals(listOf(chapterId), listedPayload["chapters"]?.jsonArray?.map { it.jsonObject.str("chapter_id") })
+        val retrieved = routedExecutor.execute(
+            NovelAgentComicTools.TOOL_GET_COMIC_CHAPTER,
+            """{"project_id":"${project.id}","chapter_id":"$chapterId"}""", context
+        )
+        assertTrue(retrieved.summary, retrieved.ok)
+        assertEquals(project.id, Json.parseToJsonElement(retrieved.payloadJson).jsonObject.str("project_id"))
+        val status = routedExecutor.execute(
+            RepositoryNovelToolExecutor.TOOL_GET_PROJECT_STATUS, """{"project_id":"${project.id}"}""", context
+        )
+        assertTrue(status.summary, status.ok)
+        val statusPayload = Json.parseToJsonElement(status.payloadJson).jsonObject
+        assertEquals(1, statusPayload.int("comic_chapter_count"))
+        assertEquals(project.id, statusPayload.str("resolved_project_id"))
+        assertEquals("", statusPayload.str("active_project_id"))
+        assertEquals(listOf(chapterId), statusPayload["comic_chapters"]?.jsonArray?.map { it.jsonObject.str("chapter_id") })
+        assertEquals(listOf(legacy), store.listChapters(legacyProjectId))
     }
 
     @Test fun importVerificationRollsBackNewProjectAndAppendedRowsTogether() = runTest {

@@ -1067,4 +1067,185 @@ class NovelAgentCoreStateMachineTest {
         assertEquals("全部 $targetToolSteps 步已自动完成。", finalState.messages.last().content)
         assertFalse(core.buildSystemPrompt(finalState).contains("达到本轮工具步数上限"))
     }
+
+    @Test
+    fun explicitBindProject_updatesSessionAspectRatioClearsGrantsAndFeedsNextToolInSameTurn() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = tempFolder.newFolder("explicit_bind_success")
+        val store = AgentSessionStore(dir)
+        val turns = AtomicInteger(0)
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            if (turns.incrementAndGet() == 1) {
+                AgentLlmTurnResult(
+                    content = "先绑定再改编",
+                    toolCalls = listOf(
+                        AgentLlmToolCall("bind_1", RepositoryNovelToolExecutor.TOOL_BIND_PROJECT, """{"project_id":"b"}"""),
+                        AgentLlmToolCall("adapt_1", NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER, """{"chapter_number":1}""")
+                    )
+                )
+            } else {
+                AgentLlmTurnResult(content = "已切换到目标项目。")
+            }
+        }
+        val executor = LambdaToolExecutor { tool, _, _ ->
+            when (tool) {
+                RepositoryNovelToolExecutor.TOOL_BIND_PROJECT -> AgentToolExecutionResult(
+                    ok = true,
+                    summary = "已绑定",
+                    payloadJson = """{"session_id":"chat","has_active_project":true,"active_project_id":"b","project_id":"b","project_title":"乙","aspect_ratio":"16:9","binding_changed":true}"""
+                )
+                else -> AgentToolExecutionResult(true, "ok", """{"project_id":"b"}""")
+            }
+        }
+        val core = NovelAgentCore(
+            modelSlotStore = setupSlotStore(dir),
+            sessionStore = store,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher,
+            initialSession = AgentSessionState(
+                sessionId = "chat",
+                projectId = "a",
+                projectTitle = "甲",
+                projectAspectRatio = "3:4",
+                approvedStoryboards = mapOf("ep_a" to "v1")
+            )
+        )
+
+        core.sendUserMessage("切换到乙并改编第一章")
+
+        assertEquals(
+            listOf(
+                RepositoryNovelToolExecutor.TOOL_BIND_PROJECT to "a",
+                NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER to "b"
+            ),
+            executor.executedTools.map { it.first to it.third.projectId }
+        )
+        val persisted = checkNotNull(store.loadSession("chat"))
+        for (state in listOf(core.sessionState.value, persisted)) {
+            assertEquals("b", state.projectId)
+            assertEquals("乙", state.projectTitle)
+            assertEquals("16:9", state.projectAspectRatio)
+            assertTrue(state.approvedStoryboards.isEmpty())
+        }
+        val nextSystem = llm.recordedMessages.last().first { it.role == "system" }.content.orEmpty()
+        assertTrue(nextSystem.contains("- active_project_id: b"))
+        assertTrue(nextSystem.contains("16:9"))
+    }
+
+    @Test
+    fun failedBindProject_stopsRemainingToolsAndPreservesPriorBinding() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = tempFolder.newFolder("explicit_bind_failure")
+        val store = AgentSessionStore(dir)
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            AgentLlmTurnResult(
+                content = "尝试切换项目",
+                toolCalls = listOf(
+                    AgentLlmToolCall("bind_bad", RepositoryNovelToolExecutor.TOOL_BIND_PROJECT, """{"project_id":"missing"}"""),
+                    AgentLlmToolCall("adapt_skipped", NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER, """{"chapter_number":1}""")
+                )
+            )
+        }
+        val executor = LambdaToolExecutor { _, _, _ ->
+            AgentToolExecutionResult(
+                ok = false,
+                summary = "未找到项目: missing",
+                payloadJson = """{"error":"未找到项目: missing"}"""
+            )
+        }
+        val core = NovelAgentCore(
+            modelSlotStore = setupSlotStore(dir),
+            sessionStore = store,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher,
+            initialSession = AgentSessionState(
+                sessionId = "chat",
+                projectId = "a",
+                projectTitle = "甲",
+                projectAspectRatio = "9:16",
+                approvedStoryboards = mapOf("ep_a" to "v1")
+            )
+        )
+
+        core.sendUserMessage("切换到 missing 并改编第一章")
+
+        assertEquals(listOf(RepositoryNovelToolExecutor.TOOL_BIND_PROJECT), executor.executedTools.map { it.first })
+        val persisted = checkNotNull(store.loadSession("chat"))
+        for (state in listOf(core.sessionState.value, persisted)) {
+            assertFalse(state.isRunning)
+            assertEquals("a", state.projectId)
+            assertEquals("甲", state.projectTitle)
+            assertEquals("9:16", state.projectAspectRatio)
+            assertEquals(mapOf("ep_a" to "v1"), state.approvedStoryboards)
+            assertEquals("项目绑定失败，已停止", state.activeStatusText)
+        }
+        val invocations = core.sessionState.value.messages.flatMap { it.toolInvocations }
+        val skipped = invocations.single { it.id == "adapt_skipped" }
+        assertEquals(ToolCallStatus.FAILED, skipped.status)
+        assertEquals("因项目绑定失败已跳过", skipped.summary)
+        assertEquals(NovelAgentCore.SKIPPED_CIRCUIT_BREAKER_JSON, skipped.payloadJson)
+        assertTrue(core.sessionState.value.messages.last().content.contains("项目绑定失败"))
+    }
+
+    @Test
+    fun bindProjectDefaultPayloadAndUnboundStatusRead_doNotMutateBindingOrAspectRatio() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = tempFolder.newFolder("bind_guards")
+        val store = AgentSessionStore(dir)
+        val turns = AtomicInteger(0)
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            if (turns.incrementAndGet() == 1) {
+                AgentLlmTurnResult(
+                    content = "查询与异常返回检查",
+                    toolCalls = listOf(
+                        AgentLlmToolCall("status_1", RepositoryNovelToolExecutor.TOOL_GET_PROJECT_STATUS, """{"project_id":"b"}"""),
+                        AgentLlmToolCall("bind_default", RepositoryNovelToolExecutor.TOOL_BIND_PROJECT, """{"project_id":"default_comic_project"}"""),
+                        AgentLlmToolCall("list_1", NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS, "{}")
+                    )
+                )
+            } else {
+                AgentLlmTurnResult(content = "完成")
+            }
+        }
+        val executor = LambdaToolExecutor { tool, _, _ ->
+            when (tool) {
+                RepositoryNovelToolExecutor.TOOL_GET_PROJECT_STATUS -> AgentToolExecutionResult(
+                    ok = true,
+                    summary = "已读取",
+                    payloadJson = """{"has_active_project":false,"active_project_id":"","resolved_project_id":"b","project_id":"b","project_title":"乙","aspect_ratio":"16:9"}"""
+                )
+                RepositoryNovelToolExecutor.TOOL_BIND_PROJECT -> AgentToolExecutionResult(
+                    ok = true,
+                    summary = "异常返回默认项目",
+                    payloadJson = """{"project_id":"default_comic_project","project_title":"默认","aspect_ratio":"16:9"}"""
+                )
+                else -> AgentToolExecutionResult(true, "ok", "{}")
+            }
+        }
+        val core = NovelAgentCore(
+            modelSlotStore = setupSlotStore(dir),
+            sessionStore = store,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher,
+            initialSession = AgentSessionState(
+                sessionId = "unbound_chat",
+                projectId = "",
+                projectTitle = "",
+                projectAspectRatio = "3:4"
+            )
+        )
+
+        core.sendUserMessage("先查一下乙")
+
+        assertEquals(listOf("", "", ""), executor.executedTools.map { it.third.projectId })
+        val persisted = checkNotNull(store.loadSession("unbound_chat"))
+        for (state in listOf(core.sessionState.value, persisted)) {
+            assertEquals("", state.projectId)
+            assertEquals("", state.projectTitle)
+            assertEquals("3:4", state.projectAspectRatio)
+        }
+    }
 }
