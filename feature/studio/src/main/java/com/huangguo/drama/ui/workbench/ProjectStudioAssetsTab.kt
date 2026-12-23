@@ -19,9 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-
-private data class TurnaroundBatchOutcome(val file: File? = null)
 
 private class TurnaroundFailureGate(private val limit: Int) {
     private val streak = AtomicInteger()
@@ -98,37 +97,34 @@ internal fun ProjectStudioAssetsTabHost(
                             val failureGate = TurnaroundFailureGate(imageMaxConsecutiveFailures.coerceIn(1, 20))
                             val semaphore = Semaphore(imageMaxConcurrency.coerceIn(1, 8))
                             val started = AtomicInteger()
+                            val completedFiles = ConcurrentHashMap<String, File>()
                             try {
                                 val outcomes = coroutineScope {
                                     pending.map { character ->
                                         async {
                                             semaphore.withPermit {
-                                                if (failureGate.isStopped()) {
-                                                    return@withPermit TurnaroundBatchOutcome()
-                                                }
+                                                if (failureGate.isStopped()) return@withPermit null
                                                 val ordinal = started.incrementAndGet()
                                                 session.statusBanner = "正在并发补齐四视图：${character.name}（$ordinal/${pending.size}）"
                                                 try {
                                                     val file = generator(project.id, character.id).getOrThrow()
                                                     failureGate.recordSuccess()
-                                                    session.turnaroundCharacterIds = session.turnaroundCharacterIds + character.id
-                                                    session.turnaroundFilePaths = session.turnaroundFilePaths +
-                                                        (character.id to file.absolutePath)
-                                                    TurnaroundBatchOutcome(file = file)
+                                                    completedFiles[character.id] = file
+                                                    file
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (e: BudgetExceededException) {
                                                     throw e
                                                 } catch (e: Exception) {
                                                     failureGate.recordFailure()
-                                                    TurnaroundBatchOutcome()
+                                                    null
                                                 }
                                             }
                                         }
                                     }.awaitAll()
                                 }
-                                val completed = outcomes.count { it.file != null }
-                                val failed = outcomes.size - completed
+                                val completed = outcomes.count { it != null }
+                                val failed = pending.size - completed
                                 session.statusBanner = when {
                                     failureGate.isStopped() ->
                                         "连续生图失败达到 ${imageMaxConsecutiveFailures} 次，已停止后续请求：成功 $completed 个，失败或跳过 $failed 个"
@@ -138,9 +134,13 @@ internal fun ProjectStudioAssetsTabHost(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                val completed = pending.count { it.id in session.turnaroundCharacterIds }
-                                session.statusBanner = "已完成 $completed 个四视图，后续生成停止：${e.message ?: "未知错误"}"
+                                session.statusBanner = "已完成 ${completedFiles.size} 个四视图，后续生成停止：${e.message ?: "未知错误"}"
                             } finally {
+                                completedFiles.forEach { (characterId, file) ->
+                                    session.turnaroundCharacterIds = session.turnaroundCharacterIds + characterId
+                                    session.turnaroundFilePaths = session.turnaroundFilePaths +
+                                        (characterId to file.absolutePath)
+                                }
                                 session.busyAssetActions = session.busyAssetActions - locks
                                 session.isBatchGeneratingAssets = false
                             }

@@ -563,7 +563,7 @@ class ComicSelectionRegionCandidateRegressionTest {
         }).generatePanelCandidates("p", "ch", "first", candidateCount = 2, qualityGate = ComicQualityGate(backend),
             qualityLlmProfile = regressionVisionProfile().copy(modelName = model), qualityApiKey = "fake")
         assertTrue(runCatching { generate() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
-        assertEquals(1, draws)
+        assertEquals(2, draws)
         assertTrue(runCatching { generate() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertEquals(2, draws)
         assertEquals(3, reviews)
@@ -672,7 +672,7 @@ class ComicSelectionRegionCandidateRegressionTest {
         )
         assertEquals(
             listOf(888L + 97L, 888L + 194L, 888L + 291L),
-            seenSeeds
+            seenSeeds.mapNotNull { it }.sorted()
         )
         assertEquals(
             listOf("https://cdn.example.invalid/${shenActive.name}"),

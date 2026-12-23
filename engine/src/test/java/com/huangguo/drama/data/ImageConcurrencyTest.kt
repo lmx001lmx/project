@@ -5,7 +5,9 @@ import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.data.local.SecretCipher
+import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.isDeterministicImageRejection
 import com.huangguo.drama.data.remote.ComfyUiImageClient
 import com.huangguo.drama.data.remote.DEFAULT_OKHTTP_MAX_REQUESTS
 import com.huangguo.drama.data.remote.DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST
@@ -30,6 +32,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -168,6 +171,35 @@ class ImageConcurrencyTest {
         assertEquals(0, result.successCount)
         assertEquals(4, result.failureCount)
         assertTrue(result.lastError is BudgetExceededException)
+    }
+
+    @Test
+    fun permanentImageRequestErrorsAreDistinctFromTransientStatuses() {
+        assertTrue(AdapterException(400, "invalid image request").isDeterministicImageRejection())
+        assertTrue(AdapterException(422, "unsupported image parameters").isDeterministicImageRejection())
+        assertFalse(AdapterException(408, "request timeout").isDeterministicImageRejection())
+        assertFalse(AdapterException(425, "too early").isDeterministicImageRejection())
+        assertFalse(AdapterException(429, "rate limited").isDeterministicImageRejection())
+        assertFalse(AdapterException(500, "server error").isDeterministicImageRejection())
+    }
+
+    @Test
+    fun runBoundedShotKeyframesStopsAfterConfiguredConsecutiveFailures() = runBlocking {
+        val invoked = AtomicInteger()
+        val result = runBoundedShotKeyframes(
+            shotIds = listOf("s1", "s2", "s3", "s4", "s5"),
+            maxConcurrency = 1,
+            maxConsecutiveFailures = 2
+        ) {
+            invoked.incrementAndGet()
+            Result.failure<String>(IOException("provider rejected image"))
+        }
+
+        assertEquals(2, invoked.get())
+        assertEquals(0, result.successCount)
+        assertEquals(5, result.failureCount)
+        assertTrue(result.stoppedAfterConsecutiveFailures)
+        assertEquals(2, result.failureThreshold)
     }
 
     @Test

@@ -163,13 +163,13 @@ fun File.loadCandidateCheckpoint(digest: String, count: Int): CandidateResumeChe
         return null
     }
     val saved = Json.decodeFromString<CandidateResumeCheckpoint>(content)
-    check(saved.completed.size in 1..4 && saved.completed.keys == (0 until saved.completed.size).toSet())
+    check(saved.completed.size in 1..4 && saved.completed.keys.all { it in 0..3 })
     // A later image may have been published just before a crash, leaving the previous
     // valid manifest behind. Never treat that paid slot as a new request either.
     val recorded = saved.completed.values.map { File(it.candidate.imagePath).name }.toSet()
     check(directory.listFiles()?.none { it.name.startsWith("cand_${digest}_") && it.name !in recorded } == true)
     if (saved.requestDigest != digest) return null
-    check(saved.completed.size <= count)
+    check(saved.completed.size <= count && saved.completed.keys.all { it in 0 until count })
     saved.completed.forEach { (index, entry) ->
         val candidate = entry.candidate
         val image = File(candidate.imagePath)

@@ -325,7 +325,7 @@ class ComicStudioComprehensiveTest {
         // Generate 3 candidates & promote one
         val withCandidates = pipeline.generatePanelCandidates("p_s2", "ch_s2", "p1", candidateCount = 3)
         assertEquals(3, withCandidates.panels.first().candidates.size)
-        assertEquals(listOf(888L + 97L, 888L + 194L, 888L + 291L), seenSeeds)
+        assertEquals(listOf(888L + 97L, 888L + 194L, 888L + 291L), seenSeeds.mapNotNull { it }.sorted())
 
         val chosenCandId = withCandidates.panels.first().candidates.first().id
         val promoted = store.selectPanelCandidate("p_s2", "ch_s2", "p1", chosenCandId)!!

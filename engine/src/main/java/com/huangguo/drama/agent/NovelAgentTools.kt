@@ -750,6 +750,7 @@ class RepositoryNovelToolExecutor(
         val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
         val started = AtomicInteger()
         val completedSuccesses = AtomicInteger()
+        val failedCount = AtomicInteger()
         val fatalFailure = AtomicReference<Throwable?>()
         val outcomes = coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<PortraitImageGenerationResult>>()
@@ -778,18 +779,21 @@ class RepositoryNovelToolExecutor(
                         if (result.isSuccess) {
                             completedSuccesses.incrementAndGet()
                             failureGate.recordSuccess()
-                        } else if (failure is BudgetExceededException || singleCharacter) {
-                            fatalFailure.compareAndSet(null, failure ?: IllegalStateException("角色定妆失败"))
-                        } else if (failureGate.recordFailure()) {
-                            fatalFailure.compareAndSet(
-                                null,
-                                ImageFailureThresholdExceeded(
-                                    maxConsecutiveFailures,
-                                    completedCount = completedSuccesses.get(),
-                                    failedCount = failureGate.consecutiveFailures(),
-                                    lastError = failure
+                        } else {
+                            failedCount.incrementAndGet()
+                            if (failure is BudgetExceededException || singleCharacter) {
+                                fatalFailure.compareAndSet(null, failure ?: IllegalStateException("角色定妆失败"))
+                            } else if (failureGate.recordFailure()) {
+                                fatalFailure.compareAndSet(
+                                    null,
+                                    ImageFailureThresholdExceeded(
+                                        maxConsecutiveFailures,
+                                        completedCount = completedSuccesses.get(),
+                                        failedCount = failedCount.get(),
+                                        lastError = failure
+                                    )
                                 )
-                            )
+                            }
                         }
                         PortraitImageGenerationResult(character = result.getOrNull())
                     }
@@ -817,18 +821,21 @@ class RepositoryNovelToolExecutor(
                         if (result.isSuccess) {
                             completedSuccesses.incrementAndGet()
                             failureGate.recordSuccess()
-                        } else if (failure is BudgetExceededException) {
-                            fatalFailure.compareAndSet(null, failure)
-                        } else if (failureGate.recordFailure()) {
-                            fatalFailure.compareAndSet(
-                                null,
-                                ImageFailureThresholdExceeded(
-                                    maxConsecutiveFailures,
-                                    completedCount = completedSuccesses.get(),
-                                    failedCount = failureGate.consecutiveFailures(),
-                                    lastError = failure
+                        } else {
+                            failedCount.incrementAndGet()
+                            if (failure is BudgetExceededException) {
+                                fatalFailure.compareAndSet(null, failure)
+                            } else if (failureGate.recordFailure()) {
+                                fatalFailure.compareAndSet(
+                                    null,
+                                    ImageFailureThresholdExceeded(
+                                        maxConsecutiveFailures,
+                                        completedCount = completedSuccesses.get(),
+                                        failedCount = failedCount.get(),
+                                        lastError = failure
+                                    )
                                 )
-                            )
+                            }
                         }
                         PortraitImageGenerationResult(scene = result.getOrNull())
                     }

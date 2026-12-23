@@ -107,12 +107,12 @@ class ComicEngineAuditRegressionTest {
             qualityGate = gate, qualityLlmProfile = visionProfile(), qualityApiKey = "test-key"
         )
 
-        val interrupted = runCatching { generate() }.exceptionOrNull()
-        assertTrue(interrupted is java.io.IOException)
+        val partial = generate()
         assertEquals(2, draws)
         assertEquals(1, reviews)
         val resumeDir = store.candidateResumeDir("p", "ch", "panel")
         assertEquals(1, resumeDir.listFiles()?.count { it.extension == "png" })
+        assertEquals(1, partial.panels.single().candidates.size)
 
         val candidates = generate().panels.single().candidates
         assertEquals("含第二张的首次失败尝试共 3 次绘制，已保存首张不得重绘", 3, draws)

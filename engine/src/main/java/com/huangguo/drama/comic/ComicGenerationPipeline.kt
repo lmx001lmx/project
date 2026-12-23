@@ -17,6 +17,7 @@ import com.huangguo.drama.data.remote.ImageGenerationFailureGate
 import com.huangguo.drama.data.remote.isDeterministicImageRejection
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ModelSubmission
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
@@ -1024,8 +1025,10 @@ class ComicGenerationPipeline(
                 catch (error: Exception) { error.rethrowComicStop(); null }
             } else emptySet()
             comicStore.commitPanelCandidates(task, original, results, protected).also {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { comicStore.withCheckpointOwner(task) { resumeDir.deleteRecursively() } }
+                if (results.size == count) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { comicStore.withCheckpointOwner(task) { resumeDir.deleteRecursively() } }
+                    }
                 }
             }
         } finally {

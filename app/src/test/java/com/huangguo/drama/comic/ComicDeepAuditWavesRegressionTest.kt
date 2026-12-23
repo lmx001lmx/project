@@ -662,8 +662,9 @@ class ComicDeepAuditWavesRegressionTest {
             if (calls == 3) error("第三张中断")
             Result.success(writePng(out))
         }).generatePanelCandidates("p", "ch", "panel", candidateCount = 3, baseSeed = 1L)
-        assertTrue(runCatching { draw() }.isFailure)
-        assertTrue(checkNotNull(store.loadChapter("p", "ch")).panels.single().candidates.isEmpty())
+        val partial = draw()
+        assertEquals(2, partial.panels.single().candidates.size)
+        assertEquals(2, checkNotNull(store.loadChapter("p", "ch")).panels.single().candidates.size)
         val dir = store.candidateResumeDir("p", "ch", "panel")
         val manifest = dir.resolve("manifest.json")
         val saved = manifest.readText()
@@ -691,6 +692,37 @@ class ComicDeepAuditWavesRegressionTest {
     }
 
     @Test
+    fun sparseCandidateCheckpointResumesWhenEarlierIndexFails() = runTest {
+        val store = ComicBookStore(temp.root)
+        store.saveChapter(ComicChapter("ch", "p", 1, "初雨", panels = listOf(ComicPanel("panel", 0, visualPrompt = "雨"))))
+        var failedFirst = false
+        val requestedSeeds = java.util.Collections.synchronizedList(mutableListOf<Long?>())
+        suspend fun draw() = ComicGenerationPipeline(
+            ComicBookStore(temp.root),
+            seededGenerator = PanelImageGenerator { _, _, _, out, seed ->
+                requestedSeeds += seed
+                if (seed == 108L && !failedFirst) {
+                    failedFirst = true
+                    Result.failure(java.io.IOException("第一张临时失败"))
+                } else {
+                    Result.success(writePng(out))
+                }
+            }
+        ).generatePanelCandidates("p", "ch", "panel", candidateCount = 2, baseSeed = 11L)
+
+        val partial = draw()
+        assertEquals(listOf(205L), partial.panels.single().candidates.map { it.seed })
+        assertEquals(2, requestedSeeds.size)
+        assertTrue(store.candidateResumeDir("p", "ch", "panel").resolve("manifest.json").isFile)
+
+        val resumed = draw().panels.single().candidates
+        assertEquals(listOf(108L, 205L), resumed.map { it.seed })
+        assertEquals(2, requestedSeeds.count { it == 108L })
+        assertEquals(1, requestedSeeds.count { it == 205L })
+        assertFalse(store.candidateResumeDir("p", "ch", "panel").exists())
+    }
+
+    @Test
     fun interruptedCandidatesMatchActualCameraAndReferenceBytesRatherThanFileMetadata() = runTest {
         for (change in listOf("camera", "reference", "timestamp")) {
             val root = temp.newFolder(change)
@@ -712,7 +744,8 @@ class ComicDeepAuditWavesRegressionTest {
                 Result.success(writePng(out))
             }).generatePanelCandidates("p", "ch", "panel", candidateCount = 2, baseSeed = 1L,
                 sceneReferenceMap = mapOf("街道" to ref.path))
-            assertTrue(runCatching { draw() }.isFailure)
+            val partial = draw()
+            assertEquals(1, partial.panels.single().candidates.size)
             val stamp = ref.lastModified()
             when (change) {
                 "camera" -> store.updatePanel("p", "ch", "panel") { it.copy(cameraAngle = "俯拍") }
@@ -724,7 +757,8 @@ class ComicDeepAuditWavesRegressionTest {
                 }
                 "timestamp" -> assertTrue(ref.setLastModified(stamp - 60_000))
             }
-            assertEquals(2, draw().panels.single().candidates.size)
+            val updated = draw()
+            assertEquals(if (change == "timestamp") 2 else 3, updated.panels.single().candidates.size)
             assertEquals(change, if (change == "timestamp") 3 else 4, angles.size)
             if (change == "camera") assertEquals(listOf("俯拍", "俯拍"), angles.takeLast(2))
         }
