@@ -54,8 +54,7 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
                 qualityApiKey = vision?.second.orEmpty(),
-                autoHealFailedPanels = current.enableQualityGate,
-                maxConcurrency = configuredImageGenerationConcurrency()
+                autoHealFailedPanels = current.enableQualityGate
             )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
