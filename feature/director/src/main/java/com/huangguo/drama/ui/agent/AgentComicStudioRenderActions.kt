@@ -194,8 +194,7 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
                 baseSeed = null,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
-                qualityApiKey = vision?.second.orEmpty(),
-                maxConcurrency = configuredImageGenerationConcurrency()
+                qualityApiKey = vision?.second.orEmpty()
             )
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()

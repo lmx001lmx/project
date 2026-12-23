@@ -3,6 +3,7 @@ package com.huangguo.drama.agent
 import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.CompletableDeferred
@@ -774,7 +775,9 @@ class AgentModelSlotStore(
                 providerType = targetType,
                 baseUrl = targetBaseUrl,
                 modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
-                apiKey = resolvedKey
+                apiKey = resolvedKey,
+                maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+                    ?: existingImg.maxRetries
             )
         }
 

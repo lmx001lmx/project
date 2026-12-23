@@ -106,7 +106,9 @@ data class AgentModelProfile(
     val maxTokens: Int = 8192,
     val thinkingEnabled: Boolean = false,
     val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.MEDIUM,
-    val manualCompactionMaxChars: Int = CompactionConfig().maxTotalChars
+    val manualCompactionMaxChars: Int = CompactionConfig().maxTotalChars,
+    /** Optional image generation retry override (0..10); null inherits the global image config. */
+    val maxRetries: Int? = null
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN && providerKind != AgentProviderKind.COMFYUI

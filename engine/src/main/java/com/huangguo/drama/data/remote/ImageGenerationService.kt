@@ -90,7 +90,7 @@ private fun imageUploadMime(imageFile: File): String =
  * 同一操作的兼容回退（多参考图 → 单参考图 → 纯文生图）共享该预算，
  * 避免限流重试在多条回退分支上叠加，放大成倍付费请求。
  */
-private class PaidRetryBudget(private var remaining: Int) {
+internal class PaidRetryBudget(private var remaining: Int) {
     fun tryConsume(): Boolean {
         if (remaining <= 0) return false
         remaining -= 1
@@ -98,14 +98,66 @@ private class PaidRetryBudget(private var remaining: Int) {
     }
 }
 
-private fun isRetryableProviderStatus(code: Int): Boolean = code == 429 || code == 503
+internal fun isRetryableProviderStatus(code: Int): Boolean = code == 429 || code == 503
 
 /** 轮询是免费的 GET：只有限流与网关/服务端错误值得再试，其余状态码必须立刻暴露。 */
 private fun isTransientPollStatus(code: Int): Boolean = code == 429 || code in 500..599
 
 /** 图床上传只对限流与网关层瞬时错误重试；4xx 语义错误与 500 属于确定性失败。 */
-private fun isRetryableUploadStatus(code: Int): Boolean =
+internal fun isRetryableUploadStatus(code: Int): Boolean =
     code == 429 || code == 502 || code == 503 || code == 504
+
+internal fun IOException.isPreConnectImageFailure(): Boolean =
+    this is java.net.ConnectException || this is java.net.UnknownHostException ||
+        this is java.net.NoRouteToHostException
+
+internal fun providerRetryBackoffMs(
+    retryAfterMs: Long?,
+    attempt: Int,
+    baseBackoffMs: Long = 1500L
+): Long = retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+    ?: (baseBackoffMs * (1L shl attempt.coerceIn(0, 4)))
+        .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+
+/**
+ * 生图提交仅在明确拒绝（429/503）或建连前失败时按配置预算退避重试，
+ * 避免对结果待核实的付费请求重复提交造成双倍扣费。
+ */
+internal suspend fun postImageSubmissionWithRetry(
+    providerId: String,
+    support: HttpAdapterSupport,
+    circuitBreaker: ProviderCircuitBreaker?,
+    retryBudget: PaidRetryBudget,
+    baseBackoffMs: Long = 1500L,
+    block: suspend () -> HttpCallResult
+): HttpCallResult {
+    val submission = coroutineContext[ModelSubmission]
+    var attempt = 0
+    while (true) {
+        coroutineContext.ensureActive()
+        val resp = try {
+            circuitBreaker.withProviderRequest(providerId, support, block)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ioe: IOException) {
+            if (ioe.isPreConnectImageFailure() && retryBudget.tryConsume()) {
+                submission?.connectionFailedBeforeSend()
+                submission?.prepareRetry()
+                delay(providerRetryBackoffMs(null, attempt, baseBackoffMs))
+                attempt++
+                continue
+            }
+            throw ioe
+        }
+        if (isRetryableProviderStatus(resp.code) && submission?.unresolved != true && retryBudget.tryConsume()) {
+            submission?.prepareRetry()
+            delay(providerRetryBackoffMs(resp.retryAfterMs, attempt, baseBackoffMs))
+            attempt++
+            continue
+        }
+        return resp
+    }
+}
 
 private const val UPLOAD_BASE_BACKOFF_MS = 800L
 
@@ -1027,13 +1079,8 @@ class ImageGenerationService(
         }
     }
 
-    private fun providerBackoffMs(retryAfterMs: Long?, attempt: Int): Long =
-        retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
-            ?: (DASH_POLL_INTERVAL_MS * (1L shl attempt.coerceIn(0, 4)))
-                .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
-
     /**
-     * 蒙版原生编辑同样按 429/503 退避重试，但必须先确认上次提交已被明确拒绝，
+     * 蒙版原生编辑同样按 429/503 或建连前失败退避重试，但必须先确认上次提交已被明确拒绝，
      * 否则可能出现「已接单却再次付费提交」。
      */
     private suspend fun postMultipartForResultWithRetry(
@@ -1042,22 +1089,14 @@ class ImageGenerationService(
         body: MultipartBody,
         providerId: String,
         retryBudget: PaidRetryBudget
-    ): HttpCallResult {
-        val submission = coroutineContext[ModelSubmission]
-        var attempt = 0
-        while (true) {
-            coroutineContext.ensureActive()
-            val resp = circuitBreaker.withProviderRequest(providerId, support) {
-                postMultipartForResult(url, headers, body)
-            }
-            if (isRetryableProviderStatus(resp.code) && submission?.unresolved != true && retryBudget.tryConsume()) {
-                submission?.prepareRetry()
-                delay(providerBackoffMs(resp.retryAfterMs, attempt))
-                attempt++
-                continue
-            }
-            return resp
-        }
+    ): HttpCallResult = postImageSubmissionWithRetry(
+        providerId = providerId,
+        support = support,
+        circuitBreaker = circuitBreaker,
+        retryBudget = retryBudget,
+        baseBackoffMs = DASH_POLL_INTERVAL_MS
+    ) {
+        postMultipartForResult(url, headers, body)
     }
 
     private suspend fun generateViaOpenAiCompatEdit(
@@ -1076,7 +1115,8 @@ class ImageGenerationService(
         val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
         val parent = outputFile.parentFile ?: keyframesDir
         parent.mkdirs()
-        val retryBudget = PaidRetryBudget(MAX_OPENAI_IMAGE_RETRIES)
+        val maxRetries = config.effectiveMaxRetries()
+        val retryBudget = PaidRetryBudget(maxRetries)
         var preparedMask: File? = null
         try {
             val prepared = runCatching {
@@ -1127,7 +1167,7 @@ class ImageGenerationService(
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
-            return decodeOpenAiImageResponse(resp, outputFile, "局部重绘", ".image_edit_")
+            return decodeOpenAiImageResponse(resp, outputFile, "局部重绘", ".image_edit_", maxRetries)
         } finally {
             runCatching { preparedMask?.delete() }
         }
@@ -1137,7 +1177,8 @@ class ImageGenerationService(
         resp: HttpCallResult,
         outputFile: File,
         label: String,
-        tempPrefix: String
+        tempPrefix: String,
+        maxDownloadRetries: Int = ImageModelConfig.DEFAULT_MAX_RETRIES
     ): GeneratedKeyframeResult {
         val respJson = resp.parsedJson as? JsonObject
             ?: throw AdapterException(
@@ -1147,7 +1188,7 @@ class ImageGenerationService(
             )
         val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
         if (imageUrl.isNotBlank()) {
-            downloadImageToFile(imageUrl, outputFile)
+            downloadImageToFile(imageUrl, outputFile, maxDownloadRetries)
             return GeneratedKeyframeResult(
                 localFile = outputFile,
                 remoteUrl = imageUrl,
@@ -1245,7 +1286,8 @@ class ImageGenerationService(
                 }
                 .build()
             val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            val retryBudget = PaidRetryBudget(MAX_OPENAI_IMAGE_RETRIES)
+            val maxRetries = config.effectiveMaxRetries()
+            val retryBudget = PaidRetryBudget(maxRetries)
             val resp = try {
                 postMultipartForResultWithRetry(
                     url = endpoint,
@@ -1262,7 +1304,7 @@ class ImageGenerationService(
                 val detail = if (resp.code in listOf(400, 422)) "参考图直传 /images/edits 被拒绝：$errMsg" else errMsg
                 throw AdapterException(resp.code, detail, resp.body, retryAfterMs = resp.retryAfterMs)
             }
-            return decodeOpenAiImageResponse(resp, outputFile, "参考图直传", ".image_edit_")
+            return decodeOpenAiImageResponse(resp, outputFile, "参考图直传", ".image_edit_", maxRetries)
         } finally {
             tempDownloads.forEach { runCatching { it.delete() } }
         }
@@ -1324,8 +1366,9 @@ class ImageGenerationService(
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
         val providerId = config.providerType.id
+        val maxRetries = config.effectiveMaxRetries()
         // 多参考图 → 单参考图 → 纯文生图三条兼容回退共享同一份额外付费提交预算。
-        val retryBudget = PaidRetryBudget(MAX_OPENAI_IMAGE_RETRIES)
+        val retryBudget = PaidRetryBudget(maxRetries)
         var resp = try {
             postOpenAiImageWithRetry(
                 endpoint,
@@ -1371,7 +1414,7 @@ class ImageGenerationService(
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
 
-        return decodeOpenAiImageResponse(resp, outputFile, "文生图", ".image_")
+        return decodeOpenAiImageResponse(resp, outputFile, "文生图", ".image_", maxRetries)
     }
 
     private suspend fun generateViaDashScopeWanx(
@@ -1423,24 +1466,17 @@ class ImageGenerationService(
             "X-DashScope-Async" to "enable"
         )
         val providerId = config.providerType.id
+        val maxRetries = config.effectiveMaxRetries()
         // 两条兼容 body 共享同一份额外付费提交预算，避免限流重试在回退分支上叠加。
-        val submitBudget = PaidRetryBudget(MAX_DASH_SUBMIT_RETRIES)
-        suspend fun postDashSubmit(body: String): HttpCallResult {
-            val submission = coroutineContext[ModelSubmission]
-            var attempt = 0
-            while (true) {
-                coroutineContext.ensureActive()
-                val resp = circuitBreaker.withProviderRequest(providerId, support) {
-                    support.postJson(submitEndpoint, body, submitHeaders)
-                }
-                if (isRetryableProviderStatus(resp.code) && submission?.unresolved != true && submitBudget.tryConsume()) {
-                    submission?.prepareRetry()
-                    delay(providerBackoffMs(resp.retryAfterMs, attempt))
-                    attempt++
-                    continue
-                }
-                return resp
-            }
+        val submitBudget = PaidRetryBudget(maxRetries)
+        suspend fun postDashSubmit(body: String): HttpCallResult = postImageSubmissionWithRetry(
+            providerId = providerId,
+            support = support,
+            circuitBreaker = circuitBreaker,
+            retryBudget = submitBudget,
+            baseBackoffMs = DASH_POLL_INTERVAL_MS
+        ) {
+            support.postJson(submitEndpoint, body, submitHeaders)
         }
         var submitResp = try {
             postDashSubmit(buildDashBody(includeMultiRefImages = true))
@@ -1478,7 +1514,8 @@ class ImageGenerationService(
             taskId = taskId,
             authHeader = authHeader,
             outputFile = outputFile,
-            taskLabel = "通义万相文生图"
+            taskLabel = "通义万相文生图",
+            maxDownloadRetries = maxRetries
         )
     }
 
@@ -1559,26 +1596,20 @@ class ImageGenerationService(
             "X-DashScope-Async" to "enable"
         )
         val providerId = config.providerType.id
-        val submitBudget = PaidRetryBudget(MAX_DASH_SUBMIT_RETRIES)
-        val submission = coroutineContext[ModelSubmission]
-        var attempt = 0
-        var submitResp: HttpCallResult
-        while (true) {
-            coroutineContext.ensureActive()
-            submitResp = try {
-                circuitBreaker.withProviderRequest(providerId, support) {
-                    support.postJson(submitEndpoint, bodyJson, submitHeaders)
-                }
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "通义万相局部重绘接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
+        val maxRetries = config.effectiveMaxRetries()
+        val submitBudget = PaidRetryBudget(maxRetries)
+        val submitResp = try {
+            postImageSubmissionWithRetry(
+                providerId = providerId,
+                support = support,
+                circuitBreaker = circuitBreaker,
+                retryBudget = submitBudget,
+                baseBackoffMs = DASH_POLL_INTERVAL_MS
+            ) {
+                support.postJson(submitEndpoint, bodyJson, submitHeaders)
             }
-            if (isRetryableProviderStatus(submitResp.code) && submission?.unresolved != true && submitBudget.tryConsume()) {
-                submission?.prepareRetry()
-                delay(providerBackoffMs(submitResp.retryAfterMs, attempt))
-                attempt++
-                continue
-            }
-            break
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "通义万相局部重绘接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
         }
         if (!submitResp.isSuccessful) {
             if (submitResp.code in listOf(400, 404, 405, 422, 501)) {
@@ -1604,7 +1635,8 @@ class ImageGenerationService(
             taskId = taskId,
             authHeader = authHeader,
             outputFile = outputFile,
-            taskLabel = "通义万相局部重绘"
+            taskLabel = "通义万相局部重绘",
+            maxDownloadRetries = maxRetries
         )
     }
 
@@ -1613,7 +1645,8 @@ class ImageGenerationService(
         taskId: String,
         authHeader: String,
         outputFile: File,
-        taskLabel: String = "通义万相文生图"
+        taskLabel: String = "通义万相文生图",
+        maxDownloadRetries: Int = ImageModelConfig.DEFAULT_MAX_RETRIES
     ): GeneratedKeyframeResult {
         val pollUrl = "$root/api/v1/tasks/$taskId"
         val pollHeaders = mapOf("Authorization" to authHeader)
@@ -1634,13 +1667,13 @@ class ImageGenerationService(
                     )
                 }
                 transientPollFailures++
-                delay(providerBackoffMs(null, transientPollFailures - 1))
+                delay(providerRetryBackoffMs(null, transientPollFailures - 1, DASH_POLL_INTERVAL_MS))
                 return@repeat
             }
             if (!pollResp.isSuccessful) {
                 if (isTransientPollStatus(pollResp.code) && transientPollFailures < MAX_DASH_POLL_TRANSIENT_RETRIES) {
                     transientPollFailures++
-                    delay(providerBackoffMs(pollResp.retryAfterMs, transientPollFailures - 1))
+                    delay(providerRetryBackoffMs(pollResp.retryAfterMs, transientPollFailures - 1, DASH_POLL_INTERVAL_MS))
                     return@repeat
                 }
                 throw AdapterException(
@@ -1676,7 +1709,7 @@ class ImageGenerationService(
                             redactSensitiveText(pollResp.body)
                         )
                     }
-                    downloadImageToFile(imageUrl, outputFile)
+                    downloadImageToFile(imageUrl, outputFile, maxDownloadRetries)
                     return GeneratedKeyframeResult(
                         localFile = outputFile,
                         remoteUrl = imageUrl,
@@ -1712,22 +1745,14 @@ class ImageGenerationService(
         headers: Map<String, String>,
         retryBudget: PaidRetryBudget,
         providerId: String = ImageProviderType.OPENAI_COMPAT.id
-    ): HttpCallResult {
-        val submission = coroutineContext[ModelSubmission]
-        var attempt = 0
-        while (true) {
-            coroutineContext.ensureActive()
-            val resp = circuitBreaker.withProviderRequest(providerId, support) {
-                support.postJson(endpoint, bodyJson, headers)
-            }
-            if (isRetryableProviderStatus(resp.code) && submission?.unresolved != true && retryBudget.tryConsume()) {
-                submission?.prepareRetry()
-                delay(providerBackoffMs(resp.retryAfterMs, attempt))
-                attempt++
-                continue
-            }
-            return resp
-        }
+    ): HttpCallResult = postImageSubmissionWithRetry(
+        providerId = providerId,
+        support = support,
+        circuitBreaker = circuitBreaker,
+        retryBudget = retryBudget,
+        baseBackoffMs = DASH_POLL_INTERVAL_MS
+    ) {
+        support.postJson(endpoint, bodyJson, headers)
     }
 
     private suspend fun getDashScopePollWithRateLimitRetry(
@@ -1757,7 +1782,11 @@ class ImageGenerationService(
         }
     }
 
-    private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
+    private suspend fun downloadImageToFile(
+        url: String,
+        outputFile: File,
+        maxRetries: Int = ImageModelConfig.DEFAULT_MAX_RETRIES
+    ) = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
         if (!isValidHttpUrl(trimmedUrl)) {
             throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
@@ -1768,7 +1797,8 @@ class ImageGenerationService(
             throw AdapterException(0, "关键帧图片下载地址格式无效")
         }
         outputFile.parentFile?.mkdirs()
-        for (attempt in 0..2) {
+        val retries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+        for (attempt in 0..retries) {
             coroutineContext.ensureActive()
             val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
             try {
@@ -1793,7 +1823,7 @@ class ImageGenerationService(
                     is AdapterException -> error.httpCode == 408 || error.httpCode == 429 || error.httpCode in 500..599
                     else -> false
                 }
-                if (!retryable || attempt == 2) throw error
+                if (!retryable || attempt == retries) throw error
             } finally {
                 tmpFile.delete()
             }
@@ -2259,8 +2289,6 @@ class ImageGenerationService(
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
         private const val MAX_RATE_LIMIT_RETRIES = 6
-        private const val MAX_OPENAI_IMAGE_RETRIES = 3
-        private const val MAX_DASH_SUBMIT_RETRIES = 2
         private const val MAX_DASH_POLL_TRANSIENT_RETRIES = 3
     }
 }

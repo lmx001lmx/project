@@ -129,7 +129,12 @@ class ComfyUiImageClient(
         }.toString()
 
         return withRedactedErrors(config.apiKey) {
-            val submitResp = circuitBreaker.withProviderRequest(ImageProviderType.COMFYUI.id, support) {
+            val submitResp = postImageSubmissionWithRetry(
+                providerId = ImageProviderType.COMFYUI.id,
+                support = support,
+                circuitBreaker = circuitBreaker,
+                retryBudget = PaidRetryBudget(config.effectiveMaxRetries())
+            ) {
                 support.postJson("$base/prompt", payload, headers, sameOriginOnly = true)
             }
             if (!submitResp.isSuccessful) {
@@ -161,7 +166,7 @@ class ComfyUiImageClient(
                 throw ce
             }
 
-            downloadOutputImage(base, headers, outputRef, outputFile)
+            downloadOutputImage(base, headers, outputRef, outputFile, maxRetries = config.effectiveMaxRetries())
             val notice = buildString {
                 if (compiled.appliedFeatures.isNotEmpty()) {
                     append("ComfyUI: ${compiled.appliedFeatures.joinToString(", ")}")
@@ -275,7 +280,8 @@ class ComfyUiImageClient(
         base: String,
         headers: Map<String, String>,
         ref: OutputImageRef,
-        outputFile: File
+        outputFile: File,
+        maxRetries: Int = ImageModelConfig.DEFAULT_MAX_RETRIES
     ) = withContext(Dispatchers.IO) {
         val viewUrl = base.toHttpUrlOrNull()!!.newBuilder()
             .addPathSegment("view")
@@ -284,27 +290,43 @@ class ComfyUiImageClient(
             .addQueryParameter("type", ref.type)
             .build()
         outputFile.parentFile?.mkdirs()
-        val tmp = File.createTempFile(".comfy_", ".tmp", outputFile.parentFile)
-        try {
-            val request = support.sameOriginRequestBuilder(viewUrl.toString())
-                .get()
-                .apply { headers.forEach { (k, v) -> header(k, v) } }
-                .build()
-            support.executeCancellable(request, support.httpClient) { resp ->
-                if (!resp.isSuccessful) {
-                    throw AdapterException(resp.code, "ComfyUI 下载成图失败 HTTP ${resp.code}")
+        val retries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+        for (attempt in 0..retries) {
+            coroutineContext.ensureActive()
+            val tmp = File.createTempFile(".comfy_", ".tmp", outputFile.parentFile)
+            try {
+                val request = support.sameOriginRequestBuilder(viewUrl.toString())
+                    .get()
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+                support.executeCancellable(request, support.httpClient) { resp ->
+                    if (!resp.isSuccessful) {
+                        throw AdapterException(resp.code, "ComfyUI 下载成图失败 HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw AdapterException(resp.code, "ComfyUI 成图响应为空")
+                    if (tmp.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
+                        throw AdapterException(resp.code, "ComfyUI 成图字节为空")
+                    }
                 }
-                val body = resp.body ?: throw AdapterException(resp.code, "ComfyUI 成图响应为空")
-                if (tmp.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
-                    throw AdapterException(resp.code, "ComfyUI 成图字节为空")
+                if (com.huangguo.drama.comic.ComicExporter.imageExtension(tmp) == null) {
+                    throw AdapterException(200, "ComfyUI 返回的成图不是有效的 PNG/JPG/WEBP 图片")
                 }
+                moveFileAtomically(tmp, outputFile)
+                return@withContext
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                val retryable = when (error) {
+                    is ResponseTooLargeException -> false
+                    is IOException -> true
+                    is AdapterException -> error.httpCode == 408 || error.httpCode == 429 || error.httpCode in 500..599
+                    else -> false
+                }
+                if (!retryable || attempt == retries) throw error
+            } finally {
+                tmp.delete()
             }
-            if (com.huangguo.drama.comic.ComicExporter.imageExtension(tmp) == null) {
-                throw AdapterException(200, "ComfyUI 返回的成图不是有效的 PNG/JPG/WEBP 图片")
-            }
-            moveFileAtomically(tmp, outputFile)
-        } finally {
-            tmp.delete()
+            delay(500L * (attempt + 1))
         }
     }
 

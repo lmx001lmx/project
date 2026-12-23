@@ -1385,8 +1385,7 @@ class NovelAgentComicToolExecutor(
                 sceneReferenceMap = creationContext.sceneReferenceMap,
                 characterAppearanceAnchors = creationContext.characterAppearanceAnchors,
                 qualityGate = effectiveGate, qualityLlmProfile = visionSlot?.first, qualityApiKey = visionSlot?.second.orEmpty(),
-                referenceContext = ComicRenderReferenceContext.from(creationContext),
-                maxConcurrency = maxConcurrency
+                referenceContext = ComicRenderReferenceContext.from(creationContext)
             )
             val oldIds = target.candidates.map { it.id }.toSet()
             val fresh = updated.panels.single { it.id == target.id }.candidates.filterNot { it.id in oldIds }

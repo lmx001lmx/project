@@ -71,6 +71,7 @@ import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Job
@@ -119,6 +120,9 @@ internal fun AgentModelProfileEditorDialog(
     var manualCompactionMaxCharsText by rememberSaveable(editorId) {
         mutableStateOf((seed?.manualCompactionMaxChars ?: CompactionConfig().maxTotalChars).toString())
     }
+    var maxRetriesText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.maxRetries?.toString().orEmpty())
+    }
     var showAdvanced by rememberSaveable(editorId) { mutableStateOf(false) }
     var providerMenuExpanded by rememberSaveable(editorId) { mutableStateOf(false) }
 
@@ -164,6 +168,13 @@ internal fun AgentModelProfileEditorDialog(
         (parsedMaxTokens == null || parsedMaxTokens <= 0)
     val parsedManualCompactionMaxChars = manualCompactionMaxCharsText.trim().toIntOrNull()
     val isManualCompactionInvalid = parsedManualCompactionMaxChars == null || parsedManualCompactionMaxChars <= 0
+    val showImageRetryField = boundSlots.isEmpty() ||
+        AgentModelSlot.IMAGE in boundSlots ||
+        providerKind == AgentProviderKind.COMFYUI ||
+        seed?.maxRetries != null
+    val parsedMaxRetries = maxRetriesText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+    val isMaxRetriesOutOfRange = showImageRetryField && maxRetriesText.isNotBlank() &&
+        (parsedMaxRetries == null || parsedMaxRetries !in 0..ImageModelConfig.MAX_RETRIES_LIMIT)
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -174,7 +185,8 @@ internal fun AgentModelProfileEditorDialog(
         !isTimeoutOutOfRange &&
         !isTempOutOfRange &&
         !isMaxTokensOutOfRange &&
-        !isManualCompactionInvalid
+        !isManualCompactionInvalid &&
+        !isMaxRetriesOutOfRange
 
     val effectiveAlias = rememberSaveable(editorId, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
@@ -651,6 +663,27 @@ internal fun AgentModelProfileEditorDialog(
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("agentManualCompactionMaxCharsInput")
                             )
+                            if (showImageRetryField) {
+                                OutlinedTextField(
+                                    value = maxRetriesText,
+                                    onValueChange = { maxRetriesText = it },
+                                    label = { Text("生图重试次数 (0-${ImageModelConfig.MAX_RETRIES_LIMIT}，留空跟随全局)") },
+                                    singleLine = true,
+                                    isError = isMaxRetriesOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    supportingText = {
+                                        Text(
+                                            if (isMaxRetriesOutOfRange) {
+                                                "请输入 0-${ImageModelConfig.MAX_RETRIES_LIMIT} 的整数，或留空跟随全局生图配置"
+                                            } else {
+                                                "仅用于生图模型：对 429、503、建连前失败及图片下载抖动退避重试"
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("agentImageMaxRetriesInput")
+                                )
+                            }
                         }
                     }
                 }
@@ -686,7 +719,12 @@ internal fun AgentModelProfileEditorDialog(
                                 maxTokens = parsedMaxTokens?.takeIf { it > 0 } ?: 0,
                                 thinkingEnabled = thinkingEnabled,
                                 thinkingEffort = thinkingEffort,
-                                manualCompactionMaxChars = parsedManualCompactionMaxChars ?: CompactionConfig().maxTotalChars
+                                manualCompactionMaxChars = parsedManualCompactionMaxChars ?: CompactionConfig().maxTotalChars,
+                                maxRetries = if (showImageRetryField) {
+                                    parsedMaxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+                                } else {
+                                    seed?.maxRetries
+                                }
                             )
                             val keyToSave = when {
                                 !isRemoteEndpoint -> null

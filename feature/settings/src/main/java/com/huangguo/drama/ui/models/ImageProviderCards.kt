@@ -95,6 +95,9 @@ internal fun ImageModelConfigCard(
     var maxReferenceImages by draftMemory.state("image.maxReferenceImages", imageConfig) {
         imageConfig.maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
     }
+    var maxRetries by draftMemory.state("image.maxRetries", imageConfig) {
+        imageConfig.effectiveMaxRetries()
+    }
     var imgSize by draftMemory.state("image.size", imageConfig) { imageConfig.size.ifBlank { "720x1280" } }
     var comfyUi by draftMemory.state("image.comfyUi", imageConfig) { imageConfig.comfyUi }
     var costPerCallText by draftMemory.state("image.costPerCall", imageConfig) {
@@ -119,7 +122,8 @@ internal fun ImageModelConfigCard(
             maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
         } else {
             ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
-        }
+        },
+        maxRetries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
     )
 
     val imageReadyBadge = when {
@@ -409,6 +413,39 @@ internal fun ImageModelConfigCard(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+        if (imgProvider != ImageProviderType.LOCAL_KEYFRAME) {
+            Text(
+                text = "失败自动重试次数（${maxRetries} 次）",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                (0..ImageModelConfig.MAX_RETRIES_LIMIT).forEach { count ->
+                    val selected = maxRetries == count
+                    Text(
+                        text = if (count == 0) "不重试" else "${count} 次",
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { maxRetries = count }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Text(
+                text = "仅对 429 限流、503 繁忙、建连前网络失败及图片下载抖动退避重试（不会重复提交结果未决的付费请求）。",
+                fontSize = 11.sp,
+                color = HuangguoColors.TextMuted
+            )
         }
         MangoGradientButton(
             text = "保存绘图配置",

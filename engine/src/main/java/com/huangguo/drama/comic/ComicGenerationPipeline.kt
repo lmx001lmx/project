@@ -15,14 +15,12 @@ import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ModelSubmission
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageProviderType
 import kotlinx.coroutines.NonCancellable
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import java.io.IOException
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -835,8 +833,7 @@ class ComicGenerationPipeline(
         qualityApiKey: String = "",
         expectedChapter: ComicChapter? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
-        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
-        maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY
+        referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext()
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val count = candidateCount.coerceIn(2, 4)
@@ -898,109 +895,60 @@ class ComicGenerationPipeline(
                     qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED,
                     summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"))
             }.toMutableMap()
-            val checkpointMutex = Mutex()
-            suspend fun checkpoint(index: Int, candidate: ComicPanelCandidate, source: File? = null) =
-                withContext(NonCancellable) {
-                    checkpointMutex.withLock {
-                        withContext(Dispatchers.IO) {
-                            withComicCheckpoint("漫画候选图") {
-                                val digest = source?.let { ComicPublishManifest.sha256Hex(it) }
-                                    ?: savedByIndex.getValue(index).imageDigest
-                                savedByIndex[index] = PaidCandidate(candidate, digest)
-                                val manifest = CandidateResumeCheckpoint(
-                                    candRequestDigest, reviewDigest, rootSeed, savedByIndex.toMap()
-                                )
-                                comicStore.withCheckpointOwner(task) {
-                                    if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
-                                        source.inputStream().use { it.copyTo(sink) }
-                                    }
-                                    resumeManifestFile.writePaidCheckpoint(Json.encodeToString(manifest))
-                                }
-                            }
-                        }
-                    }
-                }
-
-            val cachedByIndex = savedByIndex.toMap()
-            val generationFailure = AtomicReference<Exception?>()
-            val generationSemaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
-            val hasUncachedCandidates = (0 until count).any { cachedByIndex[it] == null }
-            val candidateReferences = if (!hasUncachedCandidates || useLocalAssets) references else
-                uploads.resolveAll(references, expectedDigests = referenceDigests) {
-                    comicStore.verifyPanel(task, original)
-                }
-            val candidateByIndex = coroutineScope {
-                (0 until count).map { index ->
-                    async {
-                        currentCoroutineContext().ensureActive()
-                        comicStore.verifyPanel(task, original)
-                        val cachedCand = cachedByIndex[index]?.candidate?.copy(drawnStyle = template.drawnStyle)
-                        // A vision error keeps its paid image but needs another review; all other saved
-                        // images can skip generation, even when their review needs to resume.
-                        if (cachedCand != null) {
-                            index to cachedCand
-                        } else {
-                            generationSemaphore.withPermit {
-                                if (generationFailure.get() != null) {
-                                    index to null
-                                } else {
-                                    val candSeed = rootSeed + (index + 1) * 97L
-                                    val draftPanel = template.copy(seed = candSeed)
-                                    try {
-                                        val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${index + 1}"
-                                        val target = File(dir, "cand_${candRequestDigest}_$id.png")
-                                        val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                                            ?: when (config.providerType) {
-                                                ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
-                                                ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
-                                                else -> 0.15
-                                            }
-                                        val generated = remoteCall(
-                                            projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
-                                            amount, panelId, index + 1, config, action = "COMIC_CANDIDATE",
-                                            verifyTarget = { comicStore.verifyPanel(task, original) }
-                                        ) {
-                                            suspend fun invoke() = invokePanelGenerator(
-                                                draftPanel, chapter.artStyle, candidateReferences, bindings, target, candSeed
-                                            )
-                                            if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
-                                        }
-                                        check(ComicExporter.isDecodableImage(generated)) {
-                                            "第 ${index + 1} 张候选图无法解码"
-                                        }
-                                        // Persist each paid image before the separately billed inspection can pause or fail.
-                                        val candidate = ComicPanelCandidate(
-                                            id, File(resumeDir, target.name).absolutePath, seed = candSeed,
-                                            drawnStyle = template.drawnStyle,
-                                            summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"
-                                        )
-                                        checkpoint(index, candidate, generated)
-                                        index to candidate
-                                    } catch (stop: CancellationException) {
-                                        throw stop
-                                    } catch (error: Exception) {
-                                        generationFailure.compareAndSet(null, error)
-                                        index to null
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }.awaitAll().mapNotNull { (index, candidate) -> candidate?.let { index to it } }.toMap()
-            }
-            generationFailure.get()?.let { throw it }
-
             val results = mutableListOf<ComicPanelCandidate>()
+            suspend fun checkpoint(index: Int, candidate: ComicPanelCandidate, source: File? = null) =
+                withContext(NonCancellable + Dispatchers.IO) {
+                    withComicCheckpoint("漫画候选图") {
+                        val digest = source?.let { ComicPublishManifest.sha256Hex(it) } ?: savedByIndex.getValue(index).imageDigest
+                        savedByIndex[index] = PaidCandidate(candidate, digest)
+                        val manifest = CandidateResumeCheckpoint(candRequestDigest, reviewDigest, rootSeed, savedByIndex.toMap())
+                        comicStore.withCheckpointOwner(task) {
+                            if (source != null) ComicExporter.writeFileAtomically(File(candidate.imagePath)) { sink ->
+                                source.inputStream().use { it.copyTo(sink) }
+                            }
+                            resumeManifestFile.writePaidCheckpoint(Json.encodeToString(manifest))
+                        }
+                    }
+                }
             for (i in 0 until count) {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
-                val candidate = checkNotNull(candidateByIndex[i]) { "第 ${i + 1} 张候选图未生成" }
+                val cachedCand = savedByIndex[i]?.candidate?.copy(drawnStyle = template.drawnStyle)
+                // An exceptional review is unfinished, unlike a conclusive local/vision result.
+                // Resume that review against the saved paid image instead of committing it unchecked.
+                if (cachedCand != null && cachedCand.qualityStatus != ComicQualityStatus.VISION_ERROR &&
+                    (qualityGate == null || cachedCand.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
+                    results += cachedCand
+                    continue
+                }
                 val candSeed = rootSeed + (i + 1) * 97L
                 val draftPanel = template.copy(seed = candSeed)
-                if (candidate.qualityStatus != ComicQualityStatus.VISION_ERROR &&
-                    (qualityGate == null || candidate.qualityStatus != ComicQualityStatus.NOT_CHECKED)) {
-                    results += candidate
-                    continue
+                val candidate = cachedCand ?: run {
+                    val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${i + 1}"
+                    val target = File(dir, "cand_${candRequestDigest}_$id.png")
+                    val refs = if (useLocalAssets) references else uploads.resolveAll(references, expectedDigests = referenceDigests) {
+                        comicStore.verifyPanel(task, original)
+                    }
+                    val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
+                        ?: when (config.providerType) {
+                            ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
+                            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+                            else -> 0.15
+                        }
+                    val generated = remoteCall(
+                        projectId, chapterId, "IMAGE", config?.modelName ?: "comic",
+                        amount, panelId, i + 1, config, action = "COMIC_CANDIDATE",
+                        verifyTarget = { comicStore.verifyPanel(task, original) }
+                    ) {
+                        suspend fun invoke() = invokePanelGenerator(draftPanel, chapter.artStyle, refs, bindings, target, candSeed)
+                        if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
+                    }
+                    check(ComicExporter.isDecodableImage(generated)) { "第 ${i + 1} 张候选图无法解码" }
+                    // Persist the paid image before the separately billed inspection can pause or fail.
+                    ComicPanelCandidate(id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                        drawnStyle = template.drawnStyle,
+                        summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检")
+                        .also { checkpoint(i, it, generated) }
                 }
                 if (qualityGate == null) {
                     results += candidate

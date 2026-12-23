@@ -50,7 +50,9 @@ data class ImageModelConfig(
     /** Send OpenAI-compatible reference images directly as multipart files to /images/edits (no image host needed). */
     val useEditsDirectUpload: Boolean = false,
     /** Configurable reference image cap (0..10) when [useEditsDirectUpload] is enabled for OPENAI_COMPAT. */
-    val maxReferenceImages: Int = DEFAULT_CLOUD_REFERENCE_LIMIT
+    val maxReferenceImages: Int = DEFAULT_CLOUD_REFERENCE_LIMIT,
+    /** Configurable retry count (0..10) for retryable image generation failures. */
+    val maxRetries: Int = DEFAULT_MAX_RETRIES
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
@@ -73,9 +75,13 @@ data class ImageModelConfig(
         ImageProviderType.DASHSCOPE_WANX_IMG -> DEFAULT_CLOUD_REFERENCE_LIMIT
     }
 
+    fun effectiveMaxRetries(): Int = maxRetries.coerceIn(0, MAX_RETRIES_LIMIT)
+
     companion object {
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
+        const val DEFAULT_MAX_RETRIES: Int = 3
+        const val MAX_RETRIES_LIMIT: Int = 10
     }
 }
 
