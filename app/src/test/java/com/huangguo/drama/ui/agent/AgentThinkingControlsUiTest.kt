@@ -103,14 +103,14 @@ class AgentThinkingControlsUiTest {
         }
 
         openDirectorEditor()
-        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(editorText("高级参数（并发 2 路 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
         compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assert(hasText("8192") and hasSetTextAction()).performTextClearance()
         compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 1 }
         assertEquals(0, savedProfiles.single().maxTokens)
 
         openDirectorEditor()
-        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(editorText("高级参数（并发 2 路 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
         compose.onNode(hasTestTag("agentMaxTokensInput")).performScrollTo().assert(hasText("") and hasSetTextAction()).performTextInput("1000000")
         compose.onNode(editorText("保存配置")).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { savedProfiles.size == 2 }
@@ -139,7 +139,7 @@ class AgentThinkingControlsUiTest {
         }
 
         openDirectorEditor()
-        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(editorText("高级参数（并发 2 路 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
         val input = compose.onNode(hasTestTag("agentManualCompactionMaxCharsInput"))
         input.performScrollTo().assert(hasText("48000") and hasSetTextAction()).performTextClearance()
         compose.onNode(editorText("保存配置")).assertIsNotEnabled()
@@ -155,7 +155,7 @@ class AgentThinkingControlsUiTest {
         assertEquals(customGatewayProfile.maxTokens, savedProfile?.maxTokens)
 
         openDirectorEditor()
-        compose.onNode(editorText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
+        compose.onNode(editorText("高级参数（并发 2 路 / RPM / 超时 / 温度 / Max Tokens）")).performScrollTo().performClick()
         compose.onNode(hasTestTag("agentManualCompactionMaxCharsInput")).performScrollTo()
             .assert(hasText("240000") and hasSetTextAction())
     }

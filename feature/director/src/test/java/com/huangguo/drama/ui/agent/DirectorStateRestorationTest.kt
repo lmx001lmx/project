@@ -164,7 +164,7 @@ class DirectorStateRestorationTest {
         composeRule.onNodeWithText("API Key").performScrollTo().performTextReplacement("test-draft-key")
         composeRule.onNodeWithText("模型 ID（如 gpt-5 / claude-sonnet-4-5 / gemini-2.5-pro）")
             .performScrollTo().performTextReplacement("test-model")
-        composeRule.onNodeWithText("高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）")
+        composeRule.onNodeWithText("高级参数（并发 2 路 / RPM / 超时 / 温度 / Max Tokens）")
             .performScrollTo().performClick()
         composeRule.onNodeWithTag("agentMaxTokensInput").performScrollTo().performTextReplacement("24576")
         composeRule.onNodeWithTag("agentManualCompactionMaxCharsInput").performScrollTo()
