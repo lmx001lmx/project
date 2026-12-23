@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,6 +33,17 @@ import java.io.IOException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
+
+internal const val DEFAULT_OKHTTP_MAX_REQUESTS: Int = 64
+internal const val DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST: Int = 16
+
+internal fun createHighConcurrencyOkHttpDispatcher(
+    maxRequests: Int = DEFAULT_OKHTTP_MAX_REQUESTS,
+    maxRequestsPerHost: Int = DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST
+): Dispatcher = Dispatcher().apply {
+    this.maxRequests = maxRequests.coerceAtLeast(1)
+    this.maxRequestsPerHost = maxRequestsPerHost.coerceIn(1, this.maxRequests)
+}
 
 object SecretRedactor {
     private const val REDACTED = "[REDACTED]"

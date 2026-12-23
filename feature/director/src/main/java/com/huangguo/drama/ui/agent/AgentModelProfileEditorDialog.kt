@@ -560,7 +560,7 @@ internal fun AgentModelProfileEditorDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）",
+                            text = "高级参数（并发 ${maxConcurrencyText.trim().ifBlank { "2" }} 路 / RPM / 超时 / 温度 / Max Tokens）",
                             color = HuangguoColors.TextSecondary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,

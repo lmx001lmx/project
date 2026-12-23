@@ -291,12 +291,8 @@ internal fun StudioRouteContent(
             onBatchGenerateEpisode = { epId ->
                 val epShots = shots.filter { it.episodeId == epId && it.id !in status.lockedShotIds }
                 val targets = epShots.filter { it.keyframeLocalPath.isBlank() }.ifEmpty { epShots }
-                var ok = 0
-                var fail = 0
-                for (shot in targets) {
-                    if (repository.generateShotKeyframe(shot.id).isSuccess) ok++ else fail++
-                }
-                ok to fail
+                val result = repository.batchGenerateShotKeyframes(targets.map { it.id })
+                result.successCount to result.failureCount
             },
             onGoToModelHub = onGoToModelHub,
             scenes = scenes,
@@ -331,15 +327,10 @@ internal fun StudioRouteContent(
             onRetryFailedShots = { epId ->
                 runCatchingCancellable {
                     val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED }
-                    var retried = 0
-                    var lastError: Throwable? = null
-                    for (shot in failedShots) {
-                        repository.generateShotKeyframe(shot.id)
-                            .onSuccess { retried++ }
-                            .onFailure { lastError = it }
-                    }
-                    if (retried == 0 && lastError != null) throw lastError!!
-                    retried
+                    val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id })
+                    val lastError = result.lastError
+                    if (result.successCount == 0 && lastError != null) throw lastError
+                    result.successCount
                 }
             },
             onImportNovelFile = { projId, file ->

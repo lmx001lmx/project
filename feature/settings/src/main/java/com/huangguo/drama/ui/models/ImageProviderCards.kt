@@ -98,6 +98,9 @@ internal fun ImageModelConfigCard(
     var maxRetries by draftMemory.state("image.maxRetries", imageConfig) {
         imageConfig.effectiveMaxRetries()
     }
+    var maxConcurrency by draftMemory.state("image.maxConcurrency", imageConfig) {
+        imageConfig.effectiveMaxConcurrency()
+    }
     var imgSize by draftMemory.state("image.size", imageConfig) { imageConfig.size.ifBlank { "720x1280" } }
     var comfyUi by draftMemory.state("image.comfyUi", imageConfig) { imageConfig.comfyUi }
     var costPerCallText by draftMemory.state("image.costPerCall", imageConfig) {
@@ -123,7 +126,8 @@ internal fun ImageModelConfigCard(
         } else {
             ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
         },
-        maxRetries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+        maxRetries = maxRetries.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT),
+        maxConcurrency = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
     )
 
     val imageReadyBadge = when {
@@ -415,6 +419,37 @@ internal fun ImageModelConfigCard(
             }
         }
         if (imgProvider != ImageProviderType.LOCAL_KEYFRAME) {
+            Text(
+                text = "最大并发数（${maxConcurrency} 路）",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                (1..ImageModelConfig.MAX_CONCURRENCY_LIMIT).forEach { count ->
+                    val selected = maxConcurrency == count
+                    Text(
+                        text = if (count == 1) "1 (串行)" else "${count} 路",
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { maxConcurrency = count }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Text(
+                text = "批量分镜、失败重试、角色场景定妆及漫画分格绘制同时发出的最大请求数（默认 2，最高 8；保存后会同步到导演绘图槽位）。",
+                fontSize = 11.sp,
+                color = HuangguoColors.TextMuted
+            )
             Text(
                 text = "失败自动重试次数（${maxRetries} 次）",
                 color = HuangguoColors.TextSecondary,

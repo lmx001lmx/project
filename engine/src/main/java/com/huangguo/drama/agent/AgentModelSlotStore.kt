@@ -430,6 +430,28 @@ class AgentModelSlotStore(
         }
     }
 
+    suspend fun syncImageSlotMaxConcurrency(maxConcurrency: Int) {
+        val target = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+        awaitBootstrap()
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = readPersistedStoreBlocking()
+                if (registryCorrupted) return@withContext
+                val assignedId = current.registry.assignments[AgentModelSlot.IMAGE]?.trim().orEmpty()
+                if (assignedId.isEmpty()) return@withContext
+                val idx = current.registry.profiles.indexOfFirst { it.id == assignedId }
+                if (idx < 0) return@withContext
+                val existing = current.registry.profiles[idx]
+                if (existing.maxConcurrency == target) return@withContext
+                val updatedProfiles = current.registry.profiles.toMutableList()
+                updatedProfiles[idx] = existing.copy(maxConcurrency = target)
+                val updatedRegistry = current.registry.copy(profiles = updatedProfiles)
+                writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
+                _registryState.value = updatedRegistry
+            }
+        }
+    }
+
     fun resolveProfile(slot: AgentModelSlot): AgentModelProfile? =
         _registryState.value.profileFor(slot)
 
@@ -587,7 +609,7 @@ class AgentModelSlotStore(
                     baseUrl = imageCfg.baseUrl.ifBlank { imageCfg.providerType.defaultBaseUrl },
                     modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
                     apiKeyAlias = ALIAS_IMAGE_KEY,
-                    maxConcurrency = 2,
+                    maxConcurrency = imageCfg.effectiveMaxConcurrency(),
                     rpmLimit = 20,
                     timeoutSec = 120
                 )
@@ -719,7 +741,7 @@ class AgentModelSlotStore(
     suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore) {
         val config = executionConfig(secureConfigStore, inheritMatchingKeys = true)
         config.script?.let { secureConfigStore.saveLlmConfig(it) }
-        config.image?.let { secureConfigStore.saveImageConfig(it) }
+        config.image?.let { secureConfigStore.saveImageConfig(it, syncToAgentSlots = false) }
     }
 
     suspend fun <T> withExecutionConfig(secureConfigStore: SecureConfigStore, block: suspend () -> T): T {
@@ -777,7 +799,8 @@ class AgentModelSlotStore(
                 modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
                 apiKey = resolvedKey,
                 maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
-                    ?: existingImg.maxRetries
+                    ?: existingImg.maxRetries,
+                maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
             )
         }
 

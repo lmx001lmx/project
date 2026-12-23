@@ -52,7 +52,9 @@ data class ImageModelConfig(
     /** Configurable reference image cap (0..10) when [useEditsDirectUpload] is enabled for OPENAI_COMPAT. */
     val maxReferenceImages: Int = DEFAULT_CLOUD_REFERENCE_LIMIT,
     /** Configurable retry count (0..10) for retryable image generation failures. */
-    val maxRetries: Int = DEFAULT_MAX_RETRIES
+    val maxRetries: Int = DEFAULT_MAX_RETRIES,
+    /** Configurable max concurrent image generation requests (1..8). */
+    val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
@@ -77,11 +79,15 @@ data class ImageModelConfig(
 
     fun effectiveMaxRetries(): Int = maxRetries.coerceIn(0, MAX_RETRIES_LIMIT)
 
+    fun effectiveMaxConcurrency(): Int = maxConcurrency.coerceIn(1, MAX_CONCURRENCY_LIMIT)
+
     companion object {
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
         const val DEFAULT_MAX_RETRIES: Int = 3
         const val MAX_RETRIES_LIMIT: Int = 10
+        const val DEFAULT_MAX_CONCURRENCY: Int = 2
+        const val MAX_CONCURRENCY_LIMIT: Int = 8
     }
 }
 

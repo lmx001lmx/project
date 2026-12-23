@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.media.moveFileAtomically
@@ -79,9 +80,11 @@ class ComfyUiImageClient(
             else -> "image/png"
         }
         val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "ref.png" }
+        val contentPrefix = ComicPublishManifest.sha256Hex(file).take(12)
+        val uploadName = "${contentPrefix}_$safeName"
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("image", safeName, file.asRequestBody(mime.toMediaTypeOrNull()))
+            .addFormDataPart("image", uploadName, file.asRequestBody(mime.toMediaTypeOrNull()))
             .addFormDataPart("overwrite", "true")
             .addFormDataPart("type", "input")
             .apply {

@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.huangguo.drama.agent.AgentExecutionConfig
 import com.huangguo.drama.agent.AgentConfigBackup
+import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -365,7 +366,7 @@ class SecureConfigStore(
         val normalized = providerId.trim()
         val provider = ImageProviderType.entries.firstOrNull { it.id == normalized }
         if (provider != null) {
-            saveImageConfig(getImageConfig().copy(providerType = provider))
+            saveImageConfig(getImageConfig().copy(providerType = provider), syncToAgentSlots = false)
         } else {
             appContext.modelConfigDataStore.edit { prefs ->
                 prefs[activeProviderIdKey] = normalized.ifBlank { ImageProviderType.LOCAL_KEYFRAME.id }
@@ -381,11 +382,29 @@ class SecureConfigStore(
 
     suspend fun getImageConfig(): ImageModelConfig = imageConfigFlow.first()
 
-    suspend fun saveImageConfig(config: ImageModelConfig) {
+    suspend fun saveImageConfig(config: ImageModelConfig, syncToAgentSlots: Boolean = true) {
+        val normalized = config.copy(
+            maxRetries = config.effectiveMaxRetries(),
+            maxConcurrency = config.effectiveMaxConcurrency()
+        )
         appContext.modelConfigDataStore.edit { prefs ->
-            putEncrypted(prefs, imageConfigKey, config, allowOverwriteInvalidated = false)
-            prefs[activeProviderIdKey] = config.providerType.id
+            putEncrypted(prefs, imageConfigKey, normalized, allowOverwriteInvalidated = false)
+            prefs[activeProviderIdKey] = normalized.providerType.id
         }
+        if (syncToAgentSlots) {
+            agentSlots?.syncImageSlotMaxConcurrency(normalized.effectiveMaxConcurrency())
+        }
+    }
+
+    suspend fun resolveImageGenerationConcurrency(): Int {
+        val slots = agentSlots
+        if (slots != null) {
+            slots.awaitBootstrap()
+            slots.resolveProfile(AgentModelSlot.IMAGE)?.maxConcurrency?.let {
+                return it.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+            }
+        }
+        return getImageConfig().effectiveMaxConcurrency()
     }
 
 

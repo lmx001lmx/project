@@ -16,21 +16,29 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -447,6 +455,134 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
     }
 }
 
+data class BatchShotGenerationResult(
+    val successCount: Int,
+    val failureCount: Int,
+    val lastError: Throwable? = null
+)
+
+internal suspend fun runBoundedShotKeyframes(
+    shotIds: List<String>,
+    maxConcurrency: Int,
+    generate: suspend (String) -> Result<*>
+): BatchShotGenerationResult {
+    if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
+    val semaphore = Semaphore(maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
+    val ok = AtomicInteger()
+    val fail = AtomicInteger()
+    val lastError = AtomicReference<Throwable?>(null)
+    val budgetStop = AtomicReference<BudgetExceededException?>(null)
+    coroutineScope {
+        shotIds.map { shotId ->
+            async {
+                semaphore.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    val stop = budgetStop.get()
+                    if (stop != null) {
+                        fail.incrementAndGet()
+                        lastError.compareAndSet(null, stop)
+                        return@withPermit
+                    }
+                    val res = try {
+                        generate(shotId)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        Result.failure<Any>(err)
+                    }
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    if (res.isSuccess) {
+                        ok.incrementAndGet()
+                    } else {
+                        fail.incrementAndGet()
+                        if (err != null) {
+                            lastError.set(err)
+                            if (err is BudgetExceededException) {
+                                budgetStop.compareAndSet(null, err)
+                            }
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+    return BatchShotGenerationResult(ok.get(), fail.get(), lastError.get())
+}
+
+internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
+    shotIds: List<String>
+): BatchShotGenerationResult {
+    if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
+    val maxConcurrency = resolveImageGenerationConcurrency()
+    return runBoundedShotKeyframes(shotIds, maxConcurrency) { shotId ->
+        generateShotKeyframe(shotId)
+    }
+}
+
+internal suspend fun generateProjectAssetsConcurrently(
+    characterTargets: List<Pair<String, String>>,
+    sceneTargets: List<Pair<String, String>>,
+    maxConcurrency: Int,
+    onProgress: (completedStep: Int, total: Int, message: String) -> Unit = { _, _, _ -> },
+    generateCharacter: suspend (String) -> Result<*>,
+    generateScene: suspend (String) -> Result<*>
+): Pair<Int, Int> {
+    val total = characterTargets.size + sceneTargets.size
+    if (total == 0) {
+        onProgress(0, 0, "所有角色定妆与场景概念图已就绪")
+        return 0 to 0
+    }
+
+    val semaphore = Semaphore(maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
+    val progressLock = Mutex()
+    val completedSteps = AtomicInteger()
+    val charSuccessCount = AtomicInteger()
+    val sceneSuccessCount = AtomicInteger()
+    val budgetStop = AtomicReference<BudgetExceededException?>(null)
+
+    suspend fun runAsset(isCharacter: Boolean, id: String, label: String) {
+        semaphore.withPermit {
+            currentCoroutineContext().ensureActive()
+            if (budgetStop.get() != null) return@withPermit
+            val step = completedSteps.incrementAndGet()
+            val kind = if (isCharacter) "角色定妆" else "场景概念"
+            progressLock.withLock {
+                currentCoroutineContext().ensureActive()
+                onProgress(step, total, "正在生成$kind（$step/$total）：$label")
+            }
+            val res = try {
+                if (isCharacter) generateCharacter(id) else generateScene(id)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Result.failure<Any>(err)
+            }
+            val err = res.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (res.isSuccess) {
+                if (isCharacter) charSuccessCount.incrementAndGet() else sceneSuccessCount.incrementAndGet()
+            } else if (err is BudgetExceededException) {
+                budgetStop.compareAndSet(null, err)
+            }
+        }
+    }
+
+    coroutineScope {
+        val jobs = buildList {
+            for ((id, label) in characterTargets) {
+                add(async { runAsset(isCharacter = true, id = id, label = label) })
+            }
+            for ((id, label) in sceneTargets) {
+                add(async { runAsset(isCharacter = false, id = id, label = label) })
+            }
+        }
+        jobs.awaitAll()
+    }
+
+    return charSuccessCount.get() to sceneSuccessCount.get()
+}
+
 internal suspend fun DramaRepository.generateAllProjectCharacterPortraitsAndScenesImpl(
     projectId: String,
     onProgress: (String) -> Unit = {}
@@ -459,39 +595,15 @@ internal suspend fun DramaRepository.generateAllProjectCharacterPortraitsAndScen
         .map { it.toDomain() }
         .filter { it.referenceImageUrl.isBlank() && it.localImagePath.isBlank() }
 
-    val total = missingCharacters.size + missingScenes.size
-    if (total == 0) {
-        onProgress("所有角色定妆与场景概念图已就绪")
-        return@runSuspendCatching 0 to 0
-    }
-
-    var completedSteps = 0
-    var charSuccessCount = 0
-    var sceneSuccessCount = 0
-
-    for (character in missingCharacters) {
-        currentCoroutineContext().ensureActive()
-        completedSteps++
-        val label = character.name.trim().ifBlank { character.id }
-        onProgress("正在生成角色定妆（$completedSteps/$total）：$label")
-        val res = generateCharacterPortrait(character.id)
-        if (res.isSuccess) {
-            charSuccessCount++
-        }
-    }
-
-    for (scene in missingScenes) {
-        currentCoroutineContext().ensureActive()
-        completedSteps++
-        val label = scene.name.trim().ifBlank { scene.id }
-        onProgress("正在生成场景概念（$completedSteps/$total）：$label")
-        val res = generateSceneConceptArt(scene.id)
-        if (res.isSuccess) {
-            sceneSuccessCount++
-        }
-    }
-
-    charSuccessCount to sceneSuccessCount
+    val maxConcurrency = resolveImageGenerationConcurrency()
+    generateProjectAssetsConcurrently(
+        characterTargets = missingCharacters.map { it.id to it.name.trim().ifBlank { it.id } },
+        sceneTargets = missingScenes.map { it.id to it.name.trim().ifBlank { it.id } },
+        maxConcurrency = maxConcurrency,
+        onProgress = { _, _, message -> onProgress(message) },
+        generateCharacter = { generateCharacterPortrait(it) },
+        generateScene = { generateSceneConceptArt(it) }
+    )
 }
 
 internal suspend fun DramaRepository.batchGenerateProjectVisualAssetsImpl(
@@ -512,43 +624,15 @@ internal suspend fun DramaRepository.batchGenerateProjectVisualAssetsImpl(
         chars to scenes
     }
 
-    val total = missingCharacters.size + missingScenes.size
-    if (total == 0) {
-        onProgress(0, 0, "所有角色定妆与场景概念图已就绪")
-        return@runSuspendCatching 0 to 0
-    }
-
-    var completedSteps = 0
-    var charSuccessCount = 0
-    var sceneSuccessCount = 0
-
-    for (character in missingCharacters) {
-        currentCoroutineContext().ensureActive()
-        completedSteps++
-        val label = character.name.trim().ifBlank { character.id }
-        onProgress(completedSteps, total, "正在生成角色定妆（$completedSteps/$total）：$label")
-        val res = generateCharacterPortrait(character.id)
-        val err = res.exceptionOrNull()
-        if (err is CancellationException) throw err
-        if (res.isSuccess) {
-            charSuccessCount++
-        }
-    }
-
-    for (scene in missingScenes) {
-        currentCoroutineContext().ensureActive()
-        completedSteps++
-        val label = scene.name.trim().ifBlank { scene.id }
-        onProgress(completedSteps, total, "正在生成场景概念（$completedSteps/$total）：$label")
-        val res = generateSceneConceptArt(scene.id)
-        val err = res.exceptionOrNull()
-        if (err is CancellationException) throw err
-        if (res.isSuccess) {
-            sceneSuccessCount++
-        }
-    }
-
-    charSuccessCount to sceneSuccessCount
+    val maxConcurrency = resolveImageGenerationConcurrency()
+    generateProjectAssetsConcurrently(
+        characterTargets = missingCharacters.map { it.id to it.name.trim().ifBlank { it.id } },
+        sceneTargets = missingScenes.map { it.id to it.name.trim().ifBlank { it.id } },
+        maxConcurrency = maxConcurrency,
+        onProgress = onProgress,
+        generateCharacter = { generateCharacterPortrait(it) },
+        generateScene = { generateSceneConceptArt(it) }
+    )
 }
 
 internal suspend fun DramaRepository.deriveSceneVariantImpl(

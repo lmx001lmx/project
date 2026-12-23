@@ -13,6 +13,7 @@ import com.huangguo.drama.data.local.toEntity
 import android.content.Context
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.createHighConcurrencyOkHttpDispatcher
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
@@ -220,6 +221,7 @@ class DramaRepository(
     val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
+            .dispatcher(createHighConcurrencyOkHttpDispatcher())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -1391,6 +1393,12 @@ class DramaRepository(
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
     ): Result<Pair<Int, Int>> =
         batchGenerateProjectVisualAssetsImpl(projectId, onProgress)
+
+    suspend fun resolveImageGenerationConcurrency(): Int =
+        configStore.resolveImageGenerationConcurrency()
+
+    suspend fun batchGenerateShotKeyframes(shotIds: List<String>): BatchShotGenerationResult =
+        batchGenerateShotKeyframesImpl(shotIds)
 
     suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> =
         generateShotKeyframeImpl(shotId)

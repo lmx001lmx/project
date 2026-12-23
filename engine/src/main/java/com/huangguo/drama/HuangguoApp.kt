@@ -36,6 +36,7 @@ import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.createHighConcurrencyOkHttpDispatcher
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
@@ -107,6 +108,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     // Coil can initialize before onCreate. Share the same connection pool and policy either way.
     internal val networkClient by lazy {
         OkHttpClient.Builder()
+            .dispatcher(createHighConcurrencyOkHttpDispatcher())
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
