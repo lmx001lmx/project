@@ -1,6 +1,8 @@
 package com.huangguo.drama.data.local
 
 import android.content.Context
+import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -31,7 +33,9 @@ data class GlobalActorAsset(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val voiceRefLocalPath: String = "",
     val defaultVariants: List<CharacterVisualVariant> = emptyList(),
     val sourceProjectId: String = "",
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val aliases: List<String> = emptyList(),
+    val roleTier: CharacterRoleTier = CharacterRoleTier.SUPPORTING
 )
 
 /**
@@ -131,7 +135,9 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
             voiceRefLocalPath = copiedVoiceRef,
             defaultVariants = copiedVariants,
             sourceProjectId = actor.sourceProjectId.trim(),
-            updatedAtMs = if (actor.updatedAtMs > 0L) actor.updatedAtMs else System.currentTimeMillis()
+            updatedAtMs = if (actor.updatedAtMs > 0L) actor.updatedAtMs else System.currentTimeMillis(),
+            aliases = CharacterNameMatcher.normalizeAliases(normalizedName, actor.aliases),
+            roleTier = actor.roleTier
         )
 
         val current = readIndexLocked()
@@ -162,6 +168,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
             if (normalizedQuery.isEmpty()) return@filter true
 
             actor.displayName.lowercase().contains(normalizedQuery) ||
+                actor.aliases.any { it.lowercase().contains(normalizedQuery) } ||
                 actor.roleTag.lowercase().contains(normalizedQuery) ||
                 actor.appearancePrompt.lowercase().contains(normalizedQuery) ||
                 actor.wardrobePrompt.lowercase().contains(normalizedQuery) ||

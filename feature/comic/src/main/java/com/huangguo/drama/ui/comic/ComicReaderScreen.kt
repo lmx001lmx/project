@@ -547,7 +547,9 @@ fun ComicReaderScreen(
                 editingPanelId = null
                 pendingFollowUp = ComicReaderFollowUp.OpenInpaint(pId, tab)
             },
-            onApplyBubbleStyleToChapter = studioCallbacks.onApplyBubbleStyleToChapter
+            onApplyBubbleStyleToChapter = studioCallbacks.onApplyBubbleStyleToChapter,
+            chapterPostProcess = chapter.tonePostProcess,
+            typography = chapter.typography
         )
     }
 
@@ -616,6 +618,7 @@ fun ComicReaderScreen(
                 onDismiss = { showBibleSheet = false },
                 onSave = studioCallbacks.onSaveComicBible,
                 onExtractStyle = studioCallbacks.onExtractComicStyle,
+                onExtractStyleProfile = studioCallbacks.onExtractComicStyleProfile,
                 onPickImageForTarget = studioCallbacks.onPickAssetImage
             )
         }

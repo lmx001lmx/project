@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlin.math.abs
 
@@ -121,6 +122,27 @@ internal fun CharacterAssetCard(
                         .clip(RoundedCornerShape(6.dp))
                         .background(HuangguoColors.AccentSoftBg)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                if (char.roleTier != CharacterRoleTier.SUPPORTING) {
+                    Text(
+                        text = char.roleTier.label,
+                        color = if (char.roleTier == CharacterRoleTier.MAIN) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (char.roleTier == CharacterRoleTier.MAIN) HuangguoColors.SuccessSoftBg else HuangguoColors.InsetSurface)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            if (char.aliases.isNotEmpty()) {
+                Text(
+                    text = "别名/称谓：${char.aliases.joinToString("、")}",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (char.roleTag == "待确认" && NovelCharacterNameExtractor.isNarrativeFragment(char.name)) {

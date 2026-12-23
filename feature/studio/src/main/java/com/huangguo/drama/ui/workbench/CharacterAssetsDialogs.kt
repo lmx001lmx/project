@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +85,7 @@ internal fun AddSceneDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AddCharacterDialog(
     projectId: String,
@@ -89,7 +94,9 @@ internal fun AddCharacterDialog(
     initial: CharacterAsset? = null
 ) {
     var name by remember(projectId, initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var aliasesInput by remember(projectId, initial?.id) { mutableStateOf(initial?.aliases?.joinToString("、").orEmpty()) }
     var roleTag by remember(projectId, initial?.id) { mutableStateOf(initial?.roleTag ?: "主角") }
+    var roleTier by remember(projectId, initial?.id) { mutableStateOf(initial?.roleTier ?: CharacterRoleTier.SUPPORTING) }
     var appearance by remember(projectId, initial?.id) { mutableStateOf(initial?.appearancePrompt.orEmpty()) }
     var wardrobe by remember(projectId, initial?.id) { mutableStateOf(initial?.wardrobePrompt.orEmpty()) }
     var refUrl by remember(projectId, initial?.id) { mutableStateOf(initial?.referenceImageUrl.orEmpty()) }
@@ -101,7 +108,19 @@ internal fun AddCharacterDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("角色名") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = aliasesInput, onValueChange = { aliasesInput = it }, label = { Text("别名/称谓 (用、或逗号分隔，选填)") }, singleLine = true, colors = studioFieldColors())
                 OutlinedTextField(value = roleTag, onValueChange = { roleTag = it }, label = { Text("角色定位 (如：男主/反派)") }, singleLine = true, colors = studioFieldColors())
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    CharacterRoleTier.entries.forEach { tier ->
+                        ChipButton(
+                            label = tier.label,
+                            selected = roleTier == tier
+                        ) { roleTier = tier }
+                    }
+                }
                 OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外貌特征锚点 (脸型/发型/气质)") }, minLines = 2, colors = studioFieldColors())
                 OutlinedTextField(value = wardrobe, onValueChange = { wardrobe = it }, label = { Text("固定服饰描述") }, singleLine = true, colors = studioFieldColors())
                 OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (选填)") }, singleLine = true, colors = studioFieldColors())
@@ -109,20 +128,26 @@ internal fun AddCharacterDialog(
         },
         confirmButton = {
             TextButton(enabled = name.isNotBlank(), onClick = {
+                val cleanName = name.trim()
+                val parsedAliases = CharacterNameMatcher.parseAliasesInput(aliasesInput, cleanName)
                 val original = initial ?: CharacterAsset(
                     id = "char_${UUID.randomUUID().toString().take(8)}",
                     projectId = projectId,
-                    name = name.trim(),
-                    roleTag = roleTag.trim(),
-                    appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
-                    wardrobePrompt = wardrobe.ifBlank { "精致现代服装" }
-                )
-                onSaveCharacter(original.copy(
-                    name = name.trim(),
+                    name = cleanName,
                     roleTag = roleTag.trim(),
                     appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
                     wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
-                    referenceImageUrl = refUrl.trim()
+                    aliases = parsedAliases,
+                    roleTier = roleTier
+                )
+                onSaveCharacter(original.copy(
+                    name = cleanName,
+                    roleTag = roleTag.trim(),
+                    appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
+                    wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
+                    referenceImageUrl = refUrl.trim(),
+                    aliases = parsedAliases,
+                    roleTier = roleTier
                 ))
                 onDismiss()
             }) {

@@ -1,5 +1,7 @@
 package com.huangguo.drama.domain
 
+import com.huangguo.drama.domain.model.CharacterNameMatcher
+
 /** Local Story Bible candidates. Offsets always refer to the unmodified source. */
 object NovelCharacterNameExtractor {
     data class Mention(val name: String, val start: Int)
@@ -27,6 +29,9 @@ object NovelCharacterNameExtractor {
         "自己", "他们", "她们", "我们", "你们", "大家", "众人", "人们", "有人", "无人", "对方",
         "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气", "女子",
         "男子", "男人", "女人", "少年", "少女", "老人", "老者", "旁人", "路人", "来人", "所有人",
+        "黑衣人", "白衣人", "神秘人", "蒙面人", "守卫", "侍卫", "护卫", "士兵", "管家", "随从", "丫鬟",
+        "大汉", "壮汉", "老汉", "老头", "老妇", "青年", "中年", "小孩", "孩子", "婴儿", "女孩", "男孩",
+        "店主", "掌柜", "老板", "伙计", "小二", "路人甲", "路人乙", "群众", "宾客", "弟子", "长老",
         "时候", "突然", "忽然", "随后", "接着", "然而", "但是", "不过", "只是", "已经", "没有",
         "不是", "这个", "那个", "这里", "那里", "此时", "此刻", "片刻", "半晌", "良久", "终于",
         "竟然", "果然", "仿佛", "似乎", "开始", "继续", "连忙", "急忙", "缓缓", "轻轻", "深深",
@@ -36,15 +41,43 @@ object NovelCharacterNameExtractor {
         "主角", "配角", "旁白", "原文", "小说", "本章", "作者", "读者", "画外音", "第一章",
         "之前", "之后", "以前", "以后", "刚才", "今天", "明天", "昨天", "现在", "这时", "那时",
         "没错", "当然", "等等", "谢谢", "抱歉", "再见", "妈妈", "爸爸", "哥哥", "姐姐", "先生", "小姐",
-        "服务员", "司机", "医生", "护士", "老师", "未提及", "起来", "事情", "比如", "只能", "只好", "想要"
+        "服务员", "司机", "医生", "护士", "老师", "警官", "警察", "同学", "同事", "朋友", "客人",
+        "未提及", "起来", "事情", "比如", "只能", "只好", "想要", "觉得", "以为", "发现", "好像",
+        "其实", "果然", "依然", "还是", "而且", "并且", "甚至", "究竟", "到底", "也许", "或许",
+        "大约", "几乎", "本来", "原来", "于是", "因此", "否则", "除非", "哪怕", "即使", "虽然"
     )
     private val narrative = Regex(
         "(?:[我你他她它们的了着吗呢吧么]|^[把被将从跟让对在又再就也还却正很不没这那]|[会要又还就地得]$|" +
             "单膝|双膝|跪地|跪坐|并坐|并排|围坐|站起|铺的|边缘|角落|周围|附近|一旁|面前|身后|头顶|脚下|门外|窗前|雨中|风中|夜色|月光|灯火|神色|表情|动作|镜头|画面|场景|" +
-            "笑容|试图|尝试|继续|闻言|见状|闻声|听罢|说罢|话落|话音|随即|接着|然后|一边|不禁|不由|$ACTION|$ADVERB)"
+            "笑容|试图|尝试|继续|闻言|见状|闻声|听罢|说罢|话落|话音|随即|接着|然后|一边|不禁|不由|" +
+            "客厅|卧室|书房|厨房|阳台|走廊|长廊|庭院|街道|巷口|码头|车站|医院|病房|教室|办公室|会议室|宴会厅|大厅|天台|密室|" +
+            "目光|眼神|脸色|嘴角|眉头|身影|脚步|声音|语气|情绪|空气|雨水|暴雨|黑衣|白衣|蒙面|神秘|$ACTION|$ADVERB)"
     )
 
-    fun isNarrativeFragment(name: String): Boolean = name in genericCandidates || narrative.containsMatchIn(name)
+    private val asciiBoundary = Regex("^[A-Z][a-z]{1,15}$")
+    private val genericEnglishWords = setOf(
+        "The", "This", "That", "There", "Here", "Then", "When", "What", "Where", "Which",
+        "Who", "Why", "How", "He", "She", "They", "We", "You", "It", "His", "Her", "Their",
+        "Our", "Your", "But", "And", "For", "Not", "Just", "Now", "After", "Before", "Suddenly"
+    )
+
+    fun isNarrativeFragment(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean in genericCandidates || clean in genericEnglishWords) return true
+        if (clean.length > 16) return true
+        if (narrative.containsMatchIn(clean)) return true
+        return false
+    }
+
+    private fun isValidCandidateAt(text: String, name: String, start: Int): Boolean {
+        if (isNarrativeFragment(name)) return false
+        val end = start + name.length
+        if (asciiBoundary.matches(name)) {
+            if (start > 0 && CharacterNameMatcher.isLatinOrWordChar(text[start - 1])) return false
+            if (end < text.length && CharacterNameMatcher.isLatinOrWordChar(text[end])) return false
+        }
+        return true
+    }
 
     fun findMentions(novelText: String): List<Mention> {
         if (novelText.isBlank()) return emptyList()
@@ -58,7 +91,7 @@ object NovelCharacterNameExtractor {
                 // “林青说道：” is a speech clause even if the subject (e.g. “之前”) is rejected.
                 if (pattern === speaker) speakerOffsets += group.range.first
                 if (pattern === caption && group.range.first in speakerOffsets) continue
-                if (isNarrativeFragment(group.value)) continue
+                if (!isValidCandidateAt(novelText, group.value, group.range.first)) continue
                 evidence?.add(group.value)
                 mentions += Mention(group.value, group.range.first)
             }
@@ -88,7 +121,11 @@ object NovelCharacterNameExtractor {
             .replace(description, "")
         return people.split('、', '；', ';', '，', ',', '\n').mapNotNull { entry ->
             val name = entry.substringBefore('：').trim().removeSuffix("。")
-            name.takeIf { nameShape.matches(it) && !isNarrativeFragment(it) && it in novelText }
+            name.takeIf {
+                nameShape.matches(it) &&
+                    !isNarrativeFragment(it) &&
+                    CharacterNameMatcher.containsBoundarySafe(novelText, it, ignoreCase = false)
+            }
         }.distinct()
     }
 }

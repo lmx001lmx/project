@@ -1,6 +1,7 @@
 package com.huangguo.drama.domain
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 
@@ -46,14 +47,16 @@ object CharacterRelationAnalyzer {
     )
 
     fun analyzeComic(characters: List<CharacterAsset>, panels: List<ComicPanelCast>): CharacterCastAnalytics {
-        val byName = characters.distinctBy { it.id }.groupBy { it.name.trim() }
-        val usedIds = characters.mapTo(mutableSetOf()) { it.id }
+        val uniqueCharacters = characters.distinctBy { it.id }
+        val uniqueNameIndex = CharacterNameMatcher.buildUniqueNameIndex(uniqueCharacters)
+        val usedIds = uniqueCharacters.mapTo(mutableSetOf()) { it.id }
         val extraIds = mutableMapOf<String, String>()
         val appearances = panels.map { panel ->
             val ids = panel.names.mapNotNull { raw ->
                 val name = raw.trim()
                 if (name.isBlank() || name == "旁白") return@mapNotNull null
-                byName[name]?.singleOrNull()?.id ?: extraIds.getOrPut(name) {
+                val key = CharacterNameMatcher.normalizeDedupKey(name)
+                uniqueNameIndex[key] ?: extraIds.getOrPut(name) {
                     var id = "comic:${extraIds.size}"
                     while (!usedIds.add(id)) id += "_"
                     id

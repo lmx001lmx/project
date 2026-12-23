@@ -10,7 +10,11 @@ import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 @Serializable
 enum class ComicQualityStatus(val label: String) {
@@ -53,6 +57,23 @@ fun ComicPanel.canInspectDrawing(): Boolean = !needsRedraw &&
 typealias ComicVisionCall = suspend (AgentModelProfile, String, suspend () -> VisionInspectionResult) -> VisionInspectionResult
 
 @Serializable
+data class ComicLocalStyleMetrics(
+    val sampleWidth: Int,
+    val sampleHeight: Int,
+    val meanLuma: Float,
+    val lumaStdDev: Float,
+    val crushedBlackRatio: Float,
+    val blownWhiteRatio: Float,
+    val colorfulRatio: Float,
+    val borderMarginMeanLuma: Float,
+    val borderInkRatio: Float,
+    val borderColorfulRatio: Float,
+    val lightingKey: ComicLightingKey? = null
+) {
+    val totalPixels: Int get() = sampleWidth * sampleHeight
+}
+
+@Serializable
 data class ComicPanelQualityReport(
     val panelId: String,
     val panelIndex: Int,
@@ -62,7 +83,8 @@ data class ComicPanelQualityReport(
     val issues: List<String> = emptyList(),
     val suggestedPromptFix: String = "",
     val status: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
-    val usedVisionBackend: Boolean = false
+    val usedVisionBackend: Boolean = false,
+    val localMetrics: ComicLocalStyleMetrics? = null
 )
 
 @Serializable
@@ -114,7 +136,10 @@ class ComicQualityGate(
         visionProfile: AgentModelProfile? = null,
         apiKey: String = "",
         visionCall: ComicVisionCall? = null,
-        references: List<ComicImageBinding> = emptyList()
+        references: List<ComicImageBinding> = emptyList(),
+        chapterPostProcess: ComicTonePostProcess? = null,
+        fullPage: Boolean = false,
+        previousMetrics: ComicLocalStyleMetrics? = null
     ): ComicPanelQualityReport {
         currentCoroutineContext().ensureActive()
         val localFailure = runLocalHardCheck(panel)
@@ -122,22 +147,33 @@ class ComicQualityGate(
             return localFailure
         }
 
+        val cleanPath = panel.imagePath.trim()
+        val localMetrics = measureLocalStyleMetrics(File(cleanPath), panel.lightingKey)
+        val localStyleIssues = evaluateLocalStyleIssues(panel, artStyle, localMetrics, chapterPostProcess, fullPage, previousMetrics)
+
         val backend = llmBackend
         if (backend == null || visionProfile == null || (visionProfile.requiresApiKey && apiKey.isBlank())) {
             val local = visionProfile == null
-            val reason = if (local) "仅本地图片检查，未启用视觉模型抽检" else "缺少视觉后端或 API Key，无法执行视觉审核"
+            val baseReason = if (local) "仅本地图片检查，未启用视觉模型抽检" else "缺少视觉后端或 API Key，无法执行视觉审核"
+            val penalty = if (local) localStyleIssues.size * 6 else 0
+            val score = if (local) (LOCAL_FALLBACK_SCORE - penalty).coerceIn(0, 100) else 0
+            val summary = if (local && localStyleIssues.isNotEmpty()) {
+                "$baseReason · 定量告警：${localStyleIssues.joinToString("；")}"
+            } else {
+                baseReason
+            }
             return ComicPanelQualityReport(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
-                passed = local && LOCAL_FALLBACK_SCORE >= effectivePassThreshold,
-                score = if (local) LOCAL_FALLBACK_SCORE else 0,
-                summary = reason,
-                issues = if (local) emptyList() else listOf(reason),
-                status = if (local) ComicQualityStatus.LOCAL_ONLY else ComicQualityStatus.VISION_ERROR
+                passed = local && score >= effectivePassThreshold,
+                score = score,
+                summary = summary,
+                issues = if (local) localStyleIssues else listOf(baseReason),
+                status = if (local) ComicQualityStatus.LOCAL_ONLY else ComicQualityStatus.VISION_ERROR,
+                localMetrics = localMetrics
             )
         }
 
-        val cleanPath = panel.imagePath.trim()
         val comparison = references.reviewReferences(cleanPath)
         val expectedDescription = buildString {
             append(buildExpectedDescription(panel, artStyle, comparison.any { it.kind == ComicReferenceKind.STYLE }))
@@ -166,13 +202,21 @@ class ComicQualityGate(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
                 passed = false, score = 0, status = ComicQualityStatus.VISION_ERROR, usedVisionBackend = true,
-                summary = "视觉审核调用异常：$briefReason", issues = listOf(briefReason)
+                summary = "视觉审核调用异常：$briefReason", issues = listOf(briefReason),
+                localMetrics = localMetrics
             )
         }
 
         val report = buildReportFromVision(panel, artStyle, visionResult)
-        return if (comparison.isEmpty() || report.status == ComicQualityStatus.VISION_ERROR) report
-            else report.copy(summary = "对照 ${comparison.size} 张参考图 · ${report.summary}")
+        if (report.status == ComicQualityStatus.VISION_ERROR) return report.copy(localMetrics = localMetrics)
+        val mergedIssues = (report.issues + localStyleIssues).distinct()
+        val withRefs = if (comparison.isEmpty()) report else report.copy(summary = "对照 ${comparison.size} 张参考图 · ${report.summary}")
+        val finalSummary = if (localStyleIssues.isNotEmpty()) {
+            "${withRefs.summary} · 定量提示 ${localStyleIssues.size} 项"
+        } else {
+            withRefs.summary
+        }
+        return withRefs.copy(summary = finalSummary, issues = mergedIssues, localMetrics = localMetrics)
     }
 
     suspend fun inspectChapter(
@@ -183,14 +227,21 @@ class ComicQualityGate(
         visionCall: ComicVisionCall? = null
     ): ComicChapterQualitySummary {
         val limit = maxPanelsToInspect.coerceAtLeast(0)
-        val panelsToInspect = chapter.panels.take(limit)
+        val panelsToInspect = chapter.panels.sortedBy { it.panelIndex }.take(limit)
+        var previousMetrics: ComicLocalStyleMetrics? = null
         val reports = panelsToInspect.map { panel ->
-            inspectPanel(
+            val report = inspectPanel(
                 panel = panel,
                 artStyle = chapter.artStyle,
                 visionProfile = visionProfile,
-                apiKey = apiKey, visionCall = visionCall
+                apiKey = apiKey,
+                visionCall = visionCall,
+                chapterPostProcess = chapter.tonePostProcess,
+                fullPage = chapter.isFullPage(panel),
+                previousMetrics = previousMetrics
             )
+            if (report.localMetrics != null) previousMetrics = report.localMetrics
+            report
         }
 
         val passedPanels = reports.count { it.passed }
@@ -387,6 +438,136 @@ class ComicQualityGate(
     companion object {
         const val DEFAULT_PASS_THRESHOLD: Int = 72
         const val LOCAL_FALLBACK_SCORE: Int = 80
+
+        fun measureLocalStyleMetrics(
+            file: File,
+            lightingKey: ComicLightingKey? = null
+        ): ComicLocalStyleMetrics? {
+            if (!file.isFile || file.length() <= 0L) return null
+            val bitmap = ComicExporter.decodeBitmapSafely(file, 256, 256) ?: return null
+            return try {
+                val w = bitmap.width
+                val h = bitmap.height
+                val total = w * h
+                if (w < 8 || h < 8 || total < 64) return null
+                val row = IntArray(w)
+                var sumLuma = 0.0
+                var sumLumaSq = 0.0
+                var crushed = 0
+                var blown = 0
+                var colorful = 0
+
+                val borderPx = max(1, (min(w, h) * 0.02f).roundToInt())
+                var borderCount = 0
+                var borderLumaSum = 0.0
+                var borderInk = 0
+                var borderColorful = 0
+
+                for (y in 0 until h) {
+                    bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                    val inYBorder = y < borderPx || y >= h - borderPx
+                    for (x in 0 until w) {
+                        val px = row[x]
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val luma = 0.299 * r + 0.587 * g + 0.114 * b
+                        sumLuma += luma
+                        sumLumaSq += luma * luma
+                        if (luma < 10.0) crushed++
+                        if (luma > 245.0) blown++
+                        val maxC = max(r, max(g, b))
+                        val minC = min(r, min(g, b))
+                        val isColorful = maxC >= 24 && (maxC - minC).toFloat() / maxC.toFloat() > 0.22f
+                        if (isColorful) colorful++
+
+                        if (inYBorder || x < borderPx || x >= w - borderPx) {
+                            borderCount++
+                            borderLumaSum += luma
+                            if (luma < 60.0) borderInk++
+                            if (isColorful) borderColorful++
+                        }
+                    }
+                }
+                val mean = sumLuma / total
+                val variance = (sumLumaSq / total - mean * mean).coerceAtLeast(0.0)
+                val safeBorder = max(1, borderCount).toFloat()
+                ComicLocalStyleMetrics(
+                    sampleWidth = w,
+                    sampleHeight = h,
+                    meanLuma = mean.toFloat(),
+                    lumaStdDev = sqrt(variance).toFloat(),
+                    crushedBlackRatio = crushed.toFloat() / total,
+                    blownWhiteRatio = blown.toFloat() / total,
+                    colorfulRatio = colorful.toFloat() / total,
+                    borderMarginMeanLuma = (borderLumaSum / safeBorder).toFloat(),
+                    borderInkRatio = borderInk.toFloat() / safeBorder,
+                    borderColorfulRatio = borderColorful.toFloat() / safeBorder,
+                    lightingKey = lightingKey
+                )
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+
+        fun evaluateLocalStyleIssues(
+            panel: ComicPanel,
+            artStyle: ComicArtStyle,
+            metrics: ComicLocalStyleMetrics?,
+            chapterPostProcess: ComicTonePostProcess? = null,
+            fullPage: Boolean = false,
+            previousMetrics: ComicLocalStyleMetrics? = null
+        ): List<String> {
+            if (metrics == null || metrics.totalPixels < 64) return emptyList()
+            val issues = mutableListOf<String>()
+            val effectivePost = panel.resolvedPostProcess(chapterPostProcess)
+            val hasCustomSpotPalette = !panel.drawnStyle?.accentPaletteHex.isNullOrEmpty() ||
+                (panel.accentColorHint.isNotBlank() && !panel.accentColorHint.equals("none", ignoreCase = true))
+
+            val pureMonoExpected = (artStyle == ComicArtStyle.BW_MANGA_TONE && panel.drawnStyle == null && !hasCustomSpotPalette) ||
+                effectivePost?.mode == ComicToneMode.SOFT_GRAYSCALE ||
+                effectivePost?.mode == ComicToneMode.MONO_HIGH_CONTRAST
+            val spotColorExpected = !pureMonoExpected && (
+                artStyle == ComicArtStyle.FINE_GRAYSCALE ||
+                    effectivePost?.mode == ComicToneMode.GRAYSCALE_SPOT_COLOR ||
+                    hasCustomSpotPalette
+                )
+
+            if (pureMonoExpected && metrics.colorfulRatio > 0.04f) {
+                issues += "画面彩色像素占比 ${(metrics.colorfulRatio * 100f).roundToInt()}%，超出黑白单色上限（4%）"
+            } else if (spotColorExpected && metrics.colorfulRatio > 0.22f) {
+                issues += "画面彩色溢出：高饱和彩色占比 ${(metrics.colorfulRatio * 100f).roundToInt()}%，超出灰阶+局部点缀色阈值（22%）"
+            }
+
+            if (panel.lightingKey != ComicLightingKey.LOW_KEY_SILHOUETTE && metrics.crushedBlackRatio > 0.88f) {
+                issues += "画面大面积死黑（${(metrics.crushedBlackRatio * 100f).roundToInt()}%），请确认是否为暗调情绪页"
+            }
+            if (panel.lightingKey != ComicLightingKey.HIGH_KEY && metrics.blownWhiteRatio > 0.92f) {
+                issues += "画面过曝泛白（${(metrics.blownWhiteRatio * 100f).roundToInt()}%），细节可能丢失"
+            }
+
+            if (fullPage) {
+                if (metrics.borderInkRatio > 0.45f && panel.lightingKey != ComicLightingKey.LOW_KEY_SILHOUETTE) {
+                    issues += "外边缘检测到重墨边框/脏边（占比 ${(metrics.borderInkRatio * 100f).roundToInt()}%），请确认无伪漫画黑框"
+                }
+                if (metrics.borderColorfulRatio > 0.15f && (pureMonoExpected || spotColorExpected)) {
+                    issues += "外边缘留白区出现彩色污染（占比 ${(metrics.borderColorfulRatio * 100f).roundToInt()}%）"
+                }
+            }
+
+            if (previousMetrics != null) {
+                val sameLightingKey = metrics.lightingKey == previousMetrics.lightingKey
+                val lumaJump = abs(metrics.meanLuma - previousMetrics.meanLuma)
+                val contrastJump = abs(metrics.lumaStdDev - previousMetrics.lumaStdDev)
+                if (sameLightingKey && lumaJump > 95f) {
+                    issues += "与上一页平均亮度跳变过大（Δ${lumaJump.roundToInt()}），建议检查调性衔接或显式标注 lightingKey"
+                }
+                if (sameLightingKey && contrastJump > 55f) {
+                    issues += "与上一页明暗反差跳变过大（Δ${contrastJump.roundToInt()}），建议统一对比度曲线"
+                }
+            }
+            return issues
+        }
 
         private val TEXT_OR_WATERMARK_KEYWORDS = listOf(
             "文字", "乱码", "气泡", "水印", "字幕", "签名", "标语", "logo",

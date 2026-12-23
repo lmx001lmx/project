@@ -410,4 +410,73 @@ class ComicQualityGateTest {
             assertEquals("job cancelled by user", ce.message)
         }
     }
+
+    @Test
+    fun localStyleMetrics_flagsOverflowCrushedBordersAndCrossPageJumps() {
+        val baseMetrics = ComicLocalStyleMetrics(
+            sampleWidth = 100,
+            sampleHeight = 100,
+            meanLuma = 180f,
+            lumaStdDev = 40f,
+            crushedBlackRatio = 0.05f,
+            blownWhiteRatio = 0.1f,
+            colorfulRatio = 0.30f,
+            borderMarginMeanLuma = 120f,
+            borderInkRatio = 0.60f,
+            borderColorfulRatio = 0.25f,
+            lightingKey = ComicLightingKey.MID
+        )
+        val spotPanel = samplePanel(id = "p-spot").copy(
+            lightingKey = ComicLightingKey.MID,
+            accentColorHint = "#62B1C7"
+        )
+        val issues = ComicQualityGate.evaluateLocalStyleIssues(
+            panel = spotPanel,
+            artStyle = ComicArtStyle.FINE_GRAYSCALE,
+            metrics = baseMetrics,
+            chapterPostProcess = ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR,
+            fullPage = true,
+            previousMetrics = baseMetrics.copy(meanLuma = 60f, lumaStdDev = 110f, lightingKey = ComicLightingKey.MID)
+        )
+        assertTrue(issues.any { it.contains("彩色溢出") })
+        assertTrue(issues.any { it.contains("重墨边框") })
+        assertTrue(issues.any { it.contains("彩色污染") })
+        assertTrue(issues.any { it.contains("平均亮度跳变") })
+        assertTrue(issues.any { it.contains("明暗反差跳变") })
+
+        // Low-key silhouette explicitly exempts crushed black and dark borders; different lightingKey skips jump warning.
+        val darkPanel = samplePanel(id = "p-dark").copy(lightingKey = ComicLightingKey.LOW_KEY_SILHOUETTE)
+        val darkMetrics = baseMetrics.copy(
+            meanLuma = 20f,
+            crushedBlackRatio = 0.94f,
+            colorfulRatio = 0.02f,
+            borderInkRatio = 0.85f,
+            borderColorfulRatio = 0.0f,
+            lightingKey = ComicLightingKey.LOW_KEY_SILHOUETTE
+        )
+        val darkIssues = ComicQualityGate.evaluateLocalStyleIssues(
+            panel = darkPanel,
+            artStyle = ComicArtStyle.FINE_GRAYSCALE,
+            metrics = darkMetrics,
+            fullPage = true,
+            previousMetrics = baseMetrics.copy(meanLuma = 190f, lightingKey = ComicLightingKey.HIGH_KEY)
+        )
+        assertTrue("Expected no issues for intentional low-key silhouette, got: $darkIssues", darkIssues.isEmpty())
+
+        // High-key explicitly exempts blown white.
+        val brightPanel = samplePanel(id = "p-bright").copy(lightingKey = ComicLightingKey.HIGH_KEY)
+        val brightIssues = ComicQualityGate.evaluateLocalStyleIssues(
+            panel = brightPanel,
+            artStyle = ComicArtStyle.BW_MANGA_TONE,
+            metrics = darkMetrics.copy(
+                meanLuma = 248f,
+                crushedBlackRatio = 0f,
+                blownWhiteRatio = 0.95f,
+                borderInkRatio = 0f,
+                lightingKey = ComicLightingKey.HIGH_KEY
+            ),
+            fullPage = true
+        )
+        assertTrue("Expected no issues for intentional high-key page, got: $brightIssues", brightIssues.isEmpty())
+    }
 }

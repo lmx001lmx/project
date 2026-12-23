@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.comic
 
+import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.comic.ComicBatchDeleteResult
 import com.huangguo.drama.comic.ComicBatchRestoreResult
 import com.huangguo.drama.comic.ComicBibleState
@@ -128,5 +129,6 @@ data class ComicStudioCallbacks(
         snapshotChanged: Boolean
     ) -> Unit = { _, _, _, _ -> },
     val onExtractComicStyle: (suspend (List<String>) -> String)? = null,
+    val onExtractComicStyleProfile: (suspend (List<String>) -> ComicStyleExtractionDraft)? = null,
     val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
 )

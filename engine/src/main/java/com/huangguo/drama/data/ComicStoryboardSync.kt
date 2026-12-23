@@ -47,13 +47,35 @@ private fun ComicPanel.replaceText(field: SyncField, text: String): List<ComicSp
 }
 
 data class ComicShotReport(
-    val episodeId: String?, val shots: List<StoryboardShot>, val names: Map<String, String>, val error: String = ""
+    val episodeId: String?,
+    val shots: List<StoryboardShot>,
+    val names: Map<String, String>,
+    val error: String = "",
+    val aliasesById: Map<String, List<String>> = emptyMap()
 ) {
     private val byName = names.keys.groupBy { names.getValue(it).trim() }
+    private val uniqueAliasToId: Map<String, String> = run {
+        val canonicalKeys = names.values.mapTo(mutableSetOf()) { it.trim().lowercase() }
+        val buckets = LinkedHashMap<String, MutableSet<String>>()
+        aliasesById.forEach { (id, aliases) ->
+            if (id in names) {
+                aliases.forEach { alias ->
+                    val key = alias.trim().lowercase()
+                    if (key.isNotEmpty() && key !in canonicalKeys) {
+                        buckets.getOrPut(key) { LinkedHashSet() }.add(id)
+                    }
+                }
+            }
+        }
+        buckets.mapNotNull { (key, ids) -> ids.singleOrNull()?.let { key to it } }.toMap()
+    }
     private val byId = shots.associateBy { it.id }
     private fun cast(shot: StoryboardShot) = shot.characterIds.map { names[it]?.trim() ?: "未知角色[$it]" }
     private fun ids(values: List<String>) = values.map { name ->
-        checkNotNull(byName[name.trim()]?.singleOrNull()?.takeIf { name.isNotBlank() }) { "角色「$name」缺失或重名，请先核对设定" }
+        val clean = name.trim()
+        val resolved = byName[clean]?.singleOrNull()?.takeIf { clean.isNotEmpty() }
+            ?: if (clean.isNotEmpty() && clean !in byName) uniqueAliasToId[clean.lowercase()] else null
+        checkNotNull(resolved) { "角色「$name」缺失或重名，请先核对设定" }
     }.distinct()
 
     fun compare(chapter: ComicChapter): List<PanelComparison> {
@@ -114,7 +136,12 @@ fun DramaRepository.observeComicShots(chapter: ComicChapter): Flow<ComicShotRepo
         .distinctUntilChanged().flatMapLatest { eid ->
             if (eid == null) flowOf(ComicShotReport(null, emptyList(), emptyMap(), "第 $number 章不存在或章号重复"))
             else combine(observeEpisodeShots(eid), observeCharacters(pid)) { shots, cast ->
-                ComicShotReport(eid, shots.filter { it.projectId == pid }.sortedBy { it.shotIndex }, cast.associate { it.id to it.name })
+                ComicShotReport(
+                    episodeId = eid,
+                    shots = shots.filter { it.projectId == pid }.sortedBy { it.shotIndex },
+                    names = cast.associate { it.id to it.name },
+                    aliasesById = cast.filter { it.aliases.isNotEmpty() }.associate { it.id to it.aliases }
+                )
             }
         }.catch { emit(ComicShotReport(null, emptyList(), emptyMap(), "读取分镜失败：${it.message}")) }
         .flowOn(Dispatchers.IO)
@@ -135,9 +162,12 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                 it.episodeNumber == (live.parentChapterNumber ?: live.chapterNumber)
             }?.id) { "原著章节已变化" }
             val shot = checkNotNull(request.shotId?.let { dao.getShot(it)?.toDomain() }) { "分镜已删除" }
+            val liveChars = dao.getCharacters(pid).map { it.toDomain() }
             check(eid == report.episodeId && shot.episodeId == eid && shot.projectId == pid &&
                 report.shots.singleOrNull { it.id == shot.id } == shot &&
-                dao.getCharacters(pid).associate { it.id to it.name } == report.names) { "分镜或角色已变化，请重新核对" }
+                liveChars.associate { it.id to it.name } == report.names &&
+                liveChars.filter { it.aliases.isNotEmpty() }.associate { it.id to it.aliases } ==
+                report.aliasesById.filterValues { it.isNotEmpty() }) { "分镜或角色已变化，请重新核对" }
             if (request.direction == SyncDirection.BIND) return@requireRoomTransaction comicBookStore.bindStoryboardShot(live, panel.id, shot.id)
             check(live.shotLinks[panel.id] == shot.id) { "请先确认关联" }
             val field = requireNotNull(request.field)

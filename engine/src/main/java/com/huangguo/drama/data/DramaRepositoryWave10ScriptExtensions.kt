@@ -7,6 +7,7 @@ import com.huangguo.drama.domain.DialogueStatus
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.MarkdownImportPreview
 import com.huangguo.drama.domain.StoryboardMarkdownCodec
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -60,11 +61,21 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     val updatedShots = mutableListOf<StoryboardShot>()
     for (shot in shots) {
         if (isShotLocked(shot.id) || shot.hasActiveShotWork()) continue
-        val corpus = "${shot.visualPrompt}\n${shot.dialogue}\n${shot.narration}"
+        val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(shot.dialogue)
+        val corpus = buildString {
+            if (shot.visualPrompt.isNotBlank()) append(shot.visualPrompt).append('\n')
+            if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
+            if (shot.narration.isNotBlank()) append(shot.narration)
+        }
+        val matchedAll = CharacterNameMatcher.matchCharacterIdsInText(
+            text = corpus,
+            characters = characters,
+            minLength = 2
+        ).toSet()
         val matchedIds = missingCharacters
             .asSequence()
             .filter { character ->
-                character.id !in shot.characterIds && corpus.contains(character.name.trim())
+                character.id !in shot.characterIds && character.id in matchedAll
             }
             .map { it.id }
             .toList()

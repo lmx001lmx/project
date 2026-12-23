@@ -1,6 +1,7 @@
 package com.huangguo.drama.domain
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -105,7 +106,9 @@ object StoryboardMarkdownCodec {
             if (characters.isNotEmpty()) {
                 appendLine("### 角色卡（${characters.size}）")
                 characters.forEach { c ->
-                    appendLine("- **${c.name}**（${c.roleTag}）：外貌「${c.appearancePrompt}」，服装「${c.wardrobePrompt}」")
+                    val aliasSuffix = c.aliases.takeIf { it.isNotEmpty() }?.joinToString("、")
+                        ?.let { "，别名「$it」" }.orEmpty()
+                    appendLine("- **${c.name}**（${c.roleTag}）：外貌「${c.appearancePrompt}」，服装「${c.wardrobePrompt}」$aliasSuffix")
                 }
                 appendLine()
             }
@@ -369,9 +372,7 @@ object StoryboardMarkdownCodec {
         val existingById = sortedExisting.associateBy { it.id }
         val existingByIndex = sortedExisting.associateBy { it.shotIndex }
 
-        val characterIdByName = characters
-            .filter { it.name.trim().isNotEmpty() }
-            .associate { it.name.trim().lowercase(Locale.ROOT) to it.id }
+        val characterIdByName = CharacterNameMatcher.buildUniqueNameIndex(characters)
         val sceneIdByName = scenes
             .filter { it.name.trim().isNotEmpty() }
             .associate { it.name.trim().lowercase(Locale.ROOT) to it.id }
@@ -407,7 +408,7 @@ object StoryboardMarkdownCodec {
                     } else {
                         val resolved = mutableListOf<String>()
                         for (name in row.characterNames) {
-                            val id = characterIdByName[name.lowercase(Locale.ROOT)]
+                            val id = characterIdByName[CharacterNameMatcher.normalizeDedupKey(name)]
                             if (id != null) {
                                 resolved.add(id)
                             } else {
@@ -475,7 +476,7 @@ object StoryboardMarkdownCodec {
                 val resolvedCharacterIds = mutableListOf<String>()
                 if (!row.isLegacySixColumn) {
                     for (name in row.characterNames) {
-                        val id = characterIdByName[name.lowercase(Locale.ROOT)]
+                        val id = characterIdByName[CharacterNameMatcher.normalizeDedupKey(name)]
                         if (id != null) {
                             resolvedCharacterIds.add(id)
                         } else {

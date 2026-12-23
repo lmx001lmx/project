@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import kotlinx.serialization.Serializable
 import java.io.File
 
 data class AgentToolSpec(
@@ -41,6 +42,22 @@ data class VisionInspectionResult(
     val reviewError: Boolean = false
 )
 
+@Serializable
+data class ComicStyleExtractionDraft(
+    val prompt: String,
+    val negativePrompt: String = "",
+    val toneProfile: String = "",
+    val accentPaletteHex: List<String> = emptyList(),
+    val suggestedStyleWeight: Float = 0.7f,
+    val suggestedGrain: Float = 0f,
+    val suggestedVignette: Float = 0f,
+    val line: String = "",
+    val tone: String = "",
+    val texture: String = "",
+    val detail: String = "",
+    val avoid: String = ""
+)
+
 /**
  * 可注入的大模型后端接口，便于在单测中确定性地驱动多步 ReAct 工具循环、审批暂停与恢复。
  */
@@ -62,6 +79,14 @@ interface AgentLlmBackend {
 
     suspend fun extractComicStyle(profile: AgentModelProfile, apiKey: String, images: List<String>): String =
         throw UnsupportedOperationException("当前视觉后端不支持画风提取")
+
+    suspend fun extractComicStyleProfile(
+        profile: AgentModelProfile,
+        apiKey: String,
+        images: List<String>
+    ): ComicStyleExtractionDraft = ComicStyleExtractionDraft(
+        prompt = extractComicStyle(profile, apiKey, images)
+    )
 
     suspend fun compareComicImages(
         profile: AgentModelProfile, apiKey: String, imagePath: String,

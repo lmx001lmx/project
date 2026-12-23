@@ -2,6 +2,7 @@ package com.huangguo.drama.comic
 
 import com.huangguo.drama.agent.AgentLlmMessage
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -189,6 +190,8 @@ object ComicScriptAdapter {
                       "safe_zone_hint": "例如：顶部左侧留白用于对白气泡",
                       "characters": ["角色名1", "角色名2"],
                       "scene": "场景名称",
+                      "lighting_key": "HIGH_KEY | MID | LOW_KEY_SILHOUETTE（可选，用于控制高调留白/均衡灰阶/暗调剪影情绪页）",
+                      "accent_color_hint": "可选局部点缀色描述，如 cyan glow / crimson eyes / none",
                       "bubbles": [
                         {
                           "speaker": "角色名（旁白或拟声词可留空）",
@@ -220,7 +223,8 @@ object ComicScriptAdapter {
                     val appearance = c.appearancePrompt.trim().ifBlank { "按原著外貌" }
                     val wardrobe = c.wardrobePrompt.trim().ifBlank { "按原著服饰" }
                     val outfit = c.outfitState.trim().takeIf { it.isNotEmpty() }?.let { "；当前着装状态：$it" }.orEmpty()
-                    appendLine("- ${c.name.trim()}（$role）：外貌[$appearance]；服装[$wardrobe]$outfit")
+                    val aliasText = c.aliases.takeIf { it.isNotEmpty() }?.joinToString("、")?.let { "；别名：$it" }.orEmpty()
+                    appendLine("- ${c.name.trim()}（$role$aliasText）：外貌[$appearance]；服装[$wardrobe]$outfit")
                 }
             }
             appendLine()
@@ -1069,6 +1073,10 @@ object ComicScriptAdapter {
             }
         }
 
+        val lightingKey = parseLightingKey(obj.stringField("lighting_key", "lightingKey", "tone_key"))
+        val accentColorHint = obj.stringField("accent_color_hint", "accentColorHint", "accent_color")
+            .orEmpty().trim().takeIf { !it.equals("none", ignoreCase = true) }.orEmpty()
+
         return ComicPanel(
             id = panelId,
             panelIndex = index,
@@ -1082,8 +1090,22 @@ object ComicScriptAdapter {
             bubbles = bubbles,
             imagePath = "",
             status = ComicPanelStatus.PENDING,
-            revision = 1
+            revision = 1,
+            lightingKey = lightingKey,
+            accentColorHint = accentColorHint
         )
+    }
+
+    private fun parseLightingKey(raw: String?): ComicLightingKey? {
+        val norm = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_').orEmpty()
+        if (norm.isEmpty()) return null
+        ComicLightingKey.entries.firstOrNull { it.name == norm }?.let { return it }
+        return when {
+            norm.contains("HIGH") || norm.contains("BRIGHT") || norm.contains("高调") || norm.contains("留白") -> ComicLightingKey.HIGH_KEY
+            norm.contains("LOW") || norm.contains("DARK") || norm.contains("SILHOUETTE") || norm.contains("暗调") || norm.contains("剪影") -> ComicLightingKey.LOW_KEY_SILHOUETTE
+            norm.contains("MID") || norm.contains("BALANCED") || norm.contains("均衡") || norm.contains("灰阶") -> ComicLightingKey.MID
+            else -> null
+        }
     }
 
     private fun parseBubbles(element: JsonElement?, panelId: String, readingDirection: ComicReadingDirection, format: ComicFormat): List<ComicSpeechBubble> {
@@ -1397,16 +1419,11 @@ object ComicScriptAdapter {
         matchedCharacters: List<CharacterAsset>
     ): String {
         val trimmed = prefix.trim()
-        namedSpeaker(trimmed).takeIf { it.isNotBlank() }?.let { return it }
-        val knownMatch = (knownCharacters + matchedCharacters)
-            .distinctBy { it.name }
-            .filter { it.name.isNotBlank() }
-            .mapNotNull { c ->
-                val pos = trimmed.lastIndexOf(c.name)
-                if (pos >= 0) pos to c.name else null
-            }
-            .maxByOrNull { it.first }
-            ?.second
+        val pool = (knownCharacters + matchedCharacters).distinctBy { it.id }
+        namedSpeaker(trimmed).takeIf { it.isNotBlank() }?.let { explicit ->
+            return CharacterNameMatcher.resolveByCanonicalOrUniqueAlias(explicit, pool)?.name ?: explicit
+        }
+        val knownMatch = CharacterNameMatcher.findLastMatchedCharacter(trimmed, pool)?.name
         if (!knownMatch.isNullOrBlank()) return knownMatch
 
         return matchedCharacters.firstOrNull()?.name.orEmpty()
@@ -1467,23 +1484,20 @@ object ComicScriptAdapter {
         }
     }
 
-    private fun containsAssetName(text: String, name: String): Boolean {
-        // Latin names and one-character names need word boundaries; otherwise "Ann" matches
-        // "Anna" and a one-character Chinese name matches ordinary words such as "天色".
-        val needsBoundary = name.length == 1 || name.all { it.isLetterOrDigit() && it.code < 128 || it.isWhitespace() }
-        if (!needsBoundary) return text.contains(name, ignoreCase = true)
-        val pattern = Regex("(?<![\\p{L}\\p{N}_])" + Regex.escape(name) + "(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE)
-        return pattern.containsMatchIn(text)
-    }
+    private fun containsAssetName(text: String, name: String): Boolean =
+        CharacterNameMatcher.containsBoundarySafe(text, name, ignoreCase = true)
+
     private fun matchCharactersInSegment(
         segment: String,
         characters: List<CharacterAsset>
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
-        return characters.filter { c ->
-            val name = c.name.trim()
-            name.isNotEmpty() && containsAssetName(segment, name)
+        val narrationAndSpeakerPrefix = buildString {
+            val withoutQuotes = stripDialogueQuotes(segment)
+            if (withoutQuotes.isNotBlank()) append(withoutQuotes)
         }
+        val target = narrationAndSpeakerPrefix.ifBlank { segment }
+        return CharacterNameMatcher.matchCharactersInText(target, characters, minLength = 1, ignoreCase = true)
     }
 
     private fun matchSceneInSegment(

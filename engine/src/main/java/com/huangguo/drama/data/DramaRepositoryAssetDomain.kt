@@ -10,6 +10,7 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.local.CharacterVariantStore
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -249,11 +250,24 @@ internal suspend fun DramaRepository.mergeCharactersImpl(
             ?: error("源角色不存在或不属于当前项目")
         val target = dao.getCharacter(targetCharacterId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: error("目标角色不存在或不属于当前项目")
+        val mergedAliases = CharacterNameMatcher.normalizeAliases(
+            canonicalName = target.name,
+            rawAliases = target.aliases + listOf(source.name) + source.aliases
+        )
+        val mergedTier = if (source.roleTier.priority > target.roleTier.priority) source.roleTier else target.roleTier
+        val mergedRoleTag = if (target.roleTag.isBlank() || target.roleTag == "待确认") {
+            source.roleTag.ifBlank { target.roleTag }
+        } else {
+            target.roleTag
+        }
         val mergedTarget = target.copy(
+            roleTag = mergedRoleTag,
             appearancePrompt = mergeNonBlankText(target.appearancePrompt, source.appearancePrompt),
             wardrobePrompt = mergeNonBlankText(target.wardrobePrompt, source.wardrobePrompt),
             outfitState = mergeNonBlankText(target.outfitState, source.outfitState),
-            referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl }
+            referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl },
+            aliases = mergedAliases,
+            roleTier = mergedTier
         )
         rewriteCharacterBindings(projectId, source.id, target.id)
             saveCharacter(mergedTarget)
@@ -283,6 +297,11 @@ private data class AssetDrawingInputs(
     val subjectUrl: String,
     val styleUrls: List<String>
 )
+
+private fun combineNegativePrompts(vararg parts: String?): String = parts
+    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+    .distinct()
+    .joinToString(", ")
 
 private suspend fun DramaRepository.sharedStyle(projectId: String): ComicStylePack? = withContext(Dispatchers.IO) {
     ComicBibleStore(comicBookStore.rootFilesDir).loadBible(projectId).sharedAssetStyle()
@@ -352,7 +371,7 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
                 styleImageUrls = inputs.styleUrls,
                 outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
                 seed = styleControls.globalSeed,
-                customNegativePrompt = glossary.customNegativePrompt
+                customNegativePrompt = combineNegativePrompts(glossary.customNegativePrompt, pack?.negativePrompt)
             )
         }
         var publicUrl = res.remoteUrl
@@ -403,7 +422,7 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
                 styleImageUrls = inputs.styleUrls,
                 outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
                 seed = styleControls.globalSeed,
-                customNegativePrompt = glossary.customNegativePrompt
+                customNegativePrompt = combineNegativePrompts(glossary.customNegativePrompt, pack?.negativePrompt)
             )
         }
         var publicUrl = res.remoteUrl
@@ -660,6 +679,7 @@ internal suspend fun DramaRepository.resolveContinuityDirectivesForShotImpl(
         val shotCharIds = shot.characterIds.toSet()
         characters.filter { it.id in shotCharIds }.forEach { ch ->
             ch.name.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            ch.aliases.forEach { alias -> alias.trim().takeIf { it.isNotEmpty() }?.let { add(it) } }
         }
         shot.dialogue.substringBefore("：", "").substringBefore(":", "").trim().takeIf { it.length in 1..12 && !it.contains(" ") }?.let { add(it) }
         resolvedScene?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSceneName ->

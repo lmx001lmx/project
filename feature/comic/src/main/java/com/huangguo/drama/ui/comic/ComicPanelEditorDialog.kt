@@ -71,12 +71,15 @@ import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicLightingKey
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.comic.ComicTonePostProcess
+import com.huangguo.drama.comic.ComicTypographyConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.needsVisionReview
@@ -119,7 +122,9 @@ fun ComicPanelEditorDialog(
     workspacePanels: List<ComicPanel> = emptyList(),
     repairNotes: Map<String, String> = emptyMap(),
     onSelectPanel: (String) -> Unit = {},
-    fullPage: Boolean = false
+    fullPage: Boolean = false,
+    chapterPostProcess: ComicTonePostProcess? = null,
+    typography: ComicTypographyConfig? = null
 ) {
     // 保存分格不会递增 revision：合并基线必须跟随最新看到的分格刷新，否则二次保存会被判为「已被修改」。
     // 状态只按 panel.id 复位，revision 变化时由下方 LaunchedEffect 决定是否采纳新分格，避免外部更新抹掉未保存草稿。
@@ -154,13 +159,17 @@ fun ComicPanelEditorDialog(
     }
     var effectsDraft by remember(panel.id) { mutableStateOf(panel.effects) }
     var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
+    var lightingKeyDraft by remember(panel.id) { mutableStateOf(panel.lightingKey) }
+    var accentColorHintDraft by remember(panel.id) { mutableStateOf(panel.accentColorHint) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
     }
     val trimmedPrompt = promptDraft.trim().ifBlank { baseline.visualPrompt }
     val trimmedCamera = cameraAngleDraft.trim()
+    val trimmedAccentHint = accentColorHintDraft.trim()
     val drawingChanged = trimmedPrompt != baseline.visualPrompt || trimmedCamera != baseline.cameraAngle ||
-        parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect
+        parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect ||
+        lightingKeyDraft != baseline.lightingKey || trimmedAccentHint != baseline.accentColorHint
     val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects
     val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
@@ -182,6 +191,8 @@ fun ComicPanelEditorDialog(
             charactersDraft = panel.characterNames.joinToString(", ")
             effectsDraft = panel.effects
             aspectDraft = panel.aspect
+            lightingKeyDraft = panel.lightingKey
+            accentColorHintDraft = panel.accentColorHint
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
             bubbleUndo.clear(); bubbleRedo.clear()
@@ -215,6 +226,8 @@ fun ComicPanelEditorDialog(
             cameraAngle = trimmedCamera,
             characterNames = parsedCharacters,
             aspect = aspectDraft,
+            lightingKey = lightingKeyDraft,
+            accentColorHint = trimmedAccentHint,
             effects = effectsDraft,
             bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
         )
@@ -230,6 +243,8 @@ fun ComicPanelEditorDialog(
                 cameraAngleDraft = draft.cameraAngle
                 charactersDraft = draft.characterNames.joinToString(", ")
                 aspectDraft = draft.aspect
+                lightingKeyDraft = draft.lightingKey
+                accentColorHintDraft = draft.accentColorHint
                 editableBubbles.clear()
                 editableBubbles.addAll(draft.bubbles)
                 selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
@@ -554,6 +569,8 @@ fun ComicPanelEditorDialog(
                             dragTailMode = dragTailMode,
                             artStyle = artStyle,
                             verticalTextDefault = verticalTextDefault,
+                            chapterPostProcess = chapterPostProcess,
+                            typography = typography,
                             onToggleDragTailMode = { dragTailMode = it },
                             onSelectBubble = { selectedBubbleIdx = it },
                             onUpdateBubble = { idx, updated ->
@@ -752,6 +769,40 @@ fun ComicPanelEditorDialog(
                                         )
                                     }
                                 }
+
+                                Text(
+                                    text = "光影调性（影响生图与量化质检阈值）",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WarmSelectablePill(
+                                        label = "未指定",
+                                        selected = lightingKeyDraft == null,
+                                        onClick = { lightingKeyDraft = null }
+                                    )
+                                    ComicLightingKey.entries.forEach { key ->
+                                        WarmSelectablePill(
+                                            label = key.label,
+                                            selected = lightingKeyDraft == key,
+                                            onClick = { lightingKeyDraft = key }
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = accentColorHintDraft,
+                                    onValueChange = { accentColorHintDraft = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("点缀色提示（例如：冰青、绯红或 #62B1C7）") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = warmPaperFieldColors()
+                                )
                             }
                         }
                     }

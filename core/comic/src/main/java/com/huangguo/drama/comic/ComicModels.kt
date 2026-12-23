@@ -121,8 +121,51 @@ enum class ComicArtStyle(
             parts += "composition safe zone: $safeZone"
         }
 
+        panel.lightingKey?.let { key ->
+            parts += when (key) {
+                ComicLightingKey.HIGH_KEY -> "high-key bright illustration lighting, generous clean white negative space, airy delicate shading"
+                ComicLightingKey.MID -> "balanced continuous midtone grayscale shading, soft tonal transitions, clean focal contrast"
+                ComicLightingKey.LOW_KEY_SILHOUETTE -> "low-key dramatic dark mood lighting, deep atmospheric shadows, stark silhouette framing"
+            }
+        }
+
+        val accentHint = panel.accentColorHint.trim()
+        if (accentHint.isNotEmpty() && !accentHint.equals("none", ignoreCase = true)) {
+            parts += "selective localized spot color accent ($accentHint) over restrained grayscale base"
+        }
+
         parts += MANDATORY_NO_TEXT_CONSTRAINT
         return parts.joinToString(separator = ", ")
+    }
+
+    /**
+     * Merge base art-style negative constraints with custom style-pack exclusions instead of dropping
+     * built-in quality/shading guards when a custom style is attached.
+     */
+    fun effectiveNegativePrompt(panel: ComicPanel): String {
+        if (!panel.customStyleApplied) return negativePrompt
+        val customNeg = panel.drawnStyle?.negativePrompt.orEmpty()
+        val customAllowsColor = !panel.drawnStyle?.accentPaletteHex.isNullOrEmpty() ||
+            panel.accentColorHint.isNotBlank() && !panel.accentColorHint.equals("none", ignoreCase = true) ||
+            panel.drawnStyle?.prompt?.let { p ->
+                val lower = p.lowercase()
+                lower.contains("spot color") || lower.contains("点缀") || lower.contains("局部") || lower.contains("色彩") || lower.contains("color accent")
+            } == true
+        val merged = LinkedHashMap<String, String>()
+        fun addTokens(raw: String, skipTokens: Set<String> = emptySet()) {
+            raw.split(',', '，', ';', '；').forEach { token ->
+                val trimmed = token.trim()
+                if (trimmed.isEmpty()) return@forEach
+                val key = trimmed.lowercase()
+                if (key in skipTokens) return@forEach
+                merged.putIfAbsent(key, trimmed)
+            }
+        }
+        val skipBase = if (customAllowsColor) setOf("full color", "color", "colorful", "vibrant colors") else emptySet()
+        addTokens(customNeg)
+        addTokens(negativePrompt, skipBase)
+        addTokens("text, captions, speech bubbles, watermark")
+        return merged.values.joinToString(", ")
     }
 
     companion object {
@@ -213,11 +256,86 @@ data class ComicSfxStyle(
 )
 
 @Serializable
+enum class ComicToneMode(val label: String) {
+    NONE("原图直出"),
+    SOFT_GRAYSCALE("柔和连续灰阶"),
+    GRAYSCALE_SPOT_COLOR("灰阶保留点缀色"),
+    MONO_HIGH_CONTRAST("高反差黑白")
+}
+
+@Serializable
+enum class ComicLightingKey(val label: String) {
+    HIGH_KEY("高调留白"),
+    MID("均衡灰阶"),
+    LOW_KEY_SILHOUETTE("暗调剪影")
+}
+
+@Serializable
+data class ComicTonePostProcess(
+    val mode: ComicToneMode = ComicToneMode.NONE,
+    val spotSaturationThreshold: Float = 0.28f,
+    val spotPreservation: Float = 1.0f,
+    val contrast: Float = 1.06f,
+    val blackPoint: Float = 0.0f,
+    val whitePoint: Float = 1.0f,
+    val vignetteStrength: Float = 0.0f,
+    val bottomFadeDarkness: Float = 0.0f,
+    val grainStrength: Float = 0.0f
+) {
+    fun hasEffect(): Boolean = mode != ComicToneMode.NONE ||
+        absDiff(contrast, 1f) > 0.005f ||
+        blackPoint > 0.005f ||
+        whitePoint < 0.995f ||
+        vignetteStrength > 0.005f ||
+        bottomFadeDarkness > 0.005f ||
+        grainStrength > 0.005f
+
+    private fun absDiff(a: Float, b: Float): Float = if (a >= b) a - b else b - a
+
+    companion object {
+        val ILLUSTRATION_SPOT_COLOR = ComicTonePostProcess(
+            mode = ComicToneMode.GRAYSCALE_SPOT_COLOR,
+            spotSaturationThreshold = 0.28f,
+            spotPreservation = 1.0f,
+            contrast = 1.06f,
+            vignetteStrength = 0.12f,
+            grainStrength = 0.03f
+        )
+
+        val DARK_EMOTIONAL = ComicTonePostProcess(
+            mode = ComicToneMode.GRAYSCALE_SPOT_COLOR,
+            spotSaturationThreshold = 0.26f,
+            spotPreservation = 1.0f,
+            contrast = 1.14f,
+            blackPoint = 0.02f,
+            vignetteStrength = 0.26f,
+            bottomFadeDarkness = 0.34f,
+            grainStrength = 0.04f
+        )
+    }
+}
+
+@Serializable
+data class ComicTypographyConfig(
+    val bodyFontPath: String = "",
+    val serifFontPath: String = "",
+    val sfxFontPath: String = "",
+    val sfxAccentHex: String = "",
+    val inkHex: String = "",
+    val panelBorderWidthScale: Float = 1f,
+    val pageBorderWidthScale: Float = 1f,
+    val bubbleStrokeWidthScale: Float = 1f,
+    val sfxStrokeWidthScale: Float = 1f,
+    val sfxRotationDegrees: Float = -11f
+)
+
+@Serializable
 data class ComicPanelEffects(
     val speedLines: Boolean = false,
     val focusLines: Boolean = false,
     val screentone: Boolean = false,
-    val preserveOriginal: Boolean = false
+    val preserveOriginal: Boolean = false,
+    val postProcess: ComicTonePostProcess? = null
 ) {
     companion object {
         fun forStyle(style: ComicArtStyle?) = ComicPanelEffects(
@@ -232,8 +350,24 @@ enum class ComicCaption(val label: String, val color: Int, val outline: Int) {
     BLUE("深蓝白边", 0xFF141080.toInt(), -1),
     CYAN("浅青黑边", 0xFFAAE2F0.toInt(), 0xFF10202C.toInt()),
     GOLD("浅金黑边", 0xFFFFE58A.toInt(), 0xFF241D10.toInt()),
-    WHITE("白字黑边", -1, 0xFF171717.toInt())
+    WHITE("白字黑边", -1, 0xFF171717.toInt()),
+    ROSE("玫红深边", 0xFFC4516C.toInt(), 0xFF280D16.toInt()),
+    CRIMSON("绯红黑边", 0xFFD92638.toInt(), 0xFF1A0709.toInt()),
+    ICE_BLUE("冰青深蓝", 0xFF62B1C7.toInt(), 0xFF0E1D2B.toInt()),
+    AMBER("琥珀黑边", 0xFFE1B04E.toInt(), 0xFF241708.toInt())
 }
+
+@Serializable
+data class ComicCaptionStyle(
+    val fillHex: String = "",
+    val outlineHex: String = "",
+    val secondaryOutlineHex: String = "",
+    val glowColorHex: String = "",
+    val glowRadiusScale: Float = 0f,
+    val gradientEndHex: String = "",
+    val strokeScale: Float = 0.7f
+)
+
 @Serializable
 data class ComicSpeechBubble(
     val id: String,
@@ -248,11 +382,21 @@ data class ComicSpeechBubble(
     val fontScale: Float = 1.0f,
     val verticalTextOverride: Boolean? = null,
     val sfxStyle: ComicSfxStyle? = null,
-    val caption: ComicCaption? = null
+    val caption: ComicCaption? = null,
+    val captionStyle: ComicCaptionStyle? = null
 )
 
 @Serializable
-data class ComicStyleSnapshot(val name: String, val prompt: String)
+data class ComicStyleSnapshot(
+    val name: String,
+    val prompt: String,
+    val negativePrompt: String = "",
+    val styleWeight: Float = 0.7f,
+    val accentPaletteHex: List<String> = emptyList(),
+    val loraName: String = "",
+    val loraWeight: Float = 0.75f,
+    val tonePostProcess: ComicTonePostProcess? = null
+)
 @Serializable
 data class ComicPanelCandidate(
     val id: String,
@@ -300,6 +444,8 @@ data class ComicPanel(
     val drawnStyle: ComicStyleSnapshot? = null,
     // Parallel to historyImagePaths so archive path remapping cannot leak local paths.
     val historyStyles: List<ComicStyleSnapshot?> = emptyList(),
+    val lightingKey: ComicLightingKey? = null,
+    val accentColorHint: String = "",
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
@@ -327,6 +473,14 @@ data class ComicPanel(
     fun resolvedEffects(style: ComicArtStyle?, fullPage: Boolean = false): ComicPanelEffects =
         effects ?: if (fullPage || preservesOriginal) ComicPanelEffects() else ComicPanelEffects.forStyle(style)
 
+    fun resolvedPostProcess(chapterPostProcess: ComicTonePostProcess? = null): ComicTonePostProcess? {
+        val explicit = effects?.postProcess
+        if (explicit != null) return explicit.takeIf { it.hasEffect() }
+        val chapterLevel = chapterPostProcess?.takeIf { it.hasEffect() }
+        if (chapterLevel != null) return chapterLevel
+        return drawnStyle?.tonePostProcess?.takeIf { it.hasEffect() }
+    }
+
     val canConfirmReplacement: Boolean get() = needsRedraw && replacementRevision == revision &&
         status == ComicPanelStatus.READY && imagePath.isNotBlank() && !isPlaceholder &&
         qualityStatus == ComicQualityStatus.NOT_CHECKED
@@ -352,11 +506,14 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         cameraAngle = merge(cameraAngle, expected.cameraAngle, draft.cameraAngle),
         characterNames = merge(characterNames, expected.characterNames, draft.characterNames),
         aspect = merge(aspect, expected.aspect, draft.aspect),
+        lightingKey = merge(lightingKey, expected.lightingKey, draft.lightingKey),
+        accentColorHint = merge(accentColorHint, expected.accentColorHint, draft.accentColorHint),
         effects = merge(effects, expected.effects, draft.effects),
         bubbles = merge(bubbles, expected.bubbles, draft.bubbles)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
-        merged.characterNames != characterNames || merged.aspect != aspect) merged.invalidateDrawing()
+        merged.characterNames != characterNames || merged.aspect != aspect ||
+        merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint) merged.invalidateDrawing()
     else if (merged.effects != effects || merged.bubbles != bubbles) merged.copy(renderedPath = "") else merged
 }
 
@@ -428,7 +585,9 @@ data class ComicChapter(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val repairNotes: Map<String, String> = emptyMap(),
     // Explicit panel ID -> Room shot ID; never infer a permanent link from position.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val shotLinks: Map<String, String> = emptyMap(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val endSnapshot: ComicChapterEndSnapshot? = null
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val endSnapshot: ComicChapterEndSnapshot? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val tonePostProcess: ComicTonePostProcess? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val typography: ComicTypographyConfig? = null
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 

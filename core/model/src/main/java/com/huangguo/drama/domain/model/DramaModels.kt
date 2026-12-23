@@ -80,6 +80,25 @@ data class DramaProject(
 )
 
 @Serializable
+enum class CharacterRoleTier(val label: String, val priority: Int) {
+    MAIN("主角", 3),
+    SUPPORTING("配角", 2),
+    MINOR("龙套", 1);
+
+    companion object {
+        fun fromRaw(raw: String?, fallback: CharacterRoleTier = SUPPORTING): CharacterRoleTier {
+            val cleaned = raw?.trim().orEmpty().uppercase()
+            return when (cleaned) {
+                "MAIN", "PROTAGONIST", "LEAD", "核心", "主角", "男主", "女主", "主要" -> MAIN
+                "SUPPORTING", "IMPORTANT", "SECONDARY", "配角", "重要配角", "反派" -> SUPPORTING
+                "MINOR", "EXTRA", "BACKGROUND", "龙套", "路人", "次要", "背景" -> MINOR
+                else -> entries.firstOrNull { it.name == cleaned } ?: fallback
+            }
+        }
+    }
+}
+
+@Serializable
 data class CharacterAsset(
     val id: String,
     val projectId: String,
@@ -89,7 +108,9 @@ data class CharacterAsset(
     val wardrobePrompt: String,
     val referenceImageUrl: String = "",
     val accentColor: Long = 0xFFFFB800,
-    val outfitState: String = ""
+    val outfitState: String = "",
+    val aliases: List<String> = emptyList(),
+    val roleTier: CharacterRoleTier = CharacterRoleTier.SUPPORTING
 )
 
 @Serializable

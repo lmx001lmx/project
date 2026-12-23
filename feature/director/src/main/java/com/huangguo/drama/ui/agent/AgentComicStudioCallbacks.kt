@@ -51,6 +51,7 @@ internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks
     loadComicBible = { loadComicBible() },
     onSaveComicBible = { state -> saveComicBible(state) },
     onExtractComicStyle = { images -> extractStyleDraft(images) },
+    onExtractComicStyleProfile = { images -> extractStyleProfileDraft(images) },
     onPickAssetImage = { callback -> pickAssetImage(callback) },
     onSubmitRegionInpaint = { panelId, maskPng, instruction, regionSummary ->
         submitRegionInpaint(panelId, maskPng, instruction, regionSummary)

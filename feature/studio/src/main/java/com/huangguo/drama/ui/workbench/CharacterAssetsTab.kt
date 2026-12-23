@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.components.HuangguoIcons
@@ -139,12 +140,49 @@ internal fun CharacterAssetsTab(
 
     val unusedCount = (unusedProjectAssets?.unusedCharacterIds?.size ?: 0) +
         (unusedProjectAssets?.unusedSceneIds?.size ?: 0)
+    val duplicateCandidates = remember(characters) {
+        CharacterNameMatcher.findDuplicateCandidates(characters)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (duplicateCandidates.isNotEmpty()) {
+            item(key = "duplicate_characters_banner") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.InfoSoftBg)
+                        .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "发现 ${duplicateCandidates.size} 组疑似重复/别名角色（可一键合并并保留别名）",
+                        color = HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        duplicateCandidates.take(6).forEach { candidate ->
+                            ChipButton(
+                                label = "将「${candidate.sourceName}」并入「${candidate.targetName}」",
+                                selected = false,
+                                enabled = !isMergingCharacters
+                            ) {
+                                onMergeCharacters(candidate.sourceId, candidate.targetId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (unusedCount > 0) {
             item(key = "unused_assets_banner") {
                 Row(

@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -60,19 +61,25 @@ import coil.request.ImageRequest
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.comic.ComicBibleState
 import com.huangguo.drama.comic.ComicCharacterBibleEntry
 import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicSceneBibleEntry
 import com.huangguo.drama.comic.ComicProp
 import com.huangguo.drama.comic.ComicStylePack
+import com.huangguo.drama.comic.ComicToneMode
+import com.huangguo.drama.comic.ComicTonePostProcess
 import com.huangguo.drama.comic.ComicArtStyle
+import com.huangguo.drama.comic.normalizeAccentHexes
 import com.huangguo.drama.comic.validVisualScope
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.workbench.DestructiveActionDialog
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * 漫画角色与场景视觉圣经管理面板（Stage 1 Feature 04）：
@@ -85,6 +92,7 @@ fun ComicBibleSheet(
     onDismiss: () -> Unit,
     onSave: suspend (ComicBibleState) -> ComicBibleState,
     onExtractStyle: (suspend (List<String>) -> String)? = null,
+    onExtractStyleProfile: (suspend (List<String>) -> ComicStyleExtractionDraft)? = null,
     onPickImageForTarget: ((onPickedPath: (String) -> Unit) -> Unit)? = null
 ) {
     var state by remember(initialState) { mutableStateOf(initialState) }
@@ -99,7 +107,7 @@ fun ComicBibleSheet(
     val scope = rememberCoroutineScope()
     val submission = remember(initialState) { ComicFormSubmission() }
     var extracting by remember(initialState) { mutableStateOf<ComicStylePack?>(null) }
-    val proposals = remember(initialState) { mutableStateMapOf<String, Pair<List<String>, String>>() }
+    val proposals = remember(initialState) { mutableStateMapOf<String, Pair<List<String>, ComicStyleExtractionDraft>>() }
     var extractionJob by remember(initialState) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showDiscardConfirm by remember(initialState) { mutableStateOf(false) }
     val hasUnsavedChanges = state != initialState || proposals.isNotEmpty() ||
@@ -645,15 +653,98 @@ fun ComicBibleSheet(
                                 VisualScopeField(pack.scope, "留空应用到全书") { update(pack.copy(scope = it)) }
                                 OutlinedTextField(pack.prompt, { update(pack.copy(prompt = it)) }, Modifier.fillMaxWidth(),
                                     label = { Text("画风提示词（可仅绑定 1–3 张图）") })
+                                OutlinedTextField(pack.negativePrompt, { update(pack.copy(negativePrompt = it)) }, Modifier.fillMaxWidth(),
+                                    label = { Text("反向提示词（可选，避免杂质/崩坏）") })
                                 if (pack.prompt.isBlank()) {
                                     Text("填入内置画风描述", fontSize = 12.sp, color = HuangguoColors.TextMuted)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ComicArtStyle.entries.forEach { preset ->
                                             WarmSelectablePill(preset.label, false) {
-                                                update(pack.copy(prompt = "${preset.promptPrefix}. Avoid: ${preset.negativePrompt}"))
+                                                update(pack.copy(prompt = preset.promptPrefix, negativePrompt = preset.negativePrompt))
                                             }
                                         }
                                     }
+                                }
+                                StyleAccentField(
+                                    label = "限定点缀色板（逗号分隔 #RRGGBB，最多 6 个）",
+                                    hexes = pack.accentPaletteHex,
+                                    onChange = { update(pack.copy(accentPaletteHex = it)) }
+                                )
+                                Text(String.format(Locale.US, "画风权重：%.2f", pack.styleWeight.coerceIn(0f, 2f)),
+                                    fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                Slider(
+                                    value = pack.styleWeight.takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: 0.7f,
+                                    valueRange = 0f..2f,
+                                    onValueChange = { update(pack.copy(styleWeight = ((it * 20f).roundToInt() / 20f))) }
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    var loraWeightText by remember(pack.name, pack.loraWeight) {
+                                        mutableStateOf(String.format(Locale.US, "%.2f", pack.loraWeight.takeIf { it.isFinite() } ?: 0.75f))
+                                    }
+                                    OutlinedTextField(
+                                        value = pack.loraName,
+                                        onValueChange = { update(pack.copy(loraName = it)) },
+                                        modifier = Modifier.weight(1.7f),
+                                        singleLine = true,
+                                        label = { Text("画风 LoRA（ComfyUI 可选）") }
+                                    )
+                                    OutlinedTextField(
+                                        value = loraWeightText,
+                                        onValueChange = { raw ->
+                                            loraWeightText = raw
+                                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                                update(pack.copy(loraWeight = it.coerceIn(-2f, 2f)))
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                        label = { Text("LoRA权重") }
+                                    )
+                                }
+                                Text("默认后处理（灰阶 / 局部点缀色 / 暗角 / 纸纹）", fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                                val packPost = pack.tonePostProcess
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WarmSelectablePill("不预设", packPost == null) { update(pack.copy(tonePostProcess = null)) }
+                                    WarmSelectablePill("柔和灰阶", packPost?.mode == ComicToneMode.SOFT_GRAYSCALE) {
+                                        update(pack.copy(tonePostProcess = ComicTonePostProcess(mode = ComicToneMode.SOFT_GRAYSCALE, contrast = 1.04f)))
+                                    }
+                                    WarmSelectablePill("灰阶点缀", packPost == ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR) {
+                                        update(pack.copy(tonePostProcess = ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR))
+                                    }
+                                    WarmSelectablePill("暗调情绪", packPost == ComicTonePostProcess.DARK_EMOTIONAL) {
+                                        update(pack.copy(tonePostProcess = ComicTonePostProcess.DARK_EMOTIONAL))
+                                    }
+                                    WarmSelectablePill("高反差黑白", packPost?.mode == ComicToneMode.MONO_HIGH_CONTRAST) {
+                                        update(pack.copy(tonePostProcess = ComicTonePostProcess(mode = ComicToneMode.MONO_HIGH_CONTRAST, contrast = 1.32f)))
+                                    }
+                                }
+                                if (packPost != null) {
+                                    Text(
+                                        String.format(
+                                            Locale.US,
+                                            "暗角 %.2f · 底端渐暗 %.2f · 纸纹 %.2f",
+                                            packPost.vignetteStrength,
+                                            packPost.bottomFadeDarkness,
+                                            packPost.grainStrength
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = HuangguoColors.TextMuted
+                                    )
+                                    Slider(
+                                        value = packPost.vignetteStrength.coerceIn(0f, 1f),
+                                        valueRange = 0f..0.8f,
+                                        onValueChange = { update(pack.copy(tonePostProcess = packPost.copy(vignetteStrength = it))) }
+                                    )
+                                    Slider(
+                                        value = packPost.bottomFadeDarkness.coerceIn(0f, 1f),
+                                        valueRange = 0f..0.8f,
+                                        onValueChange = { update(pack.copy(tonePostProcess = packPost.copy(bottomFadeDarkness = it))) }
+                                    )
+                                    Slider(
+                                        value = packPost.grainStrength.coerceIn(0f, 0.2f),
+                                        valueRange = 0f..0.2f,
+                                        onValueChange = { update(pack.copy(tonePostProcess = packPost.copy(grainStrength = it))) }
+                                    )
                                 }
                                 repeat((pack.images.size + 1).coerceAtMost(3)) { index ->
                                     BibleReferenceField("画风图 ${index + 1}", pack.images.getOrNull(index).orEmpty(), onPickImageForTarget) { path ->
@@ -669,7 +760,8 @@ fun ComicBibleSheet(
                                         update(current.copy(images = images.distinct()))
                                     }
                                 }
-                                if (onExtractStyle != null && pack.images.isNotEmpty()) {
+                                val hasExtractor = onExtractStyleProfile != null || onExtractStyle != null
+                                if (hasExtractor && pack.images.isNotEmpty()) {
                                     Text("提取会把这 ${pack.images.size} 张图发送给视觉质检模型，可能产生费用。结果可先编辑再采用。",
                                         fontSize = 12.sp, color = HuangguoColors.TextMuted)
                                     OutlinedButton(enabled = !submission.busy && proposals[pack.name] == null, onClick = {
@@ -677,7 +769,10 @@ fun ComicBibleSheet(
                                             extracting = pack
                                             extractionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                                 try {
-                                                    submission.submit("画风提取失败", { onExtractStyle(pack.images) }) { result ->
+                                                    submission.submit("画风提取失败", {
+                                                        if (onExtractStyleProfile != null) onExtractStyleProfile(pack.images)
+                                                        else ComicStyleExtractionDraft(prompt = onExtractStyle!!.invoke(pack.images))
+                                                    }) { result ->
                                                         if (state.stylePacks.any { it.name == pack.name && it.images == pack.images }) {
                                                             proposals[pack.name] = pack.images to result
                                                         }
@@ -688,13 +783,33 @@ fun ComicBibleSheet(
                                     }) { Text("AI 提取画风") }
                                     val proposal = proposals[pack.name]?.takeIf { it.first == pack.images }
                                     if (proposal != null) {
-                                        OutlinedTextField(proposal.second, { proposals[pack.name] = pack.images to it },
-                                            Modifier.fillMaxWidth(), label = { Text("提取结果（尚未采用）") })
+                                        val draft = proposal.second
+                                        OutlinedTextField(draft.prompt, { proposals[pack.name] = pack.images to draft.copy(prompt = it) },
+                                            Modifier.fillMaxWidth(), label = { Text("提取画风提示词（尚未采用）") })
+                                        OutlinedTextField(draft.negativePrompt, { proposals[pack.name] = pack.images to draft.copy(negativePrompt = it) },
+                                            Modifier.fillMaxWidth(), label = { Text("提取反向提示词（可选）") })
+                                        if (draft.toneProfile.isNotBlank() || draft.accentPaletteHex.isNotEmpty()) {
+                                            Text(
+                                                "建议色调：${draft.toneProfile.ifBlank { "未指定" }} · 权重 ${String.format(Locale.US, "%.2f", draft.suggestedStyleWeight)} · 点缀色 ${draft.accentPaletteHex.joinToString(" ").ifBlank { "无" }} · 纸纹 ${String.format(Locale.US, "%.2f", draft.suggestedGrain)} · 暗角 ${String.format(Locale.US, "%.2f", draft.suggestedVignette)}",
+                                                fontSize = 11.5.sp,
+                                                color = HuangguoColors.TextSecondary
+                                            )
+                                        }
                                         Row {
-                                            TextButton(enabled = !submission.busy && proposal.second.isNotBlank(), onClick = {
-                                                update(pack.copy(prompt = proposal.second.trim()))
+                                            TextButton(enabled = !submission.busy && draft.prompt.isNotBlank(), onClick = {
+                                                val adoptedPost = tonePostProcessFromDraft(draft) ?: pack.tonePostProcess
+                                                val adoptedPalette = if (draft.accentPaletteHex.isNotEmpty()) normalizeAccentHexes(draft.accentPaletteHex) else pack.accentPaletteHex
+                                                update(
+                                                    pack.copy(
+                                                        prompt = draft.prompt.trim(),
+                                                        negativePrompt = draft.negativePrompt.trim().ifBlank { pack.negativePrompt },
+                                                        accentPaletteHex = adoptedPalette,
+                                                        styleWeight = draft.suggestedStyleWeight.takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: pack.styleWeight,
+                                                        tonePostProcess = adoptedPost
+                                                    )
+                                                )
                                                 proposals.remove(pack.name)
-                                            }) { Text(if (pack.prompt.isBlank()) "采用到草稿" else "替换草稿提示词") }
+                                            }) { Text(if (pack.prompt.isBlank()) "采用到草稿" else "覆盖草稿画风") }
                                             TextButton(onClick = { proposals.remove(pack.name) }) { Text("丢弃结果") }
                                         }
                                     }
@@ -746,6 +861,46 @@ fun ComicBibleSheet(
             }
         }
     }
+}
+
+private fun tonePostProcessFromDraft(draft: ComicStyleExtractionDraft): ComicTonePostProcess? {
+    val mode = when (draft.toneProfile.trim().lowercase(Locale.ROOT)) {
+        "soft_grayscale" -> ComicToneMode.SOFT_GRAYSCALE
+        "grayscale_spot_color" -> ComicToneMode.GRAYSCALE_SPOT_COLOR
+        "mono_high_contrast" -> ComicToneMode.MONO_HIGH_CONTRAST
+        else -> ComicToneMode.NONE
+    }
+    val grain = draft.suggestedGrain.takeIf { it.isFinite() }?.coerceIn(0f, 0.25f) ?: 0f
+    val vignette = draft.suggestedVignette.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    return ComicTonePostProcess(
+        mode = mode,
+        vignetteStrength = vignette,
+        grainStrength = grain
+    ).takeIf { it.hasEffect() }
+}
+
+@Composable
+private fun StyleAccentField(label: String, hexes: List<String>, onChange: (List<String>) -> Unit) {
+    var raw by remember { mutableStateOf(hexes.joinToString(", ")) }
+    var lastEmitted by remember { mutableStateOf(hexes) }
+    LaunchedEffect(hexes) {
+        if (hexes != lastEmitted) {
+            lastEmitted = hexes
+            raw = hexes.joinToString(", ")
+        }
+    }
+    OutlinedTextField(
+        value = raw,
+        onValueChange = { input ->
+            raw = input
+            val parsed = normalizeAccentHexes(input.split(',', '，', ' '))
+            lastEmitted = parsed
+            onChange(parsed)
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(label) }
+    )
 }
 
 @Composable

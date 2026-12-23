@@ -7,6 +7,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ComfyUiConditionSource
 import com.huangguo.drama.domain.model.ComfyUiConfig
 import com.huangguo.drama.domain.model.ComfyUiControlNetConfig
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiHiresFixConfig
 import com.huangguo.drama.domain.model.ComfyUiIpAdapterConfig
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
@@ -217,6 +218,104 @@ class ComfyUiWorkflowAndClientTest {
         )
         val ipSelected = ComfyUiWorkflowBuilder.selectIpAdapterReferencePaths(bindings, maxImages = 3)
         assertEquals(listOf("/tmp/style_main.png", "/tmp/hero.png", "/tmp/ch1_tail.png"), ipSelected)
+
+        val (stylePaths, identityPaths) = ComfyUiWorkflowBuilder.splitIpAdapterReferencePaths(bindings, maxImages = 3)
+        assertEquals(listOf("/tmp/style_main.png"), stylePaths)
+        assertEquals(listOf("/tmp/hero.png", "/tmp/ch1_tail.png"), identityPaths)
+    }
+
+    @Test
+    fun compileSupportsSplitIpAdapterStyleLoraAndControlNetPreprocessor() {
+        val cfg = ComfyUiConfig(
+            checkpointName = "sdxl.safetensors",
+            loras = listOf(ComfyUiLoraEntry("existing_style.safetensors", 0.7f, 0.7f)),
+            controlNet = ComfyUiControlNetConfig(
+                enabled = true,
+                modelName = "controlnet-lineart.safetensors",
+                strength = 0.65f,
+                preprocessor = ComfyUiControlNetPreprocessor.LINEART_ANIME
+            ),
+            ipAdapter = ComfyUiIpAdapterConfig(
+                enabled = true,
+                splitStyleAndIdentity = true,
+                styleWeight = 0.6f,
+                styleWeightType = "style transfer",
+                styleStartAt = 0f,
+                styleEndAt = 0.8f,
+                identityWeight = 0.85f,
+                identityWeightType = "linear",
+                identityStartAt = 0.05f,
+                identityEndAt = 0.95f
+            )
+        )
+        val compiled = ComfyUiWorkflowBuilder.compile(
+            ComfyUiPromptRequest(
+                config = cfg,
+                modelName = "sdxl.safetensors",
+                positivePrompt = "grayscale spot color comic",
+                negativePrompt = "lowres",
+                size = "768x1024",
+                seed = 7L,
+                controlNetImageName = "cond.png",
+                ipAdapterStyleImageNames = listOf("style.png"),
+                ipAdapterIdentityImageNames = listOf("hero.png"),
+                styleLoraName = "ink_pack.safetensors",
+                styleLoraWeight = 0.55f,
+                styleIpAdapterWeightOverride = 0.72f
+            )
+        )
+        val graph = compiled.promptGraph
+        val loraNames = graph.values
+            .map { it.jsonObject }
+            .filter { it["class_type"]?.jsonPrimitive?.content == "LoraLoader" }
+            .map { it.getValue("inputs").jsonObject.getValue("lora_name").jsonPrimitive.content }
+        assertEquals(listOf("existing_style.safetensors", "ink_pack.safetensors"), loraNames)
+
+        val preprocNodes = graph.values
+            .map { it.jsonObject }
+            .filter { it["class_type"]?.jsonPrimitive?.content == "AnimeLineArtPreprocessor" }
+        assertEquals(1, preprocNodes.size)
+        assertTrue(compiled.appliedFeatures.any { it.contains("AnimeLineArtPreprocessor") })
+
+        val ipNodes = graph.values
+            .map { it.jsonObject }
+            .filter { it["class_type"]?.jsonPrimitive?.content == "IPAdapterAdvanced" }
+        assertEquals(2, ipNodes.size)
+        val styleNode = ipNodes.first {
+            it.getValue("inputs").jsonObject["weight_type"]?.jsonPrimitive?.content == "style transfer"
+        }.getValue("inputs").jsonObject
+        val idNode = ipNodes.first {
+            it.getValue("inputs").jsonObject["weight_type"]?.jsonPrimitive?.content == "linear"
+        }.getValue("inputs").jsonObject
+        assertEquals(0.72, styleNode.getValue("weight").jsonPrimitive.double, 0.001)
+        assertEquals(0.8, styleNode.getValue("end_at").jsonPrimitive.double, 0.001)
+        assertEquals(0.85, idNode.getValue("weight").jsonPrimitive.double, 0.001)
+        assertEquals(0.05, idNode.getValue("start_at").jsonPrimitive.double, 0.001)
+        assertEquals(0.95, idNode.getValue("end_at").jsonPrimitive.double, 0.001)
+    }
+
+    @Test
+    fun compileDeduplicatesMatchingStyleLoraCaseInsensitively() {
+        val cfg = ComfyUiConfig(
+            checkpointName = "sdxl.safetensors",
+            loras = listOf(ComfyUiLoraEntry("Ink_Pack.safetensors", 0.8f, 0.8f))
+        )
+        val compiled = ComfyUiWorkflowBuilder.compile(
+            ComfyUiPromptRequest(
+                config = cfg,
+                modelName = "sdxl.safetensors",
+                positivePrompt = "panel",
+                negativePrompt = "",
+                size = "768x1024",
+                seed = 1L,
+                styleLoraName = "ink_pack.safetensors",
+                styleLoraWeight = 0.5f
+            )
+        )
+        val loras = compiled.promptGraph.values
+            .map { it.jsonObject }
+            .filter { it["class_type"]?.jsonPrimitive?.content == "LoraLoader" }
+        assertEquals(1, loras.size)
     }
 
     @Test

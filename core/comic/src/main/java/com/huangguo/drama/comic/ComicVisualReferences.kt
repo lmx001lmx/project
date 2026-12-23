@@ -16,10 +16,36 @@ data class ComicStylePack(
     val prompt: String = "",
     val images: List<String> = emptyList(),
     val scope: String = "",
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val negativePrompt: String = "",
+    val styleWeight: Float = 0.7f,
+    val accentPaletteHex: List<String> = emptyList(),
+    val loraName: String = "",
+    val loraWeight: Float = 0.75f,
+    val tonePostProcess: ComicTonePostProcess? = null
 ) {
     init { require(images.size <= 3) { "每个画风包最多绑定 3 张参考图" } }
+
+    fun toSnapshot(): ComicStyleSnapshot = ComicStyleSnapshot(
+        name = name.trim(),
+        prompt = prompt.trim(),
+        negativePrompt = negativePrompt.trim(),
+        styleWeight = if (styleWeight.isFinite()) styleWeight.coerceIn(0f, 2f) else 0.7f,
+        accentPaletteHex = normalizeAccentHexes(accentPaletteHex),
+        loraName = loraName.trim(),
+        loraWeight = if (loraWeight.isFinite()) loraWeight.coerceIn(-2f, 2f) else 0.75f,
+        tonePostProcess = tonePostProcess?.takeIf { it.hasEffect() }
+    )
 }
+
+private val ACCENT_HEX_REGEX = Regex("^#?[0-9A-Fa-f]{6}$")
+
+fun normalizeAccentHexes(raw: List<String>): List<String> = raw
+    .map(String::trim)
+    .filter { ACCENT_HEX_REGEX.matches(it) }
+    .map { if (it.startsWith("#")) it.uppercase() else "#${it.uppercase()}" }
+    .distinct()
+    .take(6)
 
 /** 1-based source chapters, optionally followed by a 1-based panel range, e.g. 1-3,5:2-4. */
 private data class VisualRange(val chapters: IntRange, val panels: IntRange?)
@@ -57,6 +83,15 @@ fun ComicBibleState.validateVisualSettings() {
         it.scope.visualRanges()
         require(!it.enabled || it.images.any(String::isNotBlank) || it.prompt.isNotBlank()) {
             "请为「${it.name}」添加画风提示词或参考图，或关闭该画风包"
+        }
+        require(it.styleWeight.isFinite() && it.styleWeight in 0f..2f) {
+            "画风包「${it.name}」的风格权重需在 0–2 之间"
+        }
+        require(it.loraWeight.isFinite() && it.loraWeight in -2f..2f) {
+            "画风包「${it.name}」的 LoRA 权重需在 -2–2 之间"
+        }
+        require(it.accentPaletteHex.all { hex -> hex.isBlank() || ACCENT_HEX_REGEX.matches(hex.trim()) }) {
+            "画风包「${it.name}」的点缀色需为 #RRGGBB 十六进制格式"
         }
     }
 }
@@ -247,7 +282,9 @@ fun ComicBibleState?.referencesFor(
         it.images.map(String::trim).filter(String::isNotEmpty).forEachIndexed { idx, path ->
             bindings += ComicImageBinding.style(path, isPrimary = idx == 0)
         }
-        instructions += "画风锁定：${it.prompt.trim().ifBlank { "遵循所选画风的线条和明暗" }}"
+        val palette = normalizeAccentHexes(it.accentPaletteHex)
+        val paletteSuffix = if (palette.isNotEmpty()) "；局部点缀色板：${palette.joinToString("/")}" else ""
+        instructions += "画风锁定：${it.prompt.trim().ifBlank { "遵循所选画风的线条和明暗" }}$paletteSuffix"
     }
     props.forEach { prop ->
         val name = prop.name.trim()
@@ -283,5 +320,5 @@ fun ComicBibleState?.referencesFor(
         )
     }
     return ComicPanelReferences(copy(characters = resolved), bindings, instructions, style != null,
-        style?.let { ComicStyleSnapshot(it.name.trim(), it.prompt.trim()) })
+        style?.toSnapshot())
 }

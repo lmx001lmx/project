@@ -502,6 +502,8 @@ class RepositoryNovelToolExecutor(
                                 put("id", c.id)
                                 put("name", c.name)
                                 put("role_tag", c.roleTag)
+                                put("role_tier", c.roleTier.name)
+                                put("aliases", buildJsonArray { c.aliases.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
                                 put("appearance_prompt", c.appearancePrompt)
                                 put("wardrobe_prompt", c.wardrobePrompt)
                             }

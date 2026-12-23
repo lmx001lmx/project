@@ -593,4 +593,123 @@ class ComicPageRendererEnhancedTest {
             assertTrue(ComicExporter.isDecodableImage(tocImg))
         }
     }
+
+    @Test
+    fun tonePostProcessPreservesSpotColorAndDesaturatesMutedPixels() {
+        val srcFile = tempFolder.newFile("spot_source.png")
+        val bmp = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
+        try {
+            // Left half: muted warm gray-brown (low saturation -> becomes neutral gray).
+            // Right half: saturated cyan spot color (#3CB4D2 -> saturation ~0.71 -> preserved!).
+            val mutedColor = android.graphics.Color.rgb(150, 130, 120)
+            val spotCyan = android.graphics.Color.rgb(60, 180, 210)
+            for (y in 0 until 240) {
+                for (x in 0 until 240) {
+                    bmp.setPixel(x, y, if (x < 120) mutedColor else spotCyan)
+                }
+            }
+            srcFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            bmp.recycle()
+        }
+        val panel = ComicPanel(
+            id = "p-spot",
+            panelIndex = 0,
+            visualPrompt = "",
+            aspect = ComicPanelAspect.SQUARE_1_1,
+            status = ComicPanelStatus.READY,
+            imagePath = srcFile.path,
+            effects = ComicPanelEffects(
+                preserveOriginal = true,
+                speedLines = false,
+                focusLines = false,
+                screentone = false,
+                postProcess = ComicTonePostProcess(
+                    mode = ComicToneMode.GRAYSCALE_SPOT_COLOR,
+                    spotSaturationThreshold = 0.30f,
+                    contrast = 1.0f
+                )
+            )
+        )
+        val rendered = ComicPageRenderer().renderPanelWithBubbles(panel, targetWidth = 240, fullPage = true)
+        try {
+            val leftPx = rendered.getPixel(60, 120)
+            assertEquals(android.graphics.Color.red(leftPx), android.graphics.Color.green(leftPx))
+            assertEquals(android.graphics.Color.green(leftPx), android.graphics.Color.blue(leftPx))
+
+            val rightPx = rendered.getPixel(180, 120)
+            assertTrue(
+                "Expected cyan spot color retained, got rgb(${android.graphics.Color.red(rightPx)}, ${android.graphics.Color.green(rightPx)}, ${android.graphics.Color.blue(rightPx)})",
+                android.graphics.Color.blue(rightPx) > android.graphics.Color.red(rightPx) + 60
+            )
+        } finally {
+            rendered.recycle()
+        }
+    }
+
+    @Test
+    fun typographyFallbackAndCaptionStyleRenderWithoutCrashing() {
+        val fallbackStyle = ComicPageRenderStyle.fromTypography(
+            ComicTypographyConfig(
+                bodyFontPath = "/nonexistent/font.ttf",
+                serifFontPath = "/tmp/not_a_font.txt",
+                sfxAccentHex = "#C4516C",
+                inkHex = "#1A1A22",
+                panelBorderWidthScale = 1.5f
+            )
+        )
+        assertEquals(0xFFC4516C.toInt(), fallbackStyle.sfxAccent)
+        assertEquals(0xFF1A1A22.toInt(), fallbackStyle.ink)
+        assertEquals(1.5f, fallbackStyle.panelBorderWidthScale, 0.001f)
+        assertEquals(null, fallbackStyle.bodyTypeface)
+        assertEquals(null, fallbackStyle.serifTypeface)
+
+        val base = writeComicTestPng(tempFolder.newFile("caption_base.png"), 120)
+        val bubble = ComicSpeechBubble(
+            id = "c1",
+            text = "冰裂",
+            caption = ComicCaption.ICE_BLUE,
+            captionStyle = ComicCaptionStyle(
+                fillHex = "#62B1C7",
+                outlineHex = "#0E1D2B",
+                secondaryOutlineHex = "#FFFFFF",
+                glowColorHex = "#AAE2F0",
+                glowRadiusScale = 0.6f,
+                gradientEndHex = "#141080",
+                strokeScale = 1.1f
+            )
+        )
+        val panel = ComicPanel("p", 0, visualPrompt = "", status = ComicPanelStatus.READY, imagePath = base.path)
+        val plain = ComicPageRenderer().renderPanelWithBubbles(panel, targetWidth = 480)
+        val styled = ComicPageRenderer().renderPanelWithBubbles(panel.copy(bubbles = listOf(bubble)), targetWidth = 480)
+        try {
+            val plainPx = IntArray(plain.width * plain.height).also { plain.getPixels(it, 0, plain.width, 0, 0, plain.width, plain.height) }
+            val styledPx = IntArray(styled.width * styled.height).also { styled.getPixels(it, 0, styled.width, 0, 0, styled.width, styled.height) }
+            assertFalse(plainPx.contentEquals(styledPx))
+        } finally {
+            plain.recycle()
+            styled.recycle()
+        }
+    }
+
+    @Test
+    fun stylePackSnapshotCarriesPostProcessWithPrecedence() {
+        val pack = ComicStylePack(
+            name = "灰阶点缀",
+            prompt = "soft grayscale",
+            negativePrompt = "full color",
+            accentPaletteHex = listOf("62b1c7"),
+            loraName = "ink.safetensors",
+            loraWeight = 0.6f,
+            tonePostProcess = ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR
+        )
+        val snap = pack.toSnapshot()
+        assertEquals(listOf("#62B1C7"), snap.accentPaletteHex)
+        assertEquals(ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR, snap.tonePostProcess)
+        val panel = ComicPanel("p", 0, visualPrompt = "scene", drawnStyle = snap)
+        assertEquals(ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR, panel.resolvedPostProcess())
+        assertEquals(ComicTonePostProcess.DARK_EMOTIONAL, panel.resolvedPostProcess(ComicTonePostProcess.DARK_EMOTIONAL))
+        val overrideNone = panel.copy(effects = ComicPanelEffects(postProcess = ComicTonePostProcess(mode = ComicToneMode.NONE, contrast = 1f)))
+        assertEquals(null, overrideNone.resolvedPostProcess(ComicTonePostProcess.DARK_EMOTIONAL))
+    }
 }

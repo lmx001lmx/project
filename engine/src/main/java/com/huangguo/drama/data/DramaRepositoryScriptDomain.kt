@@ -14,6 +14,8 @@ import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -44,37 +46,42 @@ private val adaptationFallbacks = ConcurrentHashMap<String, String>()
 fun DramaRepository.getLastChapterAdaptationFallback(episodeId: String): String? = adaptationFallbacks[episodeId]
 
 private val adaptingChapters = ConcurrentHashMap.newKeySet<Pair<DramaRepository, String>>()
-private val ASSET_PARENTHETICAL_SUFFIX_REGEX = Regex("""[（(][^）)]{1,12}[）)]$""")
-private val ASSET_SEPARATOR_REGEX = Regex("""[\s·•・\-—_]+""")
 
 fun DramaRepository.getLastChapterFidelityReport(episodeId: String): NovelFidelityReport? =
     chapterFidelityReportCache[episodeId]
 
-internal fun normalizeAssetDedupKey(raw: String): String {
-    val stripped = raw
-        .replace(ASSET_PARENTHETICAL_SUFFIX_REGEX, "")
-        .replace(ASSET_SEPARATOR_REGEX, "")
-        .trim()
-        .lowercase()
-    return stripped.ifBlank { raw.trim().lowercase() }
-}
+internal fun normalizeAssetDedupKey(raw: String): String =
+    CharacterNameMatcher.normalizeDedupKey(raw)
 
-private val QUOTED_SPOKEN_BODY_REGEX = Regex("""[“「『"]([^”」』"\r\n]+)[”」』"]""")
-
-private fun extractDialogueSpeakerContext(dialogue: String): String {
-    val trimmed = dialogue.trim()
-    if (trimmed.isEmpty()) return ""
-    // If dialogue contains quoted speech, strip quoted spoken bodies so characters merely mentioned
-    // inside another character's line are not falsely bound as on-screen participants.
-    if (QUOTED_SPOKEN_BODY_REGEX.containsMatchIn(trimmed)) {
-        return QUOTED_SPOKEN_BODY_REGEX.replace(trimmed, " ").trim()
+internal fun deduplicateGeneratedCharacters(
+    projectId: String,
+    existingCharacters: List<CharacterAsset>,
+    generatedCharacters: List<CharacterAsset>
+): Pair<List<CharacterAsset>, Map<String, String>> {
+    val activeCharacters = existingCharacters.toMutableList()
+    val nameToId = CharacterNameMatcher.buildUniqueNameIndex(activeCharacters).toMutableMap()
+    val idRemap = mutableMapOf<String, String>()
+    val toInsert = mutableListOf<CharacterAsset>()
+    generatedCharacters.forEach { genChar ->
+        val canonicalKey = normalizeAssetDedupKey(genChar.name)
+        val aliasKeys = genChar.aliases.map { normalizeAssetDedupKey(it) }.filter { it.isNotEmpty() }
+        if (canonicalKey.isBlank() && aliasKeys.isEmpty()) return@forEach
+        val existingId = nameToId[canonicalKey]
+            ?: activeCharacters.firstOrNull { normalizeAssetDedupKey(it.name) == canonicalKey }?.id
+            ?: aliasKeys.firstNotNullOfOrNull { nameToId[it] }
+        if (existingId != null) {
+            if (genChar.id != existingId) {
+                idRemap[genChar.id] = existingId
+            }
+        } else {
+            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
+            activeCharacters.add(normalizedChar)
+            nameToId.clear()
+            nameToId.putAll(CharacterNameMatcher.buildUniqueNameIndex(activeCharacters))
+            toInsert.add(normalizedChar)
+        }
     }
-    // For unquoted "Speaker：line" format, only inspect the speaker prefix before the colon.
-    val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
-    if (colonIdx in 1..16) {
-        return trimmed.substring(0, colonIdx).trim()
-    }
-    return ""
+    return toInsert to idRemap
 }
 
 fun enrichShotCharacterIds(
@@ -83,19 +90,21 @@ fun enrichShotCharacterIds(
 ): List<String> {
     if (allCharacters.isEmpty()) return shot.characterIds.distinct()
     val merged = LinkedHashSet<String>(shot.characterIds)
-    val speakerContext = extractDialogueSpeakerContext(shot.dialogue)
+    val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(shot.dialogue)
     val combinedText = buildString {
         if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
         if (shot.narration.isNotBlank()) append(shot.narration).append('\n')
         if (shot.visualPrompt.isNotBlank()) append(shot.visualPrompt)
     }
     if (combinedText.isNotBlank()) {
-        allCharacters.forEach { ch ->
-            val cleanName = ch.name.trim()
-            if (cleanName.length >= 2 && combinedText.contains(cleanName, ignoreCase = true)) {
-                merged.add(ch.id)
-            }
-        }
+        merged.addAll(
+            CharacterNameMatcher.matchCharacterIdsInText(
+                text = combinedText,
+                characters = allCharacters,
+                minLength = 2,
+                ignoreCase = true
+            )
+        )
     }
     return merged.toList()
 }
@@ -497,29 +506,11 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         ) }
     }
 
-    val charNameToId = mutableMapOf<String, String>()
-    chars.forEach { existing ->
-        val key = normalizeAssetDedupKey(existing.name)
-        if (key.isNotBlank()) {
-            charNameToId.putIfAbsent(key, existing.id)
-        }
-    }
-    val charIdRemap = mutableMapOf<String, String>()
-    val newCharactersToInsert = mutableListOf<CharacterAsset>()
-    rawResult.characters.forEach { genChar ->
-        val key = normalizeAssetDedupKey(genChar.name)
-        if (key.isBlank()) return@forEach
-        val existingId = charNameToId[key]
-        if (existingId != null) {
-            if (genChar.id != existingId) {
-                charIdRemap[genChar.id] = existingId
-            }
-        } else {
-            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
-            charNameToId[key] = normalizedChar.id
-            newCharactersToInsert.add(normalizedChar)
-        }
-    }
+    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+        projectId = projectId,
+        existingCharacters = chars,
+        generatedCharacters = rawResult.characters
+    )
 
     val sceneNameToId = mutableMapOf<String, String>()
     existingScenes.forEach { existing ->
@@ -620,29 +611,11 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
             episodeNumber = epNumber
         )
     }
-    val charNameToId = mutableMapOf<String, String>()
-    characters.forEach { existing ->
-        val key = normalizeAssetDedupKey(existing.name)
-        if (key.isNotBlank()) {
-            charNameToId.putIfAbsent(key, existing.id)
-        }
-    }
-    val charIdRemap = mutableMapOf<String, String>()
-    val newCharactersToInsert = mutableListOf<CharacterAsset>()
-    continuation.characters.forEach { genChar ->
-        val key = normalizeAssetDedupKey(genChar.name)
-        if (key.isBlank()) return@forEach
-        val existingId = charNameToId[key]
-        if (existingId != null) {
-            if (genChar.id != existingId) {
-                charIdRemap[genChar.id] = existingId
-            }
-        } else {
-            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
-            charNameToId[key] = normalizedChar.id
-            newCharactersToInsert.add(normalizedChar)
-        }
-    }
+    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+        projectId = projectId,
+        existingCharacters = characters,
+        generatedCharacters = continuation.characters
+    )
 
     val sceneNameToId = mutableMapOf<String, String>()
     scenes.forEach { existing ->
@@ -670,6 +643,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
 
     val primaryNewEpisode = normalizedEpisodes.first()
     val validEpisodeIds = normalizedEpisodes.map { it.id }.toSet()
+    val allCharactersAfterNext = (characters + newCharactersToInsert).distinctBy { it.id }
     val normalizedShots = continuation.shots.mapIndexed { idx, shot ->
         val remappedCharIds = if (charIdRemap.isEmpty()) {
             shot.characterIds.distinct()
@@ -683,13 +657,14 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         } else {
             sceneIdRemap[shot.sceneId] ?: shot.sceneId
         }
-        shot.copy(
+        val baseShot = shot.copy(
             projectId = projectId,
             episodeId = if (shot.episodeId in validEpisodeIds) shot.episodeId else primaryNewEpisode.id,
             shotIndex = if (shot.shotIndex > 0) shot.shotIndex else idx + 1,
             characterIds = remappedCharIds,
             sceneId = remappedSceneId
         )
+        baseShot.copy(characterIds = enrichShotCharacterIds(baseShot, allCharactersAfterNext))
     }
     appendScript(project, episodeSummaries, normalizedEpisodes, normalizedShots, characters, scenes,
         newCharactersToInsert, newScenesToInsert, previousEpisodes, previousShots)
@@ -725,29 +700,11 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     }
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何章节" }
 
-    val charNameToId = mutableMapOf<String, String>()
-    existingChars.forEach { existing ->
-        val key = normalizeAssetDedupKey(existing.name)
-        if (key.isNotBlank()) {
-            charNameToId.putIfAbsent(key, existing.id)
-        }
-    }
-    val charIdRemap = mutableMapOf<String, String>()
-    val newCharactersToInsert = mutableListOf<CharacterAsset>()
-    generatedResults.flatMap { it.characters }.forEach { genChar ->
-        val key = normalizeAssetDedupKey(genChar.name)
-        if (key.isBlank()) return@forEach
-        val existingId = charNameToId[key]
-        if (existingId != null) {
-            if (genChar.id != existingId) {
-                charIdRemap[genChar.id] = existingId
-            }
-        } else {
-            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
-            charNameToId[key] = normalizedChar.id
-            newCharactersToInsert.add(normalizedChar)
-        }
-    }
+    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+        projectId = projectId,
+        existingCharacters = existingChars,
+        generatedCharacters = generatedResults.flatMap { it.characters }
+    )
 
     val sceneNameToId = mutableMapOf<String, String>()
     existingScenes.forEach { existing ->
@@ -969,29 +926,11 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     }
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
-    val charNameToId = mutableMapOf<String, String>()
-    existingChars.forEach { existing ->
-        val key = normalizeAssetDedupKey(existing.name)
-        if (key.isNotBlank()) {
-            charNameToId.putIfAbsent(key, existing.id)
-        }
-    }
-    val charIdRemap = mutableMapOf<String, String>()
-    val newCharactersToInsert = mutableListOf<CharacterAsset>()
-    bundle.characters.forEach { genChar ->
-        val key = normalizeAssetDedupKey(genChar.name)
-        if (key.isBlank()) return@forEach
-        val existingId = charNameToId[key]
-        if (existingId != null) {
-            if (genChar.id != existingId) {
-                charIdRemap[genChar.id] = existingId
-            }
-        } else {
-            val normalizedChar = if (genChar.projectId == project.id) genChar else genChar.copy(projectId = project.id)
-            charNameToId[key] = normalizedChar.id
-            newCharactersToInsert.add(normalizedChar)
-        }
-    }
+    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+        projectId = project.id,
+        existingCharacters = existingChars,
+        generatedCharacters = bundle.characters
+    )
 
     val sceneNameToId = mutableMapOf<String, String>()
     existingScenes.forEach { existing ->
@@ -1217,25 +1156,88 @@ suspend fun runFaithfulBatch(
 
 internal data class BiblePart(val label: String, val marker: String, val text: String)
 
-// Content-addressed checkpoints live with the notes, so backup/restore also preserves progress.
-internal fun bibleParts(number: Int, text: String, kind: String): Sequence<BiblePart> = sequence {
+private const val BIBLE_CHUNK_TARGET_CHARS = 11_500
+private const val BIBLE_CHUNK_OVERLAP_CHARS = 400
+private const val LEGACY_BIBLE_CHUNK_CHARS = 11_900
+private val BIBLE_PARAGRAPH_BREAK = Regex("""\r?\n\s*\r?\n|\r?\n""")
+private val BIBLE_SENTENCE_BREAK = Regex("""[。！？!?；;][”」』"'）)]?""")
+
+private fun biblePartFromRange(number: Int, text: String, kind: String, start: Int, end: Int): BiblePart? {
+    val chunk = text.substring(start, end)
+    if (chunk.isBlank()) return null
+    val label = "第${number}章$kind[$start,$end)"
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(chunk.toByteArray())
+        .take(12).joinToString("") { "%02x".format(it) }
+    return BiblePart(label, "【来源：$label · $digest】", chunk)
+}
+
+private fun legacyBibleParts(number: Int, text: String, kind: String): Sequence<BiblePart> = sequence {
     if (text.isBlank()) return@sequence
     var start = 0
     while (start < text.length) {
-        var end = minOf(start + 11_900, text.length)
+        var end = minOf(start + LEGACY_BIBLE_CHUNK_CHARS, text.length)
         if (end < text.length && text[end - 1].isHighSurrogate()) end--
-        val chunk = text.substring(start, end)
-        val label = "第${number}章$kind[$start,$end)"
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(chunk.toByteArray())
-            .take(12).joinToString("") { "%02x".format(it) }
-        if (chunk.isNotBlank()) yield(BiblePart(label, "【来源：$label · $digest】", chunk))
+        biblePartFromRange(number, text, kind, start, end)?.let { yield(it) }
         start = end
     }
 }
 
-private fun Episode.bibleParts() = if (sourceNovelText.isNotBlank()) {
-    bibleParts(episodeNumber, sourceNovelText, "正文")
-} else bibleParts(episodeNumber, synopsis, "梗概")
+// Content-addressed checkpoints live with the notes, so backup/restore also preserves progress.
+// Long chapters split on paragraph/sentence boundaries with a ~400-char overlap window so characters
+// spanning chunk boundaries are not severed in half.
+internal fun bibleParts(number: Int, text: String, kind: String): Sequence<BiblePart> = sequence {
+    if (text.isBlank()) return@sequence
+    var start = 0
+    while (start < text.length) {
+        val rawEnd = minOf(start + BIBLE_CHUNK_TARGET_CHARS, text.length)
+        var end = rawEnd
+        if (rawEnd < text.length) {
+            val minCut = maxOf(start + 1, rawEnd - 1_200)
+            val window = text.substring(minCut, rawEnd)
+            val paraCut = BIBLE_PARAGRAPH_BREAK.findAll(window).lastOrNull()?.let { minCut + it.range.last + 1 }
+            val sentCut = BIBLE_SENTENCE_BREAK.findAll(window).lastOrNull()?.let { minCut + it.range.last + 1 }
+            end = paraCut ?: sentCut ?: rawEnd
+            if (end <= start) end = rawEnd
+            if (end < text.length && text[end - 1].isHighSurrogate()) end--
+        }
+        biblePartFromRange(number, text, kind, start, end)?.let { yield(it) }
+        if (end >= text.length) break
+
+        val overlapTarget = (end - BIBLE_CHUNK_OVERLAP_CHARS).coerceAtLeast(start + 1)
+        val overlapSearchStart = (end - 600).coerceAtLeast(start + 1)
+        val overlapSearchEnd = (end - 150).coerceAtLeast(overlapSearchStart)
+        var nextStart = overlapTarget
+        if (overlapSearchEnd > overlapSearchStart) {
+            val overlapWindow = text.substring(overlapSearchStart, overlapSearchEnd)
+            val snapped = BIBLE_PARAGRAPH_BREAK.findAll(overlapWindow)
+                .map { overlapSearchStart + it.range.last + 1 }
+                .minByOrNull { kotlin.math.abs(it - overlapTarget) }
+                ?: BIBLE_SENTENCE_BREAK.findAll(overlapWindow)
+                    .map { overlapSearchStart + it.range.last + 1 }
+                    .minByOrNull { kotlin.math.abs(it - overlapTarget) }
+            if (snapped != null && snapped in (start + 1) until end) {
+                nextStart = snapped
+            }
+        }
+        if (nextStart < text.length && nextStart > 0 && text[nextStart].isLowSurrogate()) nextStart--
+        start = nextStart.coerceIn(start + 1, end)
+    }
+}
+
+private fun biblePartsForMarkers(number: Int, text: String, kind: String, markers: Set<String>): Sequence<BiblePart> {
+    if (text.length > BIBLE_CHUNK_TARGET_CHARS && markers.isNotEmpty()) {
+        val legacy = legacyBibleParts(number, text, kind).toList()
+        val hasLegacyProgress = legacy.any {
+            it.marker in markers || it.marker + LOCAL_BIBLE in markers || it.marker + LEGACY_LOCAL_BIBLE in markers
+        }
+        if (hasLegacyProgress) return legacy.asSequence()
+    }
+    return bibleParts(number, text, kind)
+}
+
+private fun Episode.bibleParts(markers: Set<String> = emptySet()) = if (sourceNovelText.isNotBlank()) {
+    biblePartsForMarkers(episodeNumber, sourceNovelText, "正文", markers)
+} else biblePartsForMarkers(episodeNumber, synopsis, "梗概", markers)
 
 private const val LEGACY_LOCAL_BIBLE = "（本地规则）"
 private const val LOCAL_BIBLE = "（本地规则 v2）"
@@ -1260,10 +1262,10 @@ suspend fun DramaRepository.storyBibleCoverage(projectId: String): String {
     for (row in rows) {
         val episode = checkNotNull(dao.getEpisode(row.id)).toDomain()
         if (episode.sourceNovelText.isBlank() && episode.synopsis.isBlank()) empty += row.episodeNumber
-        episode.bibleParts().forEach(::record)
+        episode.bibleParts(markers).forEach(::record)
     }
     if (covered.isEmpty() && pending.isEmpty()) {
-        bibleParts(0, project.logline, "项目简介").forEach(::record)
+        biblePartsForMarkers(0, project.logline, "项目简介", markers).forEach(::record)
     }
     return buildString {
         append("已覆盖：").append(covered.joinToString("、").ifEmpty { "无" })
@@ -1300,14 +1302,14 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     chapters@ for (row in episodeSummaries) {
         currentCoroutineContext().ensureActive()
         val episode = checkNotNull(dao.getEpisode(row.id)).toDomain()
-        for (part in episode.bibleParts()) {
+        for (part in episode.bibleParts(markers)) {
             hasText = true
             if (!accept(part, episode)) break@chapters
         }
     }
     if (!hasText) {
         require(project.logline.isNotBlank()) { "项目暂无小说正文或剧情简介" }
-        for (part in bibleParts(0, project.logline, "项目简介")) {
+        for (part in biblePartsForMarkers(0, project.logline, "项目简介", markers)) {
             if (!accept(part)) break
         }
     }
@@ -1326,16 +1328,140 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
                 genre = project.genre,
                 sampledNovelText = combinedText,
                 sourceText = sourceText,
-                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) },
+                existingCharacters = existingChars
             ).getOrThrow()
         }
     }
     val storyBibleText = extraction.text.trim()
-    val candidateScenes = parts.flatMap { extractOfflineScenesFromNovel(projectId, project.aspectRatio, it.text) }
+    val candidateScenes = if (extraction.scenes.isNotEmpty()) {
+        extraction.scenes.map { sc ->
+            SceneAsset(
+                id = "scene_${UUID.randomUUID().toString().take(8)}",
+                projectId = projectId,
+                name = sc.name,
+                environmentPrompt = sc.environmentPrompt.ifBlank {
+                    "原著场景：${sc.name}，${ComicAspectRatio.fromRatio(project.aspectRatio).displayName}，符合原著的空间布局与陈设"
+                },
+                lightingStyle = sc.lightingStyle.ifBlank { "符合场景时间与氛围的光影" }
+            )
+        }
+    } else {
+        parts.flatMap { extractOfflineScenesFromNovel(projectId, project.aspectRatio, it.text) }
+    }
 
-    val existingCharNames = existingChars.mapTo(mutableSetOf()) { normalizeAssetDedupKey(it.name) }
-    val newCharacters = extraction.names.filter { existingCharNames.add(normalizeAssetDedupKey(it)) }
-        .map { pendingCharacter(projectId, it) }
+    val existingById = existingChars.associateByTo(LinkedHashMap()) { it.id }
+    val workingChars = existingChars.toMutableList()
+    val modifiedExistingIds = LinkedHashSet<String>()
+    val newCharacters = mutableListOf<CharacterAsset>()
+
+    fun mergeEntryIntoExisting(
+        targetId: String,
+        entry: com.huangguo.drama.data.remote.LlmScriptGenerator.StoryBibleCharacterEntry
+    ) {
+        val current = existingById[targetId] ?: workingChars.firstOrNull { it.id == targetId } ?: return
+        val entryName = entry.name.trim()
+        val extraAliases = buildList {
+            addAll(entry.aliases)
+            if (entryName.isNotEmpty() && normalizeAssetDedupKey(entryName) != normalizeAssetDedupKey(current.name)) {
+                add(entryName)
+            }
+        }
+        val mergedAliases = CharacterNameMatcher.normalizeAliases(current.name, current.aliases + extraAliases)
+        val incomingTier = CharacterRoleTier.fromRaw(entry.tier, fallback = current.roleTier)
+        val mergedTier = if (incomingTier.priority > current.roleTier.priority) incomingTier else current.roleTier
+        val mergedRoleTag = if ((current.roleTag.isBlank() || current.roleTag == "待确认") && entry.roleTag.isNotBlank()) {
+            entry.roleTag.trim()
+        } else {
+            current.roleTag
+        }
+        val mergedAppearance = if (
+            (current.appearancePrompt.isBlank() || current.appearancePrompt.startsWith("原著人物（")) &&
+            entry.staticAppearance.isNotBlank()
+        ) {
+            entry.staticAppearance.trim()
+        } else {
+            current.appearancePrompt
+        }
+        val mergedWardrobe = if (
+            (current.wardrobePrompt.isBlank() || current.wardrobePrompt == "契合原著时代与身份的服装") &&
+            entry.dynamicWardrobe.isNotBlank()
+        ) {
+            entry.dynamicWardrobe.trim()
+        } else {
+            current.wardrobePrompt
+        }
+        val updated = current.copy(
+            aliases = mergedAliases,
+            roleTier = mergedTier,
+            roleTag = mergedRoleTag,
+            appearancePrompt = mergedAppearance,
+            wardrobePrompt = mergedWardrobe
+        )
+        if (updated != current) {
+            val idx = workingChars.indexOfFirst { it.id == targetId }
+            if (idx >= 0) workingChars[idx] = updated
+            if (targetId in existingById) {
+                existingById[targetId] = updated
+                modifiedExistingIds.add(targetId)
+            }
+        }
+    }
+
+    if (extraction.newCharacters.isNotEmpty() || extraction.updatedCharacters.isNotEmpty()) {
+        extraction.updatedCharacters.forEach { entry ->
+            val index = CharacterNameMatcher.buildUniqueNameIndex(workingChars)
+            val matchId = index[normalizeAssetDedupKey(entry.name)]
+                ?: entry.aliases.firstNotNullOfOrNull { index[normalizeAssetDedupKey(it)] }
+            if (matchId != null) {
+                mergeEntryIntoExisting(matchId, entry)
+            }
+        }
+        extraction.newCharacters.forEach { entry ->
+            val cleanName = entry.name.trim()
+            val key = normalizeAssetDedupKey(cleanName)
+            if (cleanName.isBlank() || key.isEmpty()) return@forEach
+            val index = CharacterNameMatcher.buildUniqueNameIndex(workingChars)
+            val existingMatchId = index[key]
+                ?: workingChars.firstOrNull { normalizeAssetDedupKey(it.name) == key }?.id
+                ?: entry.aliases.firstNotNullOfOrNull { index[normalizeAssetDedupKey(it)] }
+            if (existingMatchId != null) {
+                mergeEntryIntoExisting(existingMatchId, entry)
+            } else {
+                val tier = CharacterRoleTier.fromRaw(entry.tier, fallback = CharacterRoleTier.SUPPORTING)
+                val roleTag = entry.roleTag.trim().ifBlank { tier.label }
+                val appearance = entry.staticAppearance.trim()
+                    .ifBlank { "原著人物（$cleanName），外貌与神态符合原著描写" }
+                val wardrobe = entry.dynamicWardrobe.trim()
+                    .ifBlank { "契合原著时代与身份的服装" }
+                val created = CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = cleanName,
+                    roleTag = roleTag,
+                    appearancePrompt = appearance,
+                    wardrobePrompt = wardrobe,
+                    aliases = CharacterNameMatcher.normalizeAliases(cleanName, entry.aliases),
+                    roleTier = tier
+                )
+                workingChars.add(created)
+                newCharacters.add(created)
+            }
+        }
+    } else {
+        extraction.names.forEach { name ->
+            val key = normalizeAssetDedupKey(name)
+            if (key.isEmpty()) return@forEach
+            val index = CharacterNameMatcher.buildUniqueNameIndex(workingChars)
+            val exists = key in index || workingChars.any { normalizeAssetDedupKey(it.name) == key }
+            if (!exists) {
+                val created = pendingCharacter(projectId, name)
+                workingChars.add(created)
+                newCharacters.add(created)
+            }
+        }
+    }
+    val updatedExistingCharacters = modifiedExistingIds.mapNotNull { existingById[it] }
 
     val existingSceneNames = existingScenes
         .map { normalizeAssetDedupKey(it.name) }
@@ -1355,6 +1481,10 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         if (newCharacters.isNotEmpty()) {
             if (isNotEmpty()) append("\n")
             append("【提取人物】").append(newCharacters.joinToString("、") { it.name })
+        }
+        if (updatedExistingCharacters.isNotEmpty()) {
+            if (isNotEmpty()) append("\n")
+            append("【补充人物】").append(updatedExistingCharacters.joinToString("、") { it.name })
         }
         if (newScenes.isNotEmpty()) {
             if (isNotEmpty()) append("\n")
@@ -1383,6 +1513,9 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         requireRoomTransaction {
             checkScriptInputs(project, existingChars, existingScenes, episodeSummaries, episodes)
             insertScriptAssets(project.id, newCharacters, newScenes)
+            if (updatedExistingCharacters.isNotEmpty()) {
+                dao.upsertCharacters(updatedExistingCharacters.map { it.toEntity() })
+            }
             val latest = checkNotNull(dao.getProject(projectId))
             dao.upsertProject(latest.copy(storyBibleNotes = mergedNotes, updatedAt = System.currentTimeMillis()))
         }

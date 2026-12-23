@@ -16,6 +16,7 @@ import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -60,7 +61,9 @@ data class CharacterAssetEntity(
     val wardrobePrompt: String,
     val referenceImageUrl: String,
     val accentColor: Long,
-    val outfitState: String = ""
+    val outfitState: String = "",
+    val aliasesJson: String = "[]",
+    val roleTier: String = "SUPPORTING"
 )
 
 @Entity(tableName = "scene_assets", indices = [Index(value = ["projectId"])])
@@ -609,7 +612,7 @@ interface DramaDao {
         StoryboardShotEntity::class,
         TaskLogEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -933,6 +936,13 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "character_assets", "aliasesJson", "TEXT NOT NULL DEFAULT '[]'")
+                addColumnIfMissing(db, "character_assets", "roleTier", "TEXT NOT NULL DEFAULT 'SUPPORTING'")
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -946,7 +956,8 @@ abstract class DramaDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
-                    MIGRATION_7_8
+                    MIGRATION_7_8,
+                    MIGRATION_8_9
                 )
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
@@ -996,7 +1007,9 @@ fun CharacterAssetEntity.toDomain() = CharacterAsset(
     wardrobePrompt = wardrobePrompt,
     referenceImageUrl = referenceImageUrl,
     accentColor = accentColor,
-    outfitState = outfitState
+    outfitState = outfitState,
+    aliases = decodeListSafe(aliasesJson),
+    roleTier = CharacterRoleTier.fromRaw(roleTier)
 )
 
 fun CharacterAsset.toEntity() = CharacterAssetEntity(
@@ -1008,7 +1021,9 @@ fun CharacterAsset.toEntity() = CharacterAssetEntity(
     wardrobePrompt = wardrobePrompt,
     referenceImageUrl = referenceImageUrl,
     accentColor = accentColor,
-    outfitState = outfitState
+    outfitState = outfitState,
+    aliasesJson = dbJson.encodeToString(aliases),
+    roleTier = roleTier.name
 )
 
 fun SceneAssetEntity.toDomain() = SceneAsset(

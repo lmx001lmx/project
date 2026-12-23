@@ -4,6 +4,7 @@ import com.huangguo.drama.comic.ComicImageBinding
 import com.huangguo.drama.comic.ComicReferenceKind
 import com.huangguo.drama.domain.model.ComfyUiConditionSource
 import com.huangguo.drama.domain.model.ComfyUiConfig
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
 import com.huangguo.drama.domain.model.ComfyUiSeedMode
 import kotlinx.serialization.json.Json
@@ -65,6 +66,11 @@ data class ComfyUiPromptRequest(
     val filenamePrefix: String = "huangguo_comic",
     val controlNetImageName: String? = null,
     val ipAdapterImageNames: List<String> = emptyList(),
+    val ipAdapterStyleImageNames: List<String> = emptyList(),
+    val ipAdapterIdentityImageNames: List<String> = emptyList(),
+    val styleLoraName: String = "",
+    val styleLoraWeight: Float = 0.75f,
+    val styleIpAdapterWeightOverride: Float? = null,
     val originalImageName: String? = null,
     val maskImageName: String? = null,
     val denoise: Double? = null
@@ -243,6 +249,39 @@ object ComfyUiWorkflowBuilder {
             .take(safeMax)
     }
 
+    /** Split non-mandatory reference paths into (stylePaths, identityAndScenePaths) within maxImages. */
+    fun splitIpAdapterReferencePaths(
+        bindings: List<ComicImageBinding>,
+        maxImages: Int
+    ): Pair<List<String>, List<String>> {
+        val safeMax = maxImages.coerceIn(0, 8)
+        if (safeMax == 0) return emptyList<String>() to emptyList()
+        val ordered = bindings
+            .filter { !it.mandatory && it.path.isNotBlank() }
+            .sortedBy { binding ->
+                when (binding.kind) {
+                    ComicReferenceKind.STYLE -> if (binding.isPrimary) 0 else 4
+                    ComicReferenceKind.CHARACTER -> if (binding.isPrimary) 1 else 5
+                    ComicReferenceKind.PREVIOUS -> 2
+                    ComicReferenceKind.CROSS_CHAPTER -> 3
+                    ComicReferenceKind.PROP -> 4
+                    ComicReferenceKind.SCENE -> if (binding.isPrimary) 5 else 6
+                    ComicReferenceKind.OTHER -> 7
+                }
+            }
+        val seen = LinkedHashSet<String>()
+        val stylePaths = mutableListOf<String>()
+        val identityPaths = mutableListOf<String>()
+        for (binding in ordered) {
+            if (seen.size >= safeMax) break
+            val clean = binding.path.trim()
+            if (!seen.add(clean)) continue
+            if (binding.kind == ComicReferenceKind.STYLE) stylePaths += clean
+            else identityPaths += clean
+        }
+        return stylePaths to identityPaths
+    }
+
     fun resolveSeed(config: ComfyUiConfig, requestedSeed: Long?, panelIndex: Int): Long {
         val safeIndex = panelIndex.coerceAtLeast(0).toLong()
         val base = (requestedSeed ?: 0L).coerceAtLeast(0L)
@@ -404,8 +443,20 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
-        // Character & Style LoRA chaining
-        val activeLoras = applicableLoras(config, request.characterNames)
+        // Character & Style LoRA chaining (including style-pack LoRA when provided)
+        val baseLoras = applicableLoras(config, request.characterNames)
+        val styleLoraName = request.styleLoraName.trim()
+        val activeLoras = if (styleLoraName.isNotEmpty() && baseLoras.none { it.name.trim().equals(styleLoraName, ignoreCase = true) }) {
+            val safeStyleLoraW = request.styleLoraWeight.finiteCoerceIn(-2f, 2f, 0.75f)
+            baseLoras + ComfyUiLoraEntry(
+                name = styleLoraName,
+                modelWeight = safeStyleLoraW,
+                clipWeight = safeStyleLoraW,
+                enabled = true
+            )
+        } else {
+            baseLoras
+        }
         if (activeLoras.isNotEmpty() && roles.checkpointNodeId.isEmpty()) {
             notices += "已启用 LoRA(${activeLoras.size})，但当前工作流未识别到底模加载节点，已跳过注入"
         } else if (activeLoras.isNotEmpty() && roles.checkpointNodeId.isNotEmpty()) {
@@ -533,13 +584,29 @@ object ComfyUiWorkflowBuilder {
                         "LoadImage",
                         linkedMapOf("image" to JsonPrimitive(cnImage))
                     )
+                    val preproc = config.controlNet.preprocessor
+                    val conditionImageLink: JsonElement = if (preproc != ComfyUiControlNetPreprocessor.NONE) {
+                        val preId = idGen.next()
+                        val preInputs = linkedMapOf<String, JsonElement>("image" to link(imgId, 0))
+                        if (preproc == ComfyUiControlNetPreprocessor.CANNY) {
+                            preInputs["low_threshold"] = JsonPrimitive(0.35)
+                            preInputs["high_threshold"] = JsonPrimitive(0.75)
+                        } else {
+                            val preRes = ((minOf(width, height).coerceIn(512, 1024) + 32) / 64 * 64).coerceIn(512, 1024)
+                            preInputs["resolution"] = JsonPrimitive(preRes)
+                        }
+                        nodes[preId] = MutableNode(preproc.nodeClass, preInputs)
+                        link(preId, 0)
+                    } else {
+                        link(imgId, 0)
+                    }
                     nodes[applyId] = MutableNode(
                         "ControlNetApplyAdvanced",
                         linkedMapOf(
                             "positive" to posLink,
                             "negative" to negLink,
                             "control_net" to link(loaderId, 0),
-                            "image" to link(imgId, 0),
+                            "image" to conditionImageLink,
                             "strength" to JsonPrimitive(cnStrength),
                             "start_percent" to JsonPrimitive(cnStart.toDouble()),
                             "end_percent" to JsonPrimitive(cnEnd.toDouble())
@@ -553,7 +620,11 @@ object ComfyUiWorkflowBuilder {
                             hs.inputs["negative"] = link(applyId, 1)
                         }
                     }
-                    appliedFeatures += "ControlNet"
+                    appliedFeatures += if (preproc != ComfyUiControlNetPreprocessor.NONE) {
+                        "ControlNet(${preproc.nodeClass})"
+                    } else {
+                        "ControlNet"
+                    }
                 } else {
                     notices += "ControlNet 已开启，但当前工作流缺少正反向条件连线，已跳过自动注入"
                 }
@@ -562,13 +633,40 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
-        // Optional IP-Adapter
+        // Optional IP-Adapter (supports independent STYLE vs identity/scene/continuity paths)
         if (config.ipAdapter.enabled) {
-            val ipImages = request.ipAdapterImageNames.map(String::trim).filter(String::isNotEmpty)
-                .take(config.ipAdapter.maxImages.coerceIn(0, 8))
+            val maxIp = config.ipAdapter.maxImages.coerceIn(0, 8)
+            val explicitStyleImages = request.ipAdapterStyleImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
+            val explicitIdentityImages = request.ipAdapterIdentityImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
+            val combinedFallback = request.ipAdapterImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
+            val styleImages = explicitStyleImages.take(maxIp)
+            val identityImages = explicitIdentityImages.filterNot { it in styleImages }.take((maxIp - styleImages.size).coerceAtLeast(0))
+            val hasSplitInput = config.ipAdapter.splitStyleAndIdentity && (styleImages.isNotEmpty() || identityImages.isNotEmpty())
+            val ipImages = if (hasSplitInput) (styleImages + identityImages) else combinedFallback.take(maxIp)
             val existingIpa = nodes[roles.ipAdapterNodeId]
             val ipWeight = config.ipAdapter.weight.finiteCoerceIn(0f, 2f, 0.7f).toDouble()
             val (ipStart, ipEnd) = orderedRange(config.ipAdapter.startAt, config.ipAdapter.endAt, 0f, 1f)
+            val combineEmbeds = config.ipAdapter.combineEmbeds.trim().ifBlank { "concat" }
+            val embedsScaling = config.ipAdapter.embedsScaling.trim().ifBlank { "V only" }
+
+            fun buildBatchedImageLink(names: List<String>): JsonElement {
+                val loadIds = names.map { name ->
+                    val imgId = idGen.next()
+                    nodes[imgId] = MutableNode("LoadImage", linkedMapOf("image" to JsonPrimitive(name)))
+                    imgId
+                }
+                var imageLink: JsonElement = link(loadIds.first(), 0)
+                for (idx in 1 until loadIds.size) {
+                    val batchId = idGen.next()
+                    nodes[batchId] = MutableNode(
+                        "ImageBatch",
+                        linkedMapOf("image1" to imageLink, "image2" to link(loadIds[idx], 0))
+                    )
+                    imageLink = link(batchId, 0)
+                }
+                return imageLink
+            }
+
             if (ipImages.isEmpty()) {
                 notices += if (config.ipAdapter.maxImages <= 0) {
                     "IP-Adapter 已开启，但参考图上限为 0，已跳过"
@@ -613,40 +711,79 @@ object ComfyUiWorkflowBuilder {
                             "preset" to JsonPrimitive(config.ipAdapter.preset.trim().ifBlank { "PLUS (high strength)" })
                         )
                     )
-                    val loadIds = ipImages.map { name ->
-                        val imgId = idGen.next()
-                        nodes[imgId] = MutableNode("LoadImage", linkedMapOf("image" to JsonPrimitive(name)))
-                        imgId
-                    }
-                    var imageLink: JsonElement = link(loadIds.first(), 0)
-                    for (idx in 1 until loadIds.size) {
-                        val batchId = idGen.next()
-                        nodes[batchId] = MutableNode(
-                            "ImageBatch",
-                            linkedMapOf("image1" to imageLink, "image2" to link(loadIds[idx], 0))
+                    var currentModelLink = link(loaderId, 0)
+                    val ipadapterLink = link(loaderId, 1)
+                    if (hasSplitInput) {
+                        val parts = mutableListOf<String>()
+                        if (styleImages.isNotEmpty()) {
+                            val (sStart, sEnd) = orderedRange(config.ipAdapter.styleStartAt, config.ipAdapter.styleEndAt, 0f, 0.85f)
+                            val rawStyleWeight = request.styleIpAdapterWeightOverride ?: config.ipAdapter.styleWeight
+                            val sWeight = rawStyleWeight.finiteCoerceIn(0f, 2f, 0.65f).toDouble()
+                            val sType = config.ipAdapter.styleWeightType.trim().ifBlank { "style transfer" }
+                            val styleIpaId = idGen.next()
+                            nodes[styleIpaId] = MutableNode(
+                                "IPAdapterAdvanced",
+                                linkedMapOf(
+                                    "model" to currentModelLink,
+                                    "ipadapter" to ipadapterLink,
+                                    "image" to buildBatchedImageLink(styleImages),
+                                    "weight" to JsonPrimitive(sWeight),
+                                    "weight_type" to JsonPrimitive(sType),
+                                    "combine_embeds" to JsonPrimitive(combineEmbeds),
+                                    "start_at" to JsonPrimitive(sStart.toDouble()),
+                                    "end_at" to JsonPrimitive(sEnd.toDouble()),
+                                    "embeds_scaling" to JsonPrimitive(embedsScaling)
+                                )
+                            )
+                            currentModelLink = link(styleIpaId, 0)
+                            parts += "style=${styleImages.size}"
+                        }
+                        if (identityImages.isNotEmpty()) {
+                            val (iStart, iEnd) = orderedRange(config.ipAdapter.identityStartAt, config.ipAdapter.identityEndAt, 0f, 1f)
+                            val iWeight = config.ipAdapter.identityWeight.finiteCoerceIn(0f, 2f, 0.75f).toDouble()
+                            val iType = config.ipAdapter.identityWeightType.trim().ifBlank { "linear" }
+                            val idIpaId = idGen.next()
+                            nodes[idIpaId] = MutableNode(
+                                "IPAdapterAdvanced",
+                                linkedMapOf(
+                                    "model" to currentModelLink,
+                                    "ipadapter" to ipadapterLink,
+                                    "image" to buildBatchedImageLink(identityImages),
+                                    "weight" to JsonPrimitive(iWeight),
+                                    "weight_type" to JsonPrimitive(iType),
+                                    "combine_embeds" to JsonPrimitive(combineEmbeds),
+                                    "start_at" to JsonPrimitive(iStart.toDouble()),
+                                    "end_at" to JsonPrimitive(iEnd.toDouble()),
+                                    "embeds_scaling" to JsonPrimitive(embedsScaling)
+                                )
+                            )
+                            currentModelLink = link(idIpaId, 0)
+                            parts += "id=${identityImages.size}"
+                        }
+                        appliedFeatures += "IP-Adapter(${parts.joinToString(",")})"
+                    } else {
+                        val ipaId = idGen.next()
+                        nodes[ipaId] = MutableNode(
+                            "IPAdapterAdvanced",
+                            linkedMapOf(
+                                "model" to currentModelLink,
+                                "ipadapter" to ipadapterLink,
+                                "image" to buildBatchedImageLink(ipImages),
+                                "weight" to JsonPrimitive(ipWeight),
+                                "weight_type" to JsonPrimitive("linear"),
+                                "combine_embeds" to JsonPrimitive(combineEmbeds),
+                                "start_at" to JsonPrimitive(ipStart.toDouble()),
+                                "end_at" to JsonPrimitive(ipEnd.toDouble()),
+                                "embeds_scaling" to JsonPrimitive(embedsScaling)
+                            )
                         )
-                        imageLink = link(batchId, 0)
+                        currentModelLink = link(ipaId, 0)
+                        appliedFeatures += "IP-Adapter(${ipImages.size})"
                     }
-                    val ipaId = idGen.next()
-                    nodes[ipaId] = MutableNode(
-                        "IPAdapterAdvanced",
-                        linkedMapOf(
-                            "model" to link(loaderId, 0),
-                            "ipadapter" to link(loaderId, 1),
-                            "image" to imageLink,
-                            "weight" to JsonPrimitive(ipWeight),
-                            "weight_type" to JsonPrimitive("linear"),
-                            "combine_embeds" to JsonPrimitive("concat"),
-                            "start_at" to JsonPrimitive(ipStart.toDouble()),
-                            "end_at" to JsonPrimitive(ipEnd.toDouble()),
-                            "embeds_scaling" to JsonPrimitive("V only")
-                        )
-                    )
-                    sampler.inputs["model"] = link(ipaId, 0)
+                    sampler.inputs["model"] = currentModelLink
                     if (roles.hiresSamplerNodeId.isNotEmpty()) {
-                        nodes[roles.hiresSamplerNodeId]?.let { hs -> hs.inputs["model"] = link(ipaId, 0) }
+                        nodes[roles.hiresSamplerNodeId]?.let { hs -> hs.inputs["model"] = currentModelLink }
                     }
-                    appliedFeatures += "IP-Adapter(${ipImages.size})"
                 } else {
                     notices += "IP-Adapter 已开启，但当前工作流缺少采样器 model 连线，已跳过自动注入"
                 }

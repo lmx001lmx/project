@@ -9,6 +9,7 @@ import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.ComicCallBudget
+import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.comic.ComicBatchCoordinator
@@ -375,7 +376,10 @@ internal class AgentComicRuntime(
         }
     }
 
-    suspend fun extractStyleDraft(images: List<String>): String {
+    suspend fun extractStyleDraft(images: List<String>): String =
+        extractStyleProfileDraft(images).prompt
+
+    suspend fun extractStyleProfileDraft(images: List<String>): ComicStyleExtractionDraft {
         val pipeline = checkNotNull(comicGenerationPipeline) { "漫画服务不可用" }
         check(!isComicBusy && isCurrent() && agentCore.isSessionReady(sessionEpoch)) { "请等待当前任务完成" }
         val guard = ComicCallBudget(repository, pid, ::isCurrent)
@@ -390,7 +394,7 @@ internal class AgentComicRuntime(
                 val result = agentCore.runComicUiOperation(pid, "extract_comic_style", "提取漫画画风", estimate) {
                     guard.verify()
                     check(modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) == vision) { "视觉模型已变更，请重新提取" }
-                    pipeline.extractStyle(pid, images, vision.first, vision.second)
+                    pipeline.extractStyleProfile(pid, images, vision.first, vision.second)
                 }
                 guard.verify()
                 result

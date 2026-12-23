@@ -86,7 +86,11 @@ fun StudioGlobalAssetLibraryDialog(repository: DramaRepository, projectId: Strin
                 if (busy) CircularProgressIndicator()
                 message?.let { Text(it) }
                 if (!busy && actors.isEmpty() && scenes.isEmpty()) Text("暂无资产，可从工作台角色或场景卡片保存到全局库。")
-                actors.filter { it.displayName.contains(query, true) || it.tags.any { tag -> tag.contains(query, true) } }.forEach { actor ->
+                actors.filter {
+                    it.displayName.contains(query, true) ||
+                        it.aliases.any { alias -> alias.contains(query, true) } ||
+                        it.tags.any { tag -> tag.contains(query, true) }
+                }.forEach { actor ->
                     HorizontalDivider()
                     Text("角色 · ${actor.displayName}")
                     Text(actor.roleTag.ifBlank { actor.appearancePrompt }.take(160))

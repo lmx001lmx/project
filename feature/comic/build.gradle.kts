@@ -11,6 +11,7 @@ android {
 
 dependencies {
     implementation(project(":core:model"))
+    implementation(project(":core:agent"))
     implementation(project(":core:comic"))
     implementation(project(":core:design"))
     implementation(project(":engine"))

@@ -28,13 +28,24 @@ data class ComfyUiLoraEntry(
 )
 
 @Serializable
+enum class ComfyUiControlNetPreprocessor(val label: String, val nodeClass: String) {
+    NONE("无预处理（直连原图）", ""),
+    LINEART("线稿提取 Lineart", "LineArtPreprocessor"),
+    LINEART_ANIME("动漫线稿 AnimeLineart", "AnimeLineArtPreprocessor"),
+    SOFTEDGE("柔边提取 SoftEdge", "HEDPreprocessor"),
+    DEPTH("深度图 Depth", "DepthAnythingV2Preprocessor"),
+    CANNY("边缘检测 Canny", "Canny")
+}
+
+@Serializable
 data class ComfyUiControlNetConfig(
     val enabled: Boolean = false,
     val modelName: String = "",
     val strength: Float = 0.65f,
     val startPercent: Float = 0f,
     val endPercent: Float = 0.8f,
-    val source: ComfyUiConditionSource = ComfyUiConditionSource.AUTO
+    val source: ComfyUiConditionSource = ComfyUiConditionSource.AUTO,
+    val preprocessor: ComfyUiControlNetPreprocessor = ComfyUiControlNetPreprocessor.NONE
 )
 
 @Serializable
@@ -44,7 +55,19 @@ data class ComfyUiIpAdapterConfig(
     val maxImages: Int = 3,
     val preset: String = "PLUS (high strength)",
     val startAt: Float = 0f,
-    val endAt: Float = 1f
+    val endAt: Float = 1f,
+    /** Split STYLE references from identity/scene/continuity references into independent IPAdapterAdvanced nodes. */
+    val splitStyleAndIdentity: Boolean = true,
+    val styleWeight: Float = 0.65f,
+    val styleWeightType: String = "style transfer",
+    val styleStartAt: Float = 0f,
+    val styleEndAt: Float = 0.85f,
+    val identityWeight: Float = 0.75f,
+    val identityWeightType: String = "linear",
+    val identityStartAt: Float = 0f,
+    val identityEndAt: Float = 1f,
+    val combineEmbeds: String = "concat",
+    val embedsScaling: String = "V only"
 )
 
 @Serializable

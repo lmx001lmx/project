@@ -33,7 +33,8 @@ class ComfyUiPanelContext(
     val panelIndex: Int = 0,
     val characterNames: List<String> = emptyList(),
     val bindings: List<com.huangguo.drama.comic.ComicImageBinding> = emptyList(),
-    val filenamePrefix: String = "huangguo_comic"
+    val filenamePrefix: String = "huangguo_comic",
+    val styleSnapshot: com.huangguo.drama.comic.ComicStyleSnapshot? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComfyUiPanelContext>
 }

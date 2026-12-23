@@ -37,6 +37,36 @@ class ComicVisionProtocolTest {
         }
     }
 
+    @Test fun styleProfileParsesStructuredMetadataAndNormalizesAccents() = runBlocking {
+        MockWebServer().use { server ->
+            val model = profile(server, AgentProviderKind.OPENAI_COMPATIBLE)
+            val reply = """
+                {
+                  "line": "细腻铅笔线条",
+                  "tone": "柔和连续灰阶配局部青色点缀",
+                  "texture": "细微纸纹",
+                  "detail": "前景精细背景留白",
+                  "avoid": "高饱和彩漫",
+                  "negative_prompt": "full color, glossy 3d, neon",
+                  "tone_profile": "GRAYSCALE_SPOT_COLOR",
+                  "accent_palette_hex": ["62b1c7", "#C4516C", "invalid", "#62B1C7"],
+                  "suggested_style_weight": 2.4,
+                  "suggested_grain": 0.03,
+                  "suggested_vignette": 0.14
+                }
+            """.trimIndent()
+            server.enqueue(answer(reply))
+            val draft = client.extractComicStyleProfile(model, "test", listOf(style))
+            assertTrue(draft.prompt.contains("线稿：细腻铅笔线条"))
+            assertEquals("full color, glossy 3d, neon", draft.negativePrompt)
+            assertEquals("grayscale_spot_color", draft.toneProfile)
+            assertEquals(listOf("#62B1C7", "#C4516C"), draft.accentPaletteHex)
+            assertEquals(1.5f, draft.suggestedStyleWeight, 0.001f)
+            assertEquals(0.03f, draft.suggestedGrain, 0.001f)
+            assertEquals(0.14f, draft.suggestedVignette, 0.001f)
+        }
+    }
+
     @Test fun comparisonKeepsTargetFirstInOpenAiAndAnthropic() = runBlocking {
         MockWebServer().use { server ->
             val verdict = """{"passed":true,"score":94,"summary":"一致"}"""

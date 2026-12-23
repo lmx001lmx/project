@@ -1,6 +1,7 @@
 package com.huangguo.drama.domain
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlin.math.roundToInt
@@ -99,13 +100,16 @@ object NovelFidelityChecker {
         }
 
         val boundCharacterIds = shots.flatMap { it.characterIds }.toSet()
+        val matchedSourceIds = CharacterNameMatcher.matchCharacterIdsInText(
+            text = sourceText,
+            characters = projectCharacters,
+            minLength = 1,
+            ignoreCase = false
+        ).toSet()
         val missingCharacters = projectCharacters
             .asSequence()
             .filter { character ->
-                val name = character.name.trim()
-                name.isNotEmpty() &&
-                    containsCharacterName(sourceText, name) &&
-                    character.id !in boundCharacterIds
+                character.id in matchedSourceIds && character.id !in boundCharacterIds
             }
             .distinctBy { it.id }
             .toList()
@@ -168,13 +172,9 @@ object NovelFidelityChecker {
     private val clauseBoundary = Regex("""[。！？!?；;，,\r\n”」』"]""")
     private val bareName = Regex("""[\p{L}·]{1,4}""")
     private val speechSuffix = Regex("""(?:(?:沉声|低声|轻声|高声|冷笑|苦笑|微笑|笑|怒|哽咽|缓缓|平静|激动|大声|小声|轻轻|冷冷|突然|接着|连忙|低头|抬头)(?:地|着)?)*(?:说道|说|问道|问|答道|答|喊道|喊|道)""")
-    private val latinWordCharacter = Regex("""[\p{IsLatin}\p{N}_]""")
 
-    private fun containsCharacterName(source: String, name: String): Boolean {
-        val left = if (latinWordCharacter.matches(name.first().toString())) "(?<![\\p{IsLatin}\\p{N}_])" else ""
-        val right = if (latinWordCharacter.matches(name.last().toString())) "(?![\\p{IsLatin}\\p{N}_])" else ""
-        return Regex(left + Regex.escape(name) + right).containsMatchIn(source)
-    }
+    private fun containsCharacterName(source: String, name: String): Boolean =
+        CharacterNameMatcher.containsBoundarySafe(source, name, ignoreCase = false)
 
     fun checkDialogues(
         source: String, shots: List<StoryboardShot>, characters: List<CharacterAsset>
@@ -202,11 +202,17 @@ object NovelFidelityChecker {
             val prefix = source.substring(maxOf(0, quote.range.first - 40), quote.range.first).trimEnd()
             val speakerContext = clauseBoundary.split(speechVerb.replace(prefix, "")).last().trim()
             val speakerClause = clauseBoundary.split(prefix).last().trim().trimEnd('：', ':').trimEnd()
-            val expected = characters.filter { character ->
-                val name = character.name.trim()
-                name.isNotEmpty() && (speakerClause == name ||
-                    (speakerClause.startsWith(name) && speechSuffix.matches(speakerClause.removePrefix(name).trim())))
-            }.maxByOrNull { it.name.trim().length }
+            val expectedMatch = characters.flatMap { character ->
+                CharacterNameMatcher.allNames(character).mapNotNull { candidate ->
+                    val matched = speakerClause == candidate ||
+                        (speakerClause.startsWith(candidate) && speechSuffix.matches(speakerClause.removePrefix(candidate).trim()))
+                    if (matched) character to candidate else null
+                }
+            }.maxByOrNull { it.second.length }
+            val expected = expectedMatch?.first
+            val expectedAllKeys = expected?.let { ch ->
+                CharacterNameMatcher.allNames(ch).mapTo(mutableSetOf()) { CharacterNameMatcher.normalizeDedupKey(it) }
+            }.orEmpty()
             val expectedName = expected?.name?.trim() ?: speakerContext.takeIf {
                 bareName.matches(it) && (prefix.endsWith('：') || prefix.endsWith(':'))
             }
@@ -217,7 +223,8 @@ object NovelFidelityChecker {
                 val wrong = expectedName != null && ranges.any { range ->
                     val speaker = range.speaker
                     range.start < cursor && range.end > found && if (speaker != null) {
-                        speaker != expectedName
+                        val speakerKey = CharacterNameMatcher.normalizeDedupKey(speaker)
+                        speaker != expectedName && (expected == null || speakerKey !in expectedAllKeys)
                     } else expected != null && range.ids.isNotEmpty() && expected.id !in range.ids
                 }
                 if (wrong) DialogueStatus.WRONG_SPEAKER else DialogueStatus.MATCHED

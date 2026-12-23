@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.remote.ComfyUiWorkflowBuilder
 import com.huangguo.drama.domain.model.ComfyUiConditionSource
 import com.huangguo.drama.domain.model.ComfyUiConfig
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
 import com.huangguo.drama.domain.model.ComfyUiSeedMode
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -384,6 +385,26 @@ internal fun ComfyUiConfigSection(
                     )
                 }
             }
+            Text("预处理节点（可选，需 ComfyUI 安装对应预处理器）", color = HuangguoColors.TextMuted, fontSize = 10.5.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ComfyUiControlNetPreprocessor.entries.forEach { preproc ->
+                    val active = config.controlNet.preprocessor == preproc
+                    Text(
+                        text = preproc.label,
+                        color = if (active) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { onChange(config.copy(controlNet = config.controlNet.copy(preprocessor = preproc))) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
 
         // IP-Adapter（可选）
@@ -398,20 +419,22 @@ internal fun ComfyUiConfigSection(
             var ipWeightText by remember(config.ipAdapter.weight) { mutableStateOf(config.ipAdapter.weight.toString()) }
             var ipMaxText by remember(config.ipAdapter.maxImages) { mutableStateOf(config.ipAdapter.maxImages.toString()) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = ipWeightText,
-                    onValueChange = { raw ->
-                        ipWeightText = raw
-                        raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
-                            onChange(config.copy(ipAdapter = config.ipAdapter.copy(weight = it.coerceIn(0f, 2f))))
-                        }
-                    },
-                    label = { Text("权重") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    colors = hubFieldColors(),
-                    modifier = Modifier.weight(1f)
-                )
+                if (!config.ipAdapter.splitStyleAndIdentity) {
+                    OutlinedTextField(
+                        value = ipWeightText,
+                        onValueChange = { raw ->
+                            ipWeightText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(weight = it.coerceIn(0f, 2f))))
+                            }
+                        },
+                        label = { Text("权重") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(
                     value = ipMaxText,
                     onValueChange = { raw ->
@@ -434,6 +457,197 @@ internal fun ComfyUiConfigSection(
                     colors = hubFieldColors(),
                     modifier = Modifier.weight(1.8f)
                 )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("风格与身份分离双路注入", modifier = Modifier.weight(1f), color = HuangguoColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = config.ipAdapter.splitStyleAndIdentity,
+                    onCheckedChange = { onChange(config.copy(ipAdapter = config.ipAdapter.copy(splitStyleAndIdentity = it))) }
+                )
+            }
+            if (config.ipAdapter.splitStyleAndIdentity) {
+                var styleWText by remember(config.ipAdapter.styleWeight) { mutableStateOf(config.ipAdapter.styleWeight.toString()) }
+                var styleStartText by remember(config.ipAdapter.styleStartAt) { mutableStateOf(config.ipAdapter.styleStartAt.toString()) }
+                var styleEndText by remember(config.ipAdapter.styleEndAt) { mutableStateOf(config.ipAdapter.styleEndAt.toString()) }
+                var idWText by remember(config.ipAdapter.identityWeight) { mutableStateOf(config.ipAdapter.identityWeight.toString()) }
+                var idStartText by remember(config.ipAdapter.identityStartAt) { mutableStateOf(config.ipAdapter.identityStartAt.toString()) }
+                var idEndText by remember(config.ipAdapter.identityEndAt) { mutableStateOf(config.ipAdapter.identityEndAt.toString()) }
+                val weightTypes = remember { listOf("style transfer", "strong style transfer", "linear", "ease in-out", "composition") }
+                val combineModes = remember { listOf("concat", "add", "subtract", "average", "norm average") }
+                val scalingModes = remember { listOf("V only", "K+V", "K+V w/ C penalty", "K+mean(V) w/ C penalty") }
+
+                Text("画风支路（STYLE）", color = HuangguoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = styleWText,
+                        onValueChange = { raw ->
+                            styleWText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleWeight = it.coerceIn(0f, 2f))))
+                            }
+                        },
+                        label = { Text("权重") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = styleStartText,
+                        onValueChange = { raw ->
+                            styleStartText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                val nextStart = it.coerceIn(0f, 1f)
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleStartAt = nextStart, styleEndAt = maxOf(config.ipAdapter.styleEndAt, nextStart))))
+                            }
+                        },
+                        label = { Text("起始") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = styleEndText,
+                        onValueChange = { raw ->
+                            styleEndText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                val nextEnd = it.coerceIn(0f, 1f)
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleEndAt = nextEnd, styleStartAt = minOf(config.ipAdapter.styleStartAt, nextEnd))))
+                            }
+                        },
+                        label = { Text("结束") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    weightTypes.forEach { mode ->
+                        val active = config.ipAdapter.styleWeightType == mode
+                        Text(
+                            text = mode,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { onChange(config.copy(ipAdapter = config.ipAdapter.copy(styleWeightType = mode))) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Text("角色/场景/衔接支路（IDENTITY）", color = HuangguoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = idWText,
+                        onValueChange = { raw ->
+                            idWText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityWeight = it.coerceIn(0f, 2f))))
+                            }
+                        },
+                        label = { Text("权重") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = idStartText,
+                        onValueChange = { raw ->
+                            idStartText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                val nextStart = it.coerceIn(0f, 1f)
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityStartAt = nextStart, identityEndAt = maxOf(config.ipAdapter.identityEndAt, nextStart))))
+                            }
+                        },
+                        label = { Text("起始") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = idEndText,
+                        onValueChange = { raw ->
+                            idEndText = raw
+                            raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                                val nextEnd = it.coerceIn(0f, 1f)
+                                onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityEndAt = nextEnd, identityStartAt = minOf(config.ipAdapter.identityStartAt, nextEnd))))
+                            }
+                        },
+                        label = { Text("结束") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    weightTypes.forEach { mode ->
+                        val active = config.ipAdapter.identityWeightType == mode
+                        Text(
+                            text = mode,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { onChange(config.copy(ipAdapter = config.ipAdapter.copy(identityWeightType = mode))) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Text("Embedding 合并 / 缩放", color = HuangguoColors.TextMuted, fontSize = 10.5.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    combineModes.forEach { mode ->
+                        val active = config.ipAdapter.combineEmbeds == mode
+                        Text(
+                            text = mode,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { onChange(config.copy(ipAdapter = config.ipAdapter.copy(combineEmbeds = mode))) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    scalingModes.forEach { mode ->
+                        val active = config.ipAdapter.embedsScaling == mode
+                        Text(
+                            text = mode,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { onChange(config.copy(ipAdapter = config.ipAdapter.copy(embedsScaling = mode))) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
 

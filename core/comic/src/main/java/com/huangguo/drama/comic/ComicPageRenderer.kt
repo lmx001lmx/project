@@ -7,10 +7,12 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
@@ -773,6 +775,185 @@ data class ComicPageRenderStyle(
 ) {
     companion object {
         val DEFAULT = ComicPageRenderStyle()
+
+        fun fromTypography(config: ComicTypographyConfig?): ComicPageRenderStyle {
+            if (config == null) return DEFAULT
+            return DEFAULT.copy(
+                sfxAccent = parseHexColorOrNull(config.sfxAccentHex) ?: DEFAULT.sfxAccent,
+                ink = parseHexColorOrNull(config.inkHex) ?: DEFAULT.ink,
+                bodyTypeface = loadTypefaceSafely(config.bodyFontPath),
+                serifTypeface = loadTypefaceSafely(config.serifFontPath),
+                sfxTypeface = loadTypefaceSafely(config.sfxFontPath),
+                panelBorderWidthScale = config.panelBorderWidthScale.coerceIn(0.25f, 3f),
+                pageBorderWidthScale = config.pageBorderWidthScale.coerceIn(0.25f, 3f),
+                bubbleStrokeWidthScale = config.bubbleStrokeWidthScale.coerceIn(0.25f, 3f),
+                sfxStrokeWidthScale = config.sfxStrokeWidthScale.coerceIn(0.25f, 3f),
+                sfxRotationDegrees = config.sfxRotationDegrees.coerceIn(-45f, 45f)
+            )
+        }
+
+        internal fun parseHexColorOrNull(raw: String): Int? {
+            val clean = raw.trim().removePrefix("#")
+            if (clean.length != 6 && clean.length != 8) return null
+            return try {
+                Color.parseColor("#$clean")
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
+        internal fun loadTypefaceSafely(rawPath: String): Typeface? {
+            val path = rawPath.trim().removePrefix("file://")
+            if (path.isEmpty()) return null
+            val lower = path.lowercase(Locale.ROOT)
+            if (!lower.endsWith(".ttf") && !lower.endsWith(".otf") && !lower.endsWith(".ttc")) return null
+            val file = File(path)
+            if (!file.isFile || !file.canRead() || file.length() <= 0L) return null
+            return try {
+                Typeface.createFromFile(file)
+            } catch (_: RuntimeException) {
+                null
+            }
+        }
+    }
+}
+
+/**
+ * 连续灰阶、局部点缀色保留、对比度/黑白场、暗角、底端渐暗与纸纹颗粒纯像素后处理。
+ * 无额外整幅 Bitmap 拷贝，仅按行分配缓冲，兼容 Android 与 Robolectric JVM。
+ */
+internal object ComicToneProcessor {
+
+    fun applyInPlace(bitmap: Bitmap, config: ComicTonePostProcess) {
+        if (!config.hasEffect() || bitmap.width <= 0 || bitmap.height <= 0 || !bitmap.isMutable) return
+        val w = bitmap.width
+        val h = bitmap.height
+        val row = IntArray(w)
+
+        val mode = config.mode
+        val bp = config.blackPoint.coerceIn(0f, 0.45f)
+        val wp = config.whitePoint.coerceIn(bp + 0.05f, 1.0f)
+        val invRange = 1f / (wp - bp)
+        val contrast = when (mode) {
+            ComicToneMode.MONO_HIGH_CONTRAST -> max(config.contrast.coerceIn(0.5f, 2.2f), 1.28f)
+            else -> config.contrast.coerceIn(0.5f, 2.2f)
+        }
+        val spotThreshold = config.spotSaturationThreshold.coerceIn(0.05f, 0.95f)
+        val spotLow = (spotThreshold * 0.72f).coerceIn(0f, 0.94f)
+        val spotHigh = (spotThreshold * 1.25f).coerceIn(spotLow + 0.04f, 1.0f)
+        val spotPreservation = config.spotPreservation.coerceIn(0f, 1f)
+        val vigStrength = config.vignetteStrength.coerceIn(0f, 1f)
+        val bottomFade = config.bottomFadeDarkness.coerceIn(0f, 1f)
+        val grainStrength = config.grainStrength.coerceIn(0f, 0.25f)
+        val invW = 2f / w.toFloat()
+        val invH = 2f / h.toFloat()
+
+        fun curve(v: Float): Float {
+            val leveled = ((v - bp) * invRange).coerceIn(0f, 1f)
+            val linear = ((leveled - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+            return if (mode == ComicToneMode.MONO_HIGH_CONTRAST) {
+                val sCurve = linear * linear * (3f - 2f * linear)
+                linear * 0.65f + sCurve * 0.35f
+            } else {
+                linear
+            }
+        }
+
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            val yf = (y + 0.5f) / h.toFloat()
+            val ny = (y + 0.5f) * invH - 1f
+            val nySq = ny * ny
+            val bottomFactor = if (bottomFade > 0.001f) {
+                1f - smoothstep(0.60f, 1.0f, yf) * bottomFade
+            } else {
+                1f
+            }
+
+            for (x in 0 until w) {
+                val px = row[x]
+                val a = (px ushr 24) and 0xFF
+                if (a == 0) continue
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+
+                val rf = r / 255f
+                val gf = g / 255f
+                val bf = b / 255f
+
+                var outR: Float
+                var outG: Float
+                var outB: Float
+
+                when (mode) {
+                    ComicToneMode.NONE -> {
+                        outR = curve(rf)
+                        outG = curve(gf)
+                        outB = curve(bf)
+                    }
+
+                    ComicToneMode.SOFT_GRAYSCALE,
+                    ComicToneMode.MONO_HIGH_CONTRAST -> {
+                        val gray = curve(0.299f * rf + 0.587f * gf + 0.114f * bf)
+                        outR = gray
+                        outG = gray
+                        outB = gray
+                    }
+
+                    ComicToneMode.GRAYSCALE_SPOT_COLOR -> {
+                        val maxC = max(r, max(g, b))
+                        val minC = min(r, min(g, b))
+                        val sat = if (maxC > 0) (maxC - minC).toFloat() / maxC.toFloat() else 0f
+                        val valMask = ((maxC - 16f) / 28f).coerceIn(0f, 1f)
+                        val keepChroma = smoothstep(spotLow, spotHigh, sat) * valMask * spotPreservation
+                        val gray = curve(0.299f * rf + 0.587f * gf + 0.114f * bf)
+                        if (keepChroma <= 0.001f) {
+                            outR = gray
+                            outG = gray
+                            outB = gray
+                        } else {
+                            outR = gray + (curve(rf) - gray) * keepChroma
+                            outG = gray + (curve(gf) - gray) * keepChroma
+                            outB = gray + (curve(bf) - gray) * keepChroma
+                        }
+                    }
+                }
+
+                var shade = bottomFactor
+                if (vigStrength > 0.001f) {
+                    val nx = (x + 0.5f) * invW - 1f
+                    val dist = sqrt(nx * nx + nySq)
+                    shade *= (1f - smoothstep(0.65f, 1.48f, dist) * vigStrength)
+                }
+
+                outR *= shade
+                outG *= shade
+                outB *= shade
+
+                if (grainStrength > 0.001f) {
+                    var hVal = x * 374761393 + y * 668265263
+                    hVal = (hVal xor (hVal ushr 13)) * 1274126177
+                    hVal = hVal xor (hVal ushr 16)
+                    val noise = ((hVal and 0xFF) / 127.5f - 1f) * grainStrength
+                    outR += noise
+                    outG += noise
+                    outB += noise
+                }
+
+                val ri = (outR * 255f).roundToInt().coerceIn(0, 255)
+                val gi = (outG * 255f).roundToInt().coerceIn(0, 255)
+                val bi = (outB * 255f).roundToInt().coerceIn(0, 255)
+                row[x] = (a shl 24) or (ri shl 16) or (gi shl 8) or bi
+            }
+            bitmap.setPixels(row, 0, w, 0, y, w, 1)
+        }
+    }
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        if (edge1 <= edge0) return if (x >= edge1) 1f else 0f
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
     }
 }
 
@@ -814,21 +995,25 @@ class ComicPageRenderer {
         artStyle: ComicArtStyle? = null,
         verticalText: Boolean = false,
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
-        fullPage: Boolean = false
+        fullPage: Boolean = false,
+        chapterPostProcess: ComicTonePostProcess? = null
     ): Bitmap {
         val safeWidth = targetWidth.coerceIn(240, 4096)
         val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
         val safeHeight = (safeWidth / aspect).roundToInt().coerceIn(240, min(4096, MAX_BITMAP_PIXELS / safeWidth))
-        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText, style, fullPage)
+        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText, style, fullPage, chapterPostProcess = chapterPostProcess)
     }
 
     private fun renderSlot(panel: ComicPanel, safeWidth: Int, safeHeight: Int, monochrome: Boolean,
                            artStyle: ComicArtStyle?, verticalText: Boolean,
                            style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
-                           fullPage: Boolean = false, hideBorder: Boolean = false): Bitmap {
+                           fullPage: Boolean = false, hideBorder: Boolean = false,
+                           chapterPostProcess: ComicTonePostProcess? = null): Bitmap {
         checkRenderActive()
         require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
-        val effectiveMonochrome = !fullPage && !panel.preservesOriginal && (monochrome || artStyle?.isMonochrome == true)
+        val postProcess = panel.resolvedPostProcess(chapterPostProcess)
+        val effectiveMonochrome = postProcess == null && !fullPage && !panel.preservesOriginal &&
+            (monochrome || artStyle?.isMonochrome == true)
 
         val output = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
@@ -846,6 +1031,9 @@ class ComicPageRenderer {
                 }
                 if (fullPage) canvas.drawColor(Color.WHITE)
                 drawScaledBitmap(canvas, sourceBitmap, fullRect, bmpPaint, fit = fullPage)
+                if (postProcess != null) {
+                    ComicToneProcessor.applyInPlace(output, postProcess)
+                }
             } finally {
                 if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
             }
@@ -854,7 +1042,7 @@ class ComicPageRenderer {
                 output.recycle()
                 throw IOException("漫画分格无法解码：${panel.id}")
             }
-            drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome, style)
+            drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome || postProcess?.mode == ComicToneMode.SOFT_GRAYSCALE || postProcess?.mode == ComicToneMode.MONO_HIGH_CONTRAST, style)
         }
 
         // Keep original BW defaults when a panel has no explicit effect settings.
@@ -914,7 +1102,8 @@ class ComicPageRenderer {
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
-        fullPage: Boolean = false
+        fullPage: Boolean = false,
+        chapterPostProcess: ComicTonePostProcess? = null
     ): File {
         val bitmap = renderPanelWithBubbles(
             fullPage = fullPage,
@@ -923,7 +1112,8 @@ class ComicPageRenderer {
             monochrome = artStyle.isMonochrome,
             artStyle = artStyle,
             verticalText = verticalText,
-            style = style
+            style = style,
+            chapterPostProcess = chapterPostProcess
         )
         try {
             if (authorWatermark.isNotBlank()) {
@@ -991,6 +1181,11 @@ class ComicPageRenderer {
 
         val outputFiles = mutableListOf<File>()
         val monochrome = chapter.artStyle.isMonochrome
+        val resolvedStyle = if (style === ComicPageRenderStyle.DEFAULT && chapter.typography != null) {
+            ComicPageRenderStyle.fromTypography(chapter.typography)
+        } else {
+            style
+        }
         val ext = fileExtensionFor(compressionFormat)
 
         if (includeCoverPage) {
@@ -1006,7 +1201,7 @@ class ComicPageRenderer {
                 outputFile = coverFile,
                 compressionFormat = compressionFormat,
                 compressionQuality = compressionQuality,
-                style = style
+                style = resolvedStyle
             )
             outputFiles += coverFile
         }
@@ -1023,10 +1218,10 @@ class ComicPageRenderer {
             val stripBitmap = Bitmap.createBitmap(safeWidth, totalHeight, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(stripBitmap)
-                canvas.drawColor(if (monochrome) style.bubbleFill else style.stripBg)
+                canvas.drawColor(if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg)
 
                 var cursorY = if (chunkIdx == 0) {
-                    drawChapterStripHeader(canvas, chapter, safeWidth.toFloat(), headerHeightPx.toFloat(), monochrome, style)
+                    drawChapterStripHeader(canvas, chapter, safeWidth.toFloat(), headerHeightPx.toFloat(), monochrome, resolvedStyle)
                     headerHeightPx + gutterPx
                 } else {
                     gutterPx
@@ -1036,7 +1231,7 @@ class ComicPageRenderer {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
                     val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
-                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, style)
+                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
                     try {
                         canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
                         cursorY += panelBitmap.height + gutterPx
@@ -1052,7 +1247,7 @@ class ComicPageRenderer {
                         canvasWidth = safeWidth.toFloat(),
                         baselineY = totalHeight - bottomPaddingPx * 0.32f,
                         rightPadding = sideMargin.toFloat(),
-                        style = style
+                        style = resolvedStyle
                     )
                 }
 
@@ -1095,6 +1290,11 @@ class ComicPageRenderer {
         val targetH = if (chapter.format == ComicFormat.ILLUSTRATION_PAGE) (safePageW * 1.41421356f).roundToInt() else pageHeight
         val safePageH = targetH.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safePageW))
         val monochrome = chapter.artStyle.isMonochrome
+        val resolvedStyle = if (style === ComicPageRenderStyle.DEFAULT && chapter.typography != null) {
+            ComicPageRenderStyle.fromTypography(chapter.typography)
+        } else {
+            style
+        }
         val ext = fileExtensionFor(compressionFormat)
         val panelsById = orderedPanels.associateBy { it.id }
 
@@ -1103,19 +1303,19 @@ class ComicPageRenderer {
         }
 
         val footerSpace = (safePageH * 0.025f).coerceIn(36f, 64f)
-        val borderStroke = ((safePageW * 0.0045f).coerceIn(4f, 8f) * style.pageBorderWidthScale).coerceAtLeast(1f)
+        val borderStroke = ((safePageW * 0.0045f).coerceIn(4f, 8f) * resolvedStyle.pageBorderWidthScale).coerceAtLeast(1f)
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
-            color = style.ink
+            color = resolvedStyle.ink
             strokeWidth = borderStroke
         }
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = style.mutedText
+            color = resolvedStyle.mutedText
             textSize = (safePageW * 0.018f).coerceIn(20f, 32f)
             textAlign = Paint.Align.CENTER
-            typeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            typeface = resolvedStyle.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         }
 
         val outputFiles = mutableListOf<File>()
@@ -1131,7 +1331,7 @@ class ComicPageRenderer {
                 outputFile = coverFile,
                 compressionFormat = compressionFormat,
                 compressionQuality = compressionQuality,
-                style = style
+                style = resolvedStyle
             )
             outputFiles += coverFile
         }
@@ -1156,7 +1356,8 @@ class ComicPageRenderer {
                     val destRect = RectF(slotRect.left, slotRect.top, slotRect.right, slotRect.bottom)
                     val fullPage = pageModel.layoutTemplate == ComicPageLayoutTemplate.FULL_PAGE
                     val panelBitmap = renderSlot(panel, slotRect.width.roundToInt(), slotRect.height.roundToInt(),
-                        monochrome, chapter.artStyle, verticalText, style, fullPage, pageModel.borderless || pageModel.bleedOut)
+                        monochrome, chapter.artStyle, verticalText, resolvedStyle, fullPage, pageModel.borderless || pageModel.bleedOut,
+                        chapterPostProcess = chapter.tonePostProcess)
                     try {
                         canvas.save()
                         canvas.clipRect(destRect)
@@ -1182,7 +1383,7 @@ class ComicPageRenderer {
                             canvasWidth = pageW.toFloat(),
                             baselineY = footerBaselineY,
                             rightPadding = max(16f, effectiveOuterMargin),
-                            style = style
+                            style = resolvedStyle
                         )
                     }
                 }
@@ -1217,6 +1418,11 @@ class ComicPageRenderer {
             ?: String.format(Locale.ROOT, "raw_ch%03d", chapter.chapterNumber)
         val sortedPanels = chapter.panels.sortedBy { it.panelIndex }
         val panelDigits = maxOf(3, sortedPanels.size.toString().length)
+        val resolvedStyle = if (style === ComicPageRenderStyle.DEFAULT && chapter.typography != null) {
+            ComicPageRenderStyle.fromTypography(chapter.typography)
+        } else {
+            style
+        }
         return sortedPanels.mapIndexed { idx, panel ->
             val unlettered = panel.copy(bubbles = emptyList())
             val outFile = File(outputDir, String.format(Locale.ROOT, "%s_p%0${panelDigits}d.%s", prefix, idx + 1, ext))
@@ -1229,7 +1435,8 @@ class ComicPageRenderer {
                 targetWidth = targetWidth,
                 compressionFormat = compressionFormat,
                 compressionQuality = compressionQuality,
-                style = style
+                style = resolvedStyle,
+                chapterPostProcess = chapter.tonePostProcess
             )
             outFile
         }
@@ -1257,13 +1464,37 @@ class ComicPageRenderer {
 
         val effectiveVertical = bubble.verticalTextOverride ?: verticalText
         val fontSize = ComicLayoutEngine.estimateBubbleFontSize(bubble.type, bubble.fontScale, panelWidth)
-        bubble.caption?.let { caption ->
-            drawSfxText(canvas, text, rect, baseFontSize = fontSize / 1.15f, monochrome = false,
-                verticalText = effectiveVertical, style = style.copy(
+        if (bubble.caption != null || bubble.captionStyle != null) {
+            val caption = bubble.caption
+            val cs = bubble.captionStyle
+            val fillColor = cs?.fillHex?.let { ComicPageRenderStyle.parseHexColorOrNull(it) }
+                ?: caption?.color ?: style.sfxAccent
+            val outlineColor = cs?.outlineHex?.let { ComicPageRenderStyle.parseHexColorOrNull(it) }
+                ?: caption?.outline ?: style.sfxOutlineColor
+            val secondaryOutline = cs?.secondaryOutlineHex?.let { ComicPageRenderStyle.parseHexColorOrNull(it) }
+            val glowColor = cs?.glowColorHex?.let { ComicPageRenderStyle.parseHexColorOrNull(it) }
+            val gradientEnd = cs?.gradientEndHex?.let { ComicPageRenderStyle.parseHexColorOrNull(it) }
+            val strokeScale = (cs?.strokeScale ?: 0.7f).coerceIn(0.2f, 2.5f)
+            val glowScale = (cs?.glowRadiusScale ?: 0f).coerceIn(0f, 1.5f)
+            drawSfxText(
+                canvas = canvas,
+                text = text,
+                rect = rect,
+                baseFontSize = fontSize / 1.15f,
+                monochrome = false,
+                verticalText = effectiveVertical,
+                style = style.copy(
                     sfxTypeface = style.bodyTypeface ?: Typeface.DEFAULT_BOLD,
-                    sfxRotationDegrees = 0f, sfxStrokeWidthScale = 0.7f,
-                    sfxAccent = caption.color, sfxOutlineColor = caption.outline
-                ))
+                    sfxRotationDegrees = 0f,
+                    sfxStrokeWidthScale = strokeScale,
+                    sfxAccent = fillColor,
+                    sfxOutlineColor = outlineColor
+                ),
+                secondaryOutlineColor = secondaryOutline,
+                glowColor = glowColor,
+                glowRadiusScale = glowScale,
+                gradientEndColor = gradientEnd
+            )
             return
         }
         when (bubble.type.name) {
@@ -1750,7 +1981,11 @@ class ComicPageRenderer {
         baseFontSize: Float,
         monochrome: Boolean,
         verticalText: Boolean = false,
-        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+        secondaryOutlineColor: Int? = null,
+        glowColor: Int? = null,
+        glowRadiusScale: Float = 0f,
+        gradientEndColor: Int? = null
     ) {
         fun rotatedFit(w: Float, h: Float): Float {
             val angle = style.sfxRotationDegrees * PI / 180.0
@@ -1761,26 +1996,42 @@ class ComicPageRenderer {
         val textSize = (baseFontSize * 1.15f).coerceIn(22f, 96f)
         val maxW = rect.width.toInt().coerceAtLeast(40)
         val sfxTypeface = style.sfxTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+        val baseStrokeW = ((textSize * 0.22f).coerceIn(5f, 16f) * style.sfxStrokeWidthScale).coerceAtLeast(1f)
+        val glowW = if (glowColor != null && glowRadiusScale > 0.01f) baseStrokeW * (1f + glowRadiusScale * 2.2f) else 0f
+        val secondaryW = if (secondaryOutlineColor != null) baseStrokeW * 1.55f else 0f
+        val maxOutlineW = max(baseStrokeW, max(secondaryW, glowW))
 
-        val outlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        fun buildStrokePaint(color: Int, width: Float, alphaOverride: Int? = null): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
             typeface = sfxTypeface
             this.style = Paint.Style.STROKE
-            strokeWidth = ((textSize * 0.22f).coerceIn(5f, 16f) * style.sfxStrokeWidthScale).coerceAtLeast(1f)
+            strokeWidth = width
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            color = style.sfxOutlineColor
+            this.color = color
+            if (alphaOverride != null) alpha = alphaOverride.coerceIn(0, 255)
         }
+
+        val glowOuterPaint = if (glowColor != null && glowRadiusScale > 0.01f) {
+            buildStrokePaint(glowColor, glowW, (Color.alpha(glowColor) * 0.30f).roundToInt())
+        } else null
+        val glowInnerPaint = if (glowColor != null && glowRadiusScale > 0.01f) {
+            buildStrokePaint(glowColor, baseStrokeW * (1f + glowRadiusScale * 1.1f), (Color.alpha(glowColor) * 0.55f).roundToInt())
+        } else null
+        val secondaryOutlinePaint = secondaryOutlineColor?.let { buildStrokePaint(it, secondaryW) }
+        val outlinePaint = buildStrokePaint(style.sfxOutlineColor, baseStrokeW)
+        val fillColor = if (monochrome) style.ink else style.sfxAccent
         val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
             typeface = sfxTypeface
             this.style = Paint.Style.FILL
-            color = if (monochrome) style.ink else style.sfxAccent
+            color = fillColor
         }
 
         if (verticalText) {
-            outlinePaint.textAlign = Paint.Align.CENTER
-            fillPaint.textAlign = Paint.Align.CENTER
+            listOfNotNull(glowOuterPaint, glowInnerPaint, secondaryOutlinePaint, outlinePaint, fillPaint).forEach {
+                it.textAlign = Paint.Align.CENTER
+            }
             val fm = fillPaint.fontMetrics
             val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
             val charStepY = max(textSize * 1.12f, fm.bottom - fm.top)
@@ -1796,11 +2047,18 @@ class ComicPageRenderer {
             val blockWidth = (visibleCols.size - 1) * colStepX + colUnitW
             val maxCharsInVisible = visibleCols.maxOfOrNull { it.size } ?: 1
             val blockHeight = maxCharsInVisible * charStepY
-            val w = blockWidth + outlinePaint.strokeWidth * 2f + textSize * 0.5f
-            val h = blockHeight + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+            if (!monochrome && gradientEndColor != null) {
+                fillPaint.shader = LinearGradient(
+                    0f, -blockHeight * 0.5f, 0f, blockHeight * 0.5f,
+                    fillColor, gradientEndColor, Shader.TileMode.CLAMP
+                )
+            }
+            val w = blockWidth + maxOutlineW * 2f + textSize * 0.5f
+            val h = blockHeight + maxOutlineW * 2f + textSize * 0.5f
             val fit = rotatedFit(w, h)
             val rightmostColCenterX = blockWidth * 0.5f - colUnitW * 0.5f
             val topCenterY = -blockHeight * 0.5f + charStepY * 0.5f
+            val layerPaints = listOfNotNull(glowOuterPaint, glowInnerPaint, secondaryOutlinePaint, outlinePaint, fillPaint)
 
             canvas.save()
             canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
@@ -1819,21 +2077,18 @@ class ComicPageRenderer {
                             canvas.save()
                             canvas.translate(colX, charCenterY)
                             canvas.rotate(90f)
-                            canvas.drawText(glyph, 0f, baselineOffset, outlinePaint)
-                            canvas.drawText(glyph, 0f, baselineOffset, fillPaint)
+                            layerPaints.forEach { p -> canvas.drawText(glyph, 0f, baselineOffset, p) }
                             canvas.restore()
                         }
 
                         ch in VERTICAL_OFFSET_PUNCTUATION -> {
                             val px = colX + textSize * 0.22f
                             val py = charCenterY - textSize * 0.18f + baselineOffset
-                            canvas.drawText(glyph, px, py, outlinePaint)
-                            canvas.drawText(glyph, px, py, fillPaint)
+                            layerPaints.forEach { p -> canvas.drawText(glyph, px, py, p) }
                         }
 
                         else -> {
-                            canvas.drawText(glyph, colX, charCenterY + baselineOffset, outlinePaint)
-                            canvas.drawText(glyph, colX, charCenterY + baselineOffset, fillPaint)
+                            layerPaints.forEach { p -> canvas.drawText(glyph, colX, charCenterY + baselineOffset, p) }
                         }
                     }
                 }
@@ -1842,28 +2097,37 @@ class ComicPageRenderer {
             return
         }
 
-        val outlineLayout = StaticLayout.Builder
-            .obtain(text, 0, text.length, outlinePaint, maxW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setIncludePad(false)
-            .build()
-        val fillLayout = StaticLayout.Builder
-            .obtain(text, 0, text.length, fillPaint, maxW)
+        fun buildLayout(paint: TextPaint): StaticLayout = StaticLayout.Builder
+            .obtain(text, 0, text.length, paint, maxW)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
             .build()
 
+        val fillLayout = buildLayout(fillPaint)
+        if (!monochrome && gradientEndColor != null) {
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, fillLayout.height.toFloat().coerceAtLeast(1f),
+                fillColor, gradientEndColor, Shader.TileMode.CLAMP
+            )
+        }
+        val layerLayouts = listOfNotNull(
+            glowOuterPaint?.let(::buildLayout),
+            glowInnerPaint?.let(::buildLayout),
+            secondaryOutlinePaint?.let(::buildLayout),
+            buildLayout(outlinePaint),
+            fillLayout
+        )
+
         canvas.save()
         canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
         canvas.translate(rect.centerX, rect.centerY)
-        val w = maxW + outlinePaint.strokeWidth * 2f + textSize * 0.5f
-        val h = fillLayout.height + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+        val w = maxW + maxOutlineW * 2f + textSize * 0.5f
+        val h = fillLayout.height + maxOutlineW * 2f + textSize * 0.5f
         val fit = rotatedFit(w, h)
         canvas.scale(fit, fit)
         canvas.rotate(style.sfxRotationDegrees)
         canvas.translate(-maxW * 0.5f, -fillLayout.height * 0.5f)
-        outlineLayout.draw(canvas)
-        fillLayout.draw(canvas)
+        layerLayouts.forEach { it.draw(canvas) }
         canvas.restore()
     }
 

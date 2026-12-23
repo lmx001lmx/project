@@ -57,7 +57,7 @@ class DatabaseIndexMigrationTest {
                 legacy.version = 7
             }
             db = Room.databaseBuilder(context, DramaDatabase::class.java, name)
-                .addMigrations(DramaDatabase.MIGRATION_7_8).build()
+                .addMigrations(DramaDatabase.MIGRATION_7_8, DramaDatabase.MIGRATION_8_9).build()
             val upgraded = db.dramaDao()
             assertEquals(project, upgraded.getProject(project.id))
             assertEquals(character, upgraded.getCharacter(character.id))
@@ -78,6 +78,56 @@ class DatabaseIndexMigrationTest {
                 while (cursor.moveToNext()) details += cursor.getString(3)
                 assertTrue(details.joinToString().contains("index_storyboard_shots_episodeId_shotIndex"))
             }
+        } finally {
+            db?.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun `version eight upgrade adds character aliases and roleTier with safe defaults`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "char-alias-migration-${UUID.randomUUID()}.db"
+        var db: DramaDatabase? = null
+        try {
+            SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(name), null).use { legacy ->
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `drama_projects` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `genreName` TEXT NOT NULL, `logline` TEXT NOT NULL, `visualStyle` TEXT NOT NULL, `aspectRatio` TEXT NOT NULL, `defaultProviderId` TEXT NOT NULL, `coverColorStart` INTEGER NOT NULL, `coverColorEnd` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `storyBibleNotes` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `character_assets` (`id` TEXT NOT NULL, `projectId` TEXT NOT NULL, `name` TEXT NOT NULL, `roleTag` TEXT NOT NULL, `appearancePrompt` TEXT NOT NULL, `wardrobePrompt` TEXT NOT NULL, `referenceImageUrl` TEXT NOT NULL, `accentColor` INTEGER NOT NULL, `outfitState` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_character_assets_projectId` ON `character_assets` (`projectId`)")
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `scene_assets` (`id` TEXT NOT NULL, `projectId` TEXT NOT NULL, `name` TEXT NOT NULL, `environmentPrompt` TEXT NOT NULL, `lightingStyle` TEXT NOT NULL, `referenceImageUrl` TEXT NOT NULL, `localImagePath` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_scene_assets_projectId` ON `scene_assets` (`projectId`)")
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `episodes` (`id` TEXT NOT NULL, `projectId` TEXT NOT NULL, `episodeNumber` INTEGER NOT NULL, `title` TEXT NOT NULL, `synopsis` TEXT NOT NULL, `hookEnding` TEXT NOT NULL, `exportedComicPath` TEXT NOT NULL, `exportedAt` INTEGER NOT NULL, `storyMemorySummary` TEXT NOT NULL, `sourceNovelText` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_episodes_projectId_episodeNumber` ON `episodes` (`projectId`, `episodeNumber`)")
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `storyboard_shots` (`id` TEXT NOT NULL, `episodeId` TEXT NOT NULL, `projectId` TEXT NOT NULL, `shotIndex` INTEGER NOT NULL, `scaleName` TEXT NOT NULL, `characterIdsJson` TEXT NOT NULL, `visualPrompt` TEXT NOT NULL, `dialogue` TEXT NOT NULL, `emotionMood` TEXT NOT NULL, `providerId` TEXT NOT NULL, `modelName` TEXT NOT NULL, `statusName` TEXT NOT NULL, `progressPercent` INTEGER NOT NULL, `remoteTaskId` TEXT NOT NULL, `errorMessage` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `sceneId` TEXT NOT NULL, `keyframeLocalPath` TEXT NOT NULL, `remotePollEndpoint` TEXT NOT NULL, `narration` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_projectId_shotIndex` ON `storyboard_shots` (`projectId`, `shotIndex`)")
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_episodeId_shotIndex` ON `storyboard_shots` (`episodeId`, `shotIndex`)")
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_storyboard_shots_sceneId` ON `storyboard_shots` (`sceneId`)")
+                legacy.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `task_logs` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `providerName` TEXT NOT NULL, `shotId` TEXT NOT NULL, `action` TEXT NOT NULL, `httpCode` INTEGER NOT NULL, `success` INTEGER NOT NULL, `message` TEXT NOT NULL, `rawSnippet` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_task_logs_timestamp` ON `task_logs` (`timestamp`)")
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_task_logs_shotId` ON `task_logs` (`shotId`)")
+                legacy.execSQL("CREATE INDEX IF NOT EXISTS `index_drama_projects_updatedAt` ON `drama_projects` (`updatedAt`)")
+                legacy.execSQL("INSERT INTO `drama_projects` VALUES ('p1', '测试', 'AI_COMIC', '', '', '3:4', '', 0, 0, 100, '')")
+                legacy.execSQL("INSERT INTO `character_assets` VALUES ('c1', 'p1', '沈砚', '男主', '黑发', '玄衣', '', 0, '')")
+                legacy.version = 8
+            }
+            db = Room.databaseBuilder(context, DramaDatabase::class.java, name)
+                .addMigrations(DramaDatabase.MIGRATION_8_9).build()
+            val upgraded = db.dramaDao().getCharacter("c1")
+            assertEquals("沈砚", upgraded?.name)
+            assertEquals("[]", upgraded?.aliasesJson)
+            assertEquals("SUPPORTING", upgraded?.roleTier)
         } finally {
             db?.close()
             context.deleteDatabase(name)

@@ -9,6 +9,8 @@ import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -93,7 +95,9 @@ data class GeneratedCharacterItem(
     val name: String,
     val roleTag: String = "配角",
     val appearancePrompt: String = "",
-    val wardrobePrompt: String = ""
+    val wardrobePrompt: String = "",
+    val aliases: List<String> = emptyList(),
+    val roleTier: String = ""
 )
 
 @Serializable
@@ -1327,10 +1331,15 @@ class LlmScriptGenerator(
             }
 
             chunkBundle.characters.forEach { ch ->
+                val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(accumulatedCharacters)
                 val chKey = normalizeAssetKeyForMatch(ch.name)
-                val exists = accumulatedCharacters.any {
-                    it.id == ch.id || (chKey.isNotEmpty() && normalizeAssetKeyForMatch(it.name) == chKey)
-                }
+                val chAliases = ch.aliases.map { normalizeAssetKeyForMatch(it) }.filter { it.isNotEmpty() }
+                val exists = accumulatedCharacters.any { it.id == ch.id } ||
+                    (chKey.isNotEmpty() && (
+                        chKey in existingIndex ||
+                            accumulatedCharacters.any { normalizeAssetKeyForMatch(it.name) == chKey }
+                        )) ||
+                    chAliases.any { it in existingIndex }
                 if (!exists) {
                     accumulatedCharacters.add(ch)
                     newlyDiscoveredCharacters.add(ch)
@@ -1512,7 +1521,8 @@ class LlmScriptGenerator(
         } else {
             existingCharacters.joinToString("\n") { char ->
                 val outfit = char.outfitState.trim().ifBlank { char.wardrobePrompt.trim() }
-                "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；服装/造型=${outfit}"
+                val aliasText = char.aliases.takeIf { it.isNotEmpty() }?.joinToString("、")?.let { "；别名：$it" }.orEmpty()
+                "- ${char.name}（${char.roleTag}$aliasText）：外貌=${char.appearancePrompt}；服装/造型=${outfit}"
             }
         }
 
@@ -1722,10 +1732,17 @@ class LlmScriptGenerator(
                     shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
                 }
                 finalShots = combinedShots
-                val existingCharKeys = finalChars.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
+                val mergedCharPool = finalChars.toMutableList()
                 val extraChars = retryBundle.characters.filter { ch ->
-                    val k = normalizeAssetKeyForMatch(ch.name)
-                    k.isNotEmpty() && existingCharKeys.add(k)
+                    val key = normalizeAssetKeyForMatch(ch.name)
+                    if (key.isEmpty()) return@filter false
+                    val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(mergedCharPool)
+                    val aliasKeys = ch.aliases.map { normalizeAssetKeyForMatch(it) }.filter { it.isNotEmpty() }
+                    val dup = mergedCharPool.any { it.id == ch.id || normalizeAssetKeyForMatch(it.name) == key } ||
+                        key in existingIndex ||
+                        aliasKeys.any { it in existingIndex }
+                    if (!dup) mergedCharPool.add(ch)
+                    !dup
                 }
                 finalChars = finalChars + extraChars
                 val existingSceneKeys = finalScenes.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
@@ -1942,9 +1959,12 @@ class LlmScriptGenerator(
 
         val shots = shotSegments.mapIndexed { idx, segment ->
             val (extractedDialogue, preservedNarration) = extractFaithfulDialogueAndNarration(segment)
-            val matchedCharacters = existingCharacters.filter { char ->
-                char.name.isNotBlank() && segment.contains(char.name.trim())
-            }
+            val matchedCharacters = CharacterNameMatcher.matchCharactersInText(
+                text = segment,
+                characters = existingCharacters,
+                minLength = 1,
+                ignoreCase = true
+            )
             val matchedScene = existingScenes.firstOrNull { scene ->
                 scene.name.isNotBlank() && segment.contains(scene.name.trim())
             } ?: existingScenes.firstOrNull()
@@ -2546,7 +2566,45 @@ class LlmScriptGenerator(
         config, title, genre, sampledNovelText, sampledNovelText, budgetGate
     ).map { it.text }
 
-    internal data class StoryBibleExtraction(val text: String, val names: List<String>, val local: Boolean)
+    @Serializable
+    internal data class StoryBibleCharacterEntry(
+        val name: String = "",
+        val aliases: List<String> = emptyList(),
+        val roleTag: String = "",
+        val tier: String = "",
+        val isNamedIndividual: Boolean = true,
+        val staticAppearance: String = "",
+        val dynamicWardrobe: String = "",
+        val personalityOrRelation: String = "",
+        val evidenceQuote: String = ""
+    )
+
+    @Serializable
+    internal data class StoryBibleSceneEntry(
+        val name: String = "",
+        val environmentPrompt: String = "",
+        val lightingStyle: String = ""
+    )
+
+    @Serializable
+    private data class StoryBibleJsonPayload(
+        val worldSummary: String = "",
+        val mainPlot: String = "",
+        val keyObjects: List<String> = emptyList(),
+        val newCharacters: List<StoryBibleCharacterEntry> = emptyList(),
+        val updatedCharacters: List<StoryBibleCharacterEntry> = emptyList(),
+        val characters: List<StoryBibleCharacterEntry> = emptyList(),
+        val scenes: List<StoryBibleSceneEntry> = emptyList()
+    )
+
+    internal data class StoryBibleExtraction(
+        val text: String,
+        val names: List<String>,
+        val local: Boolean,
+        val newCharacters: List<StoryBibleCharacterEntry> = emptyList(),
+        val updatedCharacters: List<StoryBibleCharacterEntry> = emptyList(),
+        val scenes: List<StoryBibleSceneEntry> = emptyList()
+    )
 
     internal suspend fun extractStoryBibleWithNames(
         config: LlmModelConfig?,
@@ -2554,13 +2612,20 @@ class LlmScriptGenerator(
         genre: DramaGenre,
         sampledNovelText: String,
         sourceText: String,
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        existingCharacters: List<CharacterAsset> = emptyList()
     ): Result<StoryBibleExtraction> {
         val trimmedSample = sampledNovelText.trim()
-        val localNames = NovelCharacterNameExtractor.rankedNames(sourceText)
-        fun localResult() = Result.success(StoryBibleExtraction(
-            buildLocalStoryBible(title, genre, sourceText, localNames), localNames, local = true
-        ))
+        fun localResult(): Result<StoryBibleExtraction> {
+            val localNames = NovelCharacterNameExtractor.rankedNames(sourceText)
+            return Result.success(
+                StoryBibleExtraction(
+                    text = buildLocalStoryBible(title, genre, sourceText, localNames),
+                    names = localNames,
+                    local = true
+                )
+            )
+        }
         if (config == null || config.apiKey.isBlank() || config.baseUrl.isBlank() || trimmedSample.isEmpty()) {
             return localResult()
         }
@@ -2576,23 +2641,74 @@ class LlmScriptGenerator(
                 trimmedSample
             }
 
+            val existingCharsBlock = if (existingCharacters.isEmpty()) {
+                "无（当前为首次建档）"
+            } else {
+                existingCharacters.joinToString("\n") { ch ->
+                    val aliasText = ch.aliases.takeIf { it.isNotEmpty() }?.joinToString("、")?.let { "；别名：$it" }.orEmpty()
+                    val role = ch.roleTag.trim().ifBlank { "待确认" }
+                    "- ${ch.name.trim()}（层级：${ch.roleTier.name}；身份：$role$aliasText）"
+                }
+            }
+
             val systemPrompt = """
-                你是长篇小说漫画改编的世界观总策划。
-                请严格依据小说采样文本，用简洁结构化中文提炼《故事圣经（Story Bible）》，总字数控制在 500 字以内，严格包含：
-                1. 【核心人物】按“姓名（身份、性格与人物关系）、姓名（说明）”列出，只用原文中出现的完整姓名，无明确姓名则填“未提及”；
-                2. 【时代与世界观】故事所处时代背景、地理空间规则与自然视觉基调；
-                3. 【主线脉络与关键物件】原著核心主线推进、关键道具与伏笔线索。
-                严禁杜撰原著不存在的设定，直接输出纯文本摘要，不要输出多余客套语或思考过程。
+                你是长篇小说漫画改编的世界观总策划。请严格依据小说采样文本提取《故事圣经（Story Bible）》，只输出一个合法 JSON 对象，不要输出 Markdown 代码围栏或思考过程。
+                JSON 结构如下：
+                {
+                  "worldSummary": "时代背景、地理空间规则与自然视觉基调（简洁中文）",
+                  "mainPlot": "原著核心主线推进与伏笔线索（简洁中文）",
+                  "keyObjects": ["关键道具或信物名称"],
+                  "newCharacters": [
+                    {
+                      "name": "原文出现的完整正式姓名",
+                      "aliases": ["原文中明确指代同一人物的昵称/字号/头衔简称"],
+                      "roleTag": "简短身份定位",
+                      "tier": "MAIN|SUPPORTING|MINOR",
+                      "isNamedIndividual": true,
+                      "staticAppearance": "原文描写的稳定外貌特征（年龄、五官、发型、体态；未提及留空）",
+                      "dynamicWardrobe": "原文描写的典型服饰造型（未提及留空）",
+                      "personalityOrRelation": "性格与主要人物关系（简洁中文）",
+                      "evidenceQuote": "直接摘自原文的一句证据短句"
+                    }
+                  ],
+                  "updatedCharacters": [
+                    {
+                      "name": "已有角色列表中的正式姓名",
+                      "aliases": ["本段新增的称谓或别名"],
+                      "roleTag": "如本段明确了更准确的身份定位可填写，否则留空",
+                      "tier": "MAIN|SUPPORTING|MINOR",
+                      "isNamedIndividual": true,
+                      "staticAppearance": "本段补充的稳定外貌细节，无则留空",
+                      "dynamicWardrobe": "本段补充的服饰细节，无则留空",
+                      "personalityOrRelation": "本段新增的关系或性格线索，无则留空",
+                      "evidenceQuote": "直接摘自原文的一句证据短句"
+                    }
+                  ],
+                  "scenes": [
+                    {
+                      "name": "原文出现的具体地点/场景名",
+                      "environmentPrompt": "空间布局与陈设特征",
+                      "lightingStyle": "时间与自然光影基调"
+                    }
+                  ]
+                }
+                提取铁律：
+                1. 严格区分 newCharacters 与 updatedCharacters：已在“已有角色列表”中的人物（包括通过别名或简称出现）必须放入 updatedCharacters，不得重复放入 newCharacters；
+                2. 只收录具有明确姓名的独立人物（isNamedIndividual = true）；路人、黑衣人、侍卫、人群、叙述词或无名配角请过滤掉或标为 tier="MINOR"、isNamedIndividual=false；
+                3. 严禁杜撰原著不存在的人物或设定，每个角色必须给出原文可核对的 evidenceQuote；
+                4. 无明确姓名或无新增内容时对应数组输出空数组 []。
             """.trimIndent()
 
             val userPrompt = """
                 作品：《${title.trim().ifBlank { "未命名作品" }}》
                 题材：${genre.label}
+                已有角色列表：
+                $existingCharsBlock
                 小说采样内容：
                 $boundedSample
             """.trimIndent()
 
-            val body = scriptRequestBody(config, config.temperature.toDouble().coerceIn(0.1, 0.7), 2048) {
+            val body = scriptRequestBody(config, config.temperature.toDouble().coerceIn(0.1, 0.5), 3072) {
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "system")
@@ -2617,8 +2733,14 @@ class LlmScriptGenerator(
             if (cleaned.isBlank()) {
                 localResult()
             } else {
-                val listed = NovelCharacterNameExtractor.namesFromSummary(cleaned, sourceText)
-                Result.success(StoryBibleExtraction(cleaned, (listed + localNames).distinct(), local = false))
+                val structured = parseStoryBibleJson(cleaned, sourceText, existingCharacters)
+                if (structured != null) {
+                    Result.success(structured)
+                } else {
+                    // Legacy plain-text LLM reply fallback: do NOT mix regex localNames into remote success.
+                    val listed = NovelCharacterNameExtractor.namesFromSummary(cleaned, sourceText)
+                    Result.success(StoryBibleExtraction(cleaned, listed, local = false))
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -2627,6 +2749,184 @@ class LlmScriptGenerator(
         } catch (err: Exception) {
             if (err.isFatalProviderAuthFailure()) Result.failure(err) else localResult()
         }
+    }
+
+    private fun parseStoryBibleJson(
+        cleaned: String,
+        sourceText: String,
+        existingCharacters: List<CharacterAsset>
+    ): StoryBibleExtraction? {
+        if (!cleaned.contains('{')) return null
+        val extracted = extractJsonPayloadWithStatus(cleaned)
+        val payload = runCatching {
+            lenientJson.decodeFromString<StoryBibleJsonPayload>(extracted.json)
+        }.getOrNull() ?: return null
+        val hasStructuredSignal = payload.worldSummary.isNotBlank() ||
+            payload.mainPlot.isNotBlank() ||
+            payload.keyObjects.isNotEmpty() ||
+            payload.newCharacters.isNotEmpty() ||
+            payload.updatedCharacters.isNotEmpty() ||
+            payload.characters.isNotEmpty() ||
+            payload.scenes.isNotEmpty()
+        if (!hasStructuredSignal) return null
+
+        val normalizedSource = sourceText.replace(STORY_BIBLE_QUOTE_STRIP_REGEX, "").lowercase()
+        val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(existingCharacters)
+        val existingById = existingCharacters.associateBy { it.id }
+
+        fun isValidCharacterName(name: String): Boolean {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty() || trimmed.length > 20) return false
+            if (trimmed in STORY_BIBLE_INVALID_NAMES) return false
+            if (NovelCharacterNameExtractor.isNarrativeFragment(trimmed)) return false
+            return true
+        }
+
+        fun isEvidenceGrounded(entry: StoryBibleCharacterEntry, name: String, aliases: List<String>, requireInSource: Boolean): Boolean {
+            val nameGrounded = CharacterNameMatcher.containsBoundarySafe(sourceText, name, ignoreCase = true) ||
+                aliases.any { CharacterNameMatcher.containsBoundarySafe(sourceText, it, ignoreCase = true) }
+            val quoteClean = entry.evidenceQuote.replace(STORY_BIBLE_QUOTE_STRIP_REGEX, "").lowercase()
+            val quoteGrounded = quoteClean.length >= 4 && normalizedSource.contains(quoteClean)
+            if (requireInSource) {
+                return nameGrounded || quoteGrounded
+            }
+            // For updates matching an existing character, accept if either quote/name matches source or quote was omitted.
+            return nameGrounded || quoteGrounded || entry.evidenceQuote.isBlank()
+        }
+
+        val updatedByKey = LinkedHashMap<String, StoryBibleCharacterEntry>()
+        fun recordUpdated(
+            canonical: String,
+            raw: StoryBibleCharacterEntry,
+            rawName: String,
+            aliases: List<String>,
+            tierOverride: String = raw.tier
+        ) {
+            val canonKey = normalizeAssetKeyForMatch(canonical)
+            if (canonKey.isEmpty()) return
+            val extraAliases = CharacterNameMatcher.normalizeAliases(
+                canonical,
+                aliases + if (normalizeAssetKeyForMatch(rawName) != canonKey) listOf(rawName) else emptyList()
+            ).filterNot { NovelCharacterNameExtractor.isNarrativeFragment(it) }
+            val normalizedIncoming = raw.copy(name = canonical, tier = tierOverride, aliases = extraAliases)
+            val existing = updatedByKey[canonKey]
+            if (existing == null) {
+                updatedByKey[canonKey] = normalizedIncoming
+            } else {
+                val prevTier = CharacterRoleTier.fromRaw(existing.tier, fallback = CharacterRoleTier.SUPPORTING)
+                val nextTier = CharacterRoleTier.fromRaw(normalizedIncoming.tier, fallback = prevTier)
+                val mergedTier = when {
+                    existing.tier.isBlank() -> normalizedIncoming.tier
+                    normalizedIncoming.tier.isBlank() -> existing.tier
+                    nextTier.priority > prevTier.priority -> nextTier.name
+                    else -> prevTier.name
+                }
+                updatedByKey[canonKey] = existing.copy(
+                    aliases = CharacterNameMatcher.normalizeAliases(canonical, existing.aliases + extraAliases)
+                        .filterNot { NovelCharacterNameExtractor.isNarrativeFragment(it) },
+                    roleTag = existing.roleTag.ifBlank { normalizedIncoming.roleTag },
+                    tier = mergedTier,
+                    staticAppearance = existing.staticAppearance.ifBlank { normalizedIncoming.staticAppearance },
+                    dynamicWardrobe = existing.dynamicWardrobe.ifBlank { normalizedIncoming.dynamicWardrobe },
+                    personalityOrRelation = existing.personalityOrRelation.ifBlank { normalizedIncoming.personalityOrRelation },
+                    evidenceQuote = existing.evidenceQuote.ifBlank { normalizedIncoming.evidenceQuote }
+                )
+            }
+        }
+
+        payload.updatedCharacters.forEach { raw ->
+            val name = raw.name.trim()
+            if (!raw.isNamedIndividual || !isValidCharacterName(name)) return@forEach
+            val aliases = CharacterNameMatcher.normalizeAliases(name, raw.aliases)
+                .filterNot { NovelCharacterNameExtractor.isNarrativeFragment(it) }
+            val matchedExistingId = existingIndex[normalizeAssetKeyForMatch(name)]
+                ?: aliases.firstNotNullOfOrNull { existingIndex[normalizeAssetKeyForMatch(it)] }
+            if (matchedExistingId != null) {
+                if (!isEvidenceGrounded(raw, name, aliases, requireInSource = false)) return@forEach
+                val canonical = existingById[matchedExistingId]?.name ?: name
+                recordUpdated(canonical, raw, name, aliases)
+            }
+        }
+
+        val cleanedNew = mutableListOf<StoryBibleCharacterEntry>()
+        val newSeenKeys = mutableSetOf<String>()
+        (payload.newCharacters + payload.characters).forEach { raw ->
+            val name = raw.name.trim()
+            if (!raw.isNamedIndividual || !isValidCharacterName(name)) return@forEach
+            val tier = CharacterRoleTier.fromRaw(raw.tier, fallback = CharacterRoleTier.SUPPORTING)
+            if (tier == CharacterRoleTier.MINOR) return@forEach
+            val aliases = CharacterNameMatcher.normalizeAliases(name, raw.aliases)
+                .filterNot { NovelCharacterNameExtractor.isNarrativeFragment(it) }
+            if (!isEvidenceGrounded(raw, name, aliases, requireInSource = true)) return@forEach
+
+            val key = normalizeAssetKeyForMatch(name)
+            val existingId = existingIndex[key]
+                ?: aliases.firstNotNullOfOrNull { existingIndex[normalizeAssetKeyForMatch(it)] }
+            if (existingId != null) {
+                // Reroute existing character accidentally emitted in newCharacters to updatedCharacters.
+                val canonical = existingById[existingId]?.name ?: name
+                recordUpdated(canonical, raw, name, aliases, tierOverride = tier.name)
+                return@forEach
+            }
+            if (key.isEmpty() || !newSeenKeys.add(key)) return@forEach
+            cleanedNew.add(raw.copy(name = name, tier = tier.name, aliases = aliases))
+        }
+        val cleanedUpdated = updatedByKey.values.toList()
+
+        val cleanedScenes = mutableListOf<StoryBibleSceneEntry>()
+        val seenSceneKeys = mutableSetOf<String>()
+        payload.scenes.forEach { raw ->
+            val name = raw.name.trim()
+            if (name.length < 2 || name.length > 24) return@forEach
+            val key = normalizeAssetKeyForMatch(name)
+            if (key.isEmpty() || !seenSceneKeys.add(key)) return@forEach
+            cleanedScenes.add(
+                raw.copy(
+                    name = name,
+                    environmentPrompt = raw.environmentPrompt.trim(),
+                    lightingStyle = raw.lightingStyle.trim()
+                )
+            )
+        }
+
+        val summaryText = buildString {
+            val listedCharacters = (cleanedNew + cleanedUpdated)
+            if (listedCharacters.isNotEmpty()) {
+                append("【核心人物】")
+                append(listedCharacters.joinToString("、") { entry ->
+                    val tier = CharacterRoleTier.fromRaw(entry.tier, CharacterRoleTier.SUPPORTING)
+                    val details = buildList {
+                        add(tier.label)
+                        entry.aliases.takeIf { it.isNotEmpty() }?.let { add("别名：${it.joinToString("/")}") }
+                        entry.roleTag.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        entry.personalityOrRelation.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }.joinToString("；")
+                    "${entry.name}（$details）"
+                })
+            } else {
+                append("【核心人物】未提及")
+            }
+            if (payload.worldSummary.isNotBlank()) {
+                append("\n【时代与世界观】").append(payload.worldSummary.trim())
+            }
+            val plotParts = buildList {
+                payload.mainPlot.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                payload.keyObjects.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    .takeIf { it.isNotEmpty() }?.let { add("关键物件：${it.joinToString("、")}") }
+            }
+            if (plotParts.isNotEmpty()) {
+                append("\n【主线脉络与关键物件】").append(plotParts.joinToString("；"))
+            }
+        }.trim()
+
+        return StoryBibleExtraction(
+            text = summaryText,
+            names = cleanedNew.map { it.name }.distinct(),
+            local = false,
+            newCharacters = cleanedNew,
+            updatedCharacters = cleanedUpdated,
+            scenes = cleanedScenes
+        )
     }
 
     private fun buildLocalStoryBible(
@@ -2678,13 +2978,8 @@ class LlmScriptGenerator(
         usedRemote: Boolean,
         note: String
     ): ScriptGenerationOutput {
-        val existingByName = LinkedHashMap<String, CharacterAsset>()
-        existingCharacters.forEach { ch ->
-            val key = normalizeAssetKeyForMatch(ch.name)
-            if (key.isNotEmpty()) {
-                existingByName.putIfAbsent(key, ch)
-            }
-        }
+        val existingNameIndex = CharacterNameMatcher.buildUniqueNameIndex(existingCharacters)
+        val existingById = existingCharacters.associateBy { it.id }
 
         val resolvedBundleCharacters = mutableListOf<CharacterAsset>()
         val seenCharKeys = mutableSetOf<String>()
@@ -2693,12 +2988,24 @@ class LlmScriptGenerator(
             if (trimmedName.isBlank()) return@forEachIndexed
             val key = normalizeAssetKeyForMatch(trimmedName)
             if (key.isEmpty() || !seenCharKeys.add(key)) return@forEachIndexed
+            val normalizedAliases = CharacterNameMatcher.normalizeAliases(trimmedName, item.aliases)
 
-            val reused = existingByName[key]
+            val reusedId = existingNameIndex[key]
+                ?: existingCharacters.firstOrNull { normalizeAssetKeyForMatch(it.name) == key }?.id
+                ?: normalizedAliases.firstNotNullOfOrNull { existingNameIndex[normalizeAssetKeyForMatch(it)] }
+            val reused = reusedId?.let { existingById[it] }
             if (reused != null) {
-                resolvedBundleCharacters.add(reused)
+                if (resolvedBundleCharacters.none { it.id == reused.id }) {
+                    resolvedBundleCharacters.add(reused)
+                }
             } else {
+                val alreadyInBundle = CharacterNameMatcher.resolveUniqueCharacterId(trimmedName, resolvedBundleCharacters)
+                if (alreadyInBundle != null) return@forEachIndexed
                 val roleTag = item.roleTag.trim().ifBlank { if (idx == 0) "主角" else "配角" }
+                val roleTier = CharacterRoleTier.fromRaw(
+                    item.roleTier.ifBlank { roleTag },
+                    fallback = if (idx == 0) CharacterRoleTier.MAIN else CharacterRoleTier.SUPPORTING
+                )
                 val appearance = item.appearancePrompt.trim()
                     .ifBlank { "${trimmedName}，贴合人物设定的五官与神态" }
                 val wardrobe = item.wardrobePrompt.trim()
@@ -2711,7 +3018,9 @@ class LlmScriptGenerator(
                         roleTag = roleTag,
                         appearancePrompt = appearance,
                         wardrobePrompt = wardrobe,
-                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size]
+                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size],
+                        aliases = normalizedAliases,
+                        roleTier = roleTier
                     )
                 )
             }
@@ -2829,6 +3138,7 @@ class LlmScriptGenerator(
     ): List<String> {
         if (characters.isEmpty()) return emptyList()
         val matched = LinkedHashSet<String>()
+        val nameIndex = CharacterNameMatcher.buildUniqueNameIndex(characters)
         val rawCharField = characterName.trim()
         if (rawCharField.isNotEmpty()) {
             val tokens = CHARACTER_NAME_DELIMITER_REGEX
@@ -2836,40 +3146,56 @@ class LlmScriptGenerator(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             val normalizedRaw = normalizeAssetKeyForMatch(rawCharField)
-            val normalizedTokens = tokens.map { normalizeAssetKeyForMatch(it) }.filter { it.isNotEmpty() }
-            val exactOrTokenMatches = characters.filter { ch ->
-                val name = ch.name.trim()
-                val normName = normalizeAssetKeyForMatch(name)
-                name.isNotEmpty() && (
-                    rawCharField.equals(name, ignoreCase = true) ||
-                        (normName.isNotEmpty() && normName == normalizedRaw) ||
-                        tokens.any { token -> token.equals(name, ignoreCase = true) } ||
-                        (normName.isNotEmpty() && normalizedTokens.any { it == normName })
-                    )
+            val exactIds = LinkedHashSet<String>()
+            nameIndex[normalizedRaw]?.let { exactIds.add(it) }
+            tokens.forEach { token ->
+                val normToken = normalizeAssetKeyForMatch(token)
+                nameIndex[normToken]?.let { exactIds.add(it) }
             }
-            if (exactOrTokenMatches.isNotEmpty()) {
-                exactOrTokenMatches.forEach { matched.add(it.id) }
-            } else {
+            if (exactIds.isEmpty()) {
                 characters.forEach { ch ->
-                    val name = ch.name.trim()
-                    if (name.length >= 2 && rawCharField.contains(name, ignoreCase = true)) {
-                        matched.add(ch.id)
+                    val normName = normalizeAssetKeyForMatch(ch.name)
+                    if (ch.name.isNotBlank() && (
+                        rawCharField.equals(ch.name.trim(), ignoreCase = true) ||
+                            (normName.isNotEmpty() && normName == normalizedRaw) ||
+                            tokens.any { token ->
+                                token.equals(ch.name.trim(), ignoreCase = true) ||
+                                    (normName.isNotEmpty() && normalizeAssetKeyForMatch(token) == normName)
+                            }
+                        )
+                    ) {
+                        exactIds.add(ch.id)
                     }
                 }
             }
+            if (exactIds.isNotEmpty()) {
+                matched.addAll(exactIds)
+            } else {
+                matched.addAll(
+                    CharacterNameMatcher.matchCharacterIdsInText(
+                        text = rawCharField,
+                        characters = characters,
+                        minLength = 2,
+                        ignoreCase = true
+                    )
+                )
+            }
         }
+        val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(dialogue)
         val combinedText = buildString {
             if (visualPrompt.isNotBlank()) append(visualPrompt).append('\n')
-            if (dialogue.isNotBlank()) append(dialogue).append('\n')
+            if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
             if (narration.isNotBlank()) append(narration)
         }
         if (combinedText.isNotBlank()) {
-            characters.forEach { ch ->
-                val name = ch.name.trim()
-                if (name.length >= 2 && combinedText.contains(name, ignoreCase = true)) {
-                    matched.add(ch.id)
-                }
-            }
+            matched.addAll(
+                CharacterNameMatcher.matchCharacterIdsInText(
+                    text = combinedText,
+                    characters = characters,
+                    minLength = 2,
+                    ignoreCase = true
+                )
+            )
         }
         return matched.toList()
     }
@@ -2897,14 +3223,8 @@ class LlmScriptGenerator(
         return scenes.firstOrNull { it.name.isNotBlank() && visualPrompt.contains(it.name) }?.id.orEmpty()
     }
 
-    private fun normalizeAssetKeyForMatch(raw: String): String {
-        val stripped = raw
-            .replace(PARENTHETICAL_SUFFIX_REGEX, "")
-            .replace(Regex("[\\s·•・\\-—_]+"), "")
-            .trim()
-            .lowercase()
-        return stripped.ifBlank { raw.trim().lowercase() }
-    }
+    private fun normalizeAssetKeyForMatch(raw: String): String =
+        CharacterNameMatcher.normalizeDedupKey(raw)
 
     private fun buildDefaultOfflineCharacters(
         projectId: String,
@@ -3672,23 +3992,37 @@ class LlmScriptGenerator(
     ): List<String> {
         if (characters.isEmpty()) return emptyList()
         val matched = linkedSetOf<String>()
-        for (character in characters) {
-            val name = character.name.trim()
-            if (name.isNotEmpty() && dialogue.contains(name)) {
-                matched.add(character.id)
-            }
+        val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(dialogue)
+        if (speakerContext.isNotBlank()) {
+            matched.addAll(
+                CharacterNameMatcher.matchCharacterIdsInText(
+                    text = speakerContext,
+                    characters = characters,
+                    minLength = 1,
+                    ignoreCase = false
+                )
+            )
         }
-        if (sourceNovelText.isNotBlank()) {
+        if (sourceNovelText.isNotBlank() && dialogue.isNotBlank()) {
             val idx = sourceNovelText.indexOf(dialogue)
             if (idx >= 0) {
                 val start = (idx - 24).coerceAtLeast(0)
                 val end = (idx + dialogue.length + 24).coerceAtMost(sourceNovelText.length)
-                val contextWindow = sourceNovelText.substring(start, end)
-                for (character in characters) {
-                    val name = character.name.trim()
-                    if (name.isNotEmpty() && contextWindow.contains(name)) {
-                        matched.add(character.id)
-                    }
+                val before = sourceNovelText.substring(start, idx)
+                val after = sourceNovelText.substring(idx + dialogue.length, end)
+                val surrounding = "$before\n$after"
+                val beforeMatch = CharacterNameMatcher.findLastMatchedCharacter(before, characters, ignoreCase = false)
+                if (beforeMatch != null) {
+                    matched.add(beforeMatch.id)
+                } else {
+                    matched.addAll(
+                        CharacterNameMatcher.matchCharacterIdsInText(
+                            text = surrounding,
+                            characters = characters,
+                            minLength = 1,
+                            ignoreCase = false
+                        )
+                    )
                 }
             }
         }
@@ -3707,7 +4041,10 @@ class LlmScriptGenerator(
         private const val MAX_EPISODES_PER_REQUEST = 120
         private const val MAX_SHOTS_PER_CHAPTER = 120
         private val CHARACTER_NAME_DELIMITER_REGEX = Regex("""[,，、/|+&;；\s()（）\[\]【】]+""")
-        private val PARENTHETICAL_SUFFIX_REGEX = Regex("""[（(][^）)]{1,12}[）)]$""")
+        private val STORY_BIBLE_QUOTE_STRIP_REGEX = Regex("""[\s“”"'‘’「」『』，,。！？!?；;：:、…—\-·•・()]+""")
+        private val STORY_BIBLE_INVALID_NAMES = setOf(
+            "未提及", "无", "暂无", "未知", "主角", "配角", "龙套", "路人", "旁白", "画外音", "人物"
+        )
         private val LOCAL_BIBLE_STOPWORDS = setOf(
             "忽然", "突然", "顿时", "此时", "此刻", "片刻", "众人", "所有人", "人们", "大家",
             "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气"

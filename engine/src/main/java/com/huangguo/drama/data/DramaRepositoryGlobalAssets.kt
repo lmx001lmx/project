@@ -4,6 +4,7 @@ import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.GlobalActorAsset
 import com.huangguo.drama.data.local.GlobalAssetLibraryStore
 import com.huangguo.drama.data.local.GlobalSceneAsset
+import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,7 +25,7 @@ suspend fun DramaRepository.saveCharacterToGlobalLibrary(projectId: String, char
     }
 
 private suspend fun DramaRepository.saveCharacterToGlobalLibraryLocked(projectId: String, characterId: String): GlobalActorAsset {
-        val character = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }
+        val character = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: error("角色已删除或不属于当前项目")
         return globalAssetLibrary().saveActor(GlobalActorAsset(
             id = UUID.randomUUID().toString(),
@@ -37,7 +38,9 @@ private suspend fun DramaRepository.saveCharacterToGlobalLibraryLocked(projectId
             turnaroundLocalPath = getCharacterTurnaroundFile(characterId)?.absolutePath.orEmpty(),
             defaultVariants = CharacterVariantStore(sidecarRootDir).variantsForMutation(projectId)
                 .filter { it.characterId == characterId },
-            sourceProjectId = projectId
+            sourceProjectId = projectId,
+            aliases = character.aliases,
+            roleTier = character.roleTier
         ))
     }
 
@@ -79,8 +82,17 @@ private suspend fun DramaRepository.importGlobalCharacterLocked(projectId: Strin
             created += target
             atomicCopyFile(File(asset.turnaroundLocalPath), target)
         }
-        val character = CharacterAsset(id, projectId, asset.displayName, asset.roleTag,
-            asset.appearancePrompt, asset.wardrobePrompt, portrait.ifBlank { asset.portraitRemoteUrl })
+        val character = CharacterAsset(
+            id = id,
+            projectId = projectId,
+            name = asset.displayName,
+            roleTag = asset.roleTag,
+            appearancePrompt = asset.appearancePrompt,
+            wardrobePrompt = asset.wardrobePrompt,
+            referenceImageUrl = portrait.ifBlank { asset.portraitRemoteUrl },
+            aliases = asset.aliases,
+            roleTier = asset.roleTier
+        )
         asset.defaultVariants.forEach { template ->
             val variantId = UUID.randomUUID().toString()
             variantIds += variantId

@@ -4,6 +4,7 @@ import com.huangguo.drama.media.moveFileAtomically
 import android.graphics.Bitmap
 import com.huangguo.drama.agent.AgentLlmBackend
 import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.OperationCosts
@@ -128,7 +129,13 @@ internal fun comfyRenderSignature(config: com.huangguo.drama.domain.model.ComfyU
         ipAdapter = config.ipAdapter.copy(
             weight = config.ipAdapter.weight.finiteOrDefault(0.7f),
             startAt = config.ipAdapter.startAt.finiteOrDefault(0f),
-            endAt = config.ipAdapter.endAt.finiteOrDefault(1f)
+            endAt = config.ipAdapter.endAt.finiteOrDefault(1f),
+            styleWeight = config.ipAdapter.styleWeight.finiteOrDefault(0.65f),
+            styleStartAt = config.ipAdapter.styleStartAt.finiteOrDefault(0f),
+            styleEndAt = config.ipAdapter.styleEndAt.finiteOrDefault(0.85f),
+            identityWeight = config.ipAdapter.identityWeight.finiteOrDefault(0.75f),
+            identityStartAt = config.ipAdapter.identityStartAt.finiteOrDefault(0f),
+            identityEndAt = config.ipAdapter.identityEndAt.finiteOrDefault(1f)
         ),
         hiresFix = config.hiresFix.copy(
             scale = config.hiresFix.scale.finiteOrDefault(1.5f),
@@ -170,6 +177,9 @@ private class ComicReferenceOrder(
         require(uploaded.size == distinct.size) { "参考图上传数量不符" }
         val finalUrls = distinct.zip(uploaded).toMap()
         return bindings.numberedInstructions(slots.map(finalUrls::getValue))
+    }
+    fun roleInstructions(): List<String> = bindings.mapIndexed { idx, binding ->
+        "reference ${idx + 1}: ${binding.purpose}"
     }
     fun annotated(uploaded: List<String>): ComicPanel = panel.copy(
         visualPrompt = (directions(uploaded) + panel.visualPrompt).joinToString(". ")
@@ -343,13 +353,21 @@ class ComicGenerationPipeline(
         }
     }
 
-    suspend fun extractStyle(projectId: String, paths: List<String>, profile: AgentModelProfile, key: String): String {
+    suspend fun extractStyle(projectId: String, paths: List<String>, profile: AgentModelProfile, key: String): String =
+        extractStyleProfile(projectId, paths, profile, key).prompt
+
+    suspend fun extractStyleProfile(
+        projectId: String,
+        paths: List<String>,
+        profile: AgentModelProfile,
+        key: String
+    ): ComicStyleExtractionDraft {
         val images = paths.map(String::trim).distinct()
         require(images.size in 1..3 && images.none(String::isBlank)) { "请先绑定 1–3 张画风参考图" }
         require(profile.requiresApiKey && key.isNotBlank()) { "请先配置支持图片的视觉质检模型与密钥" }
         val backend = checkNotNull(llmBackend) { "视觉服务不可用" }
         return remoteCall(projectId, "", "VISION", profile.modelName, estimateStyleCost(images.size),
-            action = "COMIC_STYLE_EXTRACTION") { backend.extractComicStyle(profile, key, images) }
+            action = "COMIC_STYLE_EXTRACTION") { backend.extractComicStyleProfile(profile, key, images) }
     }
 
     fun reviewImages(chapter: ComicChapter, panel: ComicPanel, bible: ComicBibleState?,
@@ -1101,8 +1119,10 @@ class ComicGenerationPipeline(
                 maskFile = localMaskFile,
                 referenceMaskFile = referenceMask,
                 instruction = (listOf(cleanInstruction) + visual.instructions +
-                    listOfNotNull(chapter.artStyle.promptPrefix.takeIf { !visual.customStyleApplied &&
-                        chapter.artStyle == ComicArtStyle.FINE_GRAYSCALE }))
+                    listOfNotNull(
+                        chapter.artStyle.promptPrefix.takeIf { !visual.customStyleApplied },
+                        original.drawnStyle?.prompt?.takeIf { visual.customStyleApplied && it.isNotBlank() && visual.instructions.none { inst -> inst.contains(it) } }
+                    ))
                     .joinToString(". "),
                 regionSummary = maskCoverageDescription
             ).apply {
@@ -1228,8 +1248,18 @@ class ComicGenerationPipeline(
                                 characterMultiAngleRefs = referenceContext.characterMultiAngleRefs,
                                 sceneMultiAngleRefs = referenceContext.sceneMultiAngleRefs)) else emptyList()
                     if (gate != null && (pendingReview || (explicitReview && comparison.isNotEmpty()))) {
-                        val report = gate.inspectPanel(source, chapter.artStyle, profile, key,
-                            visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) }, comparison)
+                        val liveForMetrics = if (sequential) comicStore.current(task) else chapter
+                        val prevMetrics = liveForMetrics.panels
+                            .filter { it.panelIndex < source.panelIndex && it.status == ComicPanelStatus.READY }
+                            .maxByOrNull { it.panelIndex }
+                            ?.recheckResult?.localMetrics
+                        val report = gate.inspectPanel(
+                            source, chapter.artStyle, profile, key,
+                            visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) }, comparison,
+                            chapterPostProcess = chapter.tonePostProcess,
+                            fullPage = chapter.isFullPage(source),
+                            previousMetrics = prevMetrics
+                        )
                         checkProject(projectId)
                         original = comicStore.commitPanel(task, source, source.copy(qualityStatus = report.status,
                             qualityScore = report.score, originalScore = report.score, recheckResult = report,
@@ -1345,6 +1375,10 @@ class ComicGenerationPipeline(
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
                         ComicPublishManifest.sha256Hex(File(it))
                     }, chapter.artStyle.name, chapter.artStyle.compilePanelPrompt(input), input.aspect.name,
+                    chapter.artStyle.effectiveNegativePrompt(input),
+                    input.drawnStyle?.loraName.orEmpty(),
+                    input.drawnStyle?.loraWeight?.toString().orEmpty(),
+                    input.drawnStyle?.styleWeight?.toString().orEmpty(),
                     panel.revision.toString(), panel.seed?.toString(), referenceRequestKey(referenceDigests, bindings, config),
                     config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
                     regionEdit?.instruction, regionEdit?.regionSummary,
@@ -1444,8 +1478,18 @@ class ComicGenerationPipeline(
             }
             if (cached != null) return cached
             return try {
-                gate.inspectPanel(panel, chapter.artStyle, profile, key,
-                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }, comparison).also { report ->
+                val liveForMetrics = comicStore.current(task)
+                val prevMetrics = liveForMetrics.panels
+                    .filter { it.panelIndex < panel.panelIndex && it.status == ComicPanelStatus.READY }
+                    .maxByOrNull { it.panelIndex }
+                    ?.recheckResult?.localMetrics
+                gate.inspectPanel(
+                    panel, chapter.artStyle, profile, key,
+                    visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }, comparison,
+                    chapterPostProcess = chapter.tonePostProcess,
+                    fullPage = chapter.isFullPage(panel),
+                    previousMetrics = prevMetrics
+                ).also { report ->
                     withContext(NonCancellable + Dispatchers.IO) {
                         withComicCheckpoint("漫画审核") {
                             comicStore.withCheckpointOwner(task) { reviewFile.savePaidPanelReview(reviewDigest, report) }
@@ -1463,7 +1507,7 @@ class ComicGenerationPipeline(
             }
         }
         val report = inspect(first)
-        val evaluated = first.copy(qualityScore = report.score, qualityStatus = report.status, originalScore = report.score)
+        val evaluated = first.copy(qualityScore = report.score, qualityStatus = report.status, originalScore = report.score, recheckResult = report)
         // A review outage is not an image failure. Keep a first drawing for inspection-only resume,
         // but never replace existing artwork with an unchecked redraw or a failed edit.
         if (report.status == ComicQualityStatus.VISION_ERROR && !original.hasReadableImage()) {
@@ -2488,7 +2532,7 @@ class ComicGenerationPipeline(
                 val useLocalAssets = effective.usesLocalAssetUpload()
                 val regionEdit = currentCoroutineContext()[ComicRegionEditElement]
                 val order = currentCoroutineContext()[ComicReferenceOrder]
-                val negative = if (panel.customStyleApplied) "text, captions, speech bubbles, watermark" else artStyle.negativePrompt
+                val negative = artStyle.effectiveNegativePrompt(panel)
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
                 val comfyContext = if (useLocalAssets) {
@@ -2496,7 +2540,8 @@ class ComicGenerationPipeline(
                         panelIndex = panel.panelIndex,
                         characterNames = panel.characterNames,
                         bindings = order?.bindings.orEmpty(),
-                        filenamePrefix = "huangguo_${panel.id.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "panel" }.take(24)}"
+                        filenamePrefix = "huangguo_${panel.id.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "panel" }.take(24)}",
+                        styleSnapshot = panel.drawnStyle
                     )
                 } else null
                 val generated = if (regionEdit != null) {
@@ -2593,7 +2638,10 @@ class ComicGenerationPipeline(
                             check(uploaded.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
                         }
                     }
-                    val promptPanel = if (useLocalAssets) panel else (order?.annotated(resolvedRefs) ?: panel)
+                    val promptPanel = if (useLocalAssets) {
+                        val roles = order?.roleInstructions().orEmpty()
+                        if (roles.isEmpty()) panel else panel.copy(visualPrompt = (roles + panel.visualPrompt).joinToString(". "))
+                    } else (order?.annotated(resolvedRefs) ?: panel)
                     suspend fun runGen() = stagingService.generateKeyframe(
                         config = effective,
                         prompt = artStyle.compilePanelPrompt(promptPanel),

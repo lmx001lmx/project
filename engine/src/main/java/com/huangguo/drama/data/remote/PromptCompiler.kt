@@ -3,6 +3,7 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -157,11 +158,14 @@ object PromptCompiler {
             if (subject.isEmpty() || subject.lowercase() in CONTINUITY_UNIVERSAL_SUBJECTS) {
                 return true
             }
-            if (charName.isNotEmpty() &&
-                (subject.equals(charName, ignoreCase = true) ||
-                    subject.contains(charName, ignoreCase = true) ||
-                    charName.contains(subject, ignoreCase = true))
-            ) {
+            val charNames = CharacterNameMatcher.allNames(char)
+            val subjectMatched = charNames.any { candidate ->
+                val normCand = CharacterNameMatcher.normalizeDedupKey(candidate)
+                val normSubject = CharacterNameMatcher.normalizeDedupKey(subject)
+                (normCand.isNotEmpty() && normCand == normSubject) ||
+                    (candidate.length >= 2 && CharacterNameMatcher.containsBoundarySafe(subject, candidate))
+            }
+            if (subjectMatched) {
                 return true
             }
         }

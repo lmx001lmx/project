@@ -867,11 +867,14 @@ class ImageGenerationService(
                 ?.let { uploadRef(it) }
         } else null
 
-        val ipAdapterNames = if (config.comfyUi.ipAdapter.enabled) {
-            ComfyUiWorkflowBuilder.selectIpAdapterReferencePaths(effectiveBindings, config.comfyUi.ipAdapter.maxImages)
-                .mapNotNull { uploadRef(it) }
-                .distinct()
-        } else emptyList()
+        val (ipAdapterStyleNames, ipAdapterIdentityNames) = if (config.comfyUi.ipAdapter.enabled) {
+            val (rawStyle, rawIdentity) = ComfyUiWorkflowBuilder.splitIpAdapterReferencePaths(
+                effectiveBindings,
+                config.comfyUi.ipAdapter.maxImages
+            )
+            rawStyle.mapNotNull { uploadRef(it) }.distinct() to rawIdentity.mapNotNull { uploadRef(it) }.distinct()
+        } else emptyList<String>() to emptyList()
+        val ipAdapterNames = (ipAdapterStyleNames + ipAdapterIdentityNames).distinct()
 
         val validOrig = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
         val validMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
@@ -908,6 +911,7 @@ class ImageGenerationService(
             normalizedMaskTemp?.delete()
         }
 
+        val styleSnap = panelCtx?.styleSnapshot
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(
                 config = config.comfyUi,
@@ -921,6 +925,11 @@ class ImageGenerationService(
                 filenamePrefix = panelCtx?.filenamePrefix ?: "huangguo_comic",
                 controlNetImageName = controlNetName,
                 ipAdapterImageNames = ipAdapterNames,
+                ipAdapterStyleImageNames = ipAdapterStyleNames,
+                ipAdapterIdentityImageNames = ipAdapterIdentityNames,
+                styleLoraName = styleSnap?.loraName.orEmpty(),
+                styleLoraWeight = styleSnap?.loraWeight ?: 0.75f,
+                styleIpAdapterWeightOverride = styleSnap?.styleWeight?.takeIf { styleSnap.name.isNotBlank() || styleSnap.prompt.isNotBlank() },
                 originalImageName = origName,
                 maskImageName = maskName,
                 denoise = denoise

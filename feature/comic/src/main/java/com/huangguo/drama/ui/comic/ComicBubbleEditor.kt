@@ -37,6 +37,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.huangguo.drama.comic.ComicCaptionStyle
+import com.huangguo.drama.comic.ComicPageRenderStyle
+import com.huangguo.drama.comic.ComicToneMode
+import com.huangguo.drama.comic.ComicTonePostProcess
+import com.huangguo.drama.comic.ComicTypographyConfig
 import com.huangguo.drama.comic.withComicCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -198,13 +203,95 @@ internal fun BubbleEditorCard(
         }
 
         Text("透明底描边文字", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            WarmSelectablePill("原样式", bubble.caption == null) { onUpdate(bubble.copy(caption = null)) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            WarmSelectablePill("原样式", bubble.caption == null && bubble.captionStyle == null) {
+                onUpdate(bubble.copy(caption = null, captionStyle = null))
+            }
             ComicCaption.entries.forEach { caption ->
                 WarmSelectablePill(caption.label, bubble.caption == caption) { onUpdate(bubble.copy(caption = caption)) }
             }
+            WarmSelectablePill("自定义特效字", bubble.captionStyle != null) {
+                onUpdate(
+                    bubble.copy(
+                        captionStyle = if (bubble.captionStyle == null) ComicCaptionStyle() else null
+                    )
+                )
+            }
         }
-        if (bubble.type == ComicBubbleType.SFX && bubble.caption == null) {
+        val captionStyle = bubble.captionStyle
+        if (captionStyle != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("自定义描边 / 双重描边 / 发光 / 渐变（#RRGGBB，留空沿用预设）", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = captionStyle.fillHex,
+                        onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(fillHex = it.trim()))) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("字色") },
+                        colors = warmPaperFieldColors()
+                    )
+                    OutlinedTextField(
+                        value = captionStyle.gradientEndHex,
+                        onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(gradientEndHex = it.trim()))) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("渐变终色") },
+                        colors = warmPaperFieldColors()
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = captionStyle.outlineHex,
+                        onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(outlineHex = it.trim()))) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("主描边") },
+                        colors = warmPaperFieldColors()
+                    )
+                    OutlinedTextField(
+                        value = captionStyle.secondaryOutlineHex,
+                        onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(secondaryOutlineHex = it.trim()))) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("外层描边") },
+                        colors = warmPaperFieldColors()
+                    )
+                    OutlinedTextField(
+                        value = captionStyle.glowColorHex,
+                        onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(glowColorHex = it.trim()))) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("发光色") },
+                        colors = warmPaperFieldColors()
+                    )
+                }
+                val strokeScale = captionStyle.strokeScale.coerceIn(0.2f, 2.5f)
+                Text("描边粗细：${(strokeScale * 100).roundToInt()}%", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                Slider(
+                    value = strokeScale,
+                    valueRange = 0.2f..2.5f,
+                    onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(strokeScale = it))) },
+                    colors = warmPaperSliderColors()
+                )
+                val glowScale = captionStyle.glowRadiusScale.coerceIn(0f, 1.5f)
+                Text("发光半径：${(glowScale * 100).roundToInt()}%", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                Slider(
+                    value = glowScale,
+                    valueRange = 0f..1.5f,
+                    onValueChange = { onUpdate(bubble.copy(captionStyle = captionStyle.copy(glowRadiusScale = it))) },
+                    colors = warmPaperSliderColors()
+                )
+            }
+        }
+        if (bubble.type == ComicBubbleType.SFX && bubble.caption == null && bubble.captionStyle == null) {
             val lettering = bubble.sfxStyle ?: ComicSfxStyle()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ComicSfxFont.entries.forEach { font ->
@@ -374,6 +461,8 @@ internal fun InteractiveBubbleCanvas(
     verticalTextDefault: Boolean = false,
     liveRender: Boolean = false,
     fullPage: Boolean = false,
+    chapterPostProcess: ComicTonePostProcess? = null,
+    typography: ComicTypographyConfig? = null,
     onToggleDragTailMode: (Boolean) -> Unit,
     onSelectBubble: (Int) -> Unit,
     onUpdateBubble: (Int, ComicSpeechBubble) -> Unit
@@ -386,8 +475,9 @@ internal fun InteractiveBubbleCanvas(
     var proofBitmap by remember(panel.id) { mutableStateOf<ImageBitmap?>(null) }
     val renderMutex = remember { Mutex() }
     val proofPanel = panel.copy(aspect = aspect, bubbles = bubbles.toList())
+    val renderStyle = remember(typography) { ComicPageRenderStyle.fromTypography(typography) }
 
-    LaunchedEffect(showRenderedProof, liveRender, fullPage, proofPanel, artStyle, verticalTextDefault) {
+    LaunchedEffect(showRenderedProof, liveRender, fullPage, proofPanel, artStyle, verticalTextDefault, chapterPostProcess, renderStyle) {
         if (!showRenderedProof && !liveRender) {
             proofBitmap = null
             return@LaunchedEffect
@@ -403,7 +493,9 @@ internal fun InteractiveBubbleCanvas(
                             targetWidth = 720,
                             monochrome = artStyle.isMonochrome,
                             artStyle = artStyle,
-                            verticalText = verticalTextDefault
+                            verticalText = verticalTextDefault,
+                            style = renderStyle,
+                            chapterPostProcess = chapterPostProcess
                         ).asImageBitmap()
                     }.getOrNull()
                 }
@@ -722,5 +814,25 @@ internal fun ComicEffectControls(artStyle: ComicArtStyle, draft: ComicPanelEffec
         WarmSelectablePill("集中线", effects.focusLines) { onChange(effects.copy(focusLines = !effects.focusLines)) }
         WarmSelectablePill("网点", effects.screentone) { onChange(effects.copy(screentone = !effects.screentone)) }
         WarmSelectablePill("随画风", draft == null) { onChange(null) }
+    }
+    Text("灰阶与局部点缀色后处理", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = HuangguoColors.TextMuted)
+    val post = draft?.postProcess
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        WarmSelectablePill("随章节", post == null) { onChange(effects.copy(postProcess = null)) }
+        WarmSelectablePill("原图直出", post != null && !post.hasEffect()) {
+            onChange(effects.copy(postProcess = ComicTonePostProcess(mode = ComicToneMode.NONE, contrast = 1f)))
+        }
+        WarmSelectablePill("柔和灰阶", post?.mode == ComicToneMode.SOFT_GRAYSCALE) {
+            onChange(effects.copy(postProcess = ComicTonePostProcess(mode = ComicToneMode.SOFT_GRAYSCALE, contrast = 1.04f)))
+        }
+        WarmSelectablePill("灰阶点缀", post == ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR) {
+            onChange(effects.copy(postProcess = ComicTonePostProcess.ILLUSTRATION_SPOT_COLOR))
+        }
+        WarmSelectablePill("暗调情绪", post == ComicTonePostProcess.DARK_EMOTIONAL) {
+            onChange(effects.copy(postProcess = ComicTonePostProcess.DARK_EMOTIONAL))
+        }
+        WarmSelectablePill("高反差黑白", post?.mode == ComicToneMode.MONO_HIGH_CONTRAST) {
+            onChange(effects.copy(postProcess = ComicTonePostProcess(mode = ComicToneMode.MONO_HIGH_CONTRAST, contrast = 1.32f)))
+        }
     }
 }

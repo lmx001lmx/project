@@ -1018,6 +1018,7 @@ fun AgentDirectorScreen(
                 onDismiss = { showComicBibleFromDirector = false },
                 onSave = comicStudioCallbacks.onSaveComicBible,
                 onExtractStyle = comicStudioCallbacks.onExtractComicStyle,
+                onExtractStyleProfile = comicStudioCallbacks.onExtractComicStyleProfile,
                 onPickImageForTarget = comicStudioCallbacks.onPickAssetImage
             )
         }

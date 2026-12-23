@@ -311,8 +311,15 @@ internal fun AgentComicRuntime.shareComicPanel(panelId: String) {
                 "请先完成该分格的绘制和质检再分享"
             }
             val out = File(store.exportsDir(pid, chapter.id), "share_${panel.id}_${chapter.contentVersion}.png")
-            val file = ComicPageRenderer().renderSinglePanelWithBubbles(panel = panel, artStyle = chapter.artStyle,
-                outputFile = out, fullPage = chapter.isFullPage(panel), verticalText = chapter.readingDirection == ComicReadingDirection.RTL)
+            val file = ComicPageRenderer().renderSinglePanelWithBubbles(
+                panel = panel,
+                artStyle = chapter.artStyle,
+                outputFile = out,
+                fullPage = chapter.isFullPage(panel),
+                verticalText = chapter.readingDirection == ComicReadingDirection.RTL,
+                style = com.huangguo.drama.comic.ComicPageRenderStyle.fromTypography(chapter.typography),
+                chapterPostProcess = chapter.tonePostProcess
+            )
             check(ComicShareHelper.isSafeExportFile(file)) { "分格尚未生成" }
             ComicShareHelper.buildShareIntent(context = context, files = listOf(file), chooserTitle = "分享第 ${panel.panelIndex + 1} 格").getOrThrow()
         }

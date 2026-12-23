@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.local
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -55,7 +56,8 @@ object SeedDataFactory {
                 roleTag = "男主·剑客",
                 appearancePrompt = "黑发高束，剑眉星目，右颊有浅淡旧疤，冷峻坚毅，国漫精致线稿",
                 wardrobePrompt = "玄色织暗纹劲装，披深灰防雨斗篷，腰佩青铜长剑",
-                accentColor = 0xFFC05A3B
+                accentColor = 0xFFC05A3B,
+                roleTier = CharacterRoleTier.MAIN
             ),
             CharacterAsset(
                 id = "char_lin_wei",
@@ -64,7 +66,8 @@ object SeedDataFactory {
                 roleTag = "女主·画师",
                 appearancePrompt = "乌黑长发半挽木簪，清冷杏眼，手持朱砂画笔，国漫水墨厚涂质感",
                 wardrobePrompt = "月白交领长裙，外罩靛青薄纱披帛，袖口沾有淡淡墨渍",
-                accentColor = 0xFF2E7D6B
+                accentColor = 0xFF2E7D6B,
+                roleTier = CharacterRoleTier.MAIN
             )
         )
         val scenes = listOf(

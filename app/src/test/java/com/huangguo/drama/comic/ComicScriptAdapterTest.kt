@@ -1030,4 +1030,62 @@ class ComicScriptAdapterTest {
         assertEquals("timeout", outcome.fallbackReason)
         assertEquals(partialReport, outcome.fidelityReport)
     }
+
+    @Test
+    fun parseComicChapter_extractsLightingKeyAccentHintAndPreservesNegativeGuards() {
+        val raw = """
+            {
+              "title": "暗潮",
+              "panels": [
+                {
+                  "aspect": "3:4",
+                  "visualPrompt": "silhouette standing in rain",
+                  "lighting_key": "暗调剪影",
+                  "accent_color_hint": "冰青 #62B1C7",
+                  "bubbles": []
+                },
+                {
+                  "aspect": "3:4",
+                  "visualPrompt": "quiet white corridor",
+                  "lighting_key": "HIGH_KEY",
+                  "accent_color_hint": "none",
+                  "bubbles": []
+                }
+              ]
+            }
+        """.trimIndent()
+        val chapter = ComicScriptAdapter.parseComicChapterFromLlmJson(
+            rawText = raw,
+            projectId = "p1",
+            chapterId = "c1",
+            chapterTitle = "暗潮",
+            format = ComicFormat.ILLUSTRATION_PAGE,
+            artStyle = ComicArtStyle.FINE_GRAYSCALE
+        )
+        assertEquals(ComicLightingKey.LOW_KEY_SILHOUETTE, chapter.panels[0].lightingKey)
+        assertEquals("冰青 #62B1C7", chapter.panels[0].accentColorHint)
+        assertEquals(ComicLightingKey.HIGH_KEY, chapter.panels[1].lightingKey)
+        assertEquals("", chapter.panels[1].accentColorHint)
+
+        val customPanel = chapter.panels[0].copy(
+            customStyleApplied = true,
+            drawnStyle = ComicStyleSnapshot(
+                name = "spot",
+                prompt = "soft grayscale with localized spot color",
+                negativePrompt = "glossy 3d, bad anatomy",
+                accentPaletteHex = listOf("#62B1C7")
+            )
+        )
+        val effectiveNeg = ComicArtStyle.FINE_GRAYSCALE.effectiveNegativePrompt(customPanel)
+        assertTrue(effectiveNeg.contains("glossy 3d"))
+        assertTrue(effectiveNeg.contains("bad anatomy"))
+        assertTrue("Built-in negative guard should be preserved", effectiveNeg.contains("watermark", ignoreCase = true) || effectiveNeg.contains("text", ignoreCase = true))
+
+        val merged = chapter.panels[1].mergeEditorDraft(
+            expected = chapter.panels[1],
+            draft = chapter.panels[1].copy(lightingKey = ComicLightingKey.LOW_KEY_SILHOUETTE, accentColorHint = "绯红")
+        )
+        assertEquals(ComicLightingKey.LOW_KEY_SILHOUETTE, merged.lightingKey)
+        assertEquals("绯红", merged.accentColorHint)
+    }
 }
