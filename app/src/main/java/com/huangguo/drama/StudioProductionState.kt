@@ -64,6 +64,7 @@ internal fun studioProductionActions(
         wave3ContinuityWarningCount = warnings.size
         wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
         wave3ContinuityItems = entries.map { entry ->
+            val endEpisodeIndex = entry.endEpisodeIndex
             val entryWarnings = warnings.filter { warning ->
                 when {
                     warning.entryId != null -> warning.entryId == entry.id
@@ -71,7 +72,7 @@ internal fun studioProductionActions(
                     !entry.isActive -> false
                     warning.subjectName?.equals(entry.subjectName, ignoreCase = true) != true -> false
                     warning.episodeIndex < entry.startEpisodeIndex -> false
-                    entry.endEpisodeIndex != null && warning.episodeIndex > entry.endEpisodeIndex -> false
+                    endEpisodeIndex != null && warning.episodeIndex > endEpisodeIndex -> false
                     else -> true
                 }
             }
