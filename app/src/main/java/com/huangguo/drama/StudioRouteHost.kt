@@ -358,11 +358,12 @@ internal fun StudioRouteContent(
                         .getOrDefault("设定覆盖范围暂不可用，请检查已提取章节")
                 }
             },
-            onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount ->
+            onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount, maxConcurrency ->
                 repository.batchAdaptChaptersFaithfully(
                     projectId = projId,
                     episodeIds = episodeIds,
-                    targetShotCount = targetShotCount
+                    targetShotCount = targetShotCount,
+                    maxConcurrency = maxConcurrency
                 )
             },
             onBatchGenerateVisualAssets = { projId ->
@@ -491,11 +492,12 @@ internal fun StudioRouteContent(
             imageMaxConsecutiveFailures = studioImageConfig.effectiveMaxConsecutiveFailures(),
             jumpToEpisodeAndShot = wave8JumpTarget,
             onConsumedJumpTarget = { wave8JumpTarget = null },
-            onEnqueueBackgroundBatchAdapt = { projId, episodeIds, targetShotCount ->
+            onEnqueueBackgroundBatchAdapt = { projId, episodeIds, targetShotCount, maxConcurrency ->
                 repository.enqueueBatchAdaptChaptersWork(
                     projectId = projId,
                     episodeIds = episodeIds,
                     targetShotCount = targetShotCount,
+                    maxConcurrency = maxConcurrency,
                     policy = backgroundPolicy
                 )
             },

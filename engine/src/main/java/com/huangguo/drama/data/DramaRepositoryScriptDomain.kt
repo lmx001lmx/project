@@ -25,10 +25,15 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
@@ -1092,10 +1097,13 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     return normalizedShots
 }
 
+const val MAX_BATCH_ADAPT_CONCURRENCY = 16
+
 internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
     projectId: String,
     episodeIds: List<String>,
     targetShotCount: Int,
+    maxConcurrency: Int = 1,
     onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
 ): Result<Int> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
@@ -1111,38 +1119,89 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
 
     val skipped = allSummaries.filter { (selection.isEmpty() || it.id in selection) && it.id in populated }
         .map { "第${it.episodeNumber}章（已有分镜）" }
-    runFaithfulBatch(targetEpisodes, skipped, onProgress) { id ->
-        adaptImportedChapterFaithfullyImpl(id, targetShotCount, onlyIfEmpty = true, expectedProjectId = projectId)
-    }
+    runFaithfulBatch(
+        targetEpisodes = targetEpisodes,
+        alreadyPopulated = skipped,
+        onProgress = onProgress,
+        maxConcurrency = maxConcurrency,
+        adapt = { id ->
+            adaptImportedChapterFaithfullyImpl(id, targetShotCount, onlyIfEmpty = true, expectedProjectId = projectId)
+        }
+    )
 }
 
 suspend fun runFaithfulBatch(
-    targetEpisodes: List<EpisodeSummaryRow>, alreadyPopulated: List<String>,
-    onProgress: (Int, Int, String) -> Unit, adapt: suspend (String) -> Result<List<StoryboardShot>>
+    targetEpisodes: List<EpisodeSummaryRow>,
+    alreadyPopulated: List<String>,
+    onProgress: (Int, Int, String) -> Unit,
+    maxConcurrency: Int = 1,
+    adapt: suspend (String) -> Result<List<StoryboardShot>>
 ): Int {
     val total = targetEpisodes.size
+    val concurrency = maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
     val skipped = alreadyPopulated.toMutableList()
     val succeeded = mutableListOf<String>()
     val failures = mutableListOf<String>()
     val pending = mutableListOf<String>()
     var paused: BudgetExceededException? = null
-    targetEpisodes.forEachIndexed { index, ep ->
-        currentCoroutineContext().ensureActive()
-        val label = chapterDisplayLabel(ep.episodeNumber, ep.title)
-        if (paused != null) {
-            pending += label
-            return@forEachIndexed
-        }
-        onProgress(index + 1, total, "正在忠实拆解（${index + 1}/$total）：$label")
-        val result = adapt(ep.id)
-        when (val err = result.exceptionOrNull()) {
-            is CancellationException -> throw err
-            is BudgetExceededException -> {
-                paused = err
-                pending += "$label（请求已中止：${err.message}）"
+    if (concurrency <= 1) {
+        targetEpisodes.forEachIndexed { index, ep ->
+            currentCoroutineContext().ensureActive()
+            val label = chapterDisplayLabel(ep.episodeNumber, ep.title)
+            if (paused != null) {
+                pending += label
+                return@forEachIndexed
             }
-            null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
-            else -> failures += "$label（${err.message ?: "未知错误"}）"
+            onProgress(index + 1, total, "正在忠实拆解（${index + 1}/$total）：$label")
+            val result = adapt(ep.id)
+            when (val err = result.exceptionOrNull()) {
+                is CancellationException -> throw err
+                is BudgetExceededException -> {
+                    paused = err
+                    pending += "$label（请求已中止：${err.message}）"
+                }
+                null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
+                else -> failures += "$label（${err.message ?: "未知错误"}）"
+            }
+        }
+    } else {
+        val semaphore = Semaphore(concurrency)
+        val stateMutex = Mutex()
+        var completedCount = 0
+        coroutineScope {
+            for (ep in targetEpisodes) {
+                launch {
+                    val label = chapterDisplayLabel(ep.episodeNumber, ep.title)
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val alreadyPaused = stateMutex.withLock {
+                            if (paused != null) {
+                                pending += label
+                                completedCount++
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (alreadyPaused) return@withPermit
+                        val result = adapt(ep.id)
+                        val progressSnapshot = stateMutex.withLock {
+                            when (val err = result.exceptionOrNull()) {
+                                is CancellationException -> throw err
+                                is BudgetExceededException -> {
+                                    if (paused == null) paused = err
+                                    pending += "$label（请求已中止：${err.message}）"
+                                }
+                                null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
+                                else -> failures += "$label（${err.message ?: "未知错误"}）"
+                            }
+                            completedCount++
+                            completedCount
+                        }
+                        onProgress(progressSnapshot, total, "已完成（$progressSnapshot/$total，${concurrency}线程）：$label")
+                    }
+                }
+            }
         }
     }
     if (failures.isNotEmpty() || pending.isNotEmpty()) {

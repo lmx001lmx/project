@@ -31,7 +31,7 @@ internal fun ProjectStudioScriptTabHost(
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
-    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
+    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onOpenQueue: () -> Unit,
     bookRemainingCost: ProductionCostEstimate?,
@@ -52,7 +52,7 @@ internal fun ProjectStudioScriptTabHost(
     selectedEpisodeId: String,
     selectEpisode: (String) -> Unit,
     onSelectTab: (Int) -> Unit,
-    onEnqueueBackgroundBatchAdapt: (suspend (episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onEnqueueBackgroundBatchAdapt: (suspend (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)? = null,
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
@@ -147,16 +147,16 @@ internal fun ProjectStudioScriptTabHost(
                 }
             }
         },
-        onBatchAdaptChaptersFaithfully = { targetShots ->
+        onBatchAdaptChaptersFaithfully = { targetShots, maxConcurrency ->
             val batchAdapter = onBatchAdaptChaptersFaithfully
             if (batchAdapter == null) {
                 session.statusBanner = "当前环境暂未接入批量原著忠实拆解服务"
             } else if (!session.isBatchAdaptingFaithfully && !session.isAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
                 scope.launch {
                     session.isBatchAdaptingFaithfully = true
-                    session.statusBanner = "正在批量忠实拆解未拆章节（每章目标 ${targetShots} 镜）..."
+                    session.statusBanner = "正在批量忠实拆解未拆章节（每章目标 ${targetShots} 镜，${maxConcurrency} 线程）..."
                     try {
-                        val res = batchAdapter(project.id, emptyList(), targetShots)
+                        val res = batchAdapter(project.id, emptyList(), targetShots, maxConcurrency)
                         session.statusBanner = res.fold(
                             onSuccess = { adaptedCount ->
                                 if (adaptedCount > 0) {
@@ -557,11 +557,11 @@ internal fun ProjectStudioScriptTabHost(
             onSelectTab(2)
         },
         onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt?.let { enqueuer ->
-            { episodeIds, targetShots ->
+            { episodeIds, targetShots, maxConcurrency ->
                 scope.enqueueStudioWork(session) {
                     require(episodeIds.isNotEmpty()) { "请选择待拆解的章节" }
-                    enqueuer(episodeIds, targetShots)
-                    "已将所选 ${episodeIds.size} 章加入后台拆解队列（每章目标 ${targetShots} 镜）"
+                    enqueuer(episodeIds, targetShots, maxConcurrency)
+                    "已将所选 ${episodeIds.size} 章加入后台拆解队列（每章目标 ${targetShots} 镜，${maxConcurrency} 线程）"
                 }
             }
         },

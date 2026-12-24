@@ -1356,9 +1356,10 @@ class DramaRepository(
         projectId: String,
         episodeIds: List<String> = emptyList(),
         targetShotCount: Int = 0,
+        maxConcurrency: Int = 1,
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
     ): Result<Int> =
-        batchAdaptChaptersFaithfullyImpl(projectId, episodeIds, targetShotCount, onProgress)
+        batchAdaptChaptersFaithfullyImpl(projectId, episodeIds, targetShotCount, maxConcurrency, onProgress)
 
     suspend fun extractStoryBibleFromNovel(projectId: String): Result<Pair<Int, Int>> =
         extractStoryBibleFromNovelImpl(projectId)
@@ -1464,6 +1465,7 @@ class DramaRepository(
         projectId: String,
         episodeIds: List<String> = emptyList(),
         targetShotCount: Int = 8,
+        maxConcurrency: Int = 1,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
     ): String {
         val cleanProjectId = projectId.trim()
@@ -1476,6 +1478,7 @@ class DramaRepository(
             projectId = cleanProjectId,
             episodeIds = episodeIds,
             targetShotCount = targetShotCount,
+            maxConcurrency = maxConcurrency,
             policy = policy
         )
     }

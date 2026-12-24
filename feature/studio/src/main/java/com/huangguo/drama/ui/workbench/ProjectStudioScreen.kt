@@ -96,7 +96,7 @@ fun ProjectStudioScreen(
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
-    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
+    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
     onBatchGenerateVisualAssets: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onBindCharacterRefImage: (suspend (characterId: String, imageFile: File) -> Result<CharacterAsset>)? = null,
@@ -137,7 +137,7 @@ fun ProjectStudioScreen(
     isRoutingCorrupted: Boolean = false,
     jumpToEpisodeAndShot: Pair<String, String>? = null,
     onConsumedJumpTarget: () -> Unit = {},
-    onEnqueueBackgroundBatchAdapt: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onEnqueueBackgroundBatchAdapt: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)? = null,
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
@@ -267,8 +267,8 @@ fun ProjectStudioScreen(
                 selectEpisode = selectEpisode,
                 onSelectTab = { selectedTab = it },
                 onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt?.let { enqueue ->
-                    { episodeIds, targetShotCount ->
-                        enqueue(project.id, episodeIds, targetShotCount)
+                    { episodeIds, targetShotCount, maxConcurrency ->
+                        enqueue(project.id, episodeIds, targetShotCount, maxConcurrency)
                     }
                 },
                 onAutoBindMissingCharacters = onAutoBindMissingCharacters,

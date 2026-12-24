@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import com.huangguo.drama.data.MAX_BATCH_ADAPT_CONCURRENCY
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
@@ -50,7 +52,7 @@ internal fun ScriptAndAiSplitTab(
     isBatchAdaptingFaithfully: Boolean = false,
     isContinuingNext: Boolean,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit = { _, _ -> },
-    onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit = {},
+    onBatchAdaptChaptersFaithfully: (targetShotCount: Int, maxConcurrency: Int) -> Unit = { _, _ -> },
     onImportNovelFile: (File) -> Unit = {},
     onStatusMessage: (String) -> Unit = {},
     onContinueNext: () -> Unit,
@@ -87,7 +89,7 @@ internal fun ScriptAndAiSplitTab(
     onApplyStyleTemplate: (templateId: String, templateName: String) -> Unit = { _, _ -> },
     onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
     onJumpToStoryboard: (String) -> Unit,
-    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)? = null,
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
@@ -107,6 +109,10 @@ internal fun ScriptAndAiSplitTab(
     var isCopyingNovelFile by remember(project.id) { mutableStateOf(false) }
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
+    val studioPrefs = remember(context) { context.getSharedPreferences("hg_studio_split_prefs", Context.MODE_PRIVATE) }
+    var splitConcurrency by remember(project.id) {
+        mutableIntStateOf(studioPrefs.getInt("batch_split_concurrency", 2).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+    }
     val activeAspectRatio = ComicAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
     var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
@@ -296,6 +302,12 @@ internal fun ScriptAndAiSplitTab(
                 isBatchAdaptingFaithfully = isBatchAdaptingFaithfully,
                 faithfulTargetShots = faithfulTargetShots,
                 onFaithfulTargetShotsChange = { faithfulTargetShots = it },
+                splitConcurrency = splitConcurrency,
+                onSplitConcurrencyChange = { next ->
+                    val clamped = next.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
+                    splitConcurrency = clamped
+                    studioPrefs.edit().putInt("batch_split_concurrency", clamped).apply()
+                },
                 onLaunchNovelFilePicker = {
                     novelFileLauncher.launch(
                         arrayOf(
@@ -346,6 +358,7 @@ internal fun ScriptAndAiSplitTab(
                 shotsPerEp = shotsPerEp,
                 onShotsPerEpChange = { shotsPerEp = it },
                 faithfulTargetShots = faithfulTargetShots,
+                splitConcurrency = splitConcurrency,
                 hasCurrentNovelSource = hasCurrentNovelSource,
                 hasAnyNovelSource = hasAnyNovelSource,
                 currentEpisodeId = currentEp?.id,

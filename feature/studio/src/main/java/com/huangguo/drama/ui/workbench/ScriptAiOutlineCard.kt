@@ -51,12 +51,13 @@ internal fun ScriptAiOutlineCard(
     shotsPerEp: Int,
     onShotsPerEpChange: (Int) -> Unit,
     faithfulTargetShots: Int,
+    splitConcurrency: Int = 2,
     hasCurrentNovelSource: Boolean,
     hasAnyNovelSource: Boolean,
     currentEpisodeId: String?,
     onImportNovelSplit: (String, Int) -> Unit,
     onAdaptChapterFaithfully: (String, Int) -> Unit,
-    onBatchAdaptChaptersFaithfully: (Int) -> Unit,
+    onBatchAdaptChaptersFaithfully: (Int, Int) -> Unit,
     onGenerate: (String, Int, Int) -> Unit
 ) {
     Column(
@@ -181,7 +182,7 @@ internal fun ScriptAiOutlineCard(
                         currentEpisodeId?.let { onAdaptChapterFaithfully(it, faithfulTargetShots) }
                     }
                     hasAnyNovelSource -> {
-                        onBatchAdaptChaptersFaithfully(faithfulTargetShots)
+                        onBatchAdaptChaptersFaithfully(faithfulTargetShots, splitConcurrency)
                     }
                     else -> {
                         onGenerate(premise, epCount, shotsPerEp)

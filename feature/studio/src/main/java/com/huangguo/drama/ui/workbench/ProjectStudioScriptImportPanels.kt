@@ -14,22 +14,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.MAX_BATCH_ADAPT_CONCURRENCY
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.ui.components.MangoGradientButton
@@ -56,13 +64,15 @@ internal fun NovelImportAndSettingsCard(
     isBatchAdaptingFaithfully: Boolean,
     faithfulTargetShots: Int,
     onFaithfulTargetShotsChange: (Int) -> Unit,
+    splitConcurrency: Int = 2,
+    onSplitConcurrencyChange: (Int) -> Unit = {},
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
-    onBatchAdaptChaptersFaithfully: (targetShotCount: Int) -> Unit,
-    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)?,
+    onBatchAdaptChaptersFaithfully: (targetShotCount: Int, maxConcurrency: Int) -> Unit,
+    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)?,
     onImportStoryboardMarkdown: ((String) -> Unit)?,
     onOpenQueue: () -> Unit,
 ) {
@@ -138,6 +148,66 @@ internal fun NovelImportAndSettingsCard(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
+            val safeConcurrency = splitConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
+            var concurrencyDraft by remember(safeConcurrency) { mutableStateOf(safeConcurrency.toString()) }
+            val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating
+            Text(
+                text = "拆解线程",
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            listOf(1, 2, 4, 6, 8).forEach { count ->
+                ChipButton(
+                    label = "${count}",
+                    selected = safeConcurrency == count,
+                    enabled = controlsEnabled
+                ) {
+                    onSplitConcurrencyChange(count)
+                }
+            }
+            ChipButton(
+                label = "−",
+                selected = false,
+                enabled = controlsEnabled && safeConcurrency > 1
+            ) {
+                onSplitConcurrencyChange((safeConcurrency - 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+            }
+            OutlinedTextField(
+                value = concurrencyDraft,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(2)
+                    concurrencyDraft = digits
+                    val parsed = digits.toIntOrNull()
+                    if (parsed != null) {
+                        onSplitConcurrencyChange(parsed.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+                    }
+                },
+                singleLine = true,
+                enabled = controlsEnabled,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = studioFieldColors(),
+                modifier = Modifier.width(56.dp)
+            )
+            ChipButton(
+                label = "+",
+                selected = false,
+                enabled = controlsEnabled && safeConcurrency < MAX_BATCH_ADAPT_CONCURRENCY
+            ) {
+                onSplitConcurrencyChange((safeConcurrency + 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+            }
+            Text(
+                text = "1~$MAX_BATCH_ADAPT_CONCURRENCY",
+                color = HuangguoColors.TextMuted,
+                fontSize = 10.sp
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
@@ -165,7 +235,7 @@ internal fun NovelImportAndSettingsCard(
                 }
             }
             OutlinedButton(
-                onClick = { onBatchAdaptChaptersFaithfully(faithfulTargetShots) },
+                onClick = { onBatchAdaptChaptersFaithfully(faithfulTargetShots, splitConcurrency) },
                 enabled = unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
@@ -186,7 +256,7 @@ internal fun NovelImportAndSettingsCard(
                 modifier = Modifier.height(28.dp)
             ) {
                 Text(
-                    text = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解未拆章节",
+                    text = if (isBatchAdaptingFaithfully) "批量拆解中(${splitConcurrency}线程)..." else "批量拆解未拆章节(${splitConcurrency}线程)",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -194,12 +264,16 @@ internal fun NovelImportAndSettingsCard(
             if (onEnqueueBackgroundBatchAdapt != null) {
                 val ids = unadaptedEpisodeIds.filter { selectedEpisodeIds.isEmpty() || it in selectedEpisodeIds }
                 ChipButton(
-                    label = if (selectedEpisodeIds.isEmpty()) "后台拆解未拆章节（${ids.size}）" else "后台拆解所选未拆章节（${ids.size}）",
+                    label = if (selectedEpisodeIds.isEmpty()) {
+                        "后台拆解未拆章节（${ids.size}·${splitConcurrency}线程）"
+                    } else {
+                        "后台拆解所选未拆章节（${ids.size}·${splitConcurrency}线程）"
+                    },
                     selected = false,
                     enabled = ids.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
                         !isGenerating && !isImportingNovel && !isImportingNovelFile
                 ) {
-                    if (ids.isNotEmpty()) onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
+                    if (ids.isNotEmpty()) onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots, splitConcurrency)
                 }
             }
             if (onImportStoryboardMarkdown != null) {

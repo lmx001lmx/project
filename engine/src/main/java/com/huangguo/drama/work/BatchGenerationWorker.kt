@@ -43,6 +43,7 @@ import com.huangguo.drama.comic.ComicExporter
 import com.huangguo.drama.comic.comicBatchFile
 import com.huangguo.drama.comic.isUsable
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.MAX_BATCH_ADAPT_CONCURRENCY
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.runCatchingCancellable
@@ -63,7 +64,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -110,6 +113,7 @@ data class WorkerCheckpoint(
     val maxBudgetCny: Double = 0.0,
     val accumulatedCostCny: Double = 0.0,
     val targetShotCount: Int = 8,
+    val maxConcurrency: Int = 1,
     val updatedAtMs: Long = System.currentTimeMillis(),
     val transientFailureCount: Int = 0,
     val failedEpisodeMessages: Map<String, String> = emptyMap(),
@@ -893,6 +897,7 @@ class BatchGenerationWorker(
             return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "批次预算无效"))
         }
         val targetShotCount = inputData.getInt(KEY_TARGET_SHOT_COUNT, 8).coerceAtLeast(1)
+        val maxConcurrency = inputData.getInt(KEY_MAX_CONCURRENCY, 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
         val workName = inputData.getString(KEY_WORK_NAME)?.trim()?.takeIf { it.isNotEmpty() }
             ?: BackgroundJobSpec(
                 mode = mode,
@@ -900,7 +905,8 @@ class BatchGenerationWorker(
                 projectId = rawProjectId,
                 episodeIds = targetEpisodeIds,
                 maxBudgetCny = maxBudgetCny,
-                targetShotCount = targetShotCount
+                targetShotCount = targetShotCount,
+                maxConcurrency = maxConcurrency
             ).workName
 
         val resumeVersion = inputData.getLong(KEY_RESUME_VERSION, -1L)
@@ -1016,6 +1022,7 @@ class BatchGenerationWorker(
                 checkpointStore = checkpointStore,
                 workName = workName,
                 targetShotCount = targetShotCount,
+                maxConcurrency = maxConcurrency,
                 validateCompletion = { repository.dao.hasAdaptedEpisode(rawProjectId, it) },
                 loadAdapted = loadAdapted,
                 onProgress = { progress ->
@@ -1070,6 +1077,7 @@ class BatchGenerationWorker(
         const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
         const val KEY_TARGET_SHOT_COUNT = "target_shot_count"
+        const val KEY_MAX_CONCURRENCY = "max_concurrency"
         const val NOTIFICATION_CHANNEL_ID = "novel_ai_production_channel"
         const val KEY_PROGRESS_PERCENT = "progress_percent"
         const val KEY_EXPORTED_PATH = "exported_path"
@@ -1398,6 +1406,7 @@ class BatchGenerationWorker(
             checkpointStore: WorkerCheckpointStore? = null,
             workName: String = "",
             targetShotCount: Int = 8,
+            maxConcurrency: Int = 1,
             validateCompletion: (suspend (String) -> Boolean)? = null,
             loadAdapted: (suspend () -> Set<String>)? = null,
             onProgress: suspend (Data) -> Unit = {},
@@ -1416,6 +1425,7 @@ class BatchGenerationWorker(
                 )
             val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
             val safeTargetShotCount = targetShotCount.coerceAtLeast(1)
+            val safeConcurrency = maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
             val resolvedWorkName = workName.ifBlank { "batch_adapt_$cleanProjectId" }
             val alreadyPopulated = if (checkpointStore != null && loadAdapted != null) {
                 loadAdapted().also { revalidateCompleted(checkpointStore, resolvedWorkName, it) }
@@ -1488,6 +1498,191 @@ class BatchGenerationWorker(
 
                     if (checkpointStore != null && allEpisodeIds.isNotEmpty()) {
                         var adaptedTotal = doneIds.size
+
+                        if (safeConcurrency > 1 && pendingIndices.size > 1) {
+                            val semaphore = Semaphore(safeConcurrency)
+                            val stateMutex = Mutex()
+                            var completedChecked = checkedAtStart
+                            var shouldPause = false
+                            var timedOut = false
+                            var firstStepErr: Throwable? = null
+                            coroutineScope {
+                                for (episodeIndex in pendingIndices) {
+                                    launch {
+                                        val epId = allEpisodeIds[episodeIndex]
+                                        semaphore.withPermit {
+                                            currentCoroutineContext().ensureActive()
+                                            val stopEarly = stateMutex.withLock {
+                                                if (shouldPause || timedOut || firstStepErr != null) {
+                                                    true
+                                                } else if (checkpointStore.load(resolvedWorkName)?.paused == true) {
+                                                    shouldPause = true
+                                                    true
+                                                } else if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
+                                                    timedOut = true
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            if (stopEarly) return@withPermit
+                                            val stepRes = try {
+                                                adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
+                                                    val pct = ((completedChecked.toFloat() / total.toFloat()) * 100f)
+                                                        .toInt()
+                                                        .coerceIn(0, 100)
+                                                    progressChannel.trySend(
+                                                        workDataOf(
+                                                            KEY_PROJECT_ID to cleanProjectId,
+                                                            KEY_STAGE to msg.ifBlank { "批量拆解章节中（${safeConcurrency}线程）" },
+                                                            KEY_PROGRESS_PERCENT to pct,
+                                                            KEY_OK_COUNT to adaptedTotal
+                                                        )
+                                                    )
+                                                }
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } catch (err: Throwable) {
+                                                kotlin.Result.failure(err)
+                                            }
+                                            val stepErr = stepRes.exceptionOrNull()
+                                            if (stepErr != null) {
+                                                if (stepErr is CancellationException || stepErr is Error) throw stepErr
+                                                stateMutex.withLock {
+                                                    if (firstStepErr == null) firstStepErr = stepErr
+                                                }
+                                                return@withPermit
+                                            }
+                                            if (validateCompletion?.invoke(epId) == false) {
+                                                stateMutex.withLock {
+                                                    if (firstStepErr == null) {
+                                                        firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
+                                                    }
+                                                }
+                                                return@withPermit
+                                            }
+                                            stateMutex.withLock {
+                                                if (stepRes.getOrThrow() > 0 && epId !in doneIds) {
+                                                    doneIds += epId
+                                                    adaptedTotal++
+                                                }
+                                                completedChecked++
+                                                val completedPct = ((completedChecked.toFloat() / total.toFloat()) * 100f)
+                                                    .toInt()
+                                                    .coerceIn(0, 100)
+                                                val stageText = "已检查 $completedChecked/$total 章，拆解 $adaptedTotal 章（${safeConcurrency}线程）"
+                                                checkpointStore.update(resolvedWorkName) { current ->
+                                                    val base = current ?: WorkerCheckpoint(
+                                                        workName = resolvedWorkName,
+                                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                                        projectId = cleanProjectId
+                                                    )
+                                                    base.copy(
+                                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                                        projectId = cleanProjectId,
+                                                        episodeIds = allEpisodeIds,
+                                                        completedEpisodeIds = doneIds.toList(),
+                                                        currentIndex = completedChecked.coerceAtMost(total),
+                                                        progressPercent = completedPct,
+                                                        lastStage = if (current?.paused == true) current.lastStage else stageText,
+                                                        paused = current?.paused == true,
+                                                        targetShotCount = safeTargetShotCount,
+                                                        maxConcurrency = safeConcurrency,
+                                                        transientFailureCount = if (stepRes.getOrThrow() > 0) 0 else current?.transientFailureCount ?: 0,
+                                                        updatedAtMs = System.currentTimeMillis()
+                                                    )
+                                                }
+                                                progressChannel.trySend(
+                                                    workDataOf(
+                                                        KEY_PROJECT_ID to cleanProjectId,
+                                                        KEY_STAGE to stageText,
+                                                        KEY_PROGRESS_PERCENT to completedPct,
+                                                        KEY_OK_COUNT to adaptedTotal
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (shouldPause) {
+                                val pausedPct = if (total > 0) completedChecked * 100 / total else 0
+                                progressChannel.close()
+                                progressJob.join()
+                                return@coroutineScope Result.success(
+                                    workDataOf(
+                                        KEY_PROJECT_ID to cleanProjectId,
+                                        KEY_WORK_NAME to resolvedWorkName,
+                                        KEY_STAGE to STAGE_PAUSED,
+                                        KEY_PROGRESS_PERCENT to pausedPct,
+                                        KEY_OK_COUNT to adaptedTotal
+                                    )
+                                )
+                            }
+                            if (timedOut) {
+                                val retryPct = if (total > 0) completedChecked * 100 / total else 0
+                                checkpointStore.update(resolvedWorkName) { current ->
+                                    val base = current ?: WorkerCheckpoint(
+                                        workName = resolvedWorkName,
+                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                        projectId = cleanProjectId
+                                    )
+                                    base.copy(
+                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                        projectId = cleanProjectId,
+                                        episodeIds = allEpisodeIds,
+                                        completedEpisodeIds = doneIds.toList(),
+                                        currentIndex = completedChecked.coerceAtMost(total),
+                                        progressPercent = retryPct,
+                                        lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
+                                        paused = current?.paused == true,
+                                        targetShotCount = safeTargetShotCount,
+                                        maxConcurrency = safeConcurrency,
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
+                                }
+                                progressChannel.close()
+                                progressJob.join()
+                                return@coroutineScope Result.retry()
+                            }
+                            firstStepErr?.let { err ->
+                                progressChannel.close()
+                                progressJob.join()
+                                val (errorCategory, isRetryable) = classifyWorkerError(err)
+                                val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                                    checkpointStore = checkpointStore,
+                                    workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    safeAttemptCount = safeAttemptCount,
+                                    projectId = cleanProjectId,
+                                    episodeIds = allEpisodeIds
+                                )
+                                return@coroutineScope if (shouldRetry) {
+                                    Result.retry()
+                                } else {
+                                    Result.failure(
+                                        workDataOf(
+                                            KEY_PROJECT_ID to cleanProjectId,
+                                            KEY_ERROR_CATEGORY to errorCategory,
+                                            KEY_ERROR_MESSAGE to (err.message ?: "batch_adapt_chapters_failed")
+                                        )
+                                    )
+                                }
+                            }
+                            require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted(), allEpisodeIds)) {
+                                "执行期间已有章节失效，请从断点恢复"
+                            }
+                            progressChannel.close()
+                            progressJob.join()
+                            return@coroutineScope Result.success(
+                                workDataOf(
+                                    KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_STAGE to STAGE_COMPLETED,
+                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_OK_COUNT to adaptedTotal
+                                )
+                            )
+                        }
 
                         for ((pendingIndex, episodeIndex) in pendingIndices.withIndex()) {
                             currentCoroutineContext().ensureActive()
@@ -2115,6 +2310,7 @@ data class BackgroundJobSpec(
     val enableAutoLipSync: Boolean = false,
     val maxBudgetCny: Double = 0.0,
     val targetShotCount: Int = 8,
+    val maxConcurrency: Int = 1,
     val batchId: String = "",
     val assembly: String? = null,
     val comicManifestPath: String = "",
@@ -2158,6 +2354,7 @@ data class BackgroundJobSpec(
         }
         if (maxBudgetCny > 0.0) add("$TAG_PREFIX_BUDGET$maxBudgetCny")
         add("$TAG_PREFIX_TARGET_SHOT_COUNT${targetShotCount.coerceAtLeast(1)}")
+        add("$TAG_PREFIX_MAX_CONCURRENCY${maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)}")
         if (comicManifestPath.isNotEmpty()) add("$TAG_PREFIX_COMIC_MANIFEST$comicManifestPath")
         if (comicRouteDigest.isNotBlank()) add("$TAG_PREFIX_COMIC_ROUTES$comicRouteDigest")
     }
@@ -2193,6 +2390,7 @@ data class BackgroundJobSpec(
         const val TAG_PREFIX_LIP_SYNC = "hg_lipsync="
         const val TAG_PREFIX_BUDGET = "hg_budget="
         const val TAG_PREFIX_TARGET_SHOT_COUNT = "hg_target_shots="
+        const val TAG_PREFIX_MAX_CONCURRENCY = "hg_concurrency="
 
         /** 从 WorkInfo.tags 还原入队参数；无法识别时返回 null。 */
         fun fromTags(tags: Collection<String>): BackgroundJobSpec? {
@@ -2265,6 +2463,7 @@ data class BackgroundJobSpec(
                 enableAutoLipSync = value(TAG_PREFIX_LIP_SYNC) == "1",
                 maxBudgetCny = budget,
                 targetShotCount = value(TAG_PREFIX_TARGET_SHOT_COUNT)?.toIntOrNull()?.coerceAtLeast(1) ?: 8,
+                maxConcurrency = value(TAG_PREFIX_MAX_CONCURRENCY)?.toIntOrNull()?.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY) ?: 1,
                 comicManifestPath = value(TAG_PREFIX_COMIC_MANIFEST).orEmpty(),
                 comicRouteDigest = value(TAG_PREFIX_COMIC_ROUTES).orEmpty()
             )
@@ -2316,6 +2515,7 @@ object BatchGenerationScheduler {
         projectId: String,
         episodeIds: List<String> = emptyList(),
         targetShotCount: Int = 8,
+        maxConcurrency: Int = 1,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
         ignorePowerLimits: Boolean = false
     ): String {
@@ -2330,7 +2530,8 @@ object BatchGenerationScheduler {
                 batchId = UUID.randomUUID().toString().replace("-", ""),
                 projectId = cleanProjectId,
                 episodeIds = cleanedEpisodeIds,
-                targetShotCount = targetShotCount.coerceAtLeast(1)
+                targetShotCount = targetShotCount.coerceAtLeast(1),
+                maxConcurrency = maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
             ),
             policy = policy,
             ignorePowerLimits = ignorePowerLimits
@@ -2458,6 +2659,7 @@ object BatchGenerationScheduler {
             BatchGenerationWorker.KEY_EPISODE_IDS_MANIFEST to manifestPath.orEmpty(),
             BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
             BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
+            BatchGenerationWorker.KEY_MAX_CONCURRENCY to spec.maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY),
             BatchGenerationWorker.KEY_COMIC_MANIFEST_PATH to spec.comicManifestPath,
             BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST to spec.comicRouteDigest
         )
