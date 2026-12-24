@@ -35,19 +35,21 @@ class KeepAliveOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val isStopAction = intent?.action == ACTION_STOP
-        try {
-            ensureForegroundNotification()
-        } catch (error: RuntimeException) {
-            android.util.Log.w(TAG, "Unable to promote keep-alive service to foreground", error)
-            if (!isStopAction) {
-                android.widget.Toast.makeText(this, "悬浮窗启动失败，请检查系统权限", android.widget.Toast.LENGTH_LONG).show()
-            }
+        if (intent?.action == ACTION_STOP) {
             active.value = false
             stopSelf()
             return START_NOT_STICKY
         }
-        if (isStopAction || !Settings.canDrawOverlays(this)) {
+        try {
+            ensureForegroundNotification()
+        } catch (error: RuntimeException) {
+            android.util.Log.w(TAG, "Unable to promote keep-alive service to foreground", error)
+            android.widget.Toast.makeText(this, "悬浮窗启动失败，请检查系统权限", android.widget.Toast.LENGTH_LONG).show()
+            active.value = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!Settings.canDrawOverlays(this)) {
             active.value = false
             stopSelf()
             return START_NOT_STICKY
@@ -59,6 +61,7 @@ class KeepAliveOverlayService : Service() {
             } catch (error: RuntimeException) {
                 android.util.Log.w(TAG, "Unable to start visible overlay", error)
                 android.widget.Toast.makeText(this, "悬浮窗启动失败，请检查系统权限", android.widget.Toast.LENGTH_LONG).show()
+                active.value = false
                 stopSelf()
             }
         }

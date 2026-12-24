@@ -5,6 +5,7 @@ import java.io.File
 /** All file references in an editable chapter, including earlier revisions and published pages. */
 internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): ComicChapter {
     fun media(path: String) = if (path.isBlank()) "" else resolve(path, "media")
+    fun font(path: String) = if (path.isBlank()) "" else resolve(path, "fonts")
     fun output(path: String) = if (path.isBlank()) "" else resolve(path, "exports/restored")
     return copy(
         panels = panels.map { panel ->
@@ -17,7 +18,12 @@ internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): 
         exportedCoverPath = output(exportedCoverPath),
         exportedPdfPath = output(exportedPdfPath),
         exportedCbzPath = output(exportedCbzPath),
-        endSnapshot = endSnapshot?.copy(anchorImagePath = media(endSnapshot.anchorImagePath))
+        endSnapshot = endSnapshot?.copy(anchorImagePath = media(endSnapshot.anchorImagePath)),
+        typography = typography?.copy(
+            bodyFontPath = font(typography.bodyFontPath),
+            serifFontPath = font(typography.serifFontPath),
+            sfxFontPath = font(typography.sfxFontPath)
+        )
     )
 }
 
@@ -78,9 +84,10 @@ fun packComicChapters(
                 }
                 val ext = file.extension.lowercase()
                 val document = folder != "media" && ext in setOf("pdf", "cbz")
-                require(document || ComicExporter.isDecodableImage(file)) { "漫画图片损坏：${file.name}" }
+                val fontAsset = folder == "fonts" && ext in setOf("ttf", "otf", "ttc", "woff", "woff2")
+                require(document || fontAsset || ComicExporter.isDecodableImage(file)) { "漫画图片损坏：${file.name}" }
                 val name = file.name.takeIf { it.isArchiveId() && it.length <= 160 }
-                    ?: "asset_${packed.size}.${if (document) ext else "png"}"
+                    ?: "asset_${packed.size}.${if (document || fontAsset) ext else "png"}"
                 val prefix = "$COMIC_MEDIA_PREFIX${chapter.id}/$folder/"
                 var entry = prefix + name
                 var index = 0
@@ -109,8 +116,10 @@ fun restoreComicChapters(
             }
             val file = requireNotNull(files[entry]) { "缺少漫画素材：$entry" }
             if (used.add(entry)) {
-                val document = folder != "media" && file.extension.lowercase() in setOf("pdf", "cbz")
-                require(file.length() > 0L && (document || ComicExporter.isDecodableImage(file))) {
+                val ext = file.extension.lowercase()
+                val document = folder != "media" && ext in setOf("pdf", "cbz")
+                val fontAsset = folder == "fonts" && ext in setOf("ttf", "otf", "ttc", "woff", "woff2")
+                require(file.length() > 0L && (document || fontAsset || ComicExporter.isDecodableImage(file))) {
                     "漫画素材损坏：$entry"
                 }
             }

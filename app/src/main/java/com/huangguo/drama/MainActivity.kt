@@ -211,21 +211,26 @@ class MainActivity : ComponentActivity() {
             }
             val generation = ++receiveImportGeneration
             receiveImportJob?.cancel()
+            receivingExternalUri = null
             receiveImportJob = lifecycleScope.launch {
+                var retainedAny = false
                 for (uri in uris) {
                     try {
                         val retained = retainExternalImportUri(this@MainActivity, uri)
                         if (generation != receiveImportGeneration) { discardPendingExternalDocument(this@MainActivity, retained); break }
                         if (pendingExternalUri == null) pendingExternalUri = retained else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(retained)
                         else { discardPendingExternalDocument(this@MainActivity, retained); Toast.makeText(this@MainActivity, "待审阅文件已达 50 个上限", Toast.LENGTH_LONG).show(); break }
+                        retainedAny = true
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
                     } catch (error: Exception) {
                         Toast.makeText(this@MainActivity, error.message ?: "分享文件暂存失败", Toast.LENGTH_LONG).show()
                     }
                 }
+                if (generation == receiveImportGeneration && retainedAny) {
+                    markExternalImportIntentConsumed(intent)
+                    setIntent(intent)
+                }
             }
-            markExternalImportIntentConsumed(intent)
-            setIntent(intent)
             return
         }
         val uri = extractExternalImportUri(intent)

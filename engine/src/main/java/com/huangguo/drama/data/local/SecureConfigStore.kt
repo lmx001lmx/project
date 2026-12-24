@@ -245,16 +245,18 @@ class SecureConfigStore(
         } else {
             val fallback = decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
             val (slots, registry) = slotBinding ?: return@combine fallback
-            val director = registry.profileFor(AgentModelSlot.DIRECTOR) ?: return@combine fallback
-            val trimmedBaseUrl = director.baseUrl.trim()
+            val scriptOrDirector = registry.profileFor(AgentModelSlot.SCRIPT)
+                ?: registry.profileFor(AgentModelSlot.DIRECTOR)
+                ?: return@combine fallback
+            val trimmedBaseUrl = scriptOrDirector.baseUrl.trim()
             if (trimmedBaseUrl.isBlank()) return@combine fallback
             fallback.copy(
-                providerLabel = director.name.ifBlank { fallback.providerLabel },
+                providerLabel = scriptOrDirector.name.ifBlank { fallback.providerLabel },
                 baseUrl = trimmedBaseUrl,
-                modelName = director.modelName.trim().ifBlank { fallback.modelName },
-                apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
-                temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
-                providerKindId = director.providerKind.name
+                modelName = scriptOrDirector.modelName.trim().ifBlank { fallback.modelName },
+                apiKey = if (scriptOrDirector.requiresApiKey) slots.getApiKey(scriptOrDirector.apiKeyAlias) else "",
+                temperature = scriptOrDirector.temperature.toFloat().coerceIn(0f, 1.5f),
+                providerKindId = scriptOrDirector.providerKind.name
             )
         }
     }.flowOn(Dispatchers.IO)
@@ -444,7 +446,30 @@ class SecureConfigStore(
         val normalized = providerId.trim()
         val provider = ImageProviderType.entries.firstOrNull { it.id == normalized }
         if (provider != null) {
+            val targetKind = when (provider) {
+                ImageProviderType.LOCAL_KEYFRAME -> AgentProviderKind.LOCAL_BUILTIN
+                ImageProviderType.DASHSCOPE_WANX_IMG -> AgentProviderKind.DASHSCOPE_WANX
+                ImageProviderType.COMFYUI -> AgentProviderKind.COMFYUI
+                ImageProviderType.OPENAI_COMPAT -> AgentProviderKind.OPENAI_COMPATIBLE
+            }
             saveImageConfig(getImageConfig().copy(providerType = provider), syncToAgentSlots = false)
+            val slots = agentSlots
+            if (slots != null) {
+                slots.awaitBootstrap()
+                val registry = slots.registryState.value
+                val currentImage = registry.profileFor(AgentModelSlot.IMAGE)
+                if (currentImage?.providerKind != targetKind) {
+                    val matching = registry.profiles.firstOrNull { profile ->
+                        profile.providerKind == targetKind &&
+                            (targetKind != AgentProviderKind.OPENAI_COMPATIBLE ||
+                                registry.assignments[AgentModelSlot.DIRECTOR] != profile.id &&
+                                registry.assignments[AgentModelSlot.SCRIPT] != profile.id)
+                    }
+                    if (matching != null) {
+                        runCatching { slots.assignSlot(AgentModelSlot.IMAGE, matching.id) }
+                    }
+                }
+            }
         } else {
             appContext.modelConfigDataStore.edit { prefs ->
                 prefs[activeProviderIdKey] = normalized.ifBlank { ImageProviderType.LOCAL_KEYFRAME.id }
