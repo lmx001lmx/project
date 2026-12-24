@@ -283,7 +283,7 @@ class AndroidKeystoreCipher(
 
         private fun isRobolectricTestEnv(): Boolean {
             val fp = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()
-            return fp.isBlank() || fp.equals("robolectric", ignoreCase = true)
+            return fp.equals("robolectric", ignoreCase = true)
         }
     }
 }

@@ -1386,7 +1386,9 @@ class ImageGenerationService(
             val detail = support.extractErrorMessage(resp).takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
             throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸$detail", resp.body)
         }
+        var multiRefDropped = false
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
+            multiRefDropped = true
             resp = try {
                 postOpenAiImageWithRetry(
                     endpoint,
@@ -1405,7 +1407,7 @@ class ImageGenerationService(
                     endpoint,
                     buildOpenAiImgBody(
                         includeRefs = remoteRefUrls.isNotEmpty(),
-                        includeMultiRefArray = remoteRefUrls.size > 1,
+                        includeMultiRefArray = remoteRefUrls.size > 1 && !multiRefDropped,
                         includeSeed = false
                     ),
                     headers,

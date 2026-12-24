@@ -78,9 +78,22 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.getStringArrayList("pending_external_queue")?.mapNotNull {
             runCatching { Uri.parse(it) }.getOrNull()
         }?.let { pendingExternalQueue.addAll(it) }
-        pendingSharedTextKey = savedInstanceState?.getString(STATE_PENDING_SHARED_TEXT_KEY)
-        pendingSharedText = sharedTextStore.restore(pendingSharedTextKey)
-            ?: if (savedInstanceState?.getBoolean("pending_shared_text") == true) sharedText(intent) else null
+        val restoredSharedTextKey = savedInstanceState?.getString(STATE_PENDING_SHARED_TEXT_KEY)
+        pendingSharedTextKey = restoredSharedTextKey
+        val fallbackSharedText = if (savedInstanceState?.getBoolean("pending_shared_text") == true) sharedText(intent) else null
+        if (!restoredSharedTextKey.isNullOrBlank()) {
+            val restoreGeneration = receiveImportGeneration
+            lifecycleScope.launch {
+                val restored = withContext(Dispatchers.IO) {
+                    runCatching { sharedTextStore.restore(restoredSharedTextKey) }.getOrNull()
+                }
+                if (receiveImportGeneration == restoreGeneration && pendingSharedTextKey == restoredSharedTextKey && pendingSharedText == null) {
+                    pendingSharedText = restored ?: fallbackSharedText
+                }
+            }
+        } else {
+            pendingSharedText = fallbackSharedText
+        }
         savedInstanceState?.getString(STATE_RECEIVING_EXTERNAL_URI)?.let { raw ->
             retainExternalUri(Uri.parse(raw))
         }
@@ -104,9 +117,12 @@ class MainActivity : ComponentActivity() {
                     pendingSharedText = pendingSharedText,
                     onSharedTextConsumed = {
                         if (pendingSharedText == it) {
+                            val keyToRemove = pendingSharedTextKey
                             pendingSharedText = null
-                            sharedTextStore.remove(pendingSharedTextKey)
                             pendingSharedTextKey = null
+                            if (!keyToRemove.isNullOrBlank()) {
+                                lifecycleScope.launch(Dispatchers.IO) { runCatching { sharedTextStore.remove(keyToRemove) } }
+                            }
                             if (pendingExternalUri == null) pendingExternalUri = pendingExternalQueue.pollFirst()
                         }
                     },
@@ -187,9 +203,12 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
                 return
             }
-            sharedTextStore.remove(pendingSharedTextKey)
+            val oldKeyToRemove = pendingSharedTextKey
             pendingSharedTextKey = null
             pendingSharedText = null
+            if (!oldKeyToRemove.isNullOrBlank()) {
+                lifecycleScope.launch(Dispatchers.IO) { runCatching { sharedTextStore.remove(oldKeyToRemove) } }
+            }
             val generation = ++receiveImportGeneration
             receiveImportJob?.cancel()
             receiveImportJob = lifecycleScope.launch {
@@ -241,9 +260,12 @@ class MainActivity : ComponentActivity() {
                 pendingSharedText = text
             }
         } else if (uri != null) {
-            sharedTextStore.remove(pendingSharedTextKey)
+            val oldKeyToRemove = pendingSharedTextKey
             pendingSharedTextKey = null
             pendingSharedText = null
+            if (!oldKeyToRemove.isNullOrBlank()) {
+                lifecycleScope.launch(Dispatchers.IO) { runCatching { sharedTextStore.remove(oldKeyToRemove) } }
+            }
             retainExternalUri(uri)
         } else {
             Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()

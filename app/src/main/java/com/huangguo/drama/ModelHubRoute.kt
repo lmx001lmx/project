@@ -31,6 +31,7 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.comic.ComicShareHelper
+import com.huangguo.drama.media.writeFileAtomically
 import com.huangguo.drama.ui.models.ConfigOverwriteDialog
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
@@ -276,9 +277,9 @@ internal fun ModelHubRoute(
                     withContext(Dispatchers.IO) {
                         runCatchingCancellable {
                             val bytes = wave8ConfigStore.exportEncryptedConfigBytes(String(passphrase)).getOrThrow()
-                            val outDir = File(context.filesDir, "exports").apply { mkdirs() }
+                            val outDir = File(context.filesDir, "exports")
                             val outFile = File(outDir, "config_backup_${System.currentTimeMillis()}.hgcfg")
-                            outFile.writeBytes(bytes)
+                            writeFileAtomically(outFile) { it.write(bytes) }
                             outFile
                         }
                     }

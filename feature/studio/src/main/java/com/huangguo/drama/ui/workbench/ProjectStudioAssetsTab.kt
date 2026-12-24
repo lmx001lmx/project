@@ -74,6 +74,7 @@ internal fun ProjectStudioAssetsTabHost(
     imageMaxConcurrency: Int = 2,
     imageMaxConsecutiveFailures: Int = 4
 ) {
+    val maxConsecutiveFailureLimit = imageMaxConsecutiveFailures.coerceIn(1, 20)
     var confirmBatchTurnarounds by remember(project.id) { mutableStateOf(false) }
     if (confirmBatchTurnarounds) {
         androidx.compose.material3.AlertDialog(
@@ -81,7 +82,7 @@ internal fun ProjectStudioAssetsTabHost(
             title = { androidx.compose.material3.Text("补齐角色四视图？") },
             text = {
                 androidx.compose.material3.Text(
-                    "仅生成尚无四视图的角色，按绘图模型并发设置批量生成。单张失败会继续；连续失败达到 $imageMaxConsecutiveFailures 次或费用不足时停止新请求，已完成图片会保留。"
+                    "仅生成尚无四视图的角色，按绘图模型并发设置批量生成。单张失败会继续；连续失败达到 $maxConsecutiveFailureLimit 次或费用不足时停止新请求，已完成图片会保留。"
                 )
             },
             confirmButton = {
@@ -94,7 +95,7 @@ internal fun ProjectStudioAssetsTabHost(
                         session.busyAssetActions = session.busyAssetActions + locks
                         session.isBatchGeneratingAssets = true
                         scope.launch {
-                            val failureGate = TurnaroundFailureGate(imageMaxConsecutiveFailures.coerceIn(1, 20))
+                            val failureGate = TurnaroundFailureGate(maxConsecutiveFailureLimit)
                             val semaphore = Semaphore(imageMaxConcurrency.coerceIn(1, 8))
                             val started = AtomicInteger()
                             val completedFiles = ConcurrentHashMap<String, File>()
@@ -127,7 +128,7 @@ internal fun ProjectStudioAssetsTabHost(
                                 val failed = pending.size - completed
                                 session.statusBanner = when {
                                     failureGate.isStopped() ->
-                                        "连续生图失败达到 ${imageMaxConsecutiveFailures} 次，已停止后续请求：成功 $completed 个，失败或跳过 $failed 个"
+                                        "连续生图失败达到 ${maxConsecutiveFailureLimit} 次，已停止后续请求：成功 $completed 个，失败或跳过 $failed 个"
                                     failed > 0 -> "四视图批量生成结束：成功 $completed 个，失败 $failed 个"
                                     else -> "已补齐 $completed 个角色四视图"
                                 }

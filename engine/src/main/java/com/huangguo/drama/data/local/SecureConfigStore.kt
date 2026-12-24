@@ -295,7 +295,7 @@ class SecureConfigStore(
             size = imageProfile.imageSize?.trim()?.takeIf { it.isNotBlank() } ?: fallback.size,
             useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
             useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
-            maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT,
+            maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
             comfyUi = mergedComfy,
             maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                 ?: fallback.effectiveMaxRetries(),

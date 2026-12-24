@@ -75,8 +75,8 @@ data class ImageModelConfig(
         ImageProviderType.LOCAL_KEYFRAME -> 0
         ImageProviderType.OPENAI_COMPAT ->
             if (useEditsDirectUpload) maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
-            else DEFAULT_CLOUD_REFERENCE_LIMIT
-        ImageProviderType.DASHSCOPE_WANX_IMG -> DEFAULT_CLOUD_REFERENCE_LIMIT
+            else maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
+        ImageProviderType.DASHSCOPE_WANX_IMG -> maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
     }
 
     fun effectiveMaxRetries(): Int = maxRetries.coerceIn(0, MAX_RETRIES_LIMIT)

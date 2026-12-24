@@ -165,7 +165,7 @@ internal fun WebtoonStripReaderView(
             val first = info.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
             when (val key = first?.key) {
                 null -> null
-                "missing_panels_banner" -> orderedPanels.first().panelIndex to 0
+                "missing_panels_banner" -> orderedPanels.firstOrNull()?.let { it.panelIndex to 0 }
                 is String -> indexById[key]?.let { it to listState.firstVisibleItemScrollOffset }
                 else -> null
             }

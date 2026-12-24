@@ -14,6 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -755,6 +756,8 @@ class NovelAgentCore(
                 val loopJob = launch(ioDispatcher, start = CoroutineStart.LAZY) {
                     var consecutiveFailures = 0
                     var lastFailureDetail = ""
+                    var lastToolTurnSignature: List<Pair<String, String>>? = null
+                    var consecutiveIdenticalToolTurns = 0
                     val claimedComicVersions = mutableSetOf<String>()
                     val resumedTargets = mutableSetOf<String>()
                     val usedToolCallIds = _sessionState.value.messages
@@ -847,6 +850,8 @@ class NovelAgentCore(
                                     runGen,
                                     "模型调用异常（第 $consecutiveFailures/$MAX_CONSECUTIVE_FAILURES 次），正在重试..."
                                 )
+                                val backoffMs = minOf(2_000L, 250L * (1L shl (consecutiveFailures - 1).coerceAtMost(4)))
+                                delay(backoffMs)
                                 continue
                             }
 
@@ -916,6 +921,8 @@ class NovelAgentCore(
                                 )
                             }
 
+                            val currentTurnSignature = normalizedToolCalls.map { it.name to it.argumentsJson.trim() }
+                            var turnHadFailure = false
                             var pausedForApproval: AgentApprovalRequest? = null
 
                             for (call in normalizedToolCalls) {
@@ -1011,6 +1018,7 @@ class NovelAgentCore(
                                         consecutiveFailures = 0
                                         lastFailureDetail = ""
                                     } else {
+                                        turnHadFailure = true
                                         consecutiveFailures++
                                         lastFailureDetail = execResult.summary.ifBlank { "工具 ${call.name} 执行失败" }
                                     }
@@ -1131,6 +1139,26 @@ class NovelAgentCore(
                                     )
                                 }
                                 return@launch
+                            }
+
+                            if (resumed == null && !turnHadFailure && currentTurnSignature.isNotEmpty()) {
+                                if (currentTurnSignature == lastToolTurnSignature) {
+                                    consecutiveIdenticalToolTurns++
+                                    if (consecutiveIdenticalToolTurns >= MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS) {
+                                        tripCircuitBreaker(
+                                            runGen = runGen,
+                                            failureCount = consecutiveIdenticalToolTurns,
+                                            lastError = "检测到连续 $consecutiveIdenticalToolTurns 轮重复调用相同工具且无进展，已自动暂停以防死循环"
+                                        )
+                                        return@launch
+                                    }
+                                } else {
+                                    lastToolTurnSignature = currentTurnSignature
+                                    consecutiveIdenticalToolTurns = 1
+                                }
+                            } else {
+                                lastToolTurnSignature = null
+                                consecutiveIdenticalToolTurns = 0
                             }
                         }
 
@@ -1714,6 +1742,7 @@ class NovelAgentCore(
         const val SKIPPED_APPROVAL_SUPERSEDED_JSON = """{"skipped":true,"reason":"approval_superseded_by_user_message"}"""
         const val UNLIMITED_TOOL_ITERATIONS = 0
         const val MAX_CONSECUTIVE_FAILURES = 4
+        const val MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS = 6
         private const val SKIPPED_FALLBACK_JSON = """{"skipped":true}"""
         private const val LARGE_NOVEL_INLINE_THRESHOLD = 2_000
         private const val LARGE_NOVEL_PREVIEW_CHARS = 300

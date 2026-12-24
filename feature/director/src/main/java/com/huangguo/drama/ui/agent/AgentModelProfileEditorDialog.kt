@@ -43,6 +43,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,7 +107,7 @@ internal fun AgentModelProfileEditorDialog(
     val hasStoredKey = sameConnection && seedHasKey
     var apiKeyInput by editorMemory.keyFor(editorId, providerKind.name, connection.second)
     var showApiKey by rememberSaveable(editorId) { mutableStateOf(false) }
-    var clearedExistingKey by rememberSaveable(editorId) { mutableStateOf(false) }
+    var clearedExistingKey by rememberSaveable(editorId, connection) { mutableStateOf(false) }
 
     var thinkingEnabled by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEnabled ?: false) }
     var thinkingEffort by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
@@ -208,6 +210,11 @@ internal fun AgentModelProfileEditorDialog(
     val parsedImageCostPerCall = imageCostPerCallCnyText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
     val isImageCostOutOfRange = showImageRetryField && imageCostPerCallCnyText.isNotBlank() &&
         (parsedImageCostPerCall == null || !parsedImageCostPerCall.isFinite() || parsedImageCostPerCall < 0.0)
+    val isImageSizeInvalid = showImageRetryField && imageSizeText.isNotBlank() &&
+        !Regex("""^\d{2,5}[xX×*]\d{2,5}$""").matches(imageSizeText.trim())
+    val isComfyWorkflowInvalid = showImageRetryField && providerKind == AgentProviderKind.COMFYUI &&
+        comfyUiWorkflowJsonText.isNotBlank() &&
+        runCatching { Json.parseToJsonElement(comfyUiWorkflowJsonText.trim()) is JsonObject }.getOrDefault(false).not()
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -222,7 +229,9 @@ internal fun AgentModelProfileEditorDialog(
         !isMaxRetriesOutOfRange &&
         !isMaxConsecutiveFailuresOutOfRange &&
         !isMaxRefImagesOutOfRange &&
-        !isImageCostOutOfRange
+        !isImageCostOutOfRange &&
+        !isImageSizeInvalid &&
+        !isComfyWorkflowInvalid
 
     val effectiveAlias = rememberSaveable(editorId, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
@@ -745,6 +754,10 @@ internal fun AgentModelProfileEditorDialog(
                                     onValueChange = { imageSizeText = it },
                                     label = { Text("默认出图分辨率（如 960x1280，留空沿用默认）") },
                                     singleLine = true,
+                                    isError = isImageSizeInvalid,
+                                    supportingText = if (isImageSizeInvalid) {
+                                        { Text("格式无效，请输入如 960x1280 的宽高尺寸") }
+                                    } else null,
                                     colors = fieldColors,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -817,6 +830,10 @@ internal fun AgentModelProfileEditorDialog(
                                         label = { Text("ComfyUI 自定义工作流 JSON（留空使用内置模板）") },
                                         minLines = 3,
                                         maxLines = 6,
+                                        isError = isComfyWorkflowInvalid,
+                                        supportingText = if (isComfyWorkflowInvalid) {
+                                            { Text("工作流不是合法的 JSON 对象，请检查括号与引号") }
+                                        } else null,
                                         colors = fieldColors,
                                         modifier = Modifier.fillMaxWidth()
                                     )

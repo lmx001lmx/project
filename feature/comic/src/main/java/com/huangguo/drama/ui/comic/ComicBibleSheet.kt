@@ -351,8 +351,8 @@ fun ComicBibleSheet(
                         val duplicate = when (tabIndex) {
                             0 -> state.characters.any { it.characterName.trim().lowercase() == key }
                             1 -> state.scenes.any { it.sceneName.trim().lowercase() == key }
-                            2 -> state.props.any { it.name.lowercase() == key }
-                            else -> state.stylePacks.any { it.name.lowercase() == key }
+                            2 -> state.props.any { it.name.trim().lowercase() == key }
+                            else -> state.stylePacks.any { it.name.trim().lowercase() == key }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
@@ -621,9 +621,10 @@ fun ComicBibleSheet(
                             }
                         }
                     } else if (tabIndex == 2) {
-                        items(state.props, key = { "prop_${it.name}" }) { prop ->
+                        items(state.props, key = { "prop_${it.name.trim().lowercase()}" }) { prop ->
+                            val propKey = prop.name.trim().lowercase()
                             fun update(next: ComicProp) {
-                                state = state.copy(props = state.props.map { if (it.name == next.name) next else it })
+                                state = state.copy(props = state.props.map { if (it.name.trim().lowercase() == propKey) next else it })
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(prop.name, fontWeight = FontWeight.Bold)
@@ -661,9 +662,10 @@ fun ComicBibleSheet(
                                 ) { Text("一键创建全书画风包（沿用当前项目画风）") }
                             }
                         }
-                        items(state.stylePacks, key = { "style_${it.name}" }) { pack ->
+                        items(state.stylePacks, key = { "style_${it.name.trim().lowercase()}" }) { pack ->
+                            val packKey = pack.name.trim().lowercase()
                             fun update(next: ComicStylePack) {
-                                state = state.copy(stylePacks = state.stylePacks.map { if (it.name == next.name) next else it })
+                                state = state.copy(stylePacks = state.stylePacks.map { if (it.name.trim().lowercase() == packKey) next else it })
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

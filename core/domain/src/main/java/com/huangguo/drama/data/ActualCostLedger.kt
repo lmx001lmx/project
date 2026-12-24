@@ -327,8 +327,13 @@ object ActualCostLedgerAnalyzer {
     }
 
     private fun escapeCsv(raw: String): String {
-        val needsQuote = raw.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
-        val sanitized = raw.replace("\"", "\"\"")
+        val neutralized = if (raw.isNotEmpty() && raw[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+            "'$raw"
+        } else {
+            raw
+        }
+        val needsQuote = neutralized.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+        val sanitized = neutralized.replace("\"", "\"\"")
         return if (needsQuote) "\"$sanitized\"" else sanitized
     }
 

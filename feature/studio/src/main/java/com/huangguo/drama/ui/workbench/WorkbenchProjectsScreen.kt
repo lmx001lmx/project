@@ -571,7 +571,8 @@ fun WorkbenchProjectsScreen(
                     },
                     onRequestPermanentDelete = { pendingDeleteProject = proj },
                     onCancelEdit = { editingProjectId = null },
-                    onSaveMetadata = {
+                    onSaveMetadata = save@{
+                        if (isSavingMetadata) return@save
                         val cleanTitle = editTitle.trim()
                         val styleUpdater = onUpdateProjectMetadataWithStyle
                         val updater = onUpdateProjectMetadata
@@ -580,13 +581,13 @@ fun WorkbenchProjectsScreen(
                         } else if (styleUpdater == null && updater == null) {
                             statusBanner = "当前环境暂未接入项目元数据编辑服务"
                         } else {
+                            isSavingMetadata = true
                             scope.launch {
-                                isSavingMetadata = true
                                 try {
-                                    val result = if (styleUpdater != null) {
-                                        styleUpdater(proj.id, cleanTitle, editGenre, editAspectRatio, editVisualStyle)
-                                    } else {
-                                        updater!!(proj.id, cleanTitle, editGenre, editAspectRatio)
+                                    val result = when {
+                                        styleUpdater != null -> styleUpdater(proj.id, cleanTitle, editGenre, editAspectRatio, editVisualStyle)
+                                        updater != null -> updater(proj.id, cleanTitle, editGenre, editAspectRatio)
+                                        else -> return@launch
                                     }
                                     result
                                         .onSuccess { updated ->

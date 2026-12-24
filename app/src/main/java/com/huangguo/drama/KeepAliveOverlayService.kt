@@ -35,22 +35,23 @@ class KeepAliveOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val isStopAction = intent?.action == ACTION_STOP
+        try {
+            ensureForegroundNotification()
+        } catch (error: RuntimeException) {
+            android.util.Log.w(TAG, "Unable to promote keep-alive service to foreground", error)
+            if (!isStopAction) {
+                android.widget.Toast.makeText(this, "悬浮窗启动失败，请检查系统权限", android.widget.Toast.LENGTH_LONG).show()
+            }
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!Settings.canDrawOverlays(this)) {
+        if (isStopAction || !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
         if (overlay == null) {
             try {
-                createNotificationChannel()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                } else {
-                    startForeground(NOTIFICATION_ID, buildNotification())
-                }
                 showOverlay()
                 active.value = true
             } catch (error: RuntimeException) {
@@ -60,6 +61,15 @@ class KeepAliveOverlayService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun ensureForegroundNotification() {
+        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
     }
 
     private fun showOverlay() {
@@ -144,6 +154,7 @@ class KeepAliveOverlayService : Service() {
             this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val openIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPendingIntent = openIntent?.let {
             PendingIntent.getActivity(this, 1, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
@@ -191,6 +202,7 @@ class KeepAliveOverlayService : Service() {
         val running = active.asStateFlow()
 
         fun start(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
             context.startForegroundService(Intent(context, KeepAliveOverlayService::class.java))
         }
 

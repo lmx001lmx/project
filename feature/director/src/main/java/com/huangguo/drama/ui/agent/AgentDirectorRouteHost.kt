@@ -241,6 +241,7 @@ fun rememberAgentDirectorRoute(
         }.getOrElse { flowOf(emptySet()) }
     }.collectAsState(initial = emptySet())
     var openComicTarget by remember(pendingComicProject, pendingComicChapter, pendingComicPanel, pid, sessionId) { mutableStateOf(false) }
+    val latestRuntime by rememberUpdatedState(runtime)
     LaunchedEffect(comicBookStore, resolvedProjectId, sessionEpoch) {
         val store = comicBookStore ?: return@LaunchedEffect
         val target = resolvedProjectId
@@ -248,9 +249,9 @@ fun rememberAgentDirectorRoute(
         observeComicStoreEvents(store.rootFilesDir)
             .filter { it.projectId == target }
             .collect {
-                if (!runtime.isComicBusy) {
+                if (!latestRuntime.isComicBusy) {
                     delay(150)
-                    runtime.reloadComicChapters()
+                    latestRuntime.reloadComicChapters()
                 }
             }
     }

@@ -333,9 +333,10 @@ internal fun StudioRouteContent(
                     val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED }
                     val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id })
                     if (result.stoppedAfterConsecutiveFailures) {
+                        val reason = result.lastError?.message?.takeIf { it.isNotBlank() }?.let { " 最近错误：$it" }.orEmpty()
                         throw IllegalStateException(
                             "连续生图失败达到 ${result.failureThreshold} 次，" +
-                                "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。"
+                                "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。$reason"
                         )
                     }
                     val lastError = result.lastError

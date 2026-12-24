@@ -38,6 +38,8 @@ fun QueueRoute(
     var backgroundNotice by queue.notices
     val workStatesKey = remember(batchWorkInfos) { batchWorkInfos.map { it.id to it.state } }
     var checkpointItems by remember { mutableStateOf<List<BatchCheckpointUiItem>>(emptyList()) }
+    val pendingRetryIds = remember { mutableSetOf<String>() }
+    val pendingResumes = remember { mutableSetOf<String>() }
     LaunchedEffect(context, workStatesKey) {
         checkpointItems = withContext(Dispatchers.IO) {
             runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrElse { emptyList() }
@@ -45,17 +47,21 @@ fun QueueRoute(
     }
     // A paused batch must continue from its checkpoint: requeueing it fails the paused guard.
     fun retryTasks(tasks: List<WorkInfo>, emptyNotice: String) {
-        if (tasks.isEmpty()) {
-            backgroundNotice = emptyNotice
+        val eligibleTasks = tasks.filter { it.id.toString() !in pendingRetryIds }
+        if (eligibleTasks.isEmpty()) {
+            if (tasks.isEmpty()) backgroundNotice = emptyNotice
             return
         }
+        val claimedIds = eligibleTasks.map { it.id.toString() }
+        pendingRetryIds.addAll(claimedIds)
         val snapshotCheckpoints = checkpointItems
         scope.launch {
+            try {
             val outcomes = withContext(Dispatchers.IO) {
                 val freshCheckpoints = runCatchingCancellable {
                     loadCurrentWorkerCheckpointUiItems(context)
                 }.getOrElse { snapshotCheckpoints }
-                tasks.map { task ->
+                eligibleTasks.map { task ->
                     val workName = resolveWorkNameFromWorkInfo(task)
                     val resumeFromCheckpoint = workName.isNotBlank() && freshCheckpoints.any {
                         it.workName == workName && it.paused && isResumableCheckpoint(it)
@@ -90,6 +96,9 @@ fun QueueRoute(
                 }
             } else {
                 "已处理 $handled 个任务（其中 $resumed 个从断点恢复），${outcomes.size - handled} 个未处理。$failure"
+            }
+            } finally {
+                pendingRetryIds.removeAll(claimedIds.toSet())
             }
         }
     }
@@ -166,29 +175,34 @@ fun QueueRoute(
         },
         pausedCheckpoints = checkpointItems,
         onPauseActiveBatch = { targetKey -> queue.pauseBatch(targetKey) { checkpointItems = it } },
-        onResumeCheckpoint = { item ->
+        onResumeCheckpoint = resume@{ item ->
+            if (!pendingResumes.add(item.workName)) return@resume
             scope.launch {
-                val resumeResult = withContext(Dispatchers.IO) {
-                    val workName = runCatchingCancellable {
-                        BatchGenerationScheduler.resumeWork(
-                            context = context,
-                            workName = item.workName,
-                            policy = backgroundPolicy
-                        )
+                try {
+                    val resumeResult = withContext(Dispatchers.IO) {
+                        val workName = runCatchingCancellable {
+                            BatchGenerationScheduler.resumeWork(
+                                context = context,
+                                workName = item.workName,
+                                policy = backgroundPolicy
+                            )
+                        }
+                        workName to runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrNull()
                     }
-                    workName to runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrNull()
-                }
-                resumeResult.second?.let { checkpointItems = it }
-                backgroundNotice = when {
-                    resumeResult.first.isFailure -> {
-                        "恢复任务时出错：${resumeResult.first.exceptionOrNull()?.message ?: "未知错误"}"
+                    resumeResult.second?.let { checkpointItems = it }
+                    backgroundNotice = when {
+                        resumeResult.first.isFailure -> {
+                            "恢复任务时出错：${resumeResult.first.exceptionOrNull()?.message ?: "未知错误"}"
+                        }
+                        resumeResult.first.getOrNull() == null -> {
+                            "任务未恢复，请检查断点是否存在或已被替换"
+                        }
+                        else -> {
+                            "已从断点恢复后台任务：${resumeResult.first.getOrNull()}"
+                        }
                     }
-                    resumeResult.first.getOrNull() == null -> {
-                        "任务未恢复，请检查断点是否存在或已被替换"
-                    }
-                    else -> {
-                        "已从断点恢复后台任务：${resumeResult.first.getOrNull()}"
-                    }
+                } finally {
+                    pendingResumes.remove(item.workName)
                 }
             }
         },

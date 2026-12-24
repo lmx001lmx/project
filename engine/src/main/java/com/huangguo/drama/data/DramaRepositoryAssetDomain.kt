@@ -510,10 +510,13 @@ internal suspend fun runBoundedShotKeyframes(
                     } else {
                         fail.incrementAndGet()
                         if (err != null) {
-                            lastError.set(err)
                             if (err is BudgetExceededException) {
                                 budgetStop.compareAndSet(null, err)
+                                lastError.set(err)
                             } else {
+                                if (budgetStop.get() == null) {
+                                    lastError.set(err)
+                                }
                                 failureGate.recordFailure()
                             }
                         } else {
@@ -527,7 +530,7 @@ internal suspend fun runBoundedShotKeyframes(
     return BatchShotGenerationResult(
         successCount = ok.get(),
         failureCount = fail.get(),
-        lastError = lastError.get(),
+        lastError = budgetStop.get() ?: lastError.get(),
         stoppedAfterConsecutiveFailures = failureGate.isTripped(),
         failureThreshold = maxConsecutiveFailures.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
     )
@@ -567,7 +570,8 @@ internal suspend fun generateProjectAssetsConcurrently(
     val failedCount = AtomicInteger()
     val lastFailure = AtomicReference<Throwable?>(null)
     val budgetStop = AtomicReference<BudgetExceededException?>(null)
-    val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
+    val clampedFailureThreshold = maxConsecutiveFailures.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+    val failureGate = ImageGenerationFailureGate(clampedFailureThreshold)
 
     suspend fun runAsset(isCharacter: Boolean, id: String, label: String) {
         semaphore.withPermit {
@@ -618,7 +622,7 @@ internal suspend fun generateProjectAssetsConcurrently(
     budgetStop.get()?.let { throw it }
     if (failureGate.isTripped()) {
         throw ImageFailureThresholdExceeded(
-            threshold = maxConsecutiveFailures,
+            threshold = clampedFailureThreshold,
             completedCount = charSuccessCount.get() + sceneSuccessCount.get(),
             failedCount = failedCount.get(),
             lastError = lastFailure.get()

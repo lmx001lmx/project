@@ -91,7 +91,11 @@ internal fun rememberNovelImporter(
             preview = { readNovelPreview(context, it) },
             onDismiss = {
                 consume()
-                scope.launch(Dispatchers.IO) { discardPendingExternalDocument(context, reviewUri) }
+                scope.launch {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        discardPendingExternalDocument(context, reviewUri)
+                    }
+                }
             },
             onImportProject = { document ->
                 consume()
