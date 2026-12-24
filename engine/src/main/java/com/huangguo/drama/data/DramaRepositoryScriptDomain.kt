@@ -44,6 +44,19 @@ import kotlin.math.ceil
 
 // Script & novel import, chapter splitting, glossary, batch-replace, and snapshot helpers.
 
+internal suspend fun <T> DramaRepository.withScriptExecutionConfig(block: suspend () -> T): T {
+    if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) {
+        return block()
+    }
+    val slots = (appContext?.applicationContext as? com.huangguo.drama.HuangguoApp)?.agentModelSlotStore
+        ?: return block()
+    slots.awaitBootstrap()
+    if (slots.resolveProfile(com.huangguo.drama.agent.AgentModelSlot.SCRIPT) == null) {
+        return block()
+    }
+    return slots.withExecutionConfig(configStore) { block() }
+}
+
 private val scriptDomainLogger: Logger = Logger.getLogger("DramaRepositoryScriptDomain")
 private val chapterFidelityReportCache = ConcurrentHashMap<String, NovelFidelityReport>()
 private val adaptationFallbacks = ConcurrentHashMap<String, String>()
@@ -491,24 +504,26 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     val existingSummaries = dao.getEpisodeSummaries(projectId).sortedBy { it.episodeNumber }
     val recentEpisodes = existingSummaries.takeLast(5).mapNotNull { dao.getEpisode(it.id)?.toDomain() }
     val memorySummary = PromptCompiler.buildStoryMemorySummary(recentEpisodes)
-    val llmCfg = resolveLlmConfigForProject(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-    val rawResult = withContext(checkpointCommit) {
-        withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
-            projectId = projectId,
-            title = project.title,
-            genre = project.genre,
-            premise = premise.ifBlank { project.logline },
-            characters = chars,
-            episodeCount = safeEpCount,
-            shotsPerEpisode = safeShotsPerEp,
-            defaultProviderId = project.defaultProviderId,
-            llmConfig = llmCfg,
-            storyMemorySummary = memorySummary,
-            aspectRatio = project.aspectRatio,
-            visualStyle = project.visualStyle,
-            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-        ) }
+    val rawResult = withScriptExecutionConfig {
+        val llmCfg = resolveLlmConfigForProject(projectId)
+        withContext(checkpointCommit) {
+            withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
+                projectId = projectId,
+                title = project.title,
+                genre = project.genre,
+                premise = premise.ifBlank { project.logline },
+                characters = chars,
+                episodeCount = safeEpCount,
+                shotsPerEpisode = safeShotsPerEp,
+                defaultProviderId = project.defaultProviderId,
+                llmConfig = llmCfg,
+                storyMemorySummary = memorySummary,
+                aspectRatio = project.aspectRatio,
+                visualStyle = project.visualStyle,
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+            ) }
+        }
     }
 
     val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
@@ -589,18 +604,20 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         dao.getEpisodeShots(lastEp.id).map { it.toDomain() }
     }
     val previousLastShot = previousShots?.maxByOrNull { it.shotIndex }
-    val llmCfg = resolveLlmConfigForProject(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-    val continuation = withContext(checkpointCommit) {
-        withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
-            config = llmCfg,
-            project = project,
-            previousEpisodes = previousEpisodes,
-            characters = characters,
-            scenes = scenes,
-            previousLastShot = previousLastShot,
-            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-        ) }
+    val continuation = withScriptExecutionConfig {
+        val llmCfg = resolveLlmConfigForProject(projectId)
+        withContext(checkpointCommit) {
+            withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
+                config = llmCfg,
+                project = project,
+                previousEpisodes = previousEpisodes,
+                characters = characters,
+                scenes = scenes,
+                previousLastShot = previousLastShot,
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+            ) }
+        }
     }
     val maxExistingNumber = episodeSummaries.maxOfOrNull { it.episodeNumber } ?: 0
     val rawEpisodes = listOf(continuation.episode)
@@ -690,18 +707,20 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     val startEpisodeNumber = (existingSummaries.maxOfOrNull { it.episodeNumber } ?: 0) + 1
     val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
 
-    val llmCfg = resolveLlmConfigForProject(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-    val generatedResults = withContext(checkpointCommit) {
-        withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
-            config = llmCfg,
-            project = project,
-            novelText = cleanNovel,
-            targetEpisodeCount = safeTargetCount,
-            characters = existingChars,
-            scenes = existingScenes,
-            budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-        ) }
+    val generatedResults = withScriptExecutionConfig {
+        val llmCfg = resolveLlmConfigForProject(projectId)
+        withContext(checkpointCommit) {
+            withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
+                config = llmCfg,
+                project = project,
+                novelText = cleanNovel,
+                targetEpisodeCount = safeTargetCount,
+                characters = existingChars,
+                scenes = existingScenes,
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+            ) }
+        }
     }
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何章节" }
 
@@ -901,34 +920,36 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     require(chapterText.isNotBlank()) { "当前章节缺少原著正文与剧情梗概，无法忠实拆解" }
 
     val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
-    val llmConfig = resolveLlmConfigForProject(project.id)
-    // Resolving the preceding memory and project context can take time on long novels.
-    val beforeRequest = dao.getEpisodeShots(episode.id)
-    if (onlyIfEmpty && beforeRequest.isNotEmpty()) return emptyList()
-    check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
-        originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "章节或分镜已变更，已取消拆解" }
-    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-    val bundle = withContext(checkpointCommit) {
-        withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
-            config = llmConfig,
-            project = if (revisionFeedback.isBlank()) project else project.copy(
-                storyBibleNotes = listOf(
-                    project.storyBibleNotes.trim(),
-                    "【第 ${episode.episodeNumber} 章分镜修订意见】${revisionFeedback.trim()}"
-                ).filter { it.isNotBlank() }.joinToString("\n")
-            ),
-            chapterNumber = episode.episodeNumber,
-            chapterTitle = episode.title,
-            chapterText = chapterText,
-            existingCharacters = existingChars,
-            existingScenes = existingScenes,
-            previousChapterSummary = previousSummary,
-            targetShotCount = resolvedTargetShotCount,
-            budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
-            arcContextBlock = arcContextBlock,
-            continuityDirectiveBlock = continuityDirectiveBlock
-        ) }
-    }
+    val bundle = withScriptExecutionConfig {
+        val llmConfig = resolveLlmConfigForProject(project.id)
+        // Resolving the preceding memory and project context can take time on long novels.
+        val beforeRequest = dao.getEpisodeShots(episode.id)
+        if (onlyIfEmpty && beforeRequest.isNotEmpty()) return@withScriptExecutionConfig null
+        check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
+            originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "章节或分镜已变更，已取消拆解" }
+        val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
+        withContext(checkpointCommit) {
+            withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
+                config = llmConfig,
+                project = if (revisionFeedback.isBlank()) project else project.copy(
+                    storyBibleNotes = listOf(
+                        project.storyBibleNotes.trim(),
+                        "【第 ${episode.episodeNumber} 章分镜修订意见】${revisionFeedback.trim()}"
+                    ).filter { it.isNotBlank() }.joinToString("\n")
+                ),
+                chapterNumber = episode.episodeNumber,
+                chapterTitle = episode.title,
+                chapterText = chapterText,
+                existingCharacters = existingChars,
+                existingScenes = existingScenes,
+                previousChapterSummary = previousSummary,
+                targetShotCount = resolvedTargetShotCount,
+                budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
+                arcContextBlock = arcContextBlock,
+                continuityDirectiveBlock = continuityDirectiveBlock
+            ) }
+        }
+    } ?: return emptyList()
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
     val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
@@ -1378,18 +1399,20 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
 
     val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
     val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
-    val llmConfig = if (refreshLocal) null else resolveLlmConfigForProject(projectId)
-    val extraction = withContext(Dispatchers.Default) {
-        withScriptBilling(projectId) {
-            scriptGenerator.extractStoryBibleWithNames(
-                config = llmConfig,
-                title = project.title,
-                genre = project.genre,
-                sampledNovelText = combinedText,
-                sourceText = sourceText,
-                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) },
-                existingCharacters = existingChars
-            ).getOrThrow()
+    val extraction = withScriptExecutionConfig {
+        val llmConfig = if (refreshLocal) null else resolveLlmConfigForProject(projectId)
+        withContext(Dispatchers.Default) {
+            withScriptBilling(projectId) {
+                scriptGenerator.extractStoryBibleWithNames(
+                    config = llmConfig,
+                    title = project.title,
+                    genre = project.genre,
+                    sampledNovelText = combinedText,
+                    sourceText = sourceText,
+                    budgetGate = { est, label -> assertWithinBudget(projectId, est, label) },
+                    existingCharacters = existingChars
+                ).getOrThrow()
+            }
         }
     }
     val storyBibleText = extraction.text.trim()

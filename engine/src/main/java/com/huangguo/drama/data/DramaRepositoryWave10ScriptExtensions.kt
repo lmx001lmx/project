@@ -130,18 +130,20 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
         .map { it.id }
         .toSet()
 
-    val llmConfig = resolveLlmConfigForProject(episode.projectId)
-    val patches = withScriptBilling(episode.projectId) { scriptGenerator.repairMissingFidelityDialogues(
-        config = llmConfig,
-        project = project,
-        episode = episode,
-        existingShots = existingShots,
-        missingDialogues = fidelity.missingDialogues,
-        characters = characters,
-        scenes = scenes,
-        lockedShotIds = lockedShotIds,
-        budgetGate = { est, label -> assertWithinBudget(episode.projectId, est, label) }
-    ) }
+    val patches = withScriptExecutionConfig {
+        val llmConfig = resolveLlmConfigForProject(episode.projectId)
+        withScriptBilling(episode.projectId) { scriptGenerator.repairMissingFidelityDialogues(
+            config = llmConfig,
+            project = project,
+            episode = episode,
+            existingShots = existingShots,
+            missingDialogues = fidelity.missingDialogues,
+            characters = characters,
+            scenes = scenes,
+            lockedShotIds = lockedShotIds,
+            budgetGate = { est, label -> assertWithinBudget(episode.projectId, est, label) }
+        ) }
+    }
     if (patches.isEmpty()) return@runWave10Catching 0
 
     var appliedCount = 0
