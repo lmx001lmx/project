@@ -20,7 +20,7 @@ internal class AgentExecutionConfig(
 }
 
 internal fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelProfile) {
-    val reasoning = profile.usesReasoningChatProtocol || profile.thinkingEnabled
+    val reasoning = profile.usesReasoningChatProtocol
     if (!reasoning) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
     if (profile.thinkingEnabled) {
         put("reasoning_effort", profile.thinkingEffort.openAiWireValue)

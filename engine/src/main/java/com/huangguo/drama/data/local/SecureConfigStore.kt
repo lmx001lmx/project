@@ -245,18 +245,16 @@ class SecureConfigStore(
         } else {
             val fallback = decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
             val (slots, registry) = slotBinding ?: return@combine fallback
-            val scriptOrDirector = registry.profileFor(AgentModelSlot.SCRIPT)
-                ?: registry.profileFor(AgentModelSlot.DIRECTOR)
-                ?: return@combine fallback
-            val trimmedBaseUrl = scriptOrDirector.baseUrl.trim()
+            val director = registry.profileFor(AgentModelSlot.DIRECTOR) ?: return@combine fallback
+            val trimmedBaseUrl = director.baseUrl.trim()
             if (trimmedBaseUrl.isBlank()) return@combine fallback
             fallback.copy(
-                providerLabel = scriptOrDirector.name.ifBlank { fallback.providerLabel },
+                providerLabel = director.name.ifBlank { fallback.providerLabel },
                 baseUrl = trimmedBaseUrl,
-                modelName = scriptOrDirector.modelName.trim().ifBlank { fallback.modelName },
-                apiKey = if (scriptOrDirector.requiresApiKey) slots.getApiKey(scriptOrDirector.apiKeyAlias) else "",
-                temperature = scriptOrDirector.temperature.toFloat().coerceIn(0f, 1.5f),
-                providerKindId = scriptOrDirector.providerKind.name
+                modelName = director.modelName.trim().ifBlank { fallback.modelName },
+                apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
+                temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
+                providerKindId = director.providerKind.name
             )
         }
     }.flowOn(Dispatchers.IO)
