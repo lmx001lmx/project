@@ -13,8 +13,8 @@ data class CostGovernanceConfig(
     val hardStopEnabled: Boolean = false
 ) {
     fun sanitized(): CostGovernanceConfig = copy(
-        monthlyBudgetCapCny = if (monthlyBudgetCapCny.!isFinite() || monthlyBudgetCapCny < 0.0) 0.0 else monthlyBudgetCapCny,
-        projectBudgetCapCny = if (projectBudgetCapCny.!isFinite() || projectBudgetCapCny < 0.0) 0.0 else projectBudgetCapCny,
+        monthlyBudgetCapCny = if (!monthlyBudgetCapCny.isFinite() || monthlyBudgetCapCny < 0.0) 0.0 else monthlyBudgetCapCny,
+        projectBudgetCapCny = if (!projectBudgetCapCny.isFinite() || projectBudgetCapCny < 0.0) 0.0 else projectBudgetCapCny,
         warningThresholdPercent = warningThresholdPercent.coerceIn(MIN_WARNING_THRESHOLD_PERCENT, MAX_WARNING_THRESHOLD_PERCENT)
     )
 
