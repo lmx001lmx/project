@@ -763,6 +763,41 @@ class AgentModelSlotStore(
         return withContext(config) { block() }
     }
 
+    /**
+     * Atomically resolves the SCRIPT slot (falling back to DIRECTOR if SCRIPT is unbound) under
+     * ioMutex so thinking settings apply without TOCTOU races or crashing legacy setups.
+     */
+    suspend fun <T> withScriptExecutionConfig(secureConfigStore: SecureConfigStore, block: suspend () -> T): T {
+        awaitBootstrap()
+        val config = ioMutex.withLock {
+            val registry = _registryState.value.withCompatibleAssignments()
+            val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
+                ?: registry.profileFor(AgentModelSlot.DIRECTOR)
+                ?: return@withLock null
+            val existingLlm = secureConfigStore.getLegacyLlmConfig()
+            val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
+            if (targetBaseUrl.isBlank()) return@withLock null
+            val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl, existingLlm.providerKindId)
+            val resolvedKey = resolveLegacySyncApiKey(
+                profile = scriptProfile,
+                targetBaseUrl = targetBaseUrl,
+                existingBaseUrl = existingLlm.baseUrl,
+                providerMatches = scriptProfile.providerKind == existingProviderKind,
+                existingApiKey = ""
+            )
+            val script = LlmModelConfig(
+                providerLabel = scriptProfile.name.ifBlank { existingLlm.providerLabel },
+                baseUrl = targetBaseUrl,
+                modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
+                apiKey = resolvedKey,
+                temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f),
+                providerKindId = scriptProfile.providerKind.name
+            )
+            AgentExecutionConfig(script, image = null, scriptProfile = scriptProfile)
+        }
+        return if (config != null) withContext(config) { block() } else block()
+    }
+
     private suspend fun executionConfig(
         secureConfigStore: SecureConfigStore,
         inheritMatchingKeys: Boolean

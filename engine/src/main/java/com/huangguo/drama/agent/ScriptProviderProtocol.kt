@@ -207,12 +207,14 @@ internal fun JsonObject.toScriptProtocolBody(
             })
             put("generationConfig", buildJsonObject {
                 put("temperature", (requestedTemperature ?: 0.2).coerceIn(0.0, 2.0))
-                if (requestedMaxTokens > 0) put("maxOutputTokens", requestedMaxTokens)
                 if (thinkingBudget != null) {
+                    put("maxOutputTokens", anthropicOutputLimit(requestedMaxTokens, thinkingBudget))
                     put("thinkingConfig", buildJsonObject {
                         put("includeThoughts", false)
                         put("thinkingBudget", thinkingBudget)
                     })
+                } else if (requestedMaxTokens > 0) {
+                    put("maxOutputTokens", requestedMaxTokens)
                 }
             })
         }

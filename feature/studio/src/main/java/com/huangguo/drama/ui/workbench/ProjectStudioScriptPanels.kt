@@ -148,7 +148,7 @@ internal fun BookBudgetAndReadinessCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "全书剩余预估：剩 ${bookRemainingCost.remainingEpisodes} 章 · ${bookRemainingCost.pendingPanelShots} 格",
+                    text = "${if (bookRemainingCost.summary.contains("话")) "待绘漫画预估" else "全书剩余预估"}：剩 ${bookRemainingCost.remainingEpisodes} ${if (bookRemainingCost.summary.contains("话")) "话" else "章"} · ${bookRemainingCost.pendingPanelShots} 格",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -270,7 +270,7 @@ internal fun EpisodeBatchManagePanel(
             episodes.forEach { ep ->
                 val checked = ep.id in selectedDeleteEpIds
                 ChipButton(
-                    label = if (checked) "✓ 第${ep.episodeNumber}章 ${ep.title}" else "第${ep.episodeNumber}章 ${ep.title}",
+                    label = if (checked) "✓ 第${ep.episodeNumber}章 ${ep.title}" else formatEpisodeDisplayTitle(ep.episodeNumber, ep.title),
                     selected = checked,
                     enabled = !isBatchDeletingEpisodes
                 ) {
@@ -363,4 +363,14 @@ internal fun EpisodeListItemCard(
             )
         }
     }
+}
+
+private val DUPLICATE_EPISODE_PREFIX_REGEX = Regex("^第\\s*\\d+\\s*[章话集回][\\s:：·—-]*")
+
+internal fun formatEpisodeDisplayTitle(episodeNumber: Int, rawTitle: String): String {
+    var clean = rawTitle.trim()
+    while (DUPLICATE_EPISODE_PREFIX_REGEX.containsMatchIn(clean)) {
+        clean = clean.replaceFirst(DUPLICATE_EPISODE_PREFIX_REGEX, "").trim()
+    }
+    return if (clean.isBlank()) "第${episodeNumber}章" else "第${episodeNumber}章 $clean"
 }

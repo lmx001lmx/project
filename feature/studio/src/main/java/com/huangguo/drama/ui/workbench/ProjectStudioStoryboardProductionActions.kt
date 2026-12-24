@@ -10,9 +10,9 @@ internal fun storyboardWiringOnRetryFailed(
     session: ProjectStudioSessionState,
 ): (episodeId: String) -> Unit = { epId ->
             val retrier = onRetryFailedShots
-            if (retrier != null && !session.isBatchGenerating) {
+            if (retrier != null && epId !in session.batchGeneratingEpisodeIds) {
                 scope.launch {
-                    session.isBatchGenerating = true
+                    session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds + epId
                     session.statusBanner = "正在重试本集失败分镜..."
                     try {
                         retrier(epId).fold(
@@ -28,7 +28,7 @@ internal fun storyboardWiringOnRetryFailed(
                     } catch (e: Exception) {
                         session.statusBanner = "重试失败分镜异常：${e.message ?: "未知错误"}"
                     } finally {
-                        session.isBatchGenerating = false
+                        session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds - epId
                     }
                 }
             }

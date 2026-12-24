@@ -330,7 +330,7 @@ internal fun StudioRouteContent(
             },
             onRetryFailedShots = { epId ->
                 runCatchingCancellable {
-                    val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED }
+                    val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED && it.id !in status.lockedShotIds }
                     val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id })
                     if (result.stoppedAfterConsecutiveFailures) {
                         val reason = result.lastError?.message?.takeIf { it.isNotBlank() }?.let { " 最近错误：$it" }.orEmpty()

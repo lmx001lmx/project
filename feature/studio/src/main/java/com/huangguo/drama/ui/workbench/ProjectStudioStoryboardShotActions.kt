@@ -12,9 +12,9 @@ internal fun storyboardWiringOnBatchGenerate(
     scope: CoroutineScope,
     session: ProjectStudioSessionState,
 ): (String) -> Unit = { epId ->
-            if (!session.isBatchGenerating) {
+            if (epId !in session.batchGeneratingEpisodeIds) {
                 scope.launch {
-                    session.isBatchGenerating = true
+                    session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds + epId
                     session.statusBanner = "正在批量生成本章分镜图…"
                     try {
                         val (ok, fail) = onBatchGenerateEpisode(epId)
@@ -24,7 +24,7 @@ internal fun storyboardWiringOnBatchGenerate(
                     } catch (e: Exception) {
                         session.statusBanner = "批量生成失败：${e.message}"
                     } finally {
-                        session.isBatchGenerating = false
+                        session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds - epId
                     }
                 }
             }

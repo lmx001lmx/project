@@ -319,7 +319,7 @@ fun ProjectStudioScreen(
                 onCreateShot = onCreateShot,
                 projectImageOverride = activeImageProviderLabel.trim().ifBlank { projectRoutingConfig.imageProviderId.trim() },
                 projectModelOverride = activeImageModelName.trim().ifBlank { projectRoutingConfig.imageModelName.trim() },
-                estimateConfigKey = remember(projectRoutingConfig, bookRemainingCost, lockedShotIds) { Any() },
+                estimateConfigKey = remember(projectRoutingConfig, activeImageModelName, lockedShotIds) { Triple(projectRoutingConfig, activeImageModelName, lockedShotIds) },
                 characters = characters,
                 episodes = episodes,
                 allShots = allShots,

@@ -97,7 +97,7 @@ internal fun ProjectStudioStoryboardTabHost(
         busyShotActions = session.busyShotActions,
         onSaveShot = onSaveShot,
         onDeleteShot = onDeleteShot,
-        isBatchGenerating = session.isBatchGenerating,
+        isBatchGenerating = selectedEpisodeId in session.batchGeneratingEpisodeIds,
         onBatchGenerate = storyboardWiringOnBatchGenerate(
             onBatchGenerateEpisode,
             scope,

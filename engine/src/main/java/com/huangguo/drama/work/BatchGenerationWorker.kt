@@ -73,6 +73,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -1468,6 +1469,7 @@ class BatchGenerationWorker(
                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                         paused = current?.paused == true,
                         targetShotCount = safeTargetShotCount,
+                        maxConcurrency = safeConcurrency,
                         updatedAtMs = System.currentTimeMillis()
                     )
                 }
@@ -1502,13 +1504,15 @@ class BatchGenerationWorker(
                         if (safeConcurrency > 1 && pendingIndices.size > 1) {
                             val semaphore = Semaphore(safeConcurrency)
                             val stateMutex = Mutex()
-                            var completedChecked = checkedAtStart
+                            val completedCheckedRef = AtomicInteger(checkedAtStart)
+                            val adaptedTotalRef = AtomicInteger(adaptedTotal)
                             var shouldPause = false
                             var timedOut = false
                             var firstStepErr: Throwable? = null
+                            val batchJobs = java.util.concurrent.CopyOnWriteArrayList<kotlinx.coroutines.Job>()
                             coroutineScope {
                                 for (episodeIndex in pendingIndices) {
-                                    launch {
+                                    val job = launch {
                                         val epId = allEpisodeIds[episodeIndex]
                                         semaphore.withPermit {
                                             currentCoroutineContext().ensureActive()
@@ -1525,10 +1529,14 @@ class BatchGenerationWorker(
                                                     false
                                                 }
                                             }
-                                            if (stopEarly) return@withPermit
+                                            if (stopEarly) {
+                                                batchJobs.forEach { it.cancel() }
+                                                return@withPermit
+                                            }
                                             val stepRes = try {
                                                 adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
-                                                    val pct = ((completedChecked.toFloat() / total.toFloat()) * 100f)
+                                                    val doneNow = completedCheckedRef.get()
+                                                    val pct = ((doneNow.toFloat() / total.toFloat()) * 100f)
                                                         .toInt()
                                                         .coerceIn(0, 100)
                                                     progressChannel.trySend(
@@ -1536,7 +1544,7 @@ class BatchGenerationWorker(
                                                             KEY_PROJECT_ID to cleanProjectId,
                                                             KEY_STAGE to msg.ifBlank { "批量拆解章节中（${safeConcurrency}线程）" },
                                                             KEY_PROGRESS_PERCENT to pct,
-                                                            KEY_OK_COUNT to adaptedTotal
+                                                            KEY_OK_COUNT to adaptedTotalRef.get()
                                                         )
                                                     )
                                                 }
@@ -1548,8 +1556,12 @@ class BatchGenerationWorker(
                                             val stepErr = stepRes.exceptionOrNull()
                                             if (stepErr != null) {
                                                 if (stepErr is CancellationException || stepErr is Error) throw stepErr
+                                                val (_, retryable) = classifyWorkerError(stepErr)
                                                 stateMutex.withLock {
                                                     if (firstStepErr == null) firstStepErr = stepErr
+                                                }
+                                                if (!retryable) {
+                                                    batchJobs.forEach { it.cancel() }
                                                 }
                                                 return@withPermit
                                             }
@@ -1559,18 +1571,19 @@ class BatchGenerationWorker(
                                                         firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
                                                     }
                                                 }
+                                                batchJobs.forEach { it.cancel() }
                                                 return@withPermit
                                             }
                                             stateMutex.withLock {
                                                 if (stepRes.getOrThrow() > 0 && epId !in doneIds) {
                                                     doneIds += epId
-                                                    adaptedTotal++
+                                                    adaptedTotal = adaptedTotalRef.incrementAndGet()
                                                 }
-                                                completedChecked++
-                                                val completedPct = ((completedChecked.toFloat() / total.toFloat()) * 100f)
+                                                val doneNow = completedCheckedRef.incrementAndGet()
+                                                val completedPct = ((doneNow.toFloat() / total.toFloat()) * 100f)
                                                     .toInt()
                                                     .coerceIn(0, 100)
-                                                val stageText = "已检查 $completedChecked/$total 章，拆解 $adaptedTotal 章（${safeConcurrency}线程）"
+                                                val stageText = "已检查 $doneNow/$total 章，拆解 $adaptedTotal 章（${safeConcurrency}线程）"
                                                 checkpointStore.update(resolvedWorkName) { current ->
                                                     val base = current ?: WorkerCheckpoint(
                                                         workName = resolvedWorkName,
@@ -1582,7 +1595,7 @@ class BatchGenerationWorker(
                                                         projectId = cleanProjectId,
                                                         episodeIds = allEpisodeIds,
                                                         completedEpisodeIds = doneIds.toList(),
-                                                        currentIndex = completedChecked.coerceAtMost(total),
+                                                        currentIndex = doneNow.coerceAtMost(total),
                                                         progressPercent = completedPct,
                                                         lastStage = if (current?.paused == true) current.lastStage else stageText,
                                                         paused = current?.paused == true,
@@ -1603,10 +1616,11 @@ class BatchGenerationWorker(
                                             }
                                         }
                                     }
+                                    batchJobs += job
                                 }
                             }
                             if (shouldPause) {
-                                val pausedPct = if (total > 0) completedChecked * 100 / total else 0
+                                val pausedPct = if (total > 0) completedCheckedRef.get() * 100 / total else 0
                                 progressChannel.close()
                                 progressJob.join()
                                 return@coroutineScope Result.success(
@@ -1620,7 +1634,7 @@ class BatchGenerationWorker(
                                 )
                             }
                             if (timedOut) {
-                                val retryPct = if (total > 0) completedChecked * 100 / total else 0
+                                val retryPct = if (total > 0) completedCheckedRef.get() * 100 / total else 0
                                 checkpointStore.update(resolvedWorkName) { current ->
                                     val base = current ?: WorkerCheckpoint(
                                         workName = resolvedWorkName,
@@ -1632,7 +1646,7 @@ class BatchGenerationWorker(
                                         projectId = cleanProjectId,
                                         episodeIds = allEpisodeIds,
                                         completedEpisodeIds = doneIds.toList(),
-                                        currentIndex = completedChecked.coerceAtMost(total),
+                                        currentIndex = completedCheckedRef.get().coerceAtMost(total),
                                         progressPercent = retryPct,
                                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                                         paused = current?.paused == true,
@@ -1719,6 +1733,7 @@ class BatchGenerationWorker(
                                         lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
                                         paused = current?.paused == true,
                                         targetShotCount = safeTargetShotCount,
+                                        maxConcurrency = safeConcurrency,
                                         updatedAtMs = System.currentTimeMillis()
                                     )
                                 }

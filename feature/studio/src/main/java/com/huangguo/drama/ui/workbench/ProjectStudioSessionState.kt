@@ -77,7 +77,9 @@ internal class ProjectStudioSessionState {
     var isMergingCharacters by mutableStateOf(false)
     var isExportingPortableZip by mutableStateOf(false)
     var lastPortableZipFile by mutableStateOf<File?>(null)
-    var isBatchGenerating by mutableStateOf(false)
+    var batchGeneratingEpisodeIds by mutableStateOf(emptySet<String>())
+    val isBatchGenerating: Boolean
+        get() = batchGeneratingEpisodeIds.isNotEmpty()
     var isBatchGeneratingAssets by mutableStateOf(false)
     var isReorderingShots by mutableStateOf(false)
     var busyShotActions by mutableStateOf(emptySet<String>())

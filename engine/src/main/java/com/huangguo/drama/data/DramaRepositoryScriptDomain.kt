@@ -50,11 +50,7 @@ internal suspend fun <T> DramaRepository.withScriptExecutionConfig(block: suspen
     }
     val slots = (appContext?.applicationContext as? com.huangguo.drama.HuangguoApp)?.agentModelSlotStore
         ?: return block()
-    slots.awaitBootstrap()
-    if (slots.resolveProfile(com.huangguo.drama.agent.AgentModelSlot.SCRIPT) == null) {
-        return block()
-    }
-    return slots.withExecutionConfig(configStore) { block() }
+    return slots.withScriptExecutionConfig(configStore) { block() }
 }
 
 private val scriptDomainLogger: Logger = Logger.getLogger("DramaRepositoryScriptDomain")
@@ -920,6 +916,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     require(chapterText.isNotBlank()) { "当前章节缺少原著正文与剧情梗概，无法忠实拆解" }
 
     val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
+    val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val bundle = withScriptExecutionConfig {
         val llmConfig = resolveLlmConfigForProject(project.id)
         // Resolving the preceding memory and project context can take time on long novels.
@@ -927,7 +924,6 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         if (onlyIfEmpty && beforeRequest.isNotEmpty()) return@withScriptExecutionConfig null
         check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
             originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "章节或分镜已变更，已取消拆解" }
-        val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
         withContext(checkpointCommit) {
             withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
                 config = llmConfig,
@@ -1019,27 +1015,82 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         storyMemorySummary = resolvedSummary
     )
 
+    var committedShots = normalizedShots
+    var committedCharacters = allCharactersAfterAdapt
     val committed = episodeShotMutationLock(episode.id).withLock {
         withScriptEditTransaction {
             val latestShots = dao.getEpisodeShots(episode.id)
-            check(dao.getEpisode(episode.id)?.projectId == project.id) { "章节已删除或归属已变更" }
+            val latestEpisode = dao.getEpisode(episode.id)?.toDomain()
+                ?: error("章节已删除或归属已变更")
+            check(latestEpisode.projectId == project.id) { "章节已删除或归属已变更" }
             if (onlyIfEmpty && latestShots.isNotEmpty()) return@withScriptEditTransaction false
-            checkScriptInputs(project, existingChars, existingScenes, summaries, listOf(episode))
             val latestProject = dao.getProject(project.id) ?: error("项目已删除，取消提交改编结果")
-            check(previousMemory() == previousSummary && latestShots == shotsAtStart &&
+            // Validate only target-episode invariants so concurrent sibling chapters never invalidate each other.
+            check(latestEpisode == episode && latestShots == shotsAtStart &&
                 originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "改编期间分镜或章节已变更，已取消提交" }
-            checkGeneratedShots(project.id, listOf(episode), normalizedShots, allCharactersAfterAdapt,
-                existingScenes + newScenesToInsert)
+            val latestChars = dao.getCharacters(project.id).map { it.toDomain() }
+            val latestScenes = dao.getScenes(project.id).map { it.toDomain() }
+            val (txNewChars, txCharRemap) = deduplicateGeneratedCharacters(
+                projectId = project.id,
+                existingCharacters = latestChars,
+                generatedCharacters = bundle.characters
+            )
+            val txSceneNameToId = mutableMapOf<String, String>()
+            latestScenes.forEach { existing ->
+                val key = normalizeAssetDedupKey(existing.name)
+                if (key.isNotBlank()) txSceneNameToId.putIfAbsent(key, existing.id)
+            }
+            val txSceneRemap = mutableMapOf<String, String>()
+            val txNewScenes = mutableListOf<SceneAsset>()
+            bundle.scenes.forEach { genScene ->
+                val key = normalizeAssetDedupKey(genScene.name)
+                if (key.isBlank()) return@forEach
+                val existingId = txSceneNameToId[key]
+                if (existingId != null) {
+                    if (genScene.id != existingId) txSceneRemap[genScene.id] = existingId
+                } else {
+                    val norm = if (genScene.projectId == project.id) genScene else genScene.copy(projectId = project.id)
+                    txSceneNameToId[key] = norm.id
+                    txNewScenes.add(norm)
+                }
+            }
+            val txAllChars = (latestChars + txNewChars).distinctBy { it.id }
+            val txAllScenes = (latestScenes + txNewScenes).distinctBy { it.id }
+            val txShots = bundle.shots.mapIndexed { idx, shot ->
+                val remappedCharIds = shot.characterIds
+                    .map { cid -> txCharRemap[cid] ?: cid }
+                    .distinct()
+                val remappedSceneId = if (shot.sceneId.isNotBlank()) {
+                    txSceneRemap[shot.sceneId] ?: shot.sceneId
+                } else {
+                    shot.sceneId
+                }
+                val baseShot = shot.copy(
+                    episodeId = episode.id,
+                    projectId = project.id,
+                    shotIndex = idx + 1,
+                    characterIds = remappedCharIds,
+                    sceneId = remappedSceneId,
+                    providerId = shot.providerId.ifBlank { project.defaultProviderId },
+                    updatedAt = now
+                )
+                baseShot.copy(
+                    characterIds = enrichShotCharacterIds(baseShot, txAllChars)
+                )
+            }
+            checkGeneratedShots(project.id, listOf(episode), txShots, txAllChars, txAllScenes)
             if (originalShots.isNotEmpty()) {
                 saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots)
             }
-            insertScriptAssets(project.id, finalNewCharacters, newScenesToInsert)
+            insertScriptAssets(project.id, txNewChars, txNewScenes)
             if (!onlyIfEmpty) {
                 dao.deleteShotsByEpisode(episode.id)
             }
-            dao.insertImportedShots(normalizedShots.map { it.toEntity() })
+            dao.insertImportedShots(txShots.map { it.toEntity() })
             dao.upsertEpisode(updatedEpisode.toEntity())
             dao.upsertProject(latestProject.copy(updatedAt = System.currentTimeMillis()))
+            committedShots = txShots
+            committedCharacters = txAllChars
             true
         }
     }
@@ -1058,8 +1109,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     try {
         val fidelityReport = NovelFidelityChecker.analyze(
             episode = updatedEpisode,
-            shots = normalizedShots,
-            projectCharacters = allCharactersAfterAdapt
+            shots = committedShots,
+            projectCharacters = committedCharacters
         )
         chapterFidelityReportCache[episode.id] = fidelityReport
         scriptDomainLogger.info(
@@ -1115,7 +1166,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     } catch (_: Exception) {
     }
 
-    return normalizedShots
+    return committedShots
 }
 
 const val MAX_BATCH_ADAPT_CONCURRENCY = 16
@@ -1205,21 +1256,33 @@ suspend fun runFaithfulBatch(
                             }
                         }
                         if (alreadyPaused) return@withPermit
+                        val startDone = stateMutex.withLock { completedCount }
+                        onProgress(startDone, total, "正在忠实拆解（$startDone/$total，${concurrency}线程）：$label")
                         val result = adapt(ep.id)
-                        val progressSnapshot = stateMutex.withLock {
-                            when (val err = result.exceptionOrNull()) {
+                        val (progressSnapshot, outcomeLabel) = stateMutex.withLock {
+                            val outcome = when (val err = result.exceptionOrNull()) {
                                 is CancellationException -> throw err
                                 is BudgetExceededException -> {
                                     if (paused == null) paused = err
                                     pending += "$label（请求已中止：${err.message}）"
+                                    "已暂停"
                                 }
-                                null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
-                                else -> failures += "$label（${err.message ?: "未知错误"}）"
+                                null -> if (result.getOrThrow().isEmpty()) {
+                                    skipped += "$label（已有分镜）"
+                                    "已跳过"
+                                } else {
+                                    succeeded += label
+                                    "成功"
+                                }
+                                else -> {
+                                    failures += "$label（${err.message ?: "未知错误"}）"
+                                    "失败"
+                                }
                             }
                             completedCount++
-                            completedCount
+                            completedCount to outcome
                         }
-                        onProgress(progressSnapshot, total, "已完成（$progressSnapshot/$total，${concurrency}线程）：$label")
+                        onProgress(progressSnapshot, total, "$outcomeLabel（$progressSnapshot/$total，${concurrency}线程）：$label")
                     }
                 }
             }

@@ -67,6 +67,7 @@ internal fun ProjectStudioScriptTabHost(
             request = request,
             onDismiss = { musicRequest = null },
             onMerge = { useNext ->
+                if (session.isMergingEpisodeWithNext) return@ChapterMusicMergeDialog
                 musicRequest = null
                 scope.launch {
                     session.isMergingEpisodeWithNext = true
@@ -94,6 +95,7 @@ internal fun ProjectStudioScriptTabHost(
             request = request,
             onDismiss = { cutRequest = null },
             onConfirm = { cut ->
+                if (session.isSplittingEpisode) return@ChapterCutRequiredDialog
                 cutRequest = null
                 scope.launch {
                     session.isSplittingEpisode = true
@@ -160,7 +162,7 @@ internal fun ProjectStudioScriptTabHost(
                         session.statusBanner = res.fold(
                             onSuccess = { adaptedCount ->
                                 if (adaptedCount > 0) {
-                                    "批量忠实拆解：成功 $adaptedCount 章，跳过 ${(episodes.size - adaptedCount).coerceAtLeast(0)} 章（已有分镜）"
+                                    "批量忠实拆解完成：本次新增拆解 $adaptedCount 章"
                                 } else {
                                     "所有章节均已拆解，无需重复处理"
                                 }
@@ -185,7 +187,7 @@ internal fun ProjectStudioScriptTabHost(
             if (importer == null) {
                 runCatching { file.delete() }
                 session.statusBanner = "当前环境暂未接入整本小说文件导入服务"
-            } else if (!session.isImportingNovelFile && !session.isImportingNovel && !session.isGeneratingScript) {
+            } else if (!session.isImportingNovelFile && !session.isImportingNovel && !session.isGeneratingScript && !session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully) {
                 scope.launch {
                     session.isImportingNovelFile = true
                     session.statusBanner = "正在解析并导入整本小说..."

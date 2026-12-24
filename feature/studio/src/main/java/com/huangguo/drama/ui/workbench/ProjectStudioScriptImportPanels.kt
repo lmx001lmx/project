@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,57 +160,109 @@ internal fun NovelImportAndSettingsCard(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val safeConcurrency = splitConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
-            var concurrencyDraft by remember(safeConcurrency) { mutableStateOf(safeConcurrency.toString()) }
-            val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating
+            var concurrencyDraft by remember { mutableStateOf(safeConcurrency.toString()) }
+            var concurrencyFocused by remember { mutableStateOf(false) }
+            LaunchedEffect(safeConcurrency, concurrencyFocused) {
+                if (!concurrencyFocused) concurrencyDraft = safeConcurrency.toString()
+            }
+            val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
+                !isGenerating && !isImportingNovel && !isImportingNovelFile
             Text(
                 text = "拆解线程",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 6.dp)
             )
             listOf(1, 2, 4, 6, 8).forEach { count ->
                 ChipButton(
-                    label = "${count}",
+                    label = "$count",
                     selected = safeConcurrency == count,
                     enabled = controlsEnabled
                 ) {
+                    concurrencyDraft = count.toString()
                     onSplitConcurrencyChange(count)
                 }
             }
-            ChipButton(
-                label = "−",
-                selected = false,
-                enabled = controlsEnabled && safeConcurrency > 1
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                onSplitConcurrencyChange((safeConcurrency - 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
-            }
-            OutlinedTextField(
-                value = concurrencyDraft,
-                onValueChange = { raw ->
-                    val digits = raw.filter { it.isDigit() }.take(2)
-                    concurrencyDraft = digits
-                    val parsed = digits.toIntOrNull()
-                    if (parsed != null) {
-                        onSplitConcurrencyChange(parsed.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
-                    }
-                },
-                singleLine = true,
-                enabled = controlsEnabled,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                colors = studioFieldColors(),
-                modifier = Modifier.width(56.dp)
-            )
-            ChipButton(
-                label = "+",
-                selected = false,
-                enabled = controlsEnabled && safeConcurrency < MAX_BATCH_ADAPT_CONCURRENCY
-            ) {
-                onSplitConcurrencyChange((safeConcurrency + 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+                ChipButton(
+                    label = "−",
+                    selected = false,
+                    enabled = controlsEnabled && safeConcurrency > 1
+                ) {
+                    val next = (safeConcurrency - 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
+                    concurrencyDraft = next.toString()
+                    onSplitConcurrencyChange(next)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HuangguoColors.SurfaceElevated)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 4.dp)
+                ) {
+                    BasicTextField(
+                        value = concurrencyDraft,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(2)
+                            if (digits.isEmpty()) {
+                                concurrencyDraft = ""
+                            } else {
+                                val parsed = digits.toIntOrNull() ?: safeConcurrency
+                                val clamped = parsed.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
+                                concurrencyDraft = clamped.toString()
+                                onSplitConcurrencyChange(clamped)
+                            }
+                        },
+                        enabled = controlsEnabled,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        ),
+                        cursorBrush = SolidColor(HuangguoColors.MangoGold),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                concurrencyDraft = safeConcurrency.toString()
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                concurrencyFocused = focusState.isFocused
+                                if (!focusState.isFocused) {
+                                    concurrencyDraft = safeConcurrency.toString()
+                                }
+                            }
+                    )
+                }
+                ChipButton(
+                    label = "+",
+                    selected = false,
+                    enabled = controlsEnabled && safeConcurrency < MAX_BATCH_ADAPT_CONCURRENCY
+                ) {
+                    val next = (safeConcurrency + 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
+                    concurrencyDraft = next.toString()
+                    onSplitConcurrencyChange(next)
+                }
             }
             Text(
                 text = "1~$MAX_BATCH_ADAPT_CONCURRENCY",
                 color = HuangguoColors.TextMuted,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 7.dp)
             )
         }
         FlowRow(

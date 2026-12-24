@@ -288,7 +288,7 @@ internal fun EpisodeQuickNavigatorBar(
             episodes.filter { ep ->
                 ep.title.contains(q, ignoreCase = true) ||
                     "第${ep.episodeNumber}章".contains(q, ignoreCase = true) ||
-                    "第${ep.episodeNumber}章".contains(q, ignoreCase = true) ||
+                    "第${ep.episodeNumber}话".contains(q, ignoreCase = true) ||
                     ep.episodeNumber.toString() == q
             }
         }

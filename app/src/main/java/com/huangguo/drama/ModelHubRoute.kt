@@ -77,7 +77,7 @@ internal fun ModelHubRoute(
     val backgroundOverlayEnabled by KeepAliveOverlayService.running.collectAsState()
     fun startOverlay() {
         runCatching { KeepAliveOverlayService.start(context) }.onFailure {
-            android.widget.Toast.makeText(context, "后台悬浮窗启动失败：${it.message ?: "请稍后重试"}", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.android.widget.Toast.makeText(context, "后台悬浮窗启动失败：${it.message ?: "请稍后重试"}", android.widget.Toast.LENGTH_LONG).show()
         }
     }
     val overlayPermissionLauncher = rememberLauncherForActivityResult(
@@ -427,9 +427,13 @@ internal fun ModelHubRoute(
             } else if (Settings.canDrawOverlays(context)) {
                 startOverlay()
             } else {
-                overlayPermissionLauncher.launch(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                )
+                runCatchingCancellable {
+                    overlayPermissionLauncher.launch(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                    )
+                }.onFailure {
+                    android.widget.Toast.makeText(context, "当前设备不支持直接打开悬浮窗设置页面", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     )

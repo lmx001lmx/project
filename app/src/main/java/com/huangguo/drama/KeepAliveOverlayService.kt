@@ -43,10 +43,12 @@ class KeepAliveOverlayService : Service() {
             if (!isStopAction) {
                 android.widget.Toast.makeText(this, "悬浮窗启动失败，请检查系统权限", android.widget.Toast.LENGTH_LONG).show()
             }
+            active.value = false
             stopSelf()
             return START_NOT_STICKY
         }
         if (isStopAction || !Settings.canDrawOverlays(this)) {
+            active.value = false
             stopSelf()
             return START_NOT_STICKY
         }

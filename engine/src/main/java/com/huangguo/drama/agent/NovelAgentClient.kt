@@ -673,12 +673,15 @@ class NovelAgentClient(
     private fun JsonObjectBuilder.putGeminiGenerationOptions(profile: AgentModelProfile) {
         put("generationConfig", buildJsonObject {
             put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-            if (profile.maxTokens > 0) put("maxOutputTokens", profile.maxTokens)
             if (profile.thinkingEnabled) {
+                val budget = profile.thinkingEffort.budgetTokens
+                put("maxOutputTokens", anthropicOutputLimit(profile.maxTokens, budget))
                 put("thinkingConfig", buildJsonObject {
                     put("includeThoughts", true)
-                    put("thinkingBudget", profile.thinkingEffort.budgetTokens)
+                    put("thinkingBudget", budget)
                 })
+            } else if (profile.maxTokens > 0) {
+                put("maxOutputTokens", profile.maxTokens)
             }
         })
     }

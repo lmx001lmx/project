@@ -82,7 +82,7 @@ internal fun ChapterNovelSourceAndFidelityCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${currentEp.title} · ${currentEp.sourceNovelText.length}字",
+                    text = "${formatEpisodeDisplayTitle(currentEp.episodeNumber, currentEp.title)} · ${currentEp.sourceNovelText.length}字",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,

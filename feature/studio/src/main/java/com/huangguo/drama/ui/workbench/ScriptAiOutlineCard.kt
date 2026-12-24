@@ -120,7 +120,7 @@ internal fun ScriptAiOutlineCard(
                 onImportNovelSplit = onImportNovelSplit
             )
         }
-        if (isNovelMode || hasCurrentNovelSource) {
+        if (isNovelMode && hasCurrentNovelSource) {
             Text(
                 text = "已检测到原著正文，将提取角色和场景，按原文顺序逐段拆解为漫画分镜。",
                 color = HuangguoColors.WarningInk,
@@ -132,7 +132,7 @@ internal fun ScriptAiOutlineCard(
             onValueChange = onPremiseChange,
             label = {
                 Text(
-                    if (isNovelMode || hasCurrentNovelSource) {
+                    if (isNovelMode) {
                         "粘贴小说章节正文，按项目画幅生成漫画分镜"
                     } else {
                         "输入故事梗概 / 章节核心剧情"
@@ -169,19 +169,23 @@ internal fun ScriptAiOutlineCard(
                 }
             }
         }
+        val useFaithfulCurrent = isNovelMode && hasCurrentNovelSource
+        val useFaithfulBatch = isNovelMode && !hasCurrentNovelSource && hasAnyNovelSource
         MangoGradientButton(
-            text = if (isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully) {
-                "正在按原著拆解分镜..."
-            } else {
-                "按原著忠实拆解分镜"
+            text = when {
+                isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully -> "正在拆解生成中..."
+                useFaithfulCurrent -> "按原著忠实拆解本章"
+                useFaithfulBatch -> "批量拆解未拆章节(${splitConcurrency}线程)"
+                isNovelMode -> "按章节正文拆解分镜"
+                else -> "AI 生成剧本与分镜"
             },
             enabled = !isGenerating && !isAdaptingFaithfully && !isBatchAdaptingFaithfully,
             onClick = {
                 when {
-                    hasCurrentNovelSource -> {
+                    useFaithfulCurrent -> {
                         currentEpisodeId?.let { onAdaptChapterFaithfully(it, faithfulTargetShots) }
                     }
-                    hasAnyNovelSource -> {
+                    useFaithfulBatch -> {
                         onBatchAdaptChaptersFaithfully(faithfulTargetShots, splitConcurrency)
                     }
                     else -> {
