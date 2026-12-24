@@ -44,6 +44,18 @@ class AgentScopedRoutingBackupTest {
     private val pass = "test-backup-password"
     private val original = LlmModelConfig(modelName = "script-A", apiKey = "test-key-A")
 
+    private fun expectedBoundWorkbenchConfig(slots: AgentModelSlotStore): LlmModelConfig {
+        val director = requireNotNull(slots.resolveProfile(AgentModelSlot.DIRECTOR))
+        return original.copy(
+            providerLabel = director.name.ifBlank { original.providerLabel },
+            baseUrl = director.baseUrl.trim().ifBlank { original.baseUrl },
+            modelName = director.modelName.trim().ifBlank { original.modelName },
+            apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
+            temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
+            providerKindId = director.providerKind.name
+        )
+    }
+
     @Before fun setup() = runBlocking {
         config = SecureConfigStore(ApplicationProvider.getApplicationContext<Context>(), cipher)
         config.clearAllForTest()
@@ -220,7 +232,7 @@ class AgentScopedRoutingBackupTest {
             }
             assertTrue(config.importEncryptedConfigWithReport(backup, pass).getOrThrow().restoredAgent)
             assertEquals(source.registryState.value, target.registryState.value)
-            assertEquals(original, config.getLlmConfig())
+            assertEquals(expectedBoundWorkbenchConfig(target), config.getLlmConfig())
             assertEquals(policy, target.approvalPolicyState.value)
             assertFalse(target.hasApiKey("stale"))
             assertFalse(File(dir, AgentModelSlotStore.REGISTRY_FILE_NAME).readText().contains("test-DIRECTOR"))
@@ -255,7 +267,7 @@ class AgentScopedRoutingBackupTest {
         config.bindAgentSlots(target)
         config.clearAllForTest()
         assertTrue(config.importEncryptedConfigWithReport(legacy, pass).getOrThrow().restoredAgent)
-        assertEquals(original, config.getLlmConfig())
+        assertEquals(expectedBoundWorkbenchConfig(target), config.getLlmConfig())
         assertEquals(policy, target.approvalPolicyState.value)
         assertEquals(policy, AgentModelSlotStore(dir, cipher).loadApprovalPolicy())
         assertEquals(original.apiKey, target.getApiKey(AgentModelSlotStore.ALIAS_SCRIPT_KEY))
@@ -283,7 +295,7 @@ class AgentScopedRoutingBackupTest {
             """{"schemaVersion":3,"includesSecrets":true,"llmConfig":{"modelName":"unexpected"}}""", pass
         )
         assertTrue(config.importEncryptedConfigBytes(malformed, pass).isFailure)
-        assertEquals(original, config.getLlmConfig())
+        assertEquals(expectedBoundWorkbenchConfig(slots), config.getLlmConfig())
         assertEquals(original.apiKey, slots.getApiKey(AgentModelSlotStore.ALIAS_SCRIPT_KEY))
     }
 }
