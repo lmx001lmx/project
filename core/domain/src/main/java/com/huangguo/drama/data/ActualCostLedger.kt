@@ -183,8 +183,8 @@ object ActualCostLedgerAnalyzer {
         var lastTs = Long.MIN_VALUE
 
         for (entry in payments) {
+            val isSucceeded = entry.outcome.equals("SUCCEEDED", ignoreCase = true)
             if (entry.isVisibleCostDetail) {
-                val isSucceeded = entry.outcome.equals("SUCCEEDED", ignoreCase = true)
                 if (isSucceeded) succeeded++ else rejected++
             }
             val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
