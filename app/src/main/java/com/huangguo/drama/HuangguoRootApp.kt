@@ -557,7 +557,11 @@ fun HuangguoRootApp(
                         },
                         onTemplateRefresh = { templateRefreshTick++ },
                         onBack = { navController.popBackStack() },
-                        onGoToModelHub = { modelProjectId = studioId; navigateTopTab(TopTab.MODELS.route) },
+                        onGoToModelHub = {
+                            modelProjectId = studioId
+                            val targetRoute = if (agentEnabled) ROUTE_ROLES else enginesRoute
+                            navController.navigate(targetRoute) { launchSingleTop = true }
+                        },
                         onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
                         onOpenComicStudio = { chapterId, panelId ->
                             scope.launch {

@@ -89,7 +89,7 @@ internal fun StoryboardBatchAndDirectorSection(
                             shotIndex = nextIndex,
                             visualPrompt = "",
                             dialogue = "",
-                            providerId = project.defaultProviderId
+                            providerId = ""
                         )
                     )
                 }

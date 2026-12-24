@@ -144,7 +144,7 @@ fun AgentModelSettingsScreen(
                             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
                         ) {
                             Text(
-                                text = "引擎与备份",
+                                text = "诊断与备份",
                                 color = HuangguoColors.MangoGold,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,

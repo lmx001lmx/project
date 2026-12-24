@@ -12,7 +12,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectGlossaryConfig
-import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -46,7 +45,6 @@ internal fun rememberStudioProjectStatus(
     shots: List<StoryboardShot>,
     chars: List<CharacterAsset>,
     scenes: List<SceneAsset>,
-    wave8ProjectRouting: ProjectModelRoutingConfig,
     studioImageConfig: ImageModelConfig,
     studioLlmConfig: LlmModelConfig,
     ledgerVersion: Long
@@ -66,7 +64,7 @@ internal fun rememberStudioProjectStatus(
             }.getOrDefault(status.lockedShotIds)
         }
     }
-    LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting,
+    LaunchedEffect(projectId, project, eps, shots, chars, scenes,
         studioImageConfig, studioLlmConfig, status.lockedShotIds, ledgerVersion) {
         if (projectId.isNotBlank()) {
             kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.

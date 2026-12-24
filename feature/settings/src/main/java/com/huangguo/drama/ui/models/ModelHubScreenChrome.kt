@@ -57,67 +57,17 @@ internal fun ModelHubHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) TextButton(onClick = onBack) { Text("返回") }
             Text(
-                text = if (onBack == null) "AI 模型引擎中心" else "工作台引擎与诊断",
+                text = "诊断、图床与备份",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold
             )
         }
         Text(
-            text = "全链路体检 · 编剧 LLM / 生图 / 图床 · AES-256-GCM 加密",
+            text = "全链路体检 · 图床配置 · 费用日志 · AES-256-GCM 加密备份",
             color = HuangguoColors.TextMuted,
             fontSize = 11.5.sp
         )
-        val defaultProviderLabel = ImageProviderType.entries
-            .firstOrNull { it.id == activeDefaultProviderId }
-            ?.displayName
-            ?: activeDefaultProviderId.ifBlank { "未指定" }
-        Text(
-            text = "默认生图引擎：$defaultProviderLabel",
-            color = HuangguoColors.TextSecondary,
-            fontSize = 11.5.sp
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        val readinessItems = listOf(
-            Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.isReadyForRemote(), 1),
-            Triple("图床", imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE || imageHostConfig.uploadUrl.isNotBlank(), 1),
-            Triple("编剧", llmConfig.apiKey.isNotBlank(), 2),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            readinessItems.forEach { (label, ready, targetTab) ->
-                val dotColor = if (ready) HuangguoColors.EmeraldDone else HuangguoColors.FlameOrange
-                val pillBg = if (selectedTab == targetTab) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard
-                val pillBorder = if (selectedTab == targetTab) HuangguoColors.MangoGold.copy(alpha = 0.45f) else HuangguoColors.BorderSubtle
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(pillBg)
-                        .border(1.dp, pillBorder, RoundedCornerShape(99.dp))
-                        .clickable { onSelectTab(targetTab) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = label,
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -149,7 +99,7 @@ internal fun ModelHubTabRow(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit
 ) {
-    val tabs = listOf("漫改体检 & 治理", "生图 & 图床", "编剧 & 日志")
+    val tabs = listOf("漫改体检 & 治理", "图床配置", "费用 & 日志")
     TabRow(
         selectedTabIndex = selectedTab,
         containerColor = HuangguoColors.SurfaceDark,

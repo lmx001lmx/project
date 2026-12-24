@@ -1301,17 +1301,11 @@ class DramaRepository(
 
 
     suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
-        val globalCfg = configStore.getLlmConfig()
-        val overrideModel = withContext(Dispatchers.IO) {
-            projectModelRoutingStore.getRouting(projectId)?.llmModelName?.trim().orEmpty()
-        }
-        return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
+        return configStore.getLlmConfig()
     }
 
     suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
-        val globalCfg = configStore.getImageConfig()
-        val routing = withContext(Dispatchers.IO) { projectModelRoutingStore.getRouting(projectId) }
-        return routing?.resolveImage(globalCfg) ?: globalCfg
+        return configStore.getImageConfig()
     }
 
     suspend fun generateScriptAndStoryboard(

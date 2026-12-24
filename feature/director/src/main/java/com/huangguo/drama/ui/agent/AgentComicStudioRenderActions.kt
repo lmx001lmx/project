@@ -290,7 +290,7 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
                     est,
                     ch
                 ) {
-                    check(repository.resolveImageConfigForProject(pid) == config) { "绘图模型已变化，请重新核对模型设置" }
+                    check(repository.resolveImageConfigForProject(pid).sameBillingRoute(config)) { "绘图模型已变化，请重新核对模型设置" }
                     progress("正在重试第 ${ch.chapterNumber} 话 ${targetIds.size} 格实际失败分格…")
                     pipeline.renderChapterPanels(
                         projectId = pid,

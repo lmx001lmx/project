@@ -260,6 +260,10 @@ internal fun AgentComicRuntime.onAssetPickerResult(pickedUri: Uri?) {
             targetFile.delete()
             null
         }
+        if (!isCurrent()) {
+            targetFile.delete()
+            return@launch
+        }
         if (savedPath != null) {
             cb(savedPath)
             Toast.makeText(context, "已载入视觉参考图片", Toast.LENGTH_SHORT).show()

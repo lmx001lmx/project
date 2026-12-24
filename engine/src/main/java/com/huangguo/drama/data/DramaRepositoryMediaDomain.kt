@@ -12,6 +12,7 @@ import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
@@ -51,6 +52,9 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
     val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
     val imgCfg = resolveImageConfigForProject(project.id)
     verifyMediaPlanImage(imgCfg)
+    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
+    }
     val turnaroundCharacterIds = getTurnaroundCharacterIds(project.id)
     val styleControls = getProjectStyleControls(project.id)
     val glossary = withContext(Dispatchers.IO) { getProjectGlossary(project.id) }
@@ -95,7 +99,11 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         customNegativePrompt = glossary.customNegativePrompt
     )
     val hostCfg = configStore.getImageHostConfig()
-    val activeUploader = imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
+    val activeUploader = if (imgCfg.usesLocalAssetUpload()) {
+        null
+    } else {
+        imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
+    }
     val refUrls = buildList {
         for (ch in chars.filter { it.id in shot.characterIds }) {
             val variant = resolvedVariantsByCharId[ch.id]
@@ -136,23 +144,44 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                 add(resolvedRef)
             }
         }
-        scene?.referenceImageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        val sceneRemoteRef = scene?.referenceImageUrl?.trim().orEmpty()
+        if (sceneRemoteRef.isNotBlank()) {
+            add(sceneRemoteRef)
+        } else {
+            val sceneLocalFile = scene?.localImagePath?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            if (sceneLocalFile != null) {
+                val resolvedSceneRef = if (activeUploader != null) {
+                    runSuspendCatching { activeUploader.uploadImage(hostCfg, sceneLocalFile) }
+                        .getOrDefault("")
+                        .ifBlank { sceneLocalFile.absolutePath }
+                } else {
+                    sceneLocalFile.absolutePath
+                }
+                if (resolvedSceneRef.isNotBlank()) {
+                    add(resolvedSceneRef)
+                }
+            }
+        }
         styleControls.moodboardUrl.trim().takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }?.let { add(it) }
     }.distinct()
     val estImageCost = estimateImageCallCostCny(imgCfg)
-    val generated = withMediaBudgetReservation(
-        projectId = project.id,
-        estimatedCostCny = estImageCost,
-        stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
-        beforeDispatch = {
-            verifyMediaPlanImage(imgCfg)
-            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                "分镜已变化或锁定，已取消关键帧生成"
+    val generated = try {
+        withMediaBudgetReservation(
+            projectId = project.id,
+            estimatedCostCny = estImageCost,
+            stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
+            beforeDispatch = {
+                verifyMediaPlanImage(imgCfg)
+                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                    "分镜已变化或锁定，已取消关键帧生成"
+                }
             }
-        }
-    ) { charge ->
+        ) { charge ->
         val result = svc.generateKeyframe(
             config = imgCfg,
             prompt = prompt,
@@ -188,14 +217,26 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             )
         }
         result
-    }
-    var publicUrl = generated.remoteUrl
-    if (publicUrl.isBlank()) {
-        val hostCfg = configStore.getImageHostConfig()
-        val uploader = imageHostUploader
-        if (isImageHostReady(hostCfg) && uploader != null) {
-            publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, generated.localFile) }.getOrDefault("")
         }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (err: Throwable) {
+        withContext(NonCancellable) {
+            runCatching {
+                val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+                if (latest != null && latest == shot && !isShotLocked(shotId) && !latest.hasActiveShotWork()) {
+                    dao.upsertShot(
+                        latest.copy(
+                            status = ShotStatus.FAILED,
+                            progressPercent = 0,
+                            errorMessage = err.message.orEmpty().ifBlank { "分镜生图失败" }.take(240),
+                            updatedAt = System.currentTimeMillis()
+                        ).toEntity()
+                    )
+                }
+            }
+        }
+        throw err
     }
     saveProducedMedia(generated.localFile, "分镜 $shotId 已删除或变更，已放弃写入关键帧结果") {
         val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
@@ -203,6 +244,9 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         if (latest != shot || isShotLocked(shotId) || latest.hasActiveShotWork()) return@saveProducedMedia null
         val updated = latest.copy(
             keyframeLocalPath = generated.localFile.absolutePath,
+            status = ShotStatus.COMPLETED,
+            progressPercent = 100,
+            errorMessage = "",
             updatedAt = System.currentTimeMillis()
         ).invalidateChangedMedia(latest)
         dao.invalidateEpisodeExport(latest.episodeId)

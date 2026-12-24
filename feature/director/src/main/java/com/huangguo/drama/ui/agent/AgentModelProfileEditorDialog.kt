@@ -105,7 +105,7 @@ internal fun AgentModelProfileEditorDialog(
     val hasStoredKey = sameConnection && seedHasKey
     var apiKeyInput by editorMemory.keyFor(editorId, providerKind.name, connection.second)
     var showApiKey by rememberSaveable(editorId) { mutableStateOf(false) }
-    var clearedExistingKey by rememberSaveable(editorId, connection) { mutableStateOf(false) }
+    var clearedExistingKey by rememberSaveable(editorId) { mutableStateOf(false) }
 
     var thinkingEnabled by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEnabled ?: false) }
     var thinkingEffort by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
@@ -125,6 +125,24 @@ internal fun AgentModelProfileEditorDialog(
     }
     var maxConsecutiveFailuresText by rememberSaveable(editorId) {
         mutableStateOf(seed?.maxConsecutiveFailures?.toString().orEmpty())
+    }
+    var imageSizeText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageSize.orEmpty())
+    }
+    var imageUseEditsDirectUpload by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageUseEditsDirectUpload ?: false)
+    }
+    var imageUseImageArray by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageUseImageArray ?: false)
+    }
+    var imageMaxReferenceImagesText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageMaxReferenceImages?.toString().orEmpty())
+    }
+    var comfyUiWorkflowJsonText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.comfyUiWorkflowJson.orEmpty())
+    }
+    var imageCostPerCallCnyText by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }?.toString().orEmpty())
     }
     var showAdvanced by rememberSaveable(editorId) { mutableStateOf(false) }
     var providerMenuExpanded by rememberSaveable(editorId) { mutableStateOf(false) }
@@ -183,6 +201,13 @@ internal fun AgentModelProfileEditorDialog(
     val isMaxConsecutiveFailuresOutOfRange = showImageRetryField && maxConsecutiveFailuresText.isNotBlank() &&
         (parsedMaxConsecutiveFailures == null ||
             parsedMaxConsecutiveFailures !in 1..ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+    val parsedMaxRefImages = imageMaxReferenceImagesText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+    val isMaxRefImagesOutOfRange = showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
+        imageUseEditsDirectUpload && imageMaxReferenceImagesText.isNotBlank() &&
+        (parsedMaxRefImages == null || parsedMaxRefImages !in 0..ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+    val parsedImageCostPerCall = imageCostPerCallCnyText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    val isImageCostOutOfRange = showImageRetryField && imageCostPerCallCnyText.isNotBlank() &&
+        (parsedImageCostPerCall == null || !parsedImageCostPerCall.isFinite() || parsedImageCostPerCall < 0.0)
 
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
@@ -195,7 +220,9 @@ internal fun AgentModelProfileEditorDialog(
         !isMaxTokensOutOfRange &&
         !isManualCompactionInvalid &&
         !isMaxRetriesOutOfRange &&
-        !isMaxConsecutiveFailuresOutOfRange
+        !isMaxConsecutiveFailuresOutOfRange &&
+        !isMaxRefImagesOutOfRange &&
+        !isImageCostOutOfRange
 
     val effectiveAlias = rememberSaveable(editorId, connection) {
         seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
@@ -713,6 +740,87 @@ internal fun AgentModelProfileEditorDialog(
                                     },
                                     modifier = Modifier.fillMaxWidth().testTag("agentImageMaxConsecutiveFailuresInput")
                                 )
+                                OutlinedTextField(
+                                    value = imageSizeText,
+                                    onValueChange = { imageSizeText = it },
+                                    label = { Text("默认出图分辨率（如 960x1280，留空沿用默认）") },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = imageCostPerCallCnyText,
+                                    onValueChange = { imageCostPerCallCnyText = it },
+                                    label = { Text("单次生图估算费用（元，留空沿用默认）") },
+                                    singleLine = true,
+                                    isError = isImageCostOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = fieldColors,
+                                    supportingText = {
+                                        if (isImageCostOutOfRange) Text("请输入大于等于 0 的数字")
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("使用 /images/edits 表单直传参考图", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Text("无需外部图床，直接以 multipart 上传本地参考图", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                        }
+                                        Switch(
+                                            checked = imageUseEditsDirectUpload,
+                                            onCheckedChange = {
+                                                imageUseEditsDirectUpload = it
+                                                if (it) imageUseImageArray = false
+                                            }
+                                        )
+                                    }
+                                    if (imageUseEditsDirectUpload) {
+                                        OutlinedTextField(
+                                            value = imageMaxReferenceImagesText,
+                                            onValueChange = { imageMaxReferenceImagesText = it },
+                                            label = { Text("直传参考图上限 (0-${ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT})") },
+                                            singleLine = true,
+                                            isError = isMaxRefImagesOutOfRange,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            colors = fieldColors,
+                                            supportingText = {
+                                                if (isMaxRefImagesOutOfRange) Text("请输入 0-${ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT} 的整数")
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("参考图使用 image[] 数组格式", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                Text("仅适用于要求 image 数组字段的 OpenAI 兼容文生图网关", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                            }
+                                            Switch(
+                                                checked = imageUseImageArray,
+                                                onCheckedChange = { imageUseImageArray = it }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (providerKind == AgentProviderKind.COMFYUI) {
+                                    OutlinedTextField(
+                                        value = comfyUiWorkflowJsonText,
+                                        onValueChange = { comfyUiWorkflowJsonText = it },
+                                        label = { Text("ComfyUI 自定义工作流 JSON（留空使用内置模板）") },
+                                        minLines = 3,
+                                        maxLines = 6,
+                                        colors = fieldColors,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -759,6 +867,36 @@ internal fun AgentModelProfileEditorDialog(
                                     parsedMaxConsecutiveFailures?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
                                 } else {
                                     seed?.maxConsecutiveFailures
+                                },
+                                imageSize = if (showImageRetryField) {
+                                    imageSizeText.trim().takeIf { it.isNotEmpty() }
+                                } else {
+                                    seed?.imageSize
+                                },
+                                imageUseImageArray = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    !imageUseEditsDirectUpload && imageUseImageArray
+                                } else {
+                                    seed?.imageUseImageArray
+                                },
+                                imageUseEditsDirectUpload = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    imageUseEditsDirectUpload
+                                } else {
+                                    seed?.imageUseEditsDirectUpload
+                                },
+                                imageMaxReferenceImages = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageUseEditsDirectUpload) {
+                                    parsedMaxRefImages?.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+                                } else {
+                                    seed?.imageMaxReferenceImages
+                                },
+                                comfyUiWorkflowJson = if (showImageRetryField && providerKind == AgentProviderKind.COMFYUI) {
+                                    comfyUiWorkflowJsonText.trim().takeIf { it.isNotEmpty() }
+                                } else {
+                                    seed?.comfyUiWorkflowJson
+                                },
+                                imageCostPerCallCny = if (showImageRetryField) {
+                                    parsedImageCostPerCall?.takeIf { it.isFinite() && it >= 0.0 }
+                                } else {
+                                    seed?.imageCostPerCallCny
                                 }
                             )
                             val keyToSave = when {

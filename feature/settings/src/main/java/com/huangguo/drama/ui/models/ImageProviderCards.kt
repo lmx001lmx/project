@@ -48,21 +48,27 @@ internal fun ImageAndHostTab(
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
     onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null,
-    onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null
+    onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null,
+    onOpenModelRoles: (() -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "image_model_card") {
-            ImageModelConfigCard(
-                draftMemory = draftMemory,
-                imageConfig = imageConfig,
-                onSaveImage = onSaveImage,
-                onNotice = onNotice,
-                onProbeImageConnectivity = onProbeImageConnectivity
-            )
+        item(key = "shared_image_model_card") {
+            Wave8StudioCard {
+                Text(
+                    text = "绘图模型已统一收口到“模型与密钥 -> 导演与模型分工”，此处仅保留参考图上传所需的图床配置。",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                if (onOpenModelRoles != null) {
+                    androidx.compose.material3.TextButton(onClick = onOpenModelRoles) {
+                        Text("打开导演与模型分工")
+                    }
+                }
+            }
         }
         item(key = "image_host_card") {
             ImageHostConfigCard(

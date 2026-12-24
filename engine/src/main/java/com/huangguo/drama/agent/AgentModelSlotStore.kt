@@ -583,8 +583,8 @@ class AgentModelSlotStore(
                     return@withLock registry
                 }
 
-                val llmCfg = secureConfigStore.getLlmConfig()
-                val imageCfg = secureConfigStore.getImageConfig()
+                val llmCfg = secureConfigStore.getLegacyLlmConfig()
+                val imageCfg = secureConfigStore.getLegacyImageConfig()
 
                 val directorProfile = AgentModelProfile(
                     id = "profile_director_default",
@@ -770,7 +770,7 @@ class AgentModelSlotStore(
         val registry = _registryState.value.withCompatibleAssignments()
         val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
         val script = scriptProfile?.let {
-            val existingLlm = secureConfigStore.getLlmConfig()
+            val existingLlm = secureConfigStore.getLegacyLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
             val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl, existingLlm.providerKindId)
             val resolvedKey = resolveLegacySyncApiKey(
@@ -792,7 +792,7 @@ class AgentModelSlotStore(
 
         val imageProfile = registry.profileFor(AgentModelSlot.IMAGE)
         val image = imageProfile?.let {
-            val existingImg = secureConfigStore.getImageConfig()
+            val existingImg = secureConfigStore.getLegacyImageConfig()
             val targetType = toLegacyImageProviderType(imageProfile.providerKind)
             val targetBaseUrl = imageProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
             val existingBaseUrl = existingImg.baseUrl.trim().ifBlank { existingImg.providerType.defaultBaseUrl }
@@ -807,11 +807,25 @@ class AgentModelSlotStore(
                     existingApiKey = if (inheritMatchingKeys) existingImg.apiKey else ""
                 )
             }
+            val directUpload = imageProfile.imageUseEditsDirectUpload ?: existingImg.useEditsDirectUpload
+            val imageArray = imageProfile.imageUseImageArray ?: existingImg.useImageArray
+            val maxRefs = (imageProfile.imageMaxReferenceImages ?: existingImg.maxReferenceImages)
+                .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+            val mergedComfy = existingImg.comfyUi.copy(
+                workflowJson = imageProfile.comfyUiWorkflowJson ?: existingImg.comfyUi.workflowJson,
+                costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
+                    ?: existingImg.comfyUi.costPerCallCny
+            )
             existingImg.copy(
                 providerType = targetType,
                 baseUrl = targetBaseUrl,
                 modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
                 apiKey = resolvedKey,
+                size = imageProfile.imageSize?.trim()?.takeIf { it.isNotBlank() } ?: existingImg.size,
+                useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
+                useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
+                maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT,
+                comfyUi = mergedComfy,
                 maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                     ?: existingImg.effectiveMaxRetries(),
                 maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
@@ -861,7 +875,7 @@ class AgentModelSlotStore(
         }
         if (corrupted || existingSecrets[visionAlias].orEmpty().isNotBlank()) return
 
-        val llmCfg = secureConfigStore.getLlmConfig()
+        val llmCfg = secureConfigStore.getLegacyLlmConfig()
         if (llmCfg.apiKey.isBlank()) return
         val normalizedVisionBase = normalizeBaseUrl(visionProfile.baseUrl)
         val normalizedLlmBase = normalizeBaseUrl(llmCfg.baseUrl)

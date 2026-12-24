@@ -3,7 +3,6 @@ package com.huangguo.drama
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -90,16 +89,9 @@ internal fun ProjectLibraryRoute(
         scope.launch {
             try {
                 val created = repository.createProject(title, genre, logline, style, "", aspectRatio = ratio)
-                var stage = "生图服务保存"
                 runCatchingCancellable {
-                    if (providerId.isNotBlank()) withContext(Dispatchers.IO) {
-                        repository.projectModelRoutingStore.saveRouting(
-                            ProjectModelRoutingConfig(projectId = created.id, imageProviderId = providerId)
-                        )
-                    }
-                    stage = "首次剧本生成"
                     repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
-                }.onFailure { backgroundNotice = "《${created.title}》已创建，${stage}失败：${it.message ?: "请在本项目重试"}" }
+                }.onFailure { backgroundNotice = "《${created.title}》已创建，首次剧本生成失败：${it.message ?: "请在本项目重试"}" }
                 onOpenProject(created.id)
             } catch (e: CancellationException) {
                 throw e

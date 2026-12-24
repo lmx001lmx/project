@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.StoryboardUndoRedoManager
 import com.huangguo.drama.data.autoBindMissingCharactersFromFidelity
@@ -121,12 +120,7 @@ internal fun StudioRouteContent(
     }
     var showWave8GlobalSearch by rememberSaveable(projectId) { mutableStateOf(false) }
     var wave8RewriteShotId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
-    var showWave8ModelRouting by rememberSaveable(projectId) { mutableStateOf(false) }
     var wave8JumpTarget by remember(projectId) { mutableStateOf<Pair<String, String>?>(null) }
-    var wave8ProjectRouting by remember(projectId) {
-        mutableStateOf(ProjectModelRoutingConfig(projectId = projectId))
-    }
-    var routingHealthError by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
     var reviewNotesByShotId by remember(projectId) {
         mutableStateOf<Map<String, List<ShotReviewNote>>>(emptyMap())
     }
@@ -136,29 +130,13 @@ internal fun StudioRouteContent(
 
     LaunchedEffect(projectId) {
         if (projectId.isNotBlank()) {
-            routingHealthError = null
-            val loadedRoutingResult = withContext(Dispatchers.IO) {
-                runCatchingCancellable {
-                    repository.projectModelRoutingStore.getEffectiveRouting(projectId)
-                }
-            }
             val loadedEpisodeId = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
                     repository.getLastActiveEpisodeId(projectId)
                 }.getOrNull()
             }
-            wave8ProjectRouting = loadedRoutingResult.getOrElse {
-                ProjectModelRoutingConfig(projectId = projectId)
-            }
-            loadedRoutingResult.exceptionOrNull()?.let { err ->
-                val message = err.message ?: "项目模型路由文件已损坏，请修复或清除覆盖"
-                routingHealthError = message
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            }
             initialEpisodeId = loadedEpisodeId
         } else {
-            routingHealthError = null
-            wave8ProjectRouting = ProjectModelRoutingConfig(projectId = projectId)
             initialEpisodeId = null
         }
     }
@@ -186,7 +164,7 @@ internal fun StudioRouteContent(
         shots = shots,
         chars = chars,
         scenes = scenes,
-        wave8ProjectRouting = wave8ProjectRouting,
+
         studioImageConfig = studioImageConfig,
         studioLlmConfig = studioLlmConfig,
         ledgerVersion = ledgerVersion,
@@ -204,6 +182,8 @@ internal fun StudioRouteContent(
         val assetPreview = status.unusedProjectAssets
         ProjectStudioScreen(
             project = activeProj,
+            activeImageProviderLabel = studioImageConfig.providerType.displayName,
+            activeImageModelName = studioImageConfig.modelName,
             characters = chars,
             episodes = eps,
             allShots = shots,
@@ -299,12 +279,20 @@ internal fun StudioRouteContent(
             },
             onBatchGenerateEpisode = { epId ->
                 val epShots = shots.filter { it.episodeId == epId && it.id !in status.lockedShotIds }
-                val targets = epShots.filter { it.keyframeLocalPath.isBlank() }.ifEmpty { epShots }
+                val targets = epShots.filter {
+                    it.status != ShotStatus.COMPLETED || it.keyframeLocalPath.isBlank()
+                }.ifEmpty { epShots }
                 val result = repository.batchGenerateShotKeyframes(targets.map { it.id })
                 if (result.stoppedAfterConsecutiveFailures) {
+                    val reason = result.lastError?.message?.takeIf { it.isNotBlank() }?.let { " 最近错误：$it" }.orEmpty()
                     throw IllegalStateException(
                         "连续生图失败达到 ${result.failureThreshold} 次，" +
-                            "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。"
+                            "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。$reason"
+                    )
+                }
+                if (result.successCount == 0 && result.failureCount > 0 && result.lastError != null) {
+                    throw IllegalStateException(
+                        "共 ${result.failureCount} 镜失败：${result.lastError.message ?: "请检查绘图模型配置与网络"}"
                     )
                 }
                 result.successCount to result.failureCount
@@ -496,12 +484,9 @@ internal fun StudioRouteContent(
                 allShotsProvider = { shots },
                 onOpenGlobalSearch = { showWave8GlobalSearch = true },
                 onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
-                onOpenProjectModelRouting = { showWave8ModelRouting = true },
             ),
-            projectRoutingConfig = wave8ProjectRouting,
             imageMaxConcurrency = studioImageConfig.effectiveMaxConcurrency(),
             imageMaxConsecutiveFailures = studioImageConfig.effectiveMaxConsecutiveFailures(),
-            isRoutingCorrupted = routingHealthError != null,
             jumpToEpisodeAndShot = wave8JumpTarget,
             onConsumedJumpTarget = { wave8JumpTarget = null },
             onEnqueueBackgroundBatchAdapt = { projId, episodeIds, targetShotCount ->
@@ -614,14 +599,6 @@ internal fun StudioRouteContent(
             rewriteTargetShotId = wave8RewriteShotId,
             onDismissSingleShotRewrite = { wave8RewriteShotId = null },
             onRewriteApplied = { episodeState.undoVersion++ },
-            showModelRouting = showWave8ModelRouting,
-            projectRoutingConfig = wave8ProjectRouting,
-            routingCorruptionNotice = routingHealthError,
-            onProjectRoutingUpdated = { updated ->
-                routingHealthError = null
-                wave8ProjectRouting = updated
-            },
-            onDismissModelRouting = { showWave8ModelRouting = false },
             reviewNotesByShotId = reviewNotesByShotId,
             onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
         )

@@ -1036,15 +1036,9 @@ class ImageGenerationService(
 
     private fun openAiImagesEndpoint(normalizedBase: String, leaf: String): String {
         val cleanBase = normalizedBase.trimEnd('/')
-        val generationSuffix = "/images/generations"
-        val editSuffix = "/images/edits"
-        val root = when {
-            cleanBase.endsWith(generationSuffix, ignoreCase = true) ->
-                cleanBase.dropLast(generationSuffix.length)
-            cleanBase.endsWith(editSuffix, ignoreCase = true) ->
-                cleanBase.dropLast(editSuffix.length)
-            else -> cleanBase
-        }
+        val strippedSuffixes = listOf("/images/generations", "/images/edits", "/chat/completions", "/responses")
+        val matched = strippedSuffixes.firstOrNull { cleanBase.endsWith(it, ignoreCase = true) }
+        val root = if (matched != null) cleanBase.dropLast(matched.length).trimEnd('/') else cleanBase
         return "$root/images/$leaf"
     }
 
@@ -1187,7 +1181,10 @@ class ImageGenerationService(
                 resp.body
             )
         val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
-        if (imageUrl.isNotBlank()) {
+        val inlineDataUri = imageUrl.takeIf {
+            it.startsWith("data:", ignoreCase = true) && it.contains("base64,", ignoreCase = true)
+        }
+        if (imageUrl.isNotBlank() && inlineDataUri == null) {
             downloadImageToFile(imageUrl, outputFile, maxDownloadRetries)
             return GeneratedKeyframeResult(
                 localFile = outputFile,
@@ -1195,7 +1192,7 @@ class ImageGenerationService(
                 usedRemote = true
             )
         }
-        val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
+        val b64Json = inlineDataUri ?: JsonPathExtractor.extractString(respJson, "data[0].b64_json")
         if (b64Json.isNotBlank()) {
             val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
             val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
@@ -1344,12 +1341,16 @@ class ImageGenerationService(
         val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
         val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
         val remoteRefUrls = if (config.useEditsDirectUpload) emptyList() else filterRemoteReferenceUrls(referenceImageUrls)
-        fun buildOpenAiImgBody(includeRefs: Boolean, includeMultiRefArray: Boolean = true): String = buildJsonObject {
+        fun buildOpenAiImgBody(
+            includeRefs: Boolean,
+            includeMultiRefArray: Boolean = true,
+            includeSeed: Boolean = true
+        ): String = buildJsonObject {
             put("model", model)
             put("prompt", prompt)
             put("size", size)
             put("n", 1)
-            if (seed != null && !config.useEditsDirectUpload) {
+            if (includeSeed && seed != null && !config.useEditsDirectUpload) {
                 put("seed", seed)
             }
             if (includeRefs && remoteRefUrls.isNotEmpty()) {
@@ -1382,7 +1383,8 @@ class ImageGenerationService(
         }
         if ((comicStaging || strictReferences || (config.useImageArray && remoteRefUrls.size > 1)) &&
             remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
-            throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
+            val detail = support.extractErrorMessage(resp).takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+            throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸$detail", resp.body)
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
@@ -1397,11 +1399,28 @@ class ImageGenerationService(
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
+        if (!resp.isSuccessful && seed != null && !config.useEditsDirectUpload && resp.code in listOf(400, 422)) {
+            resp = try {
+                postOpenAiImageWithRetry(
+                    endpoint,
+                    buildOpenAiImgBody(
+                        includeRefs = remoteRefUrls.isNotEmpty(),
+                        includeMultiRefArray = remoteRefUrls.size > 1,
+                        includeSeed = false
+                    ),
+                    headers,
+                    retryBudget = retryBudget,
+                    providerId = providerId
+                )
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
+            }
+        }
         if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             resp = try {
                 postOpenAiImageWithRetry(
                     endpoint,
-                    buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false),
+                    buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false, includeSeed = false),
                     headers,
                     retryBudget = retryBudget,
                     providerId = providerId
@@ -1484,7 +1503,8 @@ class ImageGenerationService(
             throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
         }
         if ((comicStaging || strictReferences) && remoteRefUrls.isNotEmpty() && submitResp.code in listOf(400, 422)) {
-            throw AdapterException(submitResp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
+            val detail = support.extractErrorMessage(submitResp).takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+            throw AdapterException(submitResp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸$detail", redactSensitiveText(submitResp.body))
         }
         if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
             submitResp = try {
@@ -2341,6 +2361,8 @@ class ImageHostUploader(
         val request = try {
             Request.Builder()
                 .url(uploadUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "text/plain, */*;q=0.8")
                 .post(multipartBody)
                 .build()
         } catch (e: IllegalArgumentException) {
@@ -2349,9 +2371,10 @@ class ImageHostUploader(
 
         return executeUploadCall(request, config.apiKey, uploadProviderId(uploadUrl)) { resp, raw ->
             if (!resp.isSuccessful) {
+                val hint = if (resp.code == 403) "（可在「导演与模型分工 → 绘图模型」开启「参考图直传 /images/edits」或更换自定义图床）" else ""
                 throw AdapterException(
                     resp.code,
-                    "免配置图床上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
+                    "免配置图床上传失败 HTTP ${resp.code}$hint: ${redactSensitiveText(raw).take(240)}",
                     redactSensitiveText(raw)
                 )
             }

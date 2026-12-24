@@ -68,7 +68,7 @@ fun Wave8EncryptedBackupCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "使用口令加密备份工作台模型、图床、密钥和默认路由，以及 Agent 模型库、四槽绑定、独立密钥和角色定妆确认设置。恢复会替换备份中包含的配置。旧版备份保留本机 Agent 设置。备份不含项目数据和项目专属路由。",
+                    text = "使用口令加密备份工作台模型、图床、密钥和默认路由，以及 Agent 模型库、四槽绑定、独立密钥和角色定妆确认设置。恢复会替换备份中包含的配置。旧版备份保留本机 Agent 设置。备份不含项目数据。",
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.5.sp
                 )

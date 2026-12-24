@@ -98,11 +98,8 @@ internal fun ProjectStudioTopChrome(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val defaultBadge = com.huangguo.drama.domain.model.ImageProviderType.entries
-                .firstOrNull { it.id == project.defaultProviderId }?.displayName
-                ?: project.defaultProviderId
             Text(
-                text = "${project.genre.label} · ${ComicAspectRatio.fromRatio(project.aspectRatio).displayName} · $defaultBadge",
+                text = "${project.genre.label} · ${ComicAspectRatio.fromRatio(project.aspectRatio).displayName}",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1
@@ -152,12 +149,6 @@ internal fun ProjectStudioTopChrome(
                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
                 .clickable { onOpenGlobalSearch() }
                 .padding(horizontal = 8.dp, vertical = 6.dp)
-        )
-        ProjectRoutingStatusBadge(
-            routingConfig = projectRoutingConfig,
-            onClick = onOpenProjectModelRouting,
-            modifier = Modifier.padding(end = 6.dp),
-            isCorrupted = isRoutingCorrupted
         )
         Text(
             text = "模型设置",

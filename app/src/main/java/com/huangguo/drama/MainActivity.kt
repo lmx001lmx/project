@@ -19,8 +19,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.huangguo.drama.comic.ComicLink
 import com.huangguo.drama.ui.theme.HuangguoTheme
 
@@ -209,18 +212,34 @@ class MainActivity : ComponentActivity() {
         val uri = extractExternalImportUri(intent)
         val text = if (uri == null) sharedText(intent) else null
         if (text != null) {
-            receiveImportGeneration++
+            val generation = ++receiveImportGeneration
             receiveImportJob?.cancel()
             receivingExternalUri = null
-            val savedKey = runCatching { sharedTextStore.save(text) }.getOrElse { error ->
-                Toast.makeText(this, error.message ?: "分享文本保存失败，请重试", Toast.LENGTH_LONG).show()
-                return
+            val oldKey = pendingSharedTextKey
+            receiveImportJob = lifecycleScope.launch {
+                val savedKey = try {
+                    withContext(Dispatchers.IO) {
+                        val key = sharedTextStore.save(text)
+                        sharedTextStore.remove(oldKey)
+                        key
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Exception) {
+                    if (generation == receiveImportGeneration) {
+                        Toast.makeText(this@MainActivity, error.message ?: "分享文本保存失败，请重试", Toast.LENGTH_LONG).show()
+                    }
+                    return@launch
+                }
+                if (generation != receiveImportGeneration) {
+                    withContext(Dispatchers.IO) { runCatching { sharedTextStore.remove(savedKey) } }
+                    return@launch
+                }
+                pendingSharedTextKey = savedKey
+                pendingExternalUri?.let { pendingExternalQueue.addFirst(it) }
+                pendingExternalUri = null
+                pendingSharedText = text
             }
-            sharedTextStore.remove(pendingSharedTextKey)
-            pendingSharedTextKey = savedKey
-            pendingExternalUri?.let { pendingExternalQueue.addFirst(it) }
-            pendingExternalUri = null
-            pendingSharedText = text
         } else if (uri != null) {
             sharedTextStore.remove(pendingSharedTextKey)
             pendingSharedTextKey = null

@@ -18,6 +18,7 @@ import com.huangguo.drama.agent.AgentConfigBackup
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -33,7 +34,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -243,23 +246,57 @@ class SecureConfigStore(
             val fallback = decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
             val (slots, registry) = slotBinding ?: return@combine fallback
             val director = registry.profileFor(AgentModelSlot.DIRECTOR) ?: return@combine fallback
+            val trimmedBaseUrl = director.baseUrl.trim()
+            if (trimmedBaseUrl.isBlank()) return@combine fallback
             fallback.copy(
                 providerLabel = director.name.ifBlank { fallback.providerLabel },
-                baseUrl = director.baseUrl.trim().ifBlank { fallback.baseUrl },
+                baseUrl = trimmedBaseUrl,
                 modelName = director.modelName.trim().ifBlank { fallback.modelName },
                 apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
                 temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
                 providerKindId = director.providerKind.name
             )
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     val imageConfigFlow: Flow<ImageModelConfig> = combine(safeDataFlow, boundAgentRegistryFlow) { prefs, slotBinding ->
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         val fallback = decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
         if (execution != null) return@combine execution.selectedImage
-        val imageProfile = slotBinding?.second?.profileFor(AgentModelSlot.IMAGE) ?: return@combine fallback
+        val (slots, registry) = slotBinding ?: return@combine fallback
+        val imageProfile = registry.profileFor(AgentModelSlot.IMAGE) ?: return@combine fallback
+        val targetType = when (imageProfile.providerKind) {
+            AgentProviderKind.LOCAL_BUILTIN -> ImageProviderType.LOCAL_KEYFRAME
+            AgentProviderKind.DASHSCOPE_WANX -> ImageProviderType.DASHSCOPE_WANX_IMG
+            AgentProviderKind.COMFYUI -> ImageProviderType.COMFYUI
+            else -> ImageProviderType.OPENAI_COMPAT
+        }
+        val targetBaseUrl = imageProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
+        val resolvedKey = when {
+            targetType == ImageProviderType.LOCAL_KEYFRAME -> ""
+            imageProfile.requiresApiKey || imageProfile.providerKind == AgentProviderKind.COMFYUI ->
+                slots.getApiKey(imageProfile.apiKeyAlias)
+            else -> ""
+        }
+        val directUpload = imageProfile.imageUseEditsDirectUpload ?: fallback.useEditsDirectUpload
+        val imageArray = imageProfile.imageUseImageArray ?: fallback.useImageArray
+        val maxRefs = (imageProfile.imageMaxReferenceImages ?: fallback.maxReferenceImages)
+            .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+        val mergedComfy = fallback.comfyUi.copy(
+            workflowJson = imageProfile.comfyUiWorkflowJson ?: fallback.comfyUi.workflowJson,
+            costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
+                ?: fallback.comfyUi.costPerCallCny
+        )
         fallback.copy(
+            providerType = targetType,
+            baseUrl = targetBaseUrl,
+            modelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel },
+            apiKey = resolvedKey,
+            size = imageProfile.imageSize?.trim()?.takeIf { it.isNotBlank() } ?: fallback.size,
+            useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
+            useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
+            maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT,
+            comfyUi = mergedComfy,
             maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                 ?: fallback.effectiveMaxRetries(),
             maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
@@ -267,7 +304,7 @@ class SecureConfigStore(
                 ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
                 ?: fallback.effectiveMaxConsecutiveFailures()
         )
-    }
+    }.flowOn(Dispatchers.IO)
 
 
 
@@ -415,13 +452,25 @@ class SecureConfigStore(
         }
     }
 
-    suspend fun getLlmConfig(): LlmModelConfig = llmConfigFlow.first()
+    suspend fun getLlmConfig(): LlmModelConfig {
+        agentSlots?.awaitBootstrap()
+        return llmConfigFlow.first()
+    }
+
+    internal suspend fun getLegacyLlmConfig(): LlmModelConfig =
+        decodeOrDefault(safeDataFlow.first()[llmConfigKey], LlmModelConfig())
 
     suspend fun saveLlmConfig(config: LlmModelConfig) {
         saveEncryptedConfigInternal(llmConfigKey, config, allowOverwriteInvalidated = false)
     }
 
-    suspend fun getImageConfig(): ImageModelConfig = imageConfigFlow.first()
+    suspend fun getImageConfig(): ImageModelConfig {
+        agentSlots?.awaitBootstrap()
+        return imageConfigFlow.first()
+    }
+
+    internal suspend fun getLegacyImageConfig(): ImageModelConfig =
+        decodeOrDefault(safeDataFlow.first()[imageConfigKey], ImageModelConfig())
 
     suspend fun saveImageConfig(config: ImageModelConfig, syncToAgentSlots: Boolean = true) {
         val normalized = config.copy(

@@ -362,6 +362,9 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
         val requested = appearanceOverride?.let { character.copy(appearancePrompt = it) } ?: character
         val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
+        if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+            error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
+        }
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
         val pack = sharedStyle(project.id)
@@ -385,7 +388,7 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
             )
         }
         var publicUrl = res.remoteUrl
-        if (publicUrl.isBlank()) {
+        if (publicUrl.isBlank() && !imgCfg.usesLocalAssetUpload()) {
             val hostCfg = configStore.getImageHostConfig()
             val uploader = imageHostUploader
             if (isImageHostReady(hostCfg) && uploader != null) {
@@ -413,6 +416,9 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
         check(expected == null || expected == scene) { "场景已变化，请重新核对生成任务" }
         val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
+        if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+            error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
+        }
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
         val pack = sharedStyle(project.id)
@@ -436,7 +442,7 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
             )
         }
         var publicUrl = res.remoteUrl
-        if (publicUrl.isBlank()) {
+        if (publicUrl.isBlank() && !imgCfg.usesLocalAssetUpload()) {
             val hostCfg = configStore.getImageHostConfig()
             val uploader = imageHostUploader
             if (isImageHostReady(hostCfg) && uploader != null) {
@@ -857,6 +863,9 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
         ?.toDomain()
         ?: error("未找到角色")
     val imgCfg = resolveImageConfigForProject(projectId)
+    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
+    }
     val glossary = getProjectGlossary(projectId)
     val styleControls = getProjectStyleControls(projectId)
     val pack = sharedStyle(project.id)

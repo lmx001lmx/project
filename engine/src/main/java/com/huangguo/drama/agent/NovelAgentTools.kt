@@ -1237,7 +1237,7 @@ class RepositoryNovelToolExecutor(
         verifyAssets: suspend () -> Unit = {}
     ): Pair<String, MediaGenerationPlan> = withContext(Dispatchers.IO) {
         require(shots.all { it.projectId == projectId }) { "分镜不属于当前项目" }
-        val routing = repository.projectModelRoutingStore.getRouting(projectId)
+        val routing: com.huangguo.drama.data.ProjectModelRoutingConfig? = null
         val episodeIds = shots.mapTo(hashSetOf()) { it.episodeId }
         val shotIds = shots.mapTo(hashSetOf()) { it.id }
         suspend fun inputs(): String {
@@ -1265,10 +1265,9 @@ class RepositoryNovelToolExecutor(
         scope to MediaGenerationPlan(shots, image, routing) {
             withContext(Dispatchers.IO) {
                 verifyAssets()
-                check(repository.projectModelRoutingStore.getRouting(projectId) == routing &&
-                    (image == null || repository.resolveImageConfigForProject(projectId) == image) &&
+                check((image == null || repository.resolveImageConfigForProject(projectId).sameBillingRoute(image)) &&
                     inputs() == original) {
-                    "生成输入、锁定状态或模型路由已变化，请重新核对生成任务"
+                    "生成输入、锁定状态或绘图模型已变化，请重新核对生成任务"
                 }
             }
         }

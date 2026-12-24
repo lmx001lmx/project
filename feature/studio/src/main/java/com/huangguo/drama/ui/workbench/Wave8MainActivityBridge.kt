@@ -40,7 +40,7 @@ fun buildStudioWave8Actions(
     allShotsProvider: () -> List<StoryboardShot>,
     onOpenGlobalSearch: () -> Unit,
     onOpenSingleShotRewrite: (String) -> Unit,
-    onOpenProjectModelRouting: (String) -> Unit,
+    onOpenProjectModelRouting: (String) -> Unit = {},
 ): StudioWave8Actions = StudioWave8Actions(
     onSplitShot = { shotId ->
         withContext(Dispatchers.IO) { repo.splitStoryboardShot(shotId) }
@@ -99,11 +99,11 @@ fun Wave8StudioModalHost(
     onJumpToEpisodeShot: (episodeId: String, shotId: String) -> Unit,
     rewriteTargetShotId: String?,
     onDismissSingleShotRewrite: () -> Unit,
-    showModelRouting: Boolean,
-    projectRoutingConfig: ProjectModelRoutingConfig,
+    showModelRouting: Boolean = false,
+    projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = project.id),
     routingCorruptionNotice: String? = null,
-    onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit,
-    onDismissModelRouting: () -> Unit,
+    onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit = {},
+    onDismissModelRouting: () -> Unit = {},
     reviewNotesByShotId: Map<String, List<ShotReviewNote>> = emptyMap(),
     onRewriteApplied: () -> Unit = {},
     onMessage: (String) -> Unit = {}
@@ -176,7 +176,7 @@ fun Wave8StudioModalHost(
             characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" }
         )
         // Dispose the proposal and its generation scope when any source changes.
-        androidx.compose.runtime.key(rewriteContext, projectRoutingConfig, llmConfig) {
+        androidx.compose.runtime.key(rewriteContext, llmConfig) {
             SingleShotRewriteDialog(
                 context = rewriteContext,
                 onGenerateProposal = { preset, instruction ->
@@ -211,50 +211,5 @@ fun Wave8StudioModalHost(
         }
     }
 
-    if (showModelRouting) {
-        ProjectModelRoutingDialog(
-            projectTitle = project.title,
-            currentConfig = projectRoutingConfig,
-            configuredImageProviderId = configuredImageProviderId,
-            onOpenModelCenter = onOpenModelCenter?.let { openModels ->
-                {
-                    onDismissModelRouting()
-                    openModels()
-                }
-            },
-            globalDefaultLlmModel = llmConfig.modelName,
-            globalDefaultImageModel = globalDefaultImageModel,
-            corruptionNotice = routingCorruptionNotice,
-            onSaveRouting = { updated ->
-                scope.launch {
-                    runCatchingCancellable {
-                        withContext(Dispatchers.IO) {
-                            repo.projectModelRoutingStore
-                                .saveRouting(updated.copy(projectId = project.id))
-                        }
-                    }.onSuccess { saved ->
-                        onProjectRoutingUpdated(saved)
-                        onDismissModelRouting()
-                    }.onFailure { err ->
-                        onMessage(err.message ?: "保存项目路由失败，请重试")
-                    }
-                }
-            },
-            onClearRouting = {
-                scope.launch {
-                    runCatchingCancellable {
-                        withContext(Dispatchers.IO) {
-                            repo.projectModelRoutingStore.clearRouting(project.id)
-                        }
-                    }.onSuccess {
-                        onProjectRoutingUpdated(ProjectModelRoutingConfig(projectId = project.id))
-                        onDismissModelRouting()
-                    }.onFailure { err ->
-                        onMessage(err.message ?: "清除项目路由失败，请重试")
-                    }
-                }
-            },
-            onDismiss = onDismissModelRouting
-        )
-    }
+
 }

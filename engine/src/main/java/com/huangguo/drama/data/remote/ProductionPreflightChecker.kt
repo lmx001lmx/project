@@ -149,7 +149,7 @@ class ProductionPreflightChecker(
                     providerName = "云端模型 API Key",
                     status = PreflightStatus.ERROR,
                     detail = "当前编剧和绘图配置均无法调用云端模型。",
-                    actionHint = "如需云端制作，请在「生图 & 图床」选择云端绘图模型并填写 API Key，在「编剧 & 日志」填写编剧 API Key。"
+                    actionHint = "如需云端制作，请在「模型与密钥 → 导演与模型分工」中配置总导演/编剧与绘图槽位的接口地址和 API Key。"
                 )
             )
         } else {
@@ -451,7 +451,7 @@ class ProductionPreflightChecker(
                 providerName = providerName,
                 status = PreflightStatus.LOCAL_FALLBACK,
                 detail = "未填写 API Key，仅可使用本地漫画编剧引擎，不会自动调用云端模型",
-                actionHint = "在「编剧 & 日志」填入 DeepSeek / Qwen 等 API Key 可启用云端漫画分格编剧"
+                actionHint = "在「模型与密钥 → 导演与模型分工」填入总导演/编剧槽位 API Key 可启用云端漫画分格编剧"
             )
         }
         if (!isValidHttpUrl(baseUrl)) {
@@ -584,7 +584,7 @@ class ProductionPreflightChecker(
                 providerName = providerName,
                 status = PreflightStatus.ERROR,
                 detail = "已选择云端漫画绘图，但未配置 API Key",
-                actionHint = "请在「生图 & 图床」填入绘图 API Key，或切换为本地演练画稿"
+                actionHint = "请在「模型与密钥 → 导演与模型分工」配置绘图槽位 API Key，或切换为本地演练画稿"
             )
         }
         if (!isValidHttpUrl(baseUrl)) {

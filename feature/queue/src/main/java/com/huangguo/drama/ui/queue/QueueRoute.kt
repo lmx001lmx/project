@@ -49,11 +49,15 @@ fun QueueRoute(
             backgroundNotice = emptyNotice
             return
         }
+        val snapshotCheckpoints = checkpointItems
         scope.launch {
             val outcomes = withContext(Dispatchers.IO) {
+                val freshCheckpoints = runCatchingCancellable {
+                    loadCurrentWorkerCheckpointUiItems(context)
+                }.getOrElse { snapshotCheckpoints }
                 tasks.map { task ->
                     val workName = resolveWorkNameFromWorkInfo(task)
-                    val resumeFromCheckpoint = workName.isNotBlank() && checkpointItems.any {
+                    val resumeFromCheckpoint = workName.isNotBlank() && freshCheckpoints.any {
                         it.workName == workName && it.paused && isResumableCheckpoint(it)
                     }
                     resumeFromCheckpoint to runCatchingCancellable {

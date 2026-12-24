@@ -110,7 +110,19 @@ data class AgentModelProfile(
     /** Optional image generation retry override (0..10); null inherits the global image config. */
     val maxRetries: Int? = null,
     /** Optional image batch failure streak limit (1..20); null inherits the global image config. */
-    val maxConsecutiveFailures: Int? = null
+    val maxConsecutiveFailures: Int? = null,
+    /** Optional image output size override (e.g. "960x1280"); null inherits global default. */
+    val imageSize: String? = null,
+    /** Optional OpenAI-compatible image array mode override; null inherits global default. */
+    val imageUseImageArray: Boolean? = null,
+    /** Optional OpenAI-compatible /images/edits multipart direct upload override; null inherits global default. */
+    val imageUseEditsDirectUpload: Boolean? = null,
+    /** Optional max reference images (0..10) when direct upload is enabled; null inherits global default. */
+    val imageMaxReferenceImages: Int? = null,
+    /** Optional custom ComfyUI API workflow JSON; null inherits global default. */
+    val comfyUiWorkflowJson: String? = null,
+    /** Optional estimated cost per image call in CNY (>= 0); null inherits global default. */
+    val imageCostPerCallCny: Double? = null
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN && providerKind != AgentProviderKind.COMFYUI

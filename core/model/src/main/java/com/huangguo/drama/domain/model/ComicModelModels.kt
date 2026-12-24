@@ -86,6 +86,18 @@ data class ImageModelConfig(
     fun effectiveMaxConsecutiveFailures(): Int =
         maxConsecutiveFailures.coerceIn(1, MAX_CONSECUTIVE_FAILURES_LIMIT)
 
+    fun sameBillingRoute(other: ImageModelConfig?): Boolean =
+        other != null &&
+            providerType == other.providerType &&
+            baseUrl == other.baseUrl &&
+            modelName == other.modelName &&
+            apiKey == other.apiKey &&
+            size == other.size &&
+            useImageArray == other.useImageArray &&
+            comfyUi == other.comfyUi &&
+            useEditsDirectUpload == other.useEditsDirectUpload &&
+            maxReferenceImages == other.maxReferenceImages
+
     companion object {
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10

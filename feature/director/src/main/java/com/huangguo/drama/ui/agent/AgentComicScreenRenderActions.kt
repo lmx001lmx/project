@@ -163,6 +163,7 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
         val ctx = currentComicContext(current)
         val configuredVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
         val vision = configuredVision.takeIf { comicRequiresVision }
+        val effectiveVision = if (panelId != null) configuredVision else vision
         val gate = ComicQualityGate(llmBackend = agentClient)
         val config = repository.resolveImageConfigForProject(pid)
         val selected = withContext(Dispatchers.IO) {
@@ -183,9 +184,9 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
             com.huangguo.drama.comic.ComicBibleStore(store.rootFilesDir).loadBible(pid)?.compareVisionReferences == true
         }
         val inspectEstimate = withContext(Dispatchers.IO) {
-            selected.filter { it.hasReadableImage() && (compare || (!gate.accepts(it, vision?.first) &&
+            selected.filter { it.hasReadableImage() && (compare || (!gate.accepts(it, effectiveVision?.first) &&
                 it.qualityStatus != ComicQualityStatus.VISION_FAILED)) }
-                .sumOf { ComicGenerationPipeline.estimateVisionCheckCny(it, vision) }
+                .sumOf { ComicGenerationPipeline.estimateVisionCheckCny(it, effectiveVision) }
         }
         val healEstimate = if (!autoHeal) 0.0 else {
             withContext(Dispatchers.IO) {
@@ -212,8 +213,8 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
                 seed = current.seed,
                 qualityGate = gate,
-                qualityLlmProfile = vision?.first,
-                qualityApiKey = vision?.second.orEmpty(),
+                qualityLlmProfile = effectiveVision?.first,
+                qualityApiKey = effectiveVision?.second.orEmpty(),
                 autoHealFailedPanels = autoHeal,
                 inspectExistingOnly = !autoHeal,
                 recheckWithReferences = compare,

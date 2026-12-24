@@ -48,28 +48,18 @@ internal fun LlmAndLogsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (modelSettingsManagedElsewhere && onOpenModelRoles != null) {
-            item(key = "shared_director_model_card") {
-                Wave8StudioCard {
-                    androidx.compose.material3.Text(
-                        text = "AI 对话与工作台文本生成共用总导演模型。请在统一的导演与模型分工中更换模型或密钥；项目资源按同一项目实时同步。",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
+        item(key = "shared_director_model_card") {
+            Wave8StudioCard {
+                androidx.compose.material3.Text(
+                    text = "所有模型与密钥均已统一收口到“模型与密钥 -> 导演与模型分工”，此处仅保留费用统计与日志诊断。",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                if (onOpenModelRoles != null) {
                     androidx.compose.material3.TextButton(onClick = onOpenModelRoles) {
                         androidx.compose.material3.Text("打开导演与模型分工")
                     }
                 }
-            }
-        } else {
-            item(key = "llm_provider_card") {
-                LlmProviderConfigCard(
-                    draftMemory = draftMemory,
-                    llmConfig = llmConfig,
-                    onSaveLlm = onSaveLlm,
-                    onNotice = onNotice,
-                    onProbeLlmConnectivity = onProbeLlmConnectivity
-                )
             }
         }
 

@@ -152,10 +152,13 @@ fun ProjectStudioScreen(
     onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
     onOpenCharacterVariants: ((String) -> Unit)? = null,
     onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null,
+    activeImageProviderLabel: String = "",
+    activeImageModelName: String = "",
     imageMaxConcurrency: Int = 2,
     imageMaxConsecutiveFailures: Int = 4
 ) {
     val scope = rememberCoroutineScope()
+    var studioExporting by remember(project.id) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
     val tabs = listOf("剧本拆解", "设定与画风", "剧本分镜", "漫画成稿")
 
@@ -314,8 +317,8 @@ fun ProjectStudioScreen(
                 onSaveEditedShot = onSaveEditedShot,
                 project = project,
                 onCreateShot = onCreateShot,
-                projectImageOverride = projectRoutingConfig.imageProviderId.trim(),
-                projectModelOverride = projectRoutingConfig.imageModelName.trim(),
+                projectImageOverride = activeImageProviderLabel.trim().ifBlank { projectRoutingConfig.imageProviderId.trim() },
+                projectModelOverride = activeImageModelName.trim().ifBlank { projectRoutingConfig.imageModelName.trim() },
                 estimateConfigKey = remember(projectRoutingConfig, bookRemainingCost, lockedShotIds) { Any() },
                 characters = characters,
                 episodes = episodes,
@@ -350,6 +353,9 @@ fun ProjectStudioScreen(
                 selectedEpisodeId = selectedEpisodeId,
                 episodes = episodes,
                 comicProgress = comicProgress,
+                exportScope = scope,
+                exporting = studioExporting,
+                onExportingChanged = { studioExporting = it },
                 onExportStoryboardMarkdown = onExportStoryboardMarkdown,
                 onExportProjectBackup = onExportProjectBackup,
                 onExportPortableZip = onExportPortableZip,
@@ -369,6 +375,9 @@ private fun ProjectStudioComicExportTab(
     selectedEpisodeId: String,
     episodes: List<Episode>,
     comicProgress: ComicProjectProgressSummary?,
+    exportScope: kotlinx.coroutines.CoroutineScope,
+    exporting: Boolean,
+    onExportingChanged: (Boolean) -> Unit,
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)?,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)?,
     onExportPortableZip: suspend (String) -> Result<File>,
@@ -377,7 +386,6 @@ private fun ProjectStudioComicExportTab(
     onStatusMessage: (String) -> Unit
 ) {
     val title = project.title.replace('/', '_').take(80).ifBlank { "漫画" }
-    var exporting by remember(project.id) { mutableStateOf(false) }
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
 
     Column(
@@ -447,16 +455,16 @@ private fun ProjectStudioComicExportTab(
             if (currentEp != null) {
                 val chapter = "${title}_第${currentEp.episodeNumber}章"
                 onExportStoryboardMarkdown?.let { export ->
-                    StudioExportButton("导出当前章 Markdown", "$chapter.md", "text/markdown", exporting, { exporting = it }, onStatusMessage) {
+                    StudioExportButton("导出当前章 Markdown", "$chapter.md", "text/markdown", exportScope, exporting, onExportingChanged, onStatusMessage) {
                         export(project.id, currentEp.id).getOrThrow()
                     }
                 }
-                StudioExportButton("导出当前章 HTML", "$chapter.html", "text/html", exporting, { exporting = it }, onStatusMessage) {
+                StudioExportButton("导出当前章 HTML", "$chapter.html", "text/html", exportScope, exporting, onExportingChanged, onStatusMessage) {
                     onExportStoryboardHtml(currentEp.id).getOrThrow()
                 }
             }
             onExportStoryboardMarkdown?.let { export ->
-                StudioExportButton("导出全书 Markdown", "$title.md", "text/markdown", exporting, { exporting = it }, onStatusMessage) {
+                StudioExportButton("导出全书 Markdown", "$title.md", "text/markdown", exportScope, exporting, onExportingChanged, onStatusMessage) {
                     export(project.id, null).getOrThrow()
                 }
             }
@@ -482,11 +490,11 @@ private fun ProjectStudioComicExportTab(
                 color = HuangguoColors.TextMuted,
                 fontSize = 12.sp
             )
-            StudioExportButton("导出漫画工程 ZIP", "$title.zip", "application/zip", exporting, { exporting = it }, onStatusMessage) {
+            StudioExportButton("导出漫画工程 ZIP", "$title.zip", "application/zip", exportScope, exporting, onExportingChanged, onStatusMessage) {
                 onExportPortableZip(project.id).getOrThrow()
             }
             onExportProjectBackup?.let { export ->
-                StudioExportButton("导出项目 JSON", "$title.json", "application/json", exporting, { exporting = it }, onStatusMessage) {
+                StudioExportButton("导出项目 JSON", "$title.json", "application/json", exportScope, exporting, onExportingChanged, onStatusMessage) {
                     File(export(project.id).getOrThrow().filePath)
                 }
             }
@@ -500,16 +508,16 @@ private fun StudioExportButton(
     label: String,
     fileName: String,
     mimeType: String,
+    exportScope: kotlinx.coroutines.CoroutineScope,
     exporting: Boolean,
     onBusy: (Boolean) -> Unit,
     onStatusMessage: (String) -> Unit,
     export: suspend () -> File
 ) {
-    val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri ->
         if (uri != null && !exporting) {
-            scope.launch {
+            exportScope.launch {
                 onBusy(true)
                 try {
                     val file = export()

@@ -29,11 +29,6 @@ internal suspend fun runModelHubPreflight(
 ): PreflightReport {
 
     val projectId = activeProject?.id
-    val routing = if (projectId != null && ledgerRepository != null) {
-        withContext(Dispatchers.IO) {
-            ledgerRepository.projectModelRoutingStore.getRouting(projectId)
-        }
-    } else null
     val slots = ledgerRepository?.preflightAgentSlots()
     val effectiveImage = projectId?.let { ledgerRepository?.resolveImageConfigForProject(it) } ?: imageConfig
     val effectiveLlm = projectId?.let { ledgerRepository?.resolveLlmConfigForProject(it) } ?: llmConfig
@@ -80,12 +75,6 @@ internal suspend fun runModelHubPreflight(
         circuitBreakerHealths = ledgerRepository?.getProviderHealthStatuses() ?: providerHealthStatuses,
         agentSlots = slots,
     )
-    if (projectId != null && ledgerRepository != null) {
-        val current = withContext(Dispatchers.IO) {
-            ledgerRepository.projectModelRoutingStore.getRouting(projectId)
-        }
-        check(current == routing) { "项目路由已更改，请重新体检" }
-    }
     check(ledgerRepository?.preflightAgentSlots() == slots) { "模型槽位已更改，请重新体检" }
     return report
 }

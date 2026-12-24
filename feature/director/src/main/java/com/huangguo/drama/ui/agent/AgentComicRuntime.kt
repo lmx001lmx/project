@@ -331,8 +331,10 @@ internal class AgentComicRuntime(
         comicStatusMessage = type
         if (publication) state.publicationExport = ComicPublicationExportState(running = true, message = type)
         job.invokeOnCompletion { cause ->
-            runCatching { onFinally() }
-            scope.launch {
+            comicScope.launch(Dispatchers.IO) {
+                runCatching { onFinally() }
+            }
+            comicScope.launch(Dispatchers.Main.immediate) {
                 if (tasks[pid]?.id == id) {
                     tasks.remove(pid)
                     if (isCurrent()) {
@@ -416,7 +418,7 @@ internal class AgentComicRuntime(
     ): ComicChapter {
         val image = repository.resolveImageConfigForProject(pid)
         val guard = checkNotNull(currentCoroutineContext()[ComicCallBudget]).withSnapshot {
-            check(repository.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新确认" }
+            check(repository.resolveImageConfigForProject(pid).sameBillingRoute(image)) { "绘图模型已变更，请重新确认" }
         }
         return agentCore.runComicUiOperation(pid, tool, label, estimate) {
             withContext(Dispatchers.IO + guard) {

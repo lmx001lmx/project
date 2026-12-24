@@ -787,7 +787,7 @@ class NovelAgentComicToolExecutor(
         suspend fun perform(): AgentToolExecutionResult {
             live?.verify()
             verifyChapter()
-            check(repository?.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新核对模型" }
+            check(repository == null || repository.resolveImageConfigForProject(pid).sameBillingRoute(image)) { "绘图模型已变更，请重新核对模型" }
             if (adapt) check(resolveComicLlmSlot() == script) { "编剧模型已变更，请重新核对模型" }
             if (useVision) {
                 check(resolveComicVisionSlot() == visionSlot) { "视觉模型已变更，请重新核对模型" }
@@ -869,7 +869,7 @@ class NovelAgentComicToolExecutor(
         val result = owner.runBudgeted(pid, scope, tool, label, estimate, context, number) {
             val guard = requireNotNull(live).withSnapshot {
                 if (adapt) verifyChapter()
-                else check(repo.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新核对模型" }
+                else check(repo.resolveImageConfigForProject(pid).sameBillingRoute(image)) { "绘图模型已变更，请重新核对模型" }
             }
             withContext(guard) { perform() }
         }

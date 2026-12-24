@@ -276,10 +276,10 @@ internal fun StoryboardShotCard(
             )
         }
 
-        val routeLabel = when {
-            projectImageOverride.isNotBlank() -> "项目指定供应商"
-            projectModelOverride.isNotBlank() -> "项目指定模型"
-            else -> "新任务首选"
+        val routeLabel = if (projectImageOverride.isNotBlank() || projectModelOverride.isNotBlank()) {
+            "当前绘图模型"
+        } else {
+            "默认绘图模型"
         }
         Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
 

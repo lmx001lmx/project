@@ -113,7 +113,7 @@ internal fun AgentComicRuntime.launchForegroundComicBatch(
                         withContext(Dispatchers.Main.immediate) {
                             if (!isCurrent()) throw CancellationException()
                             paidChapter(tool, label, estimate, expected) {
-                                check(repository.resolveImageConfigForProject(pid) == imageConfig) { "绘图模型已改变" }
+                                check(repository.resolveImageConfigForProject(pid).sameBillingRoute(imageConfig)) { "绘图模型已改变" }
                                 block()
                             }
                         }
@@ -189,7 +189,7 @@ internal fun AgentComicRuntime.enqueueBackgroundComicBatch(
             val visionSlot = visionRoute()
             val priorId = overrideManifestFile?.let { ComicBatchCoordinator.readJobPayload(it)?.batchId }?.trim().orEmpty()
             live.verify()
-            check(comicImageConfig() == imageConfig) { "绘图模型已变化，请重新核对模型" }
+            check(comicImageConfig().sameBillingRoute(imageConfig)) { "绘图模型已变化，请重新核对模型" }
             check(scriptSlot == scriptRoute() && visionSlot == visionRoute()) { "编剧或视觉模型已变化，请重新核对模型" }
             val (file, saved) = prepareComicBatch(meta, overrideManifestFile)
             check(priorId.isBlank() || priorId == saved.batchId) { "漫画批次已变化，请重新核对任务" }

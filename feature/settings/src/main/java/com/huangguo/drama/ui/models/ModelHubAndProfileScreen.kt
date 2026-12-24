@@ -119,7 +119,7 @@ fun ModelHubAndProfileScreen(
         }
     }
     val preflightChecker = remember { ProductionPreflightChecker() }
-    var preflightReport by remember(activeProject, activeEpisodes, activeShots, activeContinuityWarnings) {
+    var preflightReport by remember(activeProject?.id) {
         mutableStateOf<PreflightReport?>(null)
     }
     var isRunningPreflight by remember { mutableStateOf(false) }
@@ -193,8 +193,8 @@ fun ModelHubAndProfileScreen(
                         }
                     }
                     item(key = "production_preflight_card") {
-                        val target = activeProject?.let { "工作台项目「${it.title}」的项目路由与共享总导演模型" } ?: "工作台共享总导演模型与生图默认配置"
-                        Text("体检范围为$target。总导演 / 编剧 / 绘图 / 视觉四槽位在“导演与模型分工”中统一配置。",
+                        val target = activeProject?.let { "工作台项目「${it.title}」与模型中心配置" } ?: "模型中心统一配置与图床设置"
+                        Text("体检范围为$target。所有模型均在“模型与密钥 -> 导演与模型分工”中统一配置。",
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                         ProductionPreflightCard(
                             report = preflightReport,
@@ -233,83 +233,6 @@ fun ModelHubAndProfileScreen(
                                 }
                             }
                         )
-                    }
-
-                    item(key = "default_image_provider_card") {
-                        val matchedProvider = ImageProviderType.entries.firstOrNull { it.id == activeDefaultProviderId }
-                        Wave8StudioCard {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "默认生图引擎",
-                                    color = HuangguoColors.TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Wave8Badge(
-                                    text = matchedProvider?.displayName?.substringBefore(" (")
-                                        ?: activeDefaultProviderId.ifBlank { "未指定" },
-                                    background = HuangguoColors.AccentSoftBg,
-                                    contentColor = Wave8AccentBlue
-                                )
-                            }
-                            if (matchedProvider == null && activeDefaultProviderId.isNotBlank()) {
-                                Text(
-                                    text = "当前已保存自定义引擎 ID：$activeDefaultProviderId，点击下方选项可切换为内置默认引擎。",
-                                    color = HuangguoColors.TextSecondary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ImageProviderType.entries.forEach { provider ->
-                                    val selected = provider.id == activeDefaultProviderId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(Wave8ControlShape)
-                                            .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceDark)
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (selected) Wave8AccentBlue else Wave8CardBorder,
-                                                shape = Wave8ControlShape
-                                            )
-                                            .clickable {
-                                                if (!selected) {
-                                                    save("默认生图引擎") { onSetDefaultProvider(provider.id) }
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = provider.displayName,
-                                                color = HuangguoColors.TextPrimary,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                            Text(
-                                                text = provider.id,
-                                                color = HuangguoColors.TextMuted,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        Text(
-                                            text = if (selected) "当前默认" else "设为默认",
-                                            color = if (selected) Wave8AccentBlue else HuangguoColors.TextSecondary,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.padding(start = 8.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     item(key = "wave8_circuit_breaker_card") {
@@ -357,7 +280,8 @@ fun ModelHubAndProfileScreen(
                     onSaveImageHost = { save("图床配置") { onSaveImageHostConfig(it) } },
                     onNotice = { testNotice = it },
                     onProbeImageConnectivity = onProbeImageConnectivity,
-                    onProbeImageHostConnectivity = onProbeImageHostConnectivity
+                    onProbeImageHostConnectivity = onProbeImageHostConnectivity,
+                    onOpenModelRoles = onOpenModelRoles
                 )
 
                 else -> LlmAndLogsTab(
