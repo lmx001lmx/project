@@ -92,7 +92,9 @@ fun ModelHubAndProfileScreen(
     onExportDiagnosticBundle: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     configRecoveryMessage: String? = null,
-    onResetCorruptedConfigs: (suspend () -> Unit)? = null
+    onResetCorruptedConfigs: (suspend () -> Unit)? = null,
+    backgroundOverlayEnabled: Boolean = false,
+    onBackgroundOverlayChanged: ((Boolean) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val draftMemory = remember { ModelHubDraftMemory() }
@@ -166,6 +168,29 @@ fun ModelHubAndProfileScreen(
                 ) {
                     if (onOpenModelRoles != null) item(key = "model_roles_link") {
                         androidx.compose.material3.TextButton(onClick = onOpenModelRoles) { Text("编辑导演 / 编剧 / 绘图 / 视觉四槽位") }
+                    }
+                    if (onBackgroundOverlayChanged != null) item(key = "background_overlay_keep_alive") {
+                        androidx.compose.material3.Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("后台悬浮窗保活", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "显示可见悬浮胶囊和常驻通知；点击悬浮窗可返回工作台，通知中的“关闭”可停止。系统仍可能按电池策略结束应用。",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = backgroundOverlayEnabled,
+                                    onCheckedChange = onBackgroundOverlayChanged
+                                )
+                            }
+                        }
                     }
                     item(key = "production_preflight_card") {
                         val target = activeProject?.let { "工作台项目「${it.title}」的项目路由与共享总导演模型" } ?: "工作台共享总导演模型与生图默认配置"

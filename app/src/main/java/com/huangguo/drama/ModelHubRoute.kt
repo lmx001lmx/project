@@ -1,6 +1,8 @@
 package com.huangguo.drama
 
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -71,6 +73,17 @@ internal fun ModelHubRoute(
     onOpenModelRoles: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val backgroundOverlayEnabled by KeepAliveOverlayService.running.collectAsState()
+    fun startOverlay() {
+        runCatching { KeepAliveOverlayService.start(context) }.onFailure {
+            android.widget.Toast.makeText(context, "后台悬浮窗启动失败：${it.message ?: "请稍后重试"}", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) startOverlay()
+    }
     var lastCrashLog by remember(context) { mutableStateOf("") }
     LaunchedEffect(context) {
         lastCrashLog = withContext(Dispatchers.IO) {
@@ -403,6 +416,18 @@ internal fun ModelHubRoute(
                             statusMessage = "导出诊断包失败：${err.message ?: "未知错误"}"
                         )
                     }
+                )
+            }
+        },
+        backgroundOverlayEnabled = backgroundOverlayEnabled,
+        onBackgroundOverlayChanged = { enabled ->
+            if (!enabled) {
+                KeepAliveOverlayService.stop(context)
+            } else if (Settings.canDrawOverlays(context)) {
+                startOverlay()
+            } else {
+                overlayPermissionLauncher.launch(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                 )
             }
         }
