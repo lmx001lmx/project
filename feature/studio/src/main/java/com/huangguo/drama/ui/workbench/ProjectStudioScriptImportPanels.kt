@@ -148,8 +148,7 @@ internal fun NovelImportAndSettingsCard(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val safeConcurrency = splitConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
             var concurrencyDraft by remember(safeConcurrency) { mutableStateOf(safeConcurrency.toString()) }
