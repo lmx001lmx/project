@@ -434,7 +434,7 @@ object NovelAgentComicTools {
                     },
                     "layout_template": {
                       "type": "string",
-                      "description": "update_page_layout 时必填，页面布局模板：STRIP_VERTICAL / GRID_2X2 / HERO_TOP_3 / HERO_BOTTOM_3 / CLASSIC_4_UNEVEN / DYNAMIC_5 或中文别名"
+                      "description": "update_page_layout 时必填，页面布局模板：${ComicPageLayoutTemplate.entries.joinToString(" / ") { it.name }} 或中文别名"
                     }
                   },
                   "required": ["action"]
@@ -2731,6 +2731,7 @@ class NovelAgentComicToolExecutor(
             return when {
                 trimmed.contains("条漫") || normalized == "strip" -> ComicPageLayoutTemplate.STRIP_VERTICAL
                 trimmed.contains("四格均分") || normalized in setOf("grid", "2x2") -> ComicPageLayoutTemplate.GRID_2X2
+                trimmed.contains("双格") || trimmed.contains("两格") -> ComicPageLayoutTemplate.SPLIT_2
                 trimmed.contains("顶跨") -> ComicPageLayoutTemplate.HERO_TOP_3
                 trimmed.contains("底跨") -> ComicPageLayoutTemplate.HERO_BOTTOM_3
                 trimmed.contains("错落") -> ComicPageLayoutTemplate.CLASSIC_4_UNEVEN

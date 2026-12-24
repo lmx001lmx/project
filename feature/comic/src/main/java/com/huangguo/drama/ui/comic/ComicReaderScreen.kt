@@ -89,6 +89,7 @@ fun ComicReaderScreen(
     onReadingProgress: (String, Int, Int) -> Unit = { _, _, _ -> },
     onRegeneratePanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit = {},
+    onComposePages: () -> Unit = {},
     onExportStrips: () -> Unit = {},
     onExportPdf: () -> Unit = {},
     onExportCbz: () -> Unit = {},
@@ -360,7 +361,8 @@ fun ComicReaderScreen(
                             onMark = { repairPanelId = it.id },
                             onReviewPanel = { onInspectChapterQuality(false, it) },
                             onRegeneratePanel = onRegeneratePanel,
-                            onRenderMissingPanels = onRenderMissingPanels
+                            missingCount = readyCount?.let { missingCount },
+                            onComposePages = onComposePages
                         )
                     }
                 }

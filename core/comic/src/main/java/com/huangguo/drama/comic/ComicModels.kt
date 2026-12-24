@@ -238,6 +238,7 @@ enum class ComicPageLayoutTemplate(
     GRID_2X2("四格均分", 4),
     HERO_TOP_3("顶跨三格", 3),
     HERO_BOTTOM_3("底跨三格", 3),
+    SPLIT_2("双格均分", 2),
     CLASSIC_4_UNEVEN("经典错落四格", 4),
     DYNAMIC_5("五格快节奏", 5),
     FULL_PAGE("单幅插画", 1)

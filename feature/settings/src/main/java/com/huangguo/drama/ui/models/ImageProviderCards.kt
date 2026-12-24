@@ -348,7 +348,7 @@ internal fun ImageModelConfigCard(
                 summaryHint = buildString {
                     append("自定义端点：$imgBaseUrl · 分辨率：$imgSize")
                     if (imgProvider == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload) {
-                        append(" · /images/edits 直传(${maxReferenceImages}张)")
+                        append(if (maxReferenceImages == 0) " · 纯文生图" else " · /images/edits 直传(${maxReferenceImages}张)")
                     }
                 }
             ) {
@@ -372,7 +372,7 @@ internal fun ImageModelConfigCard(
                         )
                     }
                     Text(
-                        "开启后：无参考图继续走 /images/generations；带参考图直接以 multipart（image / image[]）上传本地文件到 /images/edits，不依赖图床且省略 seed，兼容 magpie-gptfree 与 OpenAI 官方 gpt-image 系列（magpie-gptfree 单张 ≤ 10 MB）。",
+                        "只支持文生图的模型：开启直传并选择「纯文生图（0 张）」，普通生图仅发 /images/generations JSON。上限大于 0 且有参考图时，直传会向 /images/edits 发送 multipart 文件，省略 seed；仅接受 JSON 的编辑接口不兼容。",
                         fontSize = 11.sp,
                         color = HuangguoColors.TextMuted
                     )
@@ -391,7 +391,7 @@ internal fun ImageModelConfigCard(
                             listOf(0, 2, 3, 4, 5, 6, 8, 10).forEach { count ->
                                 val selected = maxReferenceImages == count
                                 Text(
-                                    text = if (count == 0) "关闭" else "${count} 张",
+                                    text = if (count == 0) "纯文生图（0 张）" else "${count} 张",
                                     color = if (selected) Color.White else HuangguoColors.TextSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,

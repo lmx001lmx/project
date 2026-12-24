@@ -57,6 +57,32 @@ class ComicReaderEditingRegressionTest {
 
         composeRule.onNodeWithText("第 2 / 2 页").assertIsDisplayed()
         composeRule.onNodeWithText("#5").assertIsDisplayed()
+        composeRule.onNodeWithText("合成页漫").assertIsNotEnabled()
+    }
+
+    @Test
+    fun composingReadyPagesDoesNotDispatchDrawing() {
+        val image = java.io.File.createTempFile("comic-ready", ".png")
+        try {
+            com.huangguo.drama.comic.writeComicTestPng(image)
+            val ready = panel("p", 0).copy(imagePath = image.absolutePath,
+                status = com.huangguo.drama.comic.ComicPanelStatus.READY, usedRemote = true)
+            val chapter = ComicChapter("ch", "project", 1, "已就绪", format = ComicFormat.MANGA_PAGE,
+                panels = listOf(ready), enableQualityGate = false)
+            var composed = 0
+            composeRule.setContent {
+                HuangguoTheme {
+                    ComicReaderScreen(chapter, onBack = {}, onSavePanel = { _, _ -> Result.success(Unit) },
+                        onComposePages = { composed++ }, onRenderMissingPanels = { error("合成不能触发生图") })
+                }
+            }
+            val button = composeRule.onNodeWithText("合成页漫")
+            composeRule.waitUntil(5000) { runCatching { button.assertIsEnabled() }.isSuccess }
+            button.performClick()
+            composeRule.runOnIdle { assertEquals(1, composed) }
+        } finally {
+            image.delete()
+        }
     }
 
     @Test

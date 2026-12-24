@@ -146,7 +146,8 @@ object ComicScriptAdapter {
         targetPanelCountRange: IntRange = 12..20,
         targetPanelCount: Int? = null,
         chunkAllocation: Boolean = false,
-        previousChapterContext: String = ""
+        previousChapterContext: String = "",
+        legacyFraming: Boolean = false
     ): List<AgentLlmMessage> {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
@@ -175,7 +176,13 @@ object ComicScriptAdapter {
                 appendLine("换场先交代空间和人物站位，谈话用过肩与反应镜头，关键动作选动作峰值，必要时用道具特写承接。相邻页改变景别，保持视线方向、左右关系、持物、衣着与光源连续。")
                 appendLine("camera_angle 写景别和视点，visual_prompt 写可见动作、人物位置、前中后景及光影，使用原著角色与场景名称。末页停在原文实际落点，不编造悬念。")
                 appendLine("按原文保留对白顺序与说话人，长句按语义分配到相邻页，不为字数截断。无对白时可留空。safe_zone_hint 指定文字位置和留白，避开面部、手部及关键物件。")
-            } else appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
+            } else {
+                appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
+                if (!legacyFraming) {
+                    appendLine("6. 每格按独立文生图设计：visual_prompt 明写本格主体、可见动作或状态、画面位置和前后景；camera_angle 写景别和视点。不能用编号、同上或承接上一格代替画面。")
+                    appendLine("7. 同场景相邻格保持人物外貌、站位和光源连续，但改变视觉焦点和取景。原文有人物动作或反应时不要只画环境；空镜定场后若仍需空镜，切到原文已有的局部细节，不重复全景，不虚构人物或事件。")
+                }
+            }
             appendLine()
             appendLine("【JSON Schema】")
             appendLine(
@@ -298,7 +305,7 @@ object ComicScriptAdapter {
         }
 
         val pages = autoAssignPages(rawPanels, format)
-        val panels = syncPanelPageIndices(rawPanels, pages)
+        val panels = syncPanelPageIndices(varyRepeatedShots(rawPanels, format), pages)
         return ComicChapter(
             id = chapterId,
             projectId = projectId,
@@ -310,6 +317,35 @@ object ComicScriptAdapter {
             panels = panels,
             pages = pages
         )
+    }
+
+    private val shotNumber = Regex("""(?:[#＃]\s*\d+|第\s*\d+\s*(?:格|镜头)|(?:分镜|镜头|panel|shot)\s*#?\s*\d+)""", RegexOption.IGNORE_CASE)
+
+    // Only newly generated scripts: never rewrite saved panels or change a paid retry's prompt.
+    private fun varyRepeatedShots(panels: List<ComicPanel>, format: ComicFormat): List<ComicPanel> {
+        if (format == ComicFormat.ILLUSTRATION_PAGE) return panels
+        fun key(text: String) = shotNumber.replace(text, "").filter { it.isLetterOrDigit() }.lowercase()
+        var repeated = 0
+        return panels.mapIndexed { index, panel ->
+            val previous = panels.getOrNull(index - 1)
+            if (previous == null || panel.sceneName != previous.sceneName ||
+                panel.characterNames != previous.characterNames || key(panel.cameraAngle) != key(previous.cameraAngle) ||
+                key(panel.visualPrompt) != key(previous.visualPrompt)) {
+                repeated = 0
+                panel
+            } else {
+                repeated++
+                val close = panel.cameraAngle.contains("特写") || panel.cameraAngle.contains("近景")
+                panel.copy(cameraAngle = alternateFraming(panel.characterNames, repeated + if (close) 1 else 0))
+            }
+        }
+    }
+
+    private fun alternateFraming(characters: List<String>, offset: Int): String = when (offset % 3) {
+        1 -> if (characters.isEmpty()) "低机位局部特写，聚焦已有前景细节，背景虚化"
+             else "侧面近景，聚焦${characters.first()}的神态和动作，背景虚化"
+        2 -> "高机位斜俯拍，主体偏置，沿对角线展示空间关系"
+        else -> "平视中景，前景作框，视觉中心落在画面右侧三分线"
     }
 
     fun adaptChapterOffline(
@@ -368,10 +404,11 @@ object ComicScriptAdapter {
         val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle, illustration)
         val sourceRanges = ComicSourceMap.locateParts(chapterText, segments)
 
+        val lastBeat = segments.indexOfLast { it.isNotBlank() }
         val rawPanels = segments.mapIndexed { index, rawSegment ->
             val panelId = buildPanelId(chapterId, index)
-            val hold = illustration && rawSegment.isBlank()
-            val source = if (hold) segments.lastOrNull { it.isNotBlank() }.orEmpty() else rawSegment
+            val hold = rawSegment.isBlank() && lastBeat >= 0
+            val source = if (hold) segments[lastBeat] else rawSegment
             val matchedChars = matchCharactersInSegment(source, characters)
             val matchedScene = matchSceneInSegment(source, scenes)
             val bubbles = extractBubblesFromSegment(
@@ -381,7 +418,7 @@ object ComicScriptAdapter {
                 matchedCharacters = matchedChars, readingDirection = readingDirection, illustration = illustration
             )
             val visualPrompt = buildCleanVisualPrompt(
-                rawSegment = if (hold) "延续上一页同一时刻，改变观察角度，保持人物和环境位置" else rawSegment,
+                rawSegment = if (hold && illustration) "延续上一页同一时刻，改变观察角度，保持人物和环境位置" else source,
                 index = index,
                 total = segments.size,
                 matchedCharacters = matchedChars,
@@ -392,6 +429,8 @@ object ComicScriptAdapter {
             val aspect = pickFallbackAspect(index, segments.size, format, bubbles)
             val cameraAngle = if (format == ComicFormat.ILLUSTRATION_PAGE) {
                 illustrationCamera(rawSegment, index, segments.size, bubbles, matchedChars.size)
+            } else if (hold) {
+                alternateFraming(matchedChars.map { it.name }, index - lastBeat)
             } else pickFallbackCameraAngle(index, segments.size, bubbles)
             val safeZoneHint = if (format == ComicFormat.ILLUSTRATION_PAGE && bubbles.isNotEmpty())
                 inferSafeZoneHint(bubbles) + "，避开面部、双手和关键物件" else inferSafeZoneHint(bubbles)
@@ -939,17 +978,9 @@ object ComicScriptAdapter {
         cycle: List<Pair<ComicPageLayoutTemplate, Int>>
     ): Pair<ComicPageLayoutTemplate, Int> {
         return when (remaining) {
-            1 -> (if (lastTemplate != ComicPageLayoutTemplate.STRIP_VERTICAL) {
-                ComicPageLayoutTemplate.STRIP_VERTICAL
-            } else {
-                ComicPageLayoutTemplate.HERO_TOP_3
-            }) to 1
+            1 -> ComicPageLayoutTemplate.FULL_PAGE to 1
 
-            2 -> (if (lastTemplate != ComicPageLayoutTemplate.HERO_TOP_3) {
-                ComicPageLayoutTemplate.HERO_TOP_3
-            } else {
-                ComicPageLayoutTemplate.HERO_BOTTOM_3
-            }) to 2
+            2 -> ComicPageLayoutTemplate.SPLIT_2 to 2
 
             3 -> (if (lastTemplate != ComicPageLayoutTemplate.HERO_TOP_3) {
                 ComicPageLayoutTemplate.HERO_TOP_3
@@ -1288,26 +1319,8 @@ object ComicScriptAdapter {
             chunks.removeAt(bestPairIdx + 1)
         }
 
-        if (illustration && chunks.isNotEmpty()) {
-            while (chunks.size < minPanels) chunks += ""
-            return chunks
-        }
-        if (chunks.size < minPanels) {
-            val baseContext = stripDialogueQuotes(chunks.first()).safePrefix(120)
-            val extraBeats = listOf(
-                "环境氛围定场镜头：$baseContext",
-                "角色神情特写：$baseContext",
-                "动作推进与空间呼应：$baseContext",
-                "细节暗喻镜头：$baseContext",
-                "情绪转折近景：$baseContext",
-                "章末留白悬念：$baseContext"
-            )
-            var beatCursor = 0
-            while (chunks.size < minPanels) {
-                chunks.add(extraBeats[beatCursor % extraBeats.size])
-                beatCursor++
-            }
-        }
+        // 空段只延续结尾的画面，不把导演指令或开场原文当作新旁白。
+        while (chunks.size < minPanels) chunks += ""
 
         return chunks
     }

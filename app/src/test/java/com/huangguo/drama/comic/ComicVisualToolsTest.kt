@@ -105,6 +105,30 @@ class ComicVisualToolsTest {
         assertFalse(Json.decodeFromString<ComicBibleState>("""{"projectId":"old"}""").compareVisionReferences)
     }
 
+    @Test fun zeroReferenceBudgetAllowsConcurrentMissingPanelsOnly() = kotlinx.coroutines.runBlocking {
+        val store = ComicBookStore(tmp.root)
+        val ready = panels.first().copy(status = ComicPanelStatus.READY, usedRemote = true,
+            imagePath = writeComicTestPng(tmp.newFile("existing.png")).absolutePath)
+        store.saveChapter(chapter.copy(panels = listOf(ready) + panels.drop(1)))
+        ComicBibleStore(tmp.root).saveBible(ComicBibleState("project", usePreviousPanel = true, maxReferenceImages = 0))
+        val started = java.util.concurrent.atomic.AtomicInteger()
+        val bothStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val steps = mutableListOf<Pair<Int, Int>>()
+        val pipeline = ComicGenerationPipeline(comicStore = store, panelImageGenerator = { panel, _, refs, file ->
+            assertTrue(refs.isEmpty())
+            assertNotEquals(ready.id, panel.id)
+            if (started.incrementAndGet() == 2) bothStarted.complete(Unit)
+            kotlinx.coroutines.withTimeout(5000) { bothStarted.await() }
+            Result.success(writeComicTestPng(file, panel.panelIndex + 1))
+        })
+        val rendered = pipeline.renderChapterPanels("project", "ch", maxConcurrency = 2,
+            panelIds = setOf("p1", "p2"), onProgress = { done, total, _ -> steps += done to total })
+        assertEquals(2, started.get())
+        assertEquals(listOf(1 to 2, 2 to 2), steps)
+        assertEquals(ready.imagePath, rendered.panels.first().imagePath)
+        assertTrue(rendered.panels.all { it.hasReadableImage() })
+    }
+
     @Test fun scopedVariantsStylePropsAndPreviousAreResolvedAtDrawTime() = runTest {
         val store = ComicBookStore(tmp.root)
         store.saveChapter(chapter)

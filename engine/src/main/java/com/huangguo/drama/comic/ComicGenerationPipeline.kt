@@ -465,15 +465,18 @@ class ComicGenerationPipeline(
                 currentCoroutineContext().ensureActive()
                 val count = counts[index]
                 val chunkContinuity = if (index == 0) baseContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(parts.lastOrNull())
+                fun scriptMessages(legacyFraming: Boolean = false) = ComicScriptAdapter.buildComicScriptMessages(
+                    chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = count,
+                    chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming)
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
-                } else ComicScriptAdapter.buildComicScriptMessages(chapterTitle, text, artStyle,
-                    format, effectiveChars, scenes, targetPanelCount = count, chunkAllocation = true,
-                    previousChapterContext = chunkContinuity)
-                // A previous chunk may have fallen back locally and now yield different continuity.
+                } else scriptMessages()
+                // Preserve paid parts across the framing change only when the entire old prompt still matches.
                 val promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray())
                 val cachedPart = savedParts[index]
-                if (cachedPart != null && cachedPart.promptDigest == promptDigest) {
+                if (cachedPart != null && (cachedPart.promptDigest == promptDigest ||
+                    (messages.isNotEmpty() && format != ComicFormat.ILLUSTRATION_PAGE && cachedPart.promptDigest ==
+                        comicRequestDigest(*scriptMessages(legacyFraming = true).map { it.content }.toTypedArray())))) {
                     parts += cachedPart.chapter
                     continue
                 }
@@ -1291,7 +1294,9 @@ class ComicGenerationPipeline(
             val semaphore = Semaphore(concurrency.coerceAtLeast(1))
             val progressLock = Mutex()
             var completed = 0
-            val sequential = bible?.usePreviousPanel == true && !inspectExistingOnly
+            // With a zero reference budget the previous drawing cannot be sent, so there is no dependency.
+            val sequential = bible?.usePreviousPanel == true && !inspectExistingOnly &&
+                pipelineReferenceLimit(bible, config) > 0
             suspend fun render(source: ComicPanel) {
                 semaphore.withPermit {
                     currentCoroutineContext().ensureActive()
@@ -2522,14 +2527,13 @@ class ComicGenerationPipeline(
             rawBindings: List<ComicImageBinding>,
             bible: ComicBibleState?,
             config: ImageModelConfig?
-        ): List<ComicImageBinding> {
+        ): List<ComicImageBinding> = rawBindings.applyReferenceBudget(pipelineReferenceLimit(bible, config)).bindings
+
+        private fun pipelineReferenceLimit(bible: ComicBibleState?, config: ImageModelConfig?): Int {
             val bibleLimit = bible?.effectiveMaxReferenceImages() ?: ComicBibleState.DEFAULT_MAX_REFERENCE_IMAGES
-            val effectiveLimit = if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
+            return if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
                 minOf(bibleLimit, config.effectiveReferenceLimit())
-            } else {
-                bibleLimit
-            }
-            return rawBindings.applyReferenceBudget(effectiveLimit).bindings
+            } else bibleLimit
         }
 
         private fun checkRemoteProvider(config: ImageModelConfig) {

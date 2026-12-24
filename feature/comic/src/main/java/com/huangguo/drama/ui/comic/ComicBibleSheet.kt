@@ -270,7 +270,7 @@ fun ComicBibleSheet(
                             Text("携带上一格成图作为参考", Modifier.weight(1f), fontWeight = FontWeight.Bold)
                             Switch(checked = state.usePreviousPanel, onCheckedChange = { state = state.copy(usePreviousPanel = it) })
                         }
-                        Text("全书生图时按格顺序绘制，向生图服务提供同话上一格的底图。首格或上一格不可用时跳过。",
+                        Text("启用后，整话生图和补绘将按格串行，使用同话上一格的底图。参考图上限为 0 时仍按模型配置并发。",
                             fontSize = 12.sp, color = HuangguoColors.TextMuted)
                     }
                     item {

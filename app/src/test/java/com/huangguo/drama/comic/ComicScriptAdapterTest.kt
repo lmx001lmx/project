@@ -77,6 +77,37 @@ class ComicScriptAdapterTest {
         assertTrue(hold.panels.drop(1).all { it.bubbles.isEmpty() && !it.visualPrompt.contains("悬念") })
     }
     @Test
+    fun repeatedSceneryUsesConcreteFramingWithoutChangingDialogueOrDistinctShots() {
+        val response = """{"panels":[
+            {"visual_prompt":"#9 秋日森林小路","scene":"秋林"},
+            {"visual_prompt":"#10 秋日森林小路。","scene":"秋林","bubbles":[{"text":"别回头"}]},
+            {"visual_prompt":"林晚转身","characters":["林晚"],"camera_angle":"过肩中景"},
+            {"visual_prompt":"林晚转身","characters":["林晚"],"camera_angle":"眼神特写"}
+        ]}"""
+        for (format in listOf(ComicFormat.MANGA_PAGE, ComicFormat.WEBTOON_STRIP)) {
+            val chapter = ComicScriptAdapter.parseComicChapterFromLlmJson(response, "p", "ch", "秋林", format)
+            val (first, second, third, fourth) = chapter.panels
+            val prompt = chapter.artStyle.compilePanelPrompt(second)
+            assertNotEquals(first.cameraAngle, second.cameraAngle)
+            assertTrue(prompt.contains("秋日森林小路") && prompt.contains("前景细节"))
+            assertEquals("别回头", second.bubbles.single().text)
+            assertFalse(prompt.contains("别回头"))
+            assertEquals("过肩中景", third.cameraAngle)
+            assertEquals("眼神特写", fourth.cameraAngle)
+        }
+    }
+
+    @Test
+    fun offlinePaddingKeepsLastBeatWithoutInventingCaptions() {
+        val chapter = ComicScriptAdapter.adaptChapterOffline("p", "ch", "秋林", "晨光初现。\n林晚走入秋林。",
+            characters = sampleCharacters, targetPanelCount = 6)
+        val holds = chapter.panels.drop(2)
+        assertEquals(4, holds.size)
+        assertTrue(holds.all { it.bubbles.isEmpty() && it.visualPrompt.contains("林晚走入秋林") })
+        assertTrue(holds.zipWithNext().all { (a, b) -> a.cameraAngle != b.cameraAngle })
+    }
+
+    @Test
     fun longModelDialogueIsNotSilentlyTruncated() {
         val dialogue = "保留原文对白与标点。".repeat(12)
         val response = """{"panels":[{"visual_prompt":"雨夜","bubbles":[{"text":"$dialogue"}]}]}"""
@@ -380,6 +411,20 @@ class ComicScriptAdapterTest {
         val distinctTemplates = mangaPages.map { it.layoutTemplate }.toSet()
         assertTrue("页漫应使用多种不同排版模板，实际=$distinctTemplates", distinctTemplates.size >= 3)
 
+        val twoPanelEnding = ComicScriptAdapter.autoAssignPages(
+            dummyPanels.take(2), ComicFormat.MANGA_PAGE
+        ).single()
+        assertEquals(ComicPageLayoutTemplate.SPLIT_2, twoPanelEnding.layoutTemplate)
+        assertEquals(2, twoPanelEnding.panelIds.size)
+        for (count in 1..dummyPanels.size) {
+            val pages = ComicScriptAdapter.autoAssignPages(dummyPanels.take(count), ComicFormat.MANGA_PAGE)
+            assertTrue("分页存在空槽：$count 格", pages.all { it.layoutTemplate.panelCount == it.panelIds.size })
+        }
+        val chapter = ComicChapter("ch", "p", 1, "结尾", format = ComicFormat.MANGA_PAGE, panels = dummyPanels.take(2))
+        assertEquals(chapter.checkedPages(), chapter.readingPages())
+        val saved = twoPanelEnding.copy(layoutTemplate = ComicPageLayoutTemplate.HERO_TOP_3)
+        assertEquals(saved, chapter.copy(pages = listOf(saved)).readingPages().single())
+
         for (i in 1 until mangaPages.size) {
             assertNotEquals(
                 "相邻页模板不应千篇一律重复 (page ${i - 1} & $i)",
@@ -664,7 +709,18 @@ class ComicScriptAdapterTest {
             assertEquals(2, calls)
             assertEquals(broken, file.readText())
         }
-        file.writeText(original)
+        // Simulate a paid first chunk saved before the independent-framing instructions were added.
+        val json = kotlinx.serialization.json.Json
+        val payload = json.parseToJsonElement(original) as kotlinx.serialization.json.JsonObject
+        val saved = json.decodeFromString<AdaptResumeCheckpoint>(
+            (payload.getValue("content") as kotlinx.serialization.json.JsonPrimitive).content)
+        val messages = ComicScriptAdapter.buildComicScriptMessages("风雪", ComicScriptAdapter.completeChunks(text).first(),
+            targetPanelCount = 2, chunkAllocation = true, legacyFraming = true)
+        val oldPart = saved.completedParts.getValue(0).copy(
+            promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray()))
+        assertNotEquals(oldPart.promptDigest, saved.completedParts.getValue(0).promptDigest)
+        file.writePaidCheckpoint(json.encodeToString(AdaptResumeCheckpoint.serializer(),
+            saved.copy(completedParts = mapOf(0 to oldPart))))
         val chapter = adapt()
         assertEquals(3, calls)
         assertEquals("分段1", chapter.panels.first().visualPrompt)

@@ -667,6 +667,7 @@ fun rememberAgentDirectorRoute(
             onToggleComicFormat = { newFormat -> runtime.toggleComicFormat(newFormat) },
             onRegenerateComicPanel = { panelId, promptOverride -> runtime.regenerateComicPanel(panelId, promptOverride) },
             onRenderMissingComicPanels = { runtime.renderMissingComicPanels() },
+            onComposeComicPages = { runtime.composeComicPages() },
             onInspectComicQuality = { autoHeal, panelId -> runtime.inspectComicQuality(autoHeal, panelId) },
             onToggleComicReadingDirection = { direction -> runtime.toggleComicReadingDirection(direction) },
             onReplaceComicPanelImage = { panelId -> runtime.replaceComicPanelImage(panelId) },

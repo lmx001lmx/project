@@ -74,18 +74,38 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
     }
 }
 
+internal fun AgentComicRuntime.composeComicPages() {
+    val pipeline = comicGenerationPipeline ?: return
+    val store = comicBookStore ?: return
+    val current = activeComicChapter ?: return
+    launchComicTask("合成页漫") { progress ->
+        progress("正在本地合成《${current.title}》…")
+        val composed = withContext(Dispatchers.IO) {
+            pipeline.composeAndExportChapter(pid, current.id, requireVision = comicRequiresVision, expectedChapter = current)
+        }
+        currentCoroutineContext()[ComicCallBudget]?.verify()
+        activeComicChapter = composed
+        refreshComicSummaries(store)
+        Toast.makeText(context, "页漫排版已合成", Toast.LENGTH_LONG).show()
+    }
+}
+
 internal fun AgentComicRuntime.renderMissingComicPanels() {
     val pipeline = comicGenerationPipeline ?: return
     val store = comicBookStore ?: return
     val current = activeComicChapter ?: return
     launchComicTask("补绘分格", paid = true) { progress ->
-        val config = repository.resolveImageConfigForProject(pid)
-        val ctx = currentComicContext(current)
         val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val missingPanels = withContext(Dispatchers.IO) { current.panels.filter { it.needsRedraw || !it.meetsQuality(gate, vision?.first) } }
+        if (missingPanels.isEmpty()) {
+            Toast.makeText(context, "本话没有待补绘分格", Toast.LENGTH_SHORT).show()
+            return@launchComicTask
+        }
+        val config = repository.resolveImageConfigForProject(pid)
+        val ctx = currentComicContext(current)
         val estimate = withContext(Dispatchers.IO) { ComicGenerationPipeline.estimateChapterRenderAndRepairCostCny(
-            panels = current.panels,
+            panels = missingPanels,
             imageCostCny = repository.estimateImageCallCostCny(config),
             enableQualityGate = current.enableQualityGate,
             visionProfile = vision?.first,
@@ -112,7 +132,8 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
                 qualityLlmProfile = vision?.first,
                 qualityApiKey = vision?.second.orEmpty(),
                 autoHealFailedPanels = current.enableQualityGate,
-                maxConcurrency = configuredImageGenerationConcurrency()
+                maxConcurrency = configuredImageGenerationConcurrency(),
+                panelIds = missingPanels.mapTo(mutableSetOf()) { it.id }
             )
             if (rendered.panels.all { !it.needsRedraw && it.meetsQuality(gate, vision?.first) }) {
                 pipeline.composeAndExportChapter(pid, rendered.id, requireVision = comicRequiresVision, expectedChapter = rendered)

@@ -52,6 +52,7 @@ class ComicLayoutMathAndCbzTest {
             ComicPageLayoutTemplate.GRID_2X2 to 4,
             ComicPageLayoutTemplate.HERO_TOP_3 to 3,
             ComicPageLayoutTemplate.HERO_BOTTOM_3 to 3,
+            ComicPageLayoutTemplate.SPLIT_2 to 2,
             ComicPageLayoutTemplate.CLASSIC_4_UNEVEN to 4,
             ComicPageLayoutTemplate.FULL_PAGE to 1,
             ComicPageLayoutTemplate.DYNAMIC_5 to 5
@@ -62,6 +63,24 @@ class ComicLayoutMathAndCbzTest {
             ComicPageLayoutTemplate.entries.size,
             expectedCounts.size
         )
+
+        val splitRects = ComicLayoutEngine.computePagePanelRects(
+            template = ComicPageLayoutTemplate.SPLIT_2,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            outerMargin = outerMargin,
+            gutter = gutter
+        )
+        assertEquals(2, splitRects.size)
+        val (top, bottom) = splitRects
+        for (rect in splitRects) {
+            assertEquals(outerMargin, rect.left, 0.01f)
+            assertEquals(pageWidth - outerMargin, rect.right, 0.01f)
+        }
+        assertEquals(outerMargin, top.top, 0.01f)
+        assertEquals(pageHeight - outerMargin, bottom.bottom, 0.01f)
+        assertEquals(top.height, bottom.height, 0.01f)
+        assertEquals(gutter, bottom.top - top.bottom, 0.01f)
 
         for ((template, expectedCount) in expectedCounts) {
             val rects = ComicLayoutEngine.computePagePanelRects(

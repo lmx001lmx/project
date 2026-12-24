@@ -4,15 +4,15 @@ fun comicReadingPages(pages: List<ComicPage>, panels: List<ComicPanel>): List<Co
     if (pages.isNotEmpty()) return pages.sortedBy { it.pageIndex }
     val ordered = panels.sortedBy { it.panelIndex }
     val grouped = ordered.groupBy { it.pageIndex.coerceAtLeast(0) }
+    // Keep legacy grouping and bookmark indices, but avoid empty slots on a two-panel page.
+    fun fallbackPage(index: Int, pagePanels: List<ComicPanel>) = ComicPage(
+        pageIndex = index,
+        layoutTemplate = if (pagePanels.size == 2) ComicPageLayoutTemplate.SPLIT_2 else ComicPageLayoutTemplate.GRID_2X2,
+        panelIds = pagePanels.map { it.id }
+    )
     return if (grouped.size > 1) {
-        grouped.entries.sortedBy { it.key }.map { (index, pagePanels) ->
-            ComicPage(pageIndex = index, panelIds = pagePanels.map { it.id })
-        }
-    } else {
-        ordered.chunked(4).mapIndexed { index, pagePanels ->
-            ComicPage(pageIndex = index, panelIds = pagePanels.map { it.id })
-        }
-    }
+        grouped.entries.sortedBy { it.key }.map { (index, pagePanels) -> fallbackPage(index, pagePanels) }
+    } else ordered.chunked(4).mapIndexed(::fallbackPage)
 }
 
 fun ComicChapter.readingPanelIdsByPosition(): Map<Int, List<String>> = when (format) {

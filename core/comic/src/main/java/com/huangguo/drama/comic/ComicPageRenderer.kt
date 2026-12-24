@@ -107,7 +107,7 @@ object ComicLayoutEngine {
     )
 
     /**
-     * 为 6 种页漫模板计算精确、不越界、无重叠的分格矩形列表。
+     * 为全部页漫模板计算精确、不越界、无重叠的分格矩形列表。
      * 支持可选 [customPanelWeights] 按模板主分割比重微调分格尺寸。
      */
     fun computePagePanelRects(
@@ -195,6 +195,15 @@ object ComicLayoutEngine {
                 listOf(
                     PanelRectF(x0, y0, x0 + colW, y0 + topH),
                     PanelRectF(x1, y0, x0 + usableW, y0 + topH),
+                    PanelRectF(x0, y1, x0 + usableW, y0 + usableH)
+                )
+            }
+
+            ComicPageLayoutTemplate.SPLIT_2 -> {
+                val topH = (usableH - gap) * weightFraction(0, 1, 0.5f)
+                val y1 = y0 + topH + gap
+                listOf(
+                    PanelRectF(x0, y0, x0 + usableW, y0 + topH),
                     PanelRectF(x0, y1, x0 + usableW, y0 + usableH)
                 )
             }

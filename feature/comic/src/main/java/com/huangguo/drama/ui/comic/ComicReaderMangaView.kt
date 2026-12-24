@@ -107,7 +107,8 @@ internal fun MangaPageReaderView(
     onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
     onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
-    onRenderMissingPanels: () -> Unit
+    missingCount: Int?,
+    onComposePages: () -> Unit
 ) {
     val panelById = remember(panels) { panels.associateBy { it.id } }
 
@@ -201,6 +202,17 @@ internal fun MangaPageReaderView(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                if (currentPage.panelIds.size == 2 && currentPage.layoutTemplate.panelCount > 2) {
+                    item(key = "fit_two_panels") {
+                        WarmSelectablePill(
+                            label = "消除空格 · 双格均分",
+                            selected = false,
+                            onClick = {
+                                if (!isBusy) onChangePageLayout(currentPage.pageIndex, ComicPageLayoutTemplate.SPLIT_2)
+                            }
+                        )
+                    }
+                }
                 items(ComicPageLayoutTemplate.entries, key = { it.name }) { template ->
                     WarmSelectablePill(
                         label = template.label,
@@ -248,7 +260,8 @@ internal fun MangaPageReaderView(
                 onMark = onMark,
                 onReviewPanel = onReviewPanel,
                 onRegeneratePanel = onRegeneratePanel,
-                onRenderMissingPanels = onRenderMissingPanels,
+                missingCount = missingCount,
+                onComposePages = onComposePages,
                 onNavigateToPage = { target ->
                     coroutineScope.launch { pagerState.animateScrollToPage(target) }
                 }
@@ -410,7 +423,8 @@ private fun MangaSinglePageContent(
     onMark: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit = {},
     onRegeneratePanel: (String, String?) -> Unit = { _, _ -> },
-    onRenderMissingPanels: () -> Unit,
+    missingCount: Int?,
+    onComposePages: () -> Unit,
     onNavigateToPage: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -577,14 +591,18 @@ private fun MangaSinglePageContent(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "可先点选下方分格查看大图或微调气泡，再一键合成页漫成品。",
+                        text = when {
+                            missingCount == null -> "正在检查全话分格…"
+                            missingCount > 0 -> "全话还有 $missingCount 格待绘制或质检，就绪后可本地合成。"
+                            else -> "使用现有分格合成全话，不会重新生图。"
+                        },
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.5.sp
                     )
                 }
                 Button(
-                    onClick = onRenderMissingPanels,
-                    enabled = !isBusy,
+                    onClick = onComposePages,
+                    enabled = !isBusy && missingCount == 0,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HuangguoColors.MangoGold,
