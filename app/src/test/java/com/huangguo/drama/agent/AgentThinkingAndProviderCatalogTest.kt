@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -419,7 +420,8 @@ class AgentThinkingAndProviderCatalogTest {
     @Test
     fun modelSlotStore_persistsThinkingModeAndEffortAcrossReload() = runBlocking {
         val dir = tempFolder.newFolder("slot_store_thinking")
-        val store1 = AgentModelSlotStore(dir)
+        val testCipher = AndroidKeystoreCipher(allowPlaintextFallback = true)
+        val store1 = AgentModelSlotStore(dir, cipher = testCipher)
         val profile = AgentModelProfile(
             id = "director_thinking_test",
             name = "Claude Thinking Max",
@@ -433,7 +435,7 @@ class AgentThinkingAndProviderCatalogTest {
         store1.upsertProfile(profile, apiKey = "sk-ant-test-key")
         store1.assignSlot(AgentModelSlot.DIRECTOR, profile.id)
 
-        val store2 = AgentModelSlotStore(dir)
+        val store2 = AgentModelSlotStore(dir, cipher = testCipher)
         val restored = store2.registryState.value.profileFor(AgentModelSlot.DIRECTOR)
         assertNotNull(restored)
         assertEquals(profile.id, restored?.id)
@@ -443,7 +445,7 @@ class AgentThinkingAndProviderCatalogTest {
         store1.upsertProfile(profile.copy(thinkingEffort = AgentThinkingEffort.XHIGH), apiKey = null)
         assertEquals(
             AgentThinkingEffort.XHIGH,
-            AgentModelSlotStore(dir).registryState.value.profileFor(AgentModelSlot.DIRECTOR)?.thinkingEffort
+            AgentModelSlotStore(dir, cipher = testCipher).registryState.value.profileFor(AgentModelSlot.DIRECTOR)?.thinkingEffort
         )
     }
 }
