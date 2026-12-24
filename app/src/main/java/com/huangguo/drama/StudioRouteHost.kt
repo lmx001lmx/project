@@ -290,9 +290,10 @@ internal fun StudioRouteContent(
                             "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。$reason"
                     )
                 }
-                if (result.successCount == 0 && result.failureCount > 0 && result.lastError != null) {
+                val lastError = result.lastError
+                if (result.successCount == 0 && result.failureCount > 0 && lastError != null) {
                     throw IllegalStateException(
-                        "共 ${result.failureCount} 镜失败：${result.lastError.message ?: "请检查绘图模型配置与网络"}"
+                        "共 ${result.failureCount} 镜失败：${lastError.message ?: "请检查绘图模型配置与网络"}"
                     )
                 }
                 result.successCount to result.failureCount
