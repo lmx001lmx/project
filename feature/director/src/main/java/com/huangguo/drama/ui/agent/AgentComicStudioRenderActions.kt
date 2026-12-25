@@ -4,6 +4,7 @@ import android.widget.Toast
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.agent.NovelAgentComicTools
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookRetryPlan
 import com.huangguo.drama.comic.ComicBookRetryReport
@@ -161,7 +162,7 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
 }
 
 internal suspend fun AgentComicRuntime.configuredImageGenerationConcurrency(): Int =
-    repository.resolveImageGenerationConcurrency().coerceIn(1, 8)
+    repository.resolveImageGenerationConcurrency().coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
 
 internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: Int) {
     val pipeline = comicGenerationPipeline ?: return

@@ -234,6 +234,189 @@ class ContinuityStateStore(private val baseDir: File) {
         lastSorted
     }
 
+    /**
+     * 幂等写入自动抽取的连续性候选：
+     * - 同主体同类别在同章内覆盖更新而非堆叠；
+     * - 跨章出现新状态时，自动将前序开放区间（endEpisodeIndex == null）截断至 episodeIndex - 1，
+     *   避免自动抽取造成跨章无限累积与冲突爆炸。
+     * 返回实际新增或更新的条目数。
+     */
+    fun upsertAutoExtractedEntries(
+        projectId: String,
+        episodeIndex: Int,
+        candidates: List<ContinuityEntry>
+    ): Int = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        if (normalizedProjectId.isEmpty() || episodeIndex <= 0 || candidates.isEmpty()) {
+            return@synchronized 0
+        }
+        val file = storeFileFor(normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId).toMutableList()
+        val now = System.currentTimeMillis()
+        var appliedCount = 0
+
+        val uniqueBySlot = LinkedHashMap<Pair<ContinuityCategory, String>, ContinuityEntry>()
+        for (candidate in candidates) {
+            val desc = candidate.description.trim()
+            if (desc.isEmpty()) continue
+            val subject = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) }
+            val slotKey = candidate.category to subject.lowercase()
+            uniqueBySlot[slotKey] = candidate.copy(
+                projectId = normalizedProjectId,
+                subjectName = subject,
+                description = desc,
+                startEpisodeIndex = episodeIndex,
+                endEpisodeIndex = if (candidate.category.isEphemeralAutoScope()) episodeIndex else candidate.endEpisodeIndex,
+                isActive = true,
+                updatedAtMs = if (candidate.updatedAtMs > 0L) candidate.updatedAtMs else now
+            )
+        }
+        if (uniqueBySlot.isEmpty()) return@synchronized 0
+
+        for ((slotKey, candidate) in uniqueBySlot) {
+            val (category, subjectLower) = slotKey
+            val descLower = candidate.description.lowercase()
+            val alreadyCovered = existing.any { item ->
+                item.isActive &&
+                    item.category == category &&
+                    item.subjectName.trim().lowercase() == subjectLower &&
+                    item.description.trim().lowercase() == descLower &&
+                    item.startEpisodeIndex <= episodeIndex &&
+                    (item.endEpisodeIndex == null || episodeIndex <= item.endEpisodeIndex)
+            }
+            if (alreadyCovered) continue
+
+            // Close prior open-ended active states for the same (category, subject) so they hand off cleanly.
+            for (i in existing.indices) {
+                val item = existing[i]
+                if (!item.isActive) continue
+                if (item.category != category || item.subjectName.trim().lowercase() != subjectLower) continue
+                if (item.startEpisodeIndex < episodeIndex && item.endEpisodeIndex == null) {
+                    existing[i] = item.copy(
+                        endEpisodeIndex = episodeIndex - 1,
+                        updatedAtMs = now
+                    )
+                }
+            }
+
+            // Replace any active entry starting in the exact same episode for this slot.
+            val sameEpisodeIdx = existing.indexOfFirst { item ->
+                item.isActive &&
+                    item.category == category &&
+                    item.subjectName.trim().lowercase() == subjectLower &&
+                    item.startEpisodeIndex == episodeIndex
+            }
+            if (sameEpisodeIdx >= 0) {
+                val prev = existing[sameEpisodeIdx]
+                existing[sameEpisodeIdx] = candidate.copy(id = prev.id)
+            } else {
+                val normalizedId = candidate.id.trim().ifEmpty { UUID.randomUUID().toString() }
+                existing += candidate.copy(id = normalizedId)
+            }
+            appliedCount++
+        }
+
+        if (appliedCount > 0) {
+            val sorted = sortEntries(existing)
+            writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+            deleteLegacyFilesQuietly(normalizedProjectId)
+        }
+        appliedCount
+    }
+
+    /**
+     * 清理历史冗余与冲突的连续性条目：
+     * - 合并同章同主体同类别的重复条目（保留最新一条）；
+     * - 将天气时间、场景状态等瞬时类别的开放区间收口为单章生效；
+     * - 将持久类别（服装/伤妆/道具/年龄）中连续出现的开放区间自动衔接到下一状态起始章之前。
+     * 返回被清理或收口修正的条目数。
+     */
+    fun compactRedundantEntries(projectId: String): Int = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        if (normalizedProjectId.isEmpty()) return@synchronized 0
+        val file = storeFileFor(normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId)
+        if (existing.isEmpty()) return@synchronized 0
+
+        val now = System.currentTimeMillis()
+        val preserved = mutableListOf<ContinuityEntry>()
+        val validActive = mutableListOf<ContinuityEntry>()
+        for (entry in existing) {
+            val isValidRange = entry.startEpisodeIndex > 0 &&
+                (entry.endEpisodeIndex == null || entry.startEpisodeIndex <= entry.endEpisodeIndex)
+            if (entry.isActive && isValidRange) {
+                validActive += entry
+            } else {
+                preserved += entry
+            }
+        }
+
+        var removedCount = 0
+        var adjustedCount = 0
+        val compacted = mutableListOf<ContinuityEntry>()
+
+        val grouped = validActive.groupBy { it.category to it.subjectName.trim().lowercase() }
+        for ((key, group) in grouped) {
+            val (category, _) = key
+            // 1. Within the same startEpisodeIndex, keep only the latest entry.
+            val byStartEpisode = group
+                .groupBy { it.startEpisodeIndex }
+                .toSortedMap()
+            val perEpisode = mutableListOf<ContinuityEntry>()
+            for ((_, epEntries) in byStartEpisode) {
+                val winner = epEntries.maxBy { it.updatedAtMs }
+                removedCount += (epEntries.size - 1)
+                perEpisode += winner
+            }
+
+            // 2. Deduplicate consecutive identical descriptions across episodes.
+            val deduped = mutableListOf<ContinuityEntry>()
+            for (entry in perEpisode) {
+                val prev = deduped.lastOrNull()
+                if (prev != null &&
+                    prev.description.trim().equals(entry.description.trim(), ignoreCase = true) &&
+                    (prev.endEpisodeIndex == null || prev.endEpisodeIndex >= entry.startEpisodeIndex - 1)
+                ) {
+                    val mergedEnd = when {
+                        prev.endEpisodeIndex == null || entry.endEpisodeIndex == null -> null
+                        else -> maxOf(prev.endEpisodeIndex, entry.endEpisodeIndex)
+                    }
+                    if (mergedEnd != prev.endEpisodeIndex) {
+                        deduped[deduped.lastIndex] = prev.copy(endEpisodeIndex = mergedEnd, updatedAtMs = now)
+                        adjustedCount++
+                    }
+                    removedCount++
+                } else {
+                    deduped += entry
+                }
+            }
+
+            // 3. Bound ephemeral open-ended entries and chain persistent open-ended entries.
+            for (idx in deduped.indices) {
+                var current = deduped[idx]
+                if (category.isEphemeralAutoScope() && current.endEpisodeIndex == null) {
+                    current = current.copy(endEpisodeIndex = current.startEpisodeIndex, updatedAtMs = now)
+                    adjustedCount++
+                } else if (idx + 1 < deduped.size) {
+                    val nextStart = deduped[idx + 1].startEpisodeIndex
+                    if (current.endEpisodeIndex == null && nextStart > current.startEpisodeIndex) {
+                        current = current.copy(endEpisodeIndex = nextStart - 1, updatedAtMs = now)
+                        adjustedCount++
+                    }
+                }
+                compacted += current
+            }
+        }
+
+        val totalChanges = removedCount + adjustedCount
+        if (totalChanges > 0) {
+            val sorted = sortEntries(preserved + compacted)
+            writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+            deleteLegacyFilesQuietly(normalizedProjectId)
+        }
+        totalChanges
+    }
+
     fun setEntryActive(projectId: String, entryId: String, active: Boolean): Boolean = synchronized(lock) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
@@ -350,7 +533,10 @@ class ContinuityStateStore(private val baseDir: File) {
         return prioritizedMatched + generalOrWeather
     }
 
-    fun formatPromptDirectives(entries: List<ContinuityEntry>): String {
+    fun formatPromptDirectives(
+        entries: List<ContinuityEntry>,
+        maxEntries: Int = MAX_PROMPT_DIRECTIVE_ENTRIES
+    ): String {
         if (entries.isEmpty()) return ""
 
         val prioritizedEntries = entries.sortedWith(
@@ -360,10 +546,22 @@ class ContinuityStateStore(private val baseDir: File) {
                 .thenBy { it.subjectName.lowercase() }
                 .thenBy { it.id }
         )
+        val seenSlots = HashSet<Pair<ContinuityCategory, String>>()
+        val selected = mutableListOf<ContinuityEntry>()
+        val limit = maxEntries.coerceAtLeast(1)
+        for (entry in prioritizedEntries) {
+            val subject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
+            val slot = entry.category to subject.lowercase()
+            if (seenSlots.add(slot)) {
+                selected += entry
+                if (selected.size >= limit) break
+            }
+        }
+        if (selected.isEmpty()) return ""
 
         val lines = mutableListOf<String>()
         lines += "[CONTINUITY LOCK / 跨集连续性约束]"
-        for (entry in prioritizedEntries) {
+        for (entry in selected) {
             val rangeTag = formatEpisodeRange(entry.startEpisodeIndex, entry.endEpisodeIndex)
             val subject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
             lines += "- ${entry.category.promptLabel} (${entry.category.displayName}) | $subject: ${entry.description.trim()} ($rangeTag)"
@@ -449,6 +647,23 @@ class ContinuityStateStore(private val baseDir: File) {
             }
         }.sorted()
 
+        data class ConflictSignature(
+            val category: ContinuityCategory,
+            val subjectKey: String,
+            val descriptions: List<String>
+        )
+        data class ConflictRun(
+            val category: ContinuityCategory,
+            val subjectLabel: String,
+            val descriptions: List<String>,
+            val startEpisode: Int,
+            var endEpisode: Int,
+            var count: Int
+        )
+
+        val activeRuns = LinkedHashMap<ConflictSignature, ConflictRun>()
+        val completedRuns = mutableListOf<ConflictRun>()
+
         for (epIndex in episodeIndicesToCheck) {
             val activeAtEpisode = validActiveEntries.filter { entry ->
                 entry.startEpisodeIndex <= epIndex &&
@@ -459,22 +674,59 @@ class ContinuityStateStore(private val baseDir: File) {
                 entry.category to entry.subjectName.trim().lowercase()
             }
 
+            val seenThisEpisode = HashSet<ConflictSignature>()
             for ((key, group) in grouped) {
                 val distinctDescriptions = group.map { it.description.trim() }.distinct()
                 if (distinctDescriptions.size > 1) {
-                    val (category, _) = key
+                    val (category, subjectKey) = key
                     val subjectLabel = group.first().subjectName.trim()
-                    val joinedStates = distinctDescriptions.joinToString(" / ") { "「$it」" }
-                    warnings += ContinuityWarning(
-                        severity = SEVERITY_WARNING,
-                        title = "第${epIndex}集存在${category.displayName}状态冲突",
-                        detail = "主体「$subjectLabel」在第${epIndex}集同时命中 ${distinctDescriptions.size} 条有效${category.displayName}状态：$joinedStates，请检查集数区间或停用旧状态。",
-                        episodeIndex = epIndex,
-                        category = category,
-                        subjectName = subjectLabel
-                    )
+                    val signature = ConflictSignature(category, subjectKey, distinctDescriptions)
+                    seenThisEpisode += signature
+                    val existingRun = activeRuns[signature]
+                    if (existingRun != null) {
+                        existingRun.endEpisode = epIndex
+                        existingRun.count += 1
+                    } else {
+                        activeRuns[signature] = ConflictRun(
+                            category = category,
+                            subjectLabel = subjectLabel,
+                            descriptions = distinctDescriptions,
+                            startEpisode = epIndex,
+                            endEpisode = epIndex,
+                            count = 1
+                        )
+                    }
                 }
             }
+
+            val endedKeys = activeRuns.keys.filter { it !in seenThisEpisode }
+            for (ended in endedKeys) {
+                activeRuns.remove(ended)?.let { completedRuns += it }
+            }
+        }
+        completedRuns += activeRuns.values
+
+        for (run in completedRuns.sortedWith(compareBy<ConflictRun> { it.startEpisode }.thenBy { it.category.ordinal }.thenBy { it.subjectLabel })) {
+            val joinedStates = run.descriptions.take(3).joinToString(" / ") { "「$it」" } +
+                if (run.descriptions.size > 3) " 等 ${run.descriptions.size} 项" else ""
+            val episodeSpan = if (run.startEpisode == run.endEpisode) {
+                "第${run.startEpisode}集"
+            } else {
+                "第${run.startEpisode}~${run.endEpisode}集"
+            }
+            val spanDetail = if (run.startEpisode == run.endEpisode) {
+                "在第${run.startEpisode}集"
+            } else {
+                "在第${run.startEpisode}~${run.endEpisode}集（共${run.count}集）"
+            }
+            warnings += ContinuityWarning(
+                severity = SEVERITY_WARNING,
+                title = "${episodeSpan}存在${run.category.displayName}状态冲突",
+                detail = "主体「${run.subjectLabel}」${spanDetail}同时命中 ${run.descriptions.size} 条有效${run.category.displayName}状态：$joinedStates，请检查集数区间、清理冗余或停用旧状态。",
+                episodeIndex = run.startEpisode,
+                category = run.category,
+                subjectName = run.subjectLabel
+            )
         }
 
         return warnings
@@ -504,8 +756,7 @@ class ContinuityStateStore(private val baseDir: File) {
             .toList()
 
         val now = System.currentTimeMillis()
-        val seenKeys = mutableSetOf<String>()
-        val results = mutableListOf<ContinuityEntry>()
+        val bySlot = LinkedHashMap<String, ContinuityEntry>()
         var lastMentionedCharacter: String? = null
 
         for (sentence in sentences) {
@@ -523,9 +774,8 @@ class ContinuityStateStore(private val baseDir: File) {
 
             if (COSTUME_RULE_REGEX.containsMatchIn(sentence)) {
                 val subject = resolvedCharacter ?: SUBJECT_GLOBAL
-                addCandidateIfUnique(
-                    results = results,
-                    seenKeys = seenKeys,
+                putCandidateForSlot(
+                    bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.COSTUME,
@@ -537,9 +787,8 @@ class ContinuityStateStore(private val baseDir: File) {
 
             if (INJURY_RULE_REGEX.containsMatchIn(sentence)) {
                 val subject = resolvedCharacter ?: SUBJECT_GLOBAL
-                addCandidateIfUnique(
-                    results = results,
-                    seenKeys = seenKeys,
+                putCandidateForSlot(
+                    bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.INJURY_MAKEUP,
@@ -551,9 +800,8 @@ class ContinuityStateStore(private val baseDir: File) {
 
             if (PROP_RULE_REGEX.containsMatchIn(sentence)) {
                 val subject = resolvedCharacter ?: SUBJECT_GLOBAL
-                addCandidateIfUnique(
-                    results = results,
-                    seenKeys = seenKeys,
+                putCandidateForSlot(
+                    bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.PROP,
@@ -564,9 +812,8 @@ class ContinuityStateStore(private val baseDir: File) {
             }
 
             if (WEATHER_TIME_RULE_REGEX.containsMatchIn(sentence)) {
-                addCandidateIfUnique(
-                    results = results,
-                    seenKeys = seenKeys,
+                putCandidateForSlot(
+                    bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.WEATHER_TIME,
@@ -577,9 +824,8 @@ class ContinuityStateStore(private val baseDir: File) {
             }
 
             if (LOCATION_STATE_RULE_REGEX.containsMatchIn(sentence)) {
-                addCandidateIfUnique(
-                    results = results,
-                    seenKeys = seenKeys,
+                putCandidateForSlot(
+                    bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.LOCATION_STATE,
@@ -590,12 +836,14 @@ class ContinuityStateStore(private val baseDir: File) {
             }
         }
 
-        return results
+        return bySlot.values.take(MAX_AUTO_EXTRACTED_PER_EPISODE)
     }
 
-    private fun addCandidateIfUnique(
-        results: MutableList<ContinuityEntry>,
-        seenKeys: MutableSet<String>,
+    private fun ContinuityCategory.isEphemeralAutoScope(): Boolean =
+        this == ContinuityCategory.WEATHER_TIME || this == ContinuityCategory.LOCATION_STATE
+
+    private fun putCandidateForSlot(
+        bySlot: LinkedHashMap<String, ContinuityEntry>,
         projectId: String,
         episodeIndex: Int,
         category: ContinuityCategory,
@@ -603,16 +851,16 @@ class ContinuityStateStore(private val baseDir: File) {
         description: String,
         updatedAtMs: Long
     ) {
-        val dedupKey = "${category.name}|${subjectName.lowercase()}|${description.lowercase()}"
-        if (!seenKeys.add(dedupKey)) return
-        results += ContinuityEntry(
+        val slotKey = "${category.name}|${subjectName.lowercase()}"
+        val endEpisode = if (category.isEphemeralAutoScope()) episodeIndex else null
+        bySlot[slotKey] = ContinuityEntry(
             id = UUID.randomUUID().toString(),
             projectId = projectId.trim(),
             category = category,
             subjectName = subjectName,
             description = description,
             startEpisodeIndex = episodeIndex,
-            endEpisodeIndex = null,
+            endEpisodeIndex = endEpisode,
             isActive = true,
             updatedAtMs = updatedAtMs
         )
@@ -856,6 +1104,8 @@ class ContinuityStateStore(private val baseDir: File) {
         private const val SUBJECT_GLOBAL = "全局"
         private const val SUBJECT_SCENE = "当前场景"
         private const val MAX_EXTRACTED_DESCRIPTION_LEN = 72
+        private const val MAX_AUTO_EXTRACTED_PER_EPISODE = 12
+        private const val MAX_PROMPT_DIRECTIVE_ENTRIES = 20
 
         private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
         private val SENTENCE_SPLIT_REGEX = Regex("[。！？!?\n；;]+")

@@ -107,6 +107,9 @@ internal fun ImageModelConfigCard(
     var maxConcurrency by draftMemory.state("image.maxConcurrency", imageConfig) {
         imageConfig.effectiveMaxConcurrency()
     }
+    var maxConcurrencyText by draftMemory.state("image.maxConcurrencyText", imageConfig) {
+        imageConfig.effectiveMaxConcurrency().toString()
+    }
     var maxConsecutiveFailures by draftMemory.state("image.maxConsecutiveFailures", imageConfig) {
         imageConfig.effectiveMaxConsecutiveFailures()
     }
@@ -440,7 +443,7 @@ internal fun ImageModelConfigCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                (1..ImageModelConfig.MAX_CONCURRENCY_LIMIT).forEach { count ->
+                listOf(1, 2, 4, 8, 12, 16, 24, 32, ImageModelConfig.MAX_CONCURRENCY_LIMIT).forEach { count ->
                     val selected = maxConcurrency == count
                     Text(
                         text = if (count == 1) "1 (串行)" else "${count} 路",
@@ -450,13 +453,35 @@ internal fun ImageModelConfigCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                            .clickable { maxConcurrency = count }
+                            .clickable {
+                                maxConcurrency = count
+                                maxConcurrencyText = count.toString()
+                            }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
+            OutlinedTextField(
+                value = maxConcurrencyText,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(2)
+                    if (digits.isEmpty()) {
+                        maxConcurrencyText = ""
+                    } else {
+                        val clamped = (digits.toIntOrNull() ?: maxConcurrency)
+                            .coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+                        maxConcurrency = clamped
+                        maxConcurrencyText = clamped.toString()
+                    }
+                },
+                label = { Text("自定义最大并发数 (1-${ImageModelConfig.MAX_CONCURRENCY_LIMIT})") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
             Text(
-                text = "批量分镜、失败重试、角色场景定妆及漫画分格绘制同时发出的最大请求数（默认 2，最高 8；保存后会同步到导演绘图槽位）。",
+                text = "批量分镜、失败重试、角色场景定妆及漫画分格绘制同时发出的最大请求数（默认 2，最高 ${ImageModelConfig.MAX_CONCURRENCY_LIMIT}；保存后会同步到导演绘图槽位）。",
                 fontSize = 11.sp,
                 color = HuangguoColors.TextMuted
             )

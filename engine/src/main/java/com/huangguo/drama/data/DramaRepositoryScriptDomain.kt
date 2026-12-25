@@ -53,9 +53,18 @@ internal suspend fun <T> DramaRepository.withScriptExecutionConfig(block: suspen
     return slots.withScriptExecutionConfig(configStore) { block() }
 }
 
+private const val MAX_SCRIPT_DOMAIN_CACHE_ENTRIES = 256
+
 private val scriptDomainLogger: Logger = Logger.getLogger("DramaRepositoryScriptDomain")
 private val chapterFidelityReportCache = ConcurrentHashMap<String, NovelFidelityReport>()
 private val adaptationFallbacks = ConcurrentHashMap<String, String>()
+
+private fun <V : Any> ConcurrentHashMap<String, V>.putBounded(key: String, value: V) {
+    if (size >= MAX_SCRIPT_DOMAIN_CACHE_ENTRIES && !containsKey(key)) {
+        clear()
+    }
+    this[key] = value
+}
 
 fun DramaRepository.getLastChapterAdaptationFallback(episodeId: String): String? = adaptationFallbacks[episodeId]
 
@@ -1100,7 +1109,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     }
     checkpointCommit.markCommitted()
     if (!bundle.usedRemoteLlm || "本地兜底" in bundle.note) {
-        adaptationFallbacks[episode.id] = bundle.note.ifBlank { "本章使用本地拆解" }
+        adaptationFallbacks.putBounded(episode.id, bundle.note.ifBlank { "本章使用本地拆解" })
     } else {
         adaptationFallbacks.remove(episode.id)
     }
@@ -1112,7 +1121,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             shots = committedShots,
             projectCharacters = committedCharacters
         )
-        chapterFidelityReportCache[episode.id] = fidelityReport
+        chapterFidelityReportCache.putBounded(episode.id, fidelityReport)
         scriptDomainLogger.info(
             "Chapter ${episode.episodeNumber} fidelity: overall=${fidelityReport.overallFidelityPercent}%, " +
                 "dialogue=${fidelityReport.dialogueCoveragePercent}%, " +
@@ -1125,41 +1134,20 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     } catch (_: Exception) {
     }
 
-    // Auto-extract and record new continuity states from adapted shots & chapter text
+    // Auto-extract and record continuity states from chapter text only (avoid duplicating shot prompts)
     try {
-        val shotCorpus = normalizedShots.joinToString("\n") { shot ->
-            listOf(shot.visualPrompt, shot.narration, shot.dialogue)
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-        }
-        val combinedContinuityText = buildString {
-            append(chapterText)
-            if (shotCorpus.isNotBlank()) {
-                append("\n")
-                append(shotCorpus)
-            }
-        }
         val candidates = continuityStateStore.extractRuleBasedCandidates(
             projectId = project.id,
             episodeIndex = episode.episodeNumber,
-            chapterText = combinedContinuityText,
+            chapterText = chapterText,
             characterNames = allCharactersAfterAdapt.map { it.name }
         )
         if (candidates.isNotEmpty()) {
-            val existingKeys = continuityStateStore.listEntries(project.id)
-                .map { Triple(it.category, it.subjectName.trim().lowercase(), it.description.trim().lowercase()) }
-                .toMutableSet()
-            val newCandidates = candidates.filter { candidate ->
-                val dedupKey = Triple(
-                    candidate.category,
-                    candidate.subjectName.trim().lowercase(),
-                    candidate.description.trim().lowercase()
-                )
-                existingKeys.add(dedupKey)
-            }
-            if (newCandidates.isNotEmpty()) {
-                continuityStateStore.upsertEntriesBatch(newCandidates)
-            }
+            continuityStateStore.upsertAutoExtractedEntries(
+                projectId = project.id,
+                episodeIndex = episode.episodeNumber,
+                candidates = candidates
+            )
         }
     } catch (ce: CancellationException) {
         throw ce

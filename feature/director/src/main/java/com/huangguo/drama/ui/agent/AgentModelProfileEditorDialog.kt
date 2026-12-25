@@ -179,7 +179,7 @@ internal fun AgentModelProfileEditorDialog(
         !trimmedBaseUrl.startsWith("http://", ignoreCase = true) &&
         !trimmedBaseUrl.startsWith("https://", ignoreCase = true)
     val parsedConcurrency = maxConcurrencyText.trim().toIntOrNull()
-    val isConcurrencyOutOfRange = parsedConcurrency == null || parsedConcurrency !in 1..8
+    val isConcurrencyOutOfRange = parsedConcurrency == null || parsedConcurrency !in 1..ImageModelConfig.MAX_CONCURRENCY_LIMIT
     val parsedRpm = rpmLimitText.trim().toIntOrNull()
     val isRpmOutOfRange = parsedRpm == null || parsedRpm !in 1..600
     val parsedTimeout = timeoutSecText.trim().toIntOrNull()
@@ -628,7 +628,7 @@ internal fun AgentModelProfileEditorDialog(
                                 OutlinedTextField(
                                     value = maxConcurrencyText,
                                     onValueChange = { maxConcurrencyText = it },
-                                    label = { Text("最大并发 (1-8)") },
+                                    label = { Text("最大并发 (1-${ImageModelConfig.MAX_CONCURRENCY_LIMIT})") },
                                     singleLine = true,
                                     isError = isConcurrencyOutOfRange,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -867,7 +867,7 @@ internal fun AgentModelProfileEditorDialog(
                                 baseUrl = if (isRemoteEndpoint) trimmedBaseUrl else "",
                                 modelName = modelName.trim(),
                                 apiKeyAlias = finalAlias,
-                                maxConcurrency = (parsedConcurrency ?: 2).coerceIn(1, 8),
+                                maxConcurrency = (parsedConcurrency ?: 2).coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
                                 rpmLimit = (parsedRpm ?: 30).coerceIn(1, 600),
                                 timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),

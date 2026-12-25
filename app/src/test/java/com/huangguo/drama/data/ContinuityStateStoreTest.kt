@@ -312,12 +312,14 @@ class ContinuityStateStoreTest {
             warnings.any { it.severity == ContinuityStateStore.SEVERITY_ERROR && it.episodeIndex == 4 && it.title.contains("倒置") }
         )
 
-        // Should detect COSTUME conflict for 林默 on episodes 2 and 3, but NOT episode 1 or 4
+        // Should merge consecutive COSTUME conflict for 林默 on episodes 2~3 into a single range warning
         val costumeConflicts = warnings.filter {
             it.severity == ContinuityStateStore.SEVERITY_WARNING && it.title.contains("服装")
         }
-        assertEquals(listOf(2, 3), costumeConflicts.map { it.episodeIndex })
-        assertTrue(costumeConflicts.all { it.detail.contains("白色衬衫") && it.detail.contains("黑色皮夹克") })
+        assertEquals(1, costumeConflicts.size)
+        assertEquals(2, costumeConflicts.single().episodeIndex)
+        assertTrue(costumeConflicts.single().title.contains("第2~3集"))
+        assertTrue(costumeConflicts.single().detail.contains("白色衬衫") && costumeConflicts.single().detail.contains("黑色皮夹克"))
         assertTrue(costumeConflicts.none { it.detail.contains("停用的旧礼服") })
     }
 
@@ -338,7 +340,15 @@ class ContinuityStateStoreTest {
             characterNames = listOf("林默", "苏晚")
         )
 
-        assertTrue(candidates.all { it.projectId == "proj_1" && it.startEpisodeIndex == 3 && it.endEpisodeIndex == null })
+        assertTrue(candidates.all { it.projectId == "proj_1" && it.startEpisodeIndex == 3 })
+        assertTrue(
+            candidates.filter { it.category == ContinuityCategory.WEATHER_TIME || it.category == ContinuityCategory.LOCATION_STATE }
+                .all { it.endEpisodeIndex == 3 }
+        )
+        assertTrue(
+            candidates.filter { it.category == ContinuityCategory.COSTUME || it.category == ContinuityCategory.INJURY_MAKEUP || it.category == ContinuityCategory.PROP }
+                .all { it.endEpisodeIndex == null }
+        )
 
         assertTrue(
             "应抽取出天气时间候选",
@@ -364,6 +374,55 @@ class ContinuityStateStoreTest {
             "应抽取出场景状态候选",
             candidates.any { it.category == ContinuityCategory.LOCATION_STATE && it.description.contains("起火燃烧") }
         )
+    }
+
+    @Test
+    fun `upsertAutoExtractedEntries closes prior open states and compactRedundantEntries cleans legacy bloat`() {
+        val (store, _) = newStore()
+        val ep1 = store.extractRuleBasedCandidates(
+            projectId = "proj_clean",
+            episodeIndex = 1,
+            chapterText = "暴雨深夜。林默换上一件白色西装，又披上黑色风衣。",
+            characterNames = listOf("林默")
+        )
+        // Single chapter should keep at most 1 costume entry for 林默
+        assertEquals(1, ep1.count { it.category == ContinuityCategory.COSTUME && it.subjectName == "林默" })
+        val added1 = store.upsertAutoExtractedEntries("proj_clean", 1, ep1)
+        assertTrue(added1 > 0)
+        // Repeat extraction on the same chapter is idempotent
+        assertEquals(0, store.upsertAutoExtractedEntries("proj_clean", 1, ep1))
+
+        val ep2 = store.extractRuleBasedCandidates(
+            projectId = "proj_clean",
+            episodeIndex = 2,
+            chapterText = "清晨晴空。林默换上一身灰色长袍。",
+            characterNames = listOf("林默")
+        )
+        store.upsertAutoExtractedEntries("proj_clean", 2, ep2)
+
+        val episodes = (1..20).map { buildEpisode(projectId = "proj_clean", episodeNumber = it) }
+        val warnings = store.detectContinuityWarnings("proj_clean", episodes)
+        assertTrue("自动衔接后不应产生跨章冲突预警: $warnings", warnings.isEmpty())
+
+        // Simulate legacy bloated entries with multiple open-ended duplicates in ep 1..3
+        store.replaceAll(
+            "proj_bloat",
+            listOf(
+                ContinuityEntry("b1", "proj_bloat", ContinuityCategory.COSTUME, "林默", "白衬衫", 1, null, true, 100L),
+                ContinuityEntry("b2", "proj_bloat", ContinuityCategory.COSTUME, "林默", "黑风衣", 1, null, true, 200L),
+                ContinuityEntry("b3", "proj_bloat", ContinuityCategory.COSTUME, "林默", "灰色外套", 3, null, true, 300L),
+                ContinuityEntry("b4", "proj_bloat", ContinuityCategory.WEATHER_TIME, "全局", "暴雨深夜", 1, null, true, 100L),
+                ContinuityEntry("b5", "proj_bloat", ContinuityCategory.WEATHER_TIME, "全局", "清晨晴空", 2, null, true, 200L)
+            )
+        )
+        val changes = store.compactRedundantEntries("proj_bloat")
+        assertTrue(changes > 0)
+        val after = store.listEntries("proj_bloat")
+        assertEquals(4, after.size)
+        assertEquals(2, after.first { it.id == "b2" }.endEpisodeIndex)
+        assertEquals(1, after.first { it.id == "b4" }.endEpisodeIndex)
+        assertEquals(2, after.first { it.id == "b5" }.endEpisodeIndex)
+        assertTrue(store.detectContinuityWarnings("proj_bloat", episodes).isEmpty())
     }
 
     @Test

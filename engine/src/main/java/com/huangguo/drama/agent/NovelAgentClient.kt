@@ -32,6 +32,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import com.huangguo.drama.data.remote.ProviderRpmLimiter
+import com.huangguo.drama.data.remote.createHighConcurrencyConnectionPool
+import com.huangguo.drama.data.remote.createHighConcurrencyOkHttpDispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -115,7 +118,7 @@ class NovelAgentClient(
         val payload = buildChatPayload(profile, messages, tools)
         val headers = buildAuthHeaders(profile.providerKind, apiKey)
 
-        val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
+        val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec, profile.id, profile.rpmLimit)
         return try {
             val turn = parseTurnResult(profile.providerKind, responseText)
             turn.copy(nativeReplay = turn.nativeReplay?.copy(connectionId = profile.replayConnectionId()))
@@ -149,6 +152,8 @@ class NovelAgentClient(
                 bodyJson = payload.toString(),
                 timeoutSec = profile.timeoutSec,
                 providerKind = profile.providerKind,
+                rpmBucketKey = profile.id,
+                rpmLimit = profile.rpmLimit,
                 onTextDelta = { delta ->
                     if (delta.isNotEmpty()) {
                         emittedAnyDelta = true
@@ -303,7 +308,7 @@ class NovelAgentClient(
     private suspend fun submitVision(profile: AgentModelProfile, apiKey: String, prompt: String, images: List<VisionInput>): String {
         val payload = buildVisionPayload(profile, prompt, images)
         return executePostWithRetry(resolveEndpointForProvider(profile), buildAuthHeaders(profile.providerKind, apiKey),
-            payload.toString(), profile.timeoutSec)
+            payload.toString(), profile.timeoutSec, profile.id, profile.rpmLimit)
     }
 
     internal fun resolveEndpointForProvider(profile: AgentModelProfile): String {
@@ -743,7 +748,9 @@ class NovelAgentClient(
         endpoint: String,
         headers: Map<String, String>,
         bodyJson: String,
-        timeoutSec: Int
+        timeoutSec: Int,
+        rpmBucketKey: String = "",
+        rpmLimit: Int = 0
     ): String = withContext(Dispatchers.IO) {
         val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
         val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
@@ -758,8 +765,10 @@ class NovelAgentClient(
 
         val submission = currentCoroutineContext()[ModelSubmission]
         val credentials = SecretRedactor.credentials(headers)
+        val effectiveRpmBucket = rpmBucketKey.trim().ifBlank { endpoint }
         for (attempt in 0..maxRetries.coerceAtLeast(0)) {
             currentCoroutineContext().ensureActive()
+            ProviderRpmLimiter.shared.acquire(effectiveRpmBucket, rpmLimit)
             try {
                 val requestBuilder = Request.Builder()
                     .url(endpoint)
@@ -888,7 +897,9 @@ class NovelAgentClient(
         bodyJson: String,
         timeoutSec: Int,
         providerKind: AgentProviderKind,
-        onTextDelta: (String) -> Unit
+        onTextDelta: (String) -> Unit,
+        rpmBucketKey: String = "",
+        rpmLimit: Int = 0
     ): AgentLlmTurnResult = withContext(Dispatchers.IO) {
         val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
         val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
@@ -903,8 +914,10 @@ class NovelAgentClient(
 
         val submission = currentCoroutineContext()[ModelSubmission]
         val credentials = SecretRedactor.credentials(headers)
+        val effectiveRpmBucket = rpmBucketKey.trim().ifBlank { endpoint }
         for (attempt in 0..maxRetries.coerceAtLeast(0)) {
             currentCoroutineContext().ensureActive()
+            ProviderRpmLimiter.shared.acquire(effectiveRpmBucket, rpmLimit)
             try {
                 val requestBuilder = Request.Builder()
                     .url(endpoint)
@@ -1750,18 +1763,23 @@ class NovelAgentClient(
             val decoded = BitmapFactory.decodeFile(imageFile.absolutePath, decodeOpts)
                 ?: return null
 
-            val longest = max(decoded.width, decoded.height)
-            val workingBitmap: Bitmap = if (longest > VISION_MAX_EDGE_PX) {
-                val scale = VISION_MAX_EDGE_PX.toFloat() / longest.toFloat()
-                val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
-                val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-                if (scaled != decoded) {
-                    decoded.recycle()
+            val workingBitmap: Bitmap = try {
+                val longest = max(decoded.width, decoded.height)
+                if (longest > VISION_MAX_EDGE_PX) {
+                    val scale = VISION_MAX_EDGE_PX.toFloat() / longest.toFloat()
+                    val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                    if (scaled != decoded && !decoded.isRecycled) {
+                        decoded.recycle()
+                    }
+                    scaled
+                } else {
+                    decoded
                 }
-                scaled
-            } else {
-                decoded
+            } catch (t: Throwable) {
+                if (!decoded.isRecycled) decoded.recycle()
+                throw t
             }
 
             try {
@@ -2076,6 +2094,8 @@ class NovelAgentClient(
         const val VISION_RAW_FALLBACK_MAX_BYTES = 4L * 1024L * 1024L
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(createHighConcurrencyOkHttpDispatcher())
+            .connectionPool(createHighConcurrencyConnectionPool())
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

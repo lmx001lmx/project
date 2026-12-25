@@ -68,6 +68,7 @@ class ImageConcurrencyTest {
         assertEquals(1, ImageModelConfig(maxConcurrency = -3).effectiveMaxConcurrency())
         assertEquals(1, ImageModelConfig(maxConcurrency = 0).effectiveMaxConcurrency())
         assertEquals(6, ImageModelConfig(maxConcurrency = 6).effectiveMaxConcurrency())
+        assertEquals(50, ImageModelConfig(maxConcurrency = 50).effectiveMaxConcurrency())
         assertEquals(ImageModelConfig.MAX_CONCURRENCY_LIMIT, ImageModelConfig(maxConcurrency = 99).effectiveMaxConcurrency())
     }
 

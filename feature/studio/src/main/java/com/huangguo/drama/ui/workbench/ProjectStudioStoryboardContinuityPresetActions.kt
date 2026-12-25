@@ -119,7 +119,13 @@ internal fun storyboardWiringOnAutoExtractContinuity(
                     session.statusBanner = "正在从章节正文抽取连续性状态..."
                     try {
                         extractor(project.id, selectedEpisodeId).fold(
-                            onSuccess = { count -> session.statusBanner = "已从章节自动抽取 $count 条连续性状态" },
+                            onSuccess = { count ->
+                                session.statusBanner = if (count > 0) {
+                                    "已从章节自动更新 $count 条连续性状态"
+                                } else {
+                                    "当前章节暂无新增连续性状态"
+                                }
+                            },
                             onFailure = { err -> session.statusBanner = "自动抽取连续性失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
@@ -132,6 +138,41 @@ internal fun storyboardWiringOnAutoExtractContinuity(
                 }
             }
         }
+
+internal fun storyboardWiringOnCompactContinuity(
+    project: DramaProject,
+    wave3Actions: ProjectStudioWave3Actions,
+    scope: CoroutineScope,
+    session: ProjectStudioSessionState,
+): (() -> Unit)? {
+    val compactor = wave3Actions.onCompactContinuity ?: return null
+    return {
+        if (!session.isExtractingContinuity) {
+            scope.launch {
+                session.isExtractingContinuity = true
+                session.statusBanner = "正在清理冗余连续性记录与重复冲突..."
+                try {
+                    compactor(project.id).fold(
+                        onSuccess = { count ->
+                            session.statusBanner = if (count > 0) {
+                                "已清理并收口 $count 条冗余连续性记录"
+                            } else {
+                                "当前连续性台账无冗余记录"
+                            }
+                        },
+                        onFailure = { err -> session.statusBanner = "清理冗余连续性失败：${err.message ?: "未知错误"}" }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.statusBanner = "清理冗余连续性失败：${err.message ?: "未知错误"}"
+                } finally {
+                    session.isExtractingContinuity = false
+                }
+            }
+        }
+    }
+}
 
 internal fun storyboardWiringOnApplyPresetToShot(
     wave3Actions: ProjectStudioWave3Actions,

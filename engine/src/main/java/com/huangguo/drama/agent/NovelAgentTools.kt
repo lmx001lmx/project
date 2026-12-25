@@ -746,7 +746,7 @@ class RepositoryNovelToolExecutor(
     ): AgentToolExecutionResult {
         val pendingImageCalls = characters.size + scenes.size
         val adjustment = if (singleCharacter) "用户指定调整" else "统一风格调整"
-        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
         val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
         val started = AtomicInteger()
         val completedSuccesses = AtomicInteger()
@@ -1039,7 +1039,7 @@ class RepositoryNovelToolExecutor(
         fun pathOf(shot: StoryboardShot) = shot.keyframeLocalPath
         val approved = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[MediaGenerationPlan]).shots.toSet()
         val label = "分镜首帧"
-        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
         val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
         val started = AtomicInteger()
         val budgetFailure = AtomicReference<BudgetExceededException?>()
@@ -1539,7 +1539,7 @@ class RepositoryNovelToolExecutor(
                         "character_id": { "type": "string", "description": "可选，仅重绘单个角色 ID" },
                         "character_name": { "type": "string", "description": "可选，按角色名重绘" },
                         "appearance_feedback": { "type": "string", "description": "可选，用户反馈的造型修改要求，会更新角色外貌提示词并强制重绘" },
-                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 8, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 50, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
                       }
                     }
                 """.trimIndent()
@@ -1590,7 +1590,7 @@ class RepositoryNovelToolExecutor(
                         "episode_id": { "type": "string" },
                         "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
                         "chapter_number": { "type": "integer" },
-                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 8, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 50, "description": "可选，并发生图数；受绘图模型配置中的最大并发限制，省略使用该配置" }
                       }
                     }
                 """.trimIndent()

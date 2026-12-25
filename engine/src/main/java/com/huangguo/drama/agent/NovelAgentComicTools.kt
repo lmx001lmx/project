@@ -23,6 +23,7 @@ import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
@@ -231,8 +232,8 @@ object NovelAgentComicTools {
                     "max_concurrency": {
                       "type": "integer",
                       "minimum": 1,
-                      "maximum": 8,
-                      "description": "可选，最大并发出图数量（1-8）；实际并发不会超过绘图模型配置的 maxConcurrency，省略时使用该配置"
+                      "maximum": 50,
+                      "description": "可选，最大并发出图数量（1-50）；实际并发不会超过绘图模型配置的 maxConcurrency，省略时使用该配置"
                     }
                   }
                 }
@@ -1366,8 +1367,8 @@ class NovelAgentComicToolExecutor(
             return errorResult("参数校验失败：max_concurrency 必须是大于等于 1 的整数")
         }
         val configuredLimit = modelSlotStore?.resolveProfile(AgentModelSlot.IMAGE)
-            ?.maxConcurrency?.coerceIn(1, 8)
-            ?: repository?.resolveImageGenerationConcurrency()?.coerceIn(1, 8)
+            ?.maxConcurrency?.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+            ?: repository?.resolveImageGenerationConcurrency()?.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
             ?: 2
         val maxConcurrency = (requestedConcurrency ?: configuredLimit).coerceIn(1, configuredLimit)
 

@@ -140,11 +140,24 @@ internal fun buildStudioWave3Actions(
                         chapterText = ep.sourceNovelText.ifBlank { ep.synopsis },
                         characterNames = chars.map { it.name }
                     )
-                    cStore.upsertEntriesBatch(candidates)
-                    candidates.size
+                    cStore.upsertAutoExtractedEntries(projId, ep.episodeNumber, candidates)
                 }
                 onWave3Refresh()
                 Result.success(count)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onCompactContinuity = { projId ->
+            try {
+                val compacted = withContext(Dispatchers.IO) {
+                    val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+                    cStore.compactRedundantEntries(projId)
+                }
+                onWave3Refresh()
+                Result.success(compacted)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

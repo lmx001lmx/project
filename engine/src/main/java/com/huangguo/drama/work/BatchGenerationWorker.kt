@@ -1508,6 +1508,7 @@ class BatchGenerationWorker(
                             val adaptedTotalRef = AtomicInteger(adaptedTotal)
                             var shouldPause = false
                             var timedOut = false
+                            var hardCancelRequested = false
                             var firstStepErr: Throwable? = null
                             val batchJobs = java.util.concurrent.CopyOnWriteArrayList<kotlinx.coroutines.Job>()
                             coroutineScope {
@@ -1516,21 +1517,28 @@ class BatchGenerationWorker(
                                         val epId = allEpisodeIds[episodeIndex]
                                         semaphore.withPermit {
                                             currentCoroutineContext().ensureActive()
-                                            val stopEarly = stateMutex.withLock {
-                                                if (shouldPause || timedOut || firstStepErr != null) {
-                                                    true
-                                                } else if (checkpointStore.load(resolvedWorkName)?.paused == true) {
-                                                    shouldPause = true
-                                                    true
-                                                } else if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
-                                                    timedOut = true
-                                                    true
-                                                } else {
-                                                    false
+                                            val (stopEarly, cancelSiblings) = stateMutex.withLock {
+                                                when {
+                                                    shouldPause || timedOut || hardCancelRequested -> true to true
+                                                    firstStepErr != null -> true to false
+                                                    checkpointStore.load(resolvedWorkName)?.paused == true -> {
+                                                        shouldPause = true
+                                                        hardCancelRequested = true
+                                                        true to true
+                                                    }
+                                                    isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs) -> {
+                                                        timedOut = true
+                                                        hardCancelRequested = true
+                                                        true to true
+                                                    }
+                                                    else -> false to false
                                                 }
                                             }
                                             if (stopEarly) {
-                                                batchJobs.forEach { it.cancel() }
+                                                if (cancelSiblings) {
+                                                    val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+                                                    batchJobs.forEach { if (it != selfJob) it.cancel() }
+                                                }
                                                 return@withPermit
                                             }
                                             val stepRes = try {
@@ -1559,9 +1567,11 @@ class BatchGenerationWorker(
                                                 val (_, retryable) = classifyWorkerError(stepErr)
                                                 stateMutex.withLock {
                                                     if (firstStepErr == null) firstStepErr = stepErr
+                                                    if (!retryable) hardCancelRequested = true
                                                 }
                                                 if (!retryable) {
-                                                    batchJobs.forEach { it.cancel() }
+                                                    val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+                                                    batchJobs.forEach { if (it != selfJob) it.cancel() }
                                                 }
                                                 return@withPermit
                                             }
@@ -1570,8 +1580,10 @@ class BatchGenerationWorker(
                                                     if (firstStepErr == null) {
                                                         firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
                                                     }
+                                                    hardCancelRequested = true
                                                 }
-                                                batchJobs.forEach { it.cancel() }
+                                                val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+                                                batchJobs.forEach { if (it != selfJob) it.cancel() }
                                                 return@withPermit
                                             }
                                             stateMutex.withLock {
@@ -1617,6 +1629,7 @@ class BatchGenerationWorker(
                                         }
                                     }
                                     batchJobs += job
+                                    if (hardCancelRequested) job.cancel()
                                 }
                             }
                             if (shouldPause) {

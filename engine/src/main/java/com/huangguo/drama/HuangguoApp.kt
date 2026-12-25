@@ -36,6 +36,7 @@ import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.createHighConcurrencyConnectionPool
 import com.huangguo.drama.data.remote.createHighConcurrencyOkHttpDispatcher
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
@@ -109,6 +110,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     internal val networkClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(createHighConcurrencyOkHttpDispatcher())
+            .connectionPool(createHighConcurrencyConnectionPool())
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

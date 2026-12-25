@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +63,7 @@ fun ContinuityTrackerPanel(
     onAutoExtractFromChapter: () -> Unit,
     onAddStateWithEndEpisode: ((category: ContinuityCategoryUi, subject: String, description: String, endEpisodeIndex: Int?) -> Unit)? = null,
     onToggleStateActive: ((stateId: String, nextActive: Boolean) -> Unit)? = null,
+    onCompactRedundant: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
@@ -75,7 +77,14 @@ fun ContinuityTrackerPanel(
     val invalidEndEpisode = endEpisodeInput.isNotBlank() &&
         (parsedEndEpisode == null || parsedEndEpisode < safeEpisodeIndex || onAddStateWithEndEpisode == null)
     val effectiveWarningCount = warningCount.coerceAtLeast(0)
-    val activeEnabledCount = activeStates.count { it.isActive }
+    val scopedStates = remember(activeStates, safeEpisodeIndex) {
+        activeStates.filter { item ->
+            item.startEpisodeIndex <= safeEpisodeIndex &&
+                (item.endEpisodeIndex == null || safeEpisodeIndex <= item.endEpisodeIndex)
+        }
+    }
+    val activeEnabledCount = scopedStates.count { it.isActive }
+    var visibleLimit by remember(currentEpisodeIndex) { mutableIntStateOf(30) }
     var deleteTarget by remember(currentEpisodeIndex) { mutableStateOf<ContinuityStateUiItem?>(null) }
     deleteTarget?.let { item ->
         DestructiveActionDialog(
@@ -191,6 +200,32 @@ fun ContinuityTrackerPanel(
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            if (onCompactRedundant != null && (effectiveWarningCount > 0 || activeStates.size > 15)) {
+                OutlinedButton(
+                    onClick = onCompactRedundant,
+                    enabled = !isExtracting,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = HuangguoColors.WarningSoftBg,
+                        contentColor = HuangguoColors.WarningInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "清理冗余冲突",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
@@ -316,8 +351,8 @@ fun ContinuityTrackerPanel(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 当前集生效状态列表（无嵌套 LazyColumn）
-        if (activeStates.isEmpty()) {
+        // 当前集生效状态列表（无嵌套 LazyColumn，默认分页保护避免大列表卡顿）
+        if (scopedStates.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,11 +369,13 @@ fun ContinuityTrackerPanel(
                 )
             }
         } else {
+            val visibleStates = scopedStates.take(visibleLimit)
+            val remainingCount = (scopedStates.size - visibleStates.size).coerceAtLeast(0)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                activeStates.forEach { item ->
+                visibleStates.forEach { item ->
                     ContinuityStateRowCard(
                         item = item,
                         onToggleActive = onToggleStateActive?.let { callback ->
@@ -346,6 +383,24 @@ fun ContinuityTrackerPanel(
                         },
                         onDelete = { deleteTarget = item }
                     )
+                }
+                if (remainingCount > 0) {
+                    OutlinedButton(
+                        onClick = { visibleLimit += 30 },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = HuangguoColors.SurfaceCard,
+                            contentColor = HuangguoColors.TextSecondary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "展开更多（剩余 $remainingCount 条）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }

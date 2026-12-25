@@ -1023,11 +1023,15 @@ class ProductionPreflightChecker(
         const val STAGE_CONTINUITY = "跨章连续性预警"
         const val STAGE_PROMPT_SAFETY = "提示词长度检查"
 
-        private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
+        private val sharedPreflightClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private fun defaultPreflightClient(): OkHttpClient = sharedPreflightClient
     }
 }

@@ -53,7 +53,7 @@ data class ImageModelConfig(
     val maxReferenceImages: Int = DEFAULT_CLOUD_REFERENCE_LIMIT,
     /** Configurable retry count (0..10) for retryable image generation failures. */
     val maxRetries: Int = DEFAULT_MAX_RETRIES,
-    /** Configurable max concurrent image generation requests (1..8). */
+    /** Configurable max concurrent image generation requests (1..50). */
     val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     /** Stop scheduling a batch after this many consecutive image failures (1..20). */
     val maxConsecutiveFailures: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES
@@ -104,7 +104,7 @@ data class ImageModelConfig(
         const val DEFAULT_MAX_RETRIES: Int = 3
         const val MAX_RETRIES_LIMIT: Int = 10
         const val DEFAULT_MAX_CONCURRENCY: Int = 2
-        const val MAX_CONCURRENCY_LIMIT: Int = 8
+        const val MAX_CONCURRENCY_LIMIT: Int = 50
         const val DEFAULT_MAX_CONSECUTIVE_FAILURES: Int = 4
         const val MAX_CONSECUTIVE_FAILURES_LIMIT: Int = 20
     }

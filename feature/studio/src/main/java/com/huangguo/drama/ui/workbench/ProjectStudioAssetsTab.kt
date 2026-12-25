@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.coroutines.CancellationException
@@ -96,7 +97,7 @@ internal fun ProjectStudioAssetsTabHost(
                         session.isBatchGeneratingAssets = true
                         scope.launch {
                             val failureGate = TurnaroundFailureGate(maxConsecutiveFailureLimit)
-                            val semaphore = Semaphore(imageMaxConcurrency.coerceIn(1, 8))
+                            val semaphore = Semaphore(imageMaxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT))
                             val started = AtomicInteger()
                             val completedFiles = ConcurrentHashMap<String, File>()
                             try {

@@ -248,6 +248,12 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
             selectedEpisodeId,
         ),
+        onCompactContinuity = storyboardWiringOnCompactContinuity(
+            project,
+            wave3Actions,
+            scope,
+            session,
+        ),
         promptPresets = wave3Actions.promptPresets,
         onApplyPresetToShot = storyboardWiringOnApplyPresetToShot(
             wave3Actions,

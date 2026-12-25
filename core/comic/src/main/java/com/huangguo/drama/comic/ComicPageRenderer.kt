@@ -1025,77 +1025,81 @@ class ComicPageRenderer {
             (monochrome || artStyle?.isMonochrome == true)
 
         val output = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val fullRect = RectF(0f, 0f, safeWidth.toFloat(), safeHeight.toFloat())
+        try {
+            val canvas = Canvas(output)
+            val fullRect = RectF(0f, 0f, safeWidth.toFloat(), safeHeight.toFloat())
 
-        // 1. 加载原图或绘制暖纸占位图
-        val rawPath: String? = panel.imagePath
-        val sourceBitmap = decodeReadableBitmap(rawPath, safeWidth, safeHeight)
-        if (sourceBitmap != null) {
-            try {
-                val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    if (effectiveMonochrome) {
-                        colorFilter = createMonochromeColorFilter()
+            // 1. 加载原图或绘制暖纸占位图
+            val rawPath: String? = panel.imagePath
+            val sourceBitmap = decodeReadableBitmap(rawPath, safeWidth, safeHeight)
+            if (sourceBitmap != null) {
+                try {
+                    val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        if (effectiveMonochrome) {
+                            colorFilter = createMonochromeColorFilter()
+                        }
                     }
+                    if (fullPage) canvas.drawColor(Color.WHITE)
+                    drawScaledBitmap(canvas, sourceBitmap, fullRect, bmpPaint, fit = fullPage)
+                    if (postProcess != null) {
+                        ComicToneProcessor.applyInPlace(output, postProcess)
+                    }
+                } finally {
+                    if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
                 }
-                if (fullPage) canvas.drawColor(Color.WHITE)
-                drawScaledBitmap(canvas, sourceBitmap, fullRect, bmpPaint, fit = fullPage)
-                if (postProcess != null) {
-                    ComicToneProcessor.applyInPlace(output, postProcess)
+            } else {
+                if (panel.status == ComicPanelStatus.READY) {
+                    throw IOException("漫画分格无法解码：${panel.id}")
                 }
-            } finally {
-                if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
+                drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome || postProcess?.mode == ComicToneMode.SOFT_GRAYSCALE || postProcess?.mode == ComicToneMode.MONO_HIGH_CONTRAST, style)
             }
-        } else {
-            if (panel.status == ComicPanelStatus.READY) {
-                output.recycle()
-                throw IOException("漫画分格无法解码：${panel.id}")
+
+            // Keep original BW defaults when a panel has no explicit effect settings.
+            val effects = panel.resolvedEffects(artStyle, fullPage)
+            if (effects.speedLines || effects.focusLines || effects.screentone) {
+                drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style, effects, panel.effects == null)
             }
-            drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome || postProcess?.mode == ComicToneMode.SOFT_GRAYSCALE || postProcess?.mode == ComicToneMode.MONO_HIGH_CONTRAST, style)
-        }
 
-        // Keep original BW defaults when a panel has no explicit effect settings.
-        val effects = panel.resolvedEffects(artStyle, fullPage)
-        if (effects.speedLines || effects.focusLines || effects.screentone) {
-            drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style, effects, panel.effects == null)
-        }
+            // 2. 叠加 crisp 黑色漫画边框
+            val borderWidth = ((safeWidth * 0.008f).coerceIn(4f, 10f) * style.panelBorderWidthScale).coerceAtLeast(1f)
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                color = style.ink
+                strokeWidth = borderWidth
+                strokeJoin = Paint.Join.MITER
+            }
+            val inset = borderWidth * 0.5f
+            if (!hideBorder && !fullPage) canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
 
-        // 2. 叠加 crisp 黑色漫画边框
-        val borderWidth = ((safeWidth * 0.008f).coerceIn(4f, 10f) * style.panelBorderWidthScale).coerceAtLeast(1f)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.style = Paint.Style.STROKE
-            color = style.ink
-            strokeWidth = borderWidth
-            strokeJoin = Paint.Join.MITER
-        }
-        val inset = borderWidth * 0.5f
-        if (!hideBorder && !fullPage) canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
-
-        // 3. 解析并绘制所有矢量气泡
-        if (panel.bubbles.isNotEmpty()) {
-            val bubbleRects = ComicLayoutEngine.resolveBubbleRects(
-                bubbles = panel.bubbles,
-                panelWidth = safeWidth.toFloat(),
-                panelHeight = safeHeight.toFloat()
-            )
-            for (i in panel.bubbles.indices) {
-                checkRenderActive()
-                val bubble = panel.bubbles[i]
-                val rect = bubbleRects[i]
-                drawVectorBubble(
-                    canvas = canvas,
-                    bubble = bubble,
-                    rect = rect,
+            // 3. 解析并绘制所有矢量气泡
+            if (panel.bubbles.isNotEmpty()) {
+                val bubbleRects = ComicLayoutEngine.resolveBubbleRects(
+                    bubbles = panel.bubbles,
                     panelWidth = safeWidth.toFloat(),
-                    panelHeight = safeHeight.toFloat(),
-                    monochrome = effectiveMonochrome,
-                    verticalText = verticalText,
-                    style = style
+                    panelHeight = safeHeight.toFloat()
                 )
+                for (i in panel.bubbles.indices) {
+                    checkRenderActive()
+                    val bubble = panel.bubbles[i]
+                    val rect = bubbleRects[i]
+                    drawVectorBubble(
+                        canvas = canvas,
+                        bubble = bubble,
+                        rect = rect,
+                        panelWidth = safeWidth.toFloat(),
+                        panelHeight = safeHeight.toFloat(),
+                        monochrome = effectiveMonochrome,
+                        verticalText = verticalText,
+                        style = style
+                    )
+                }
             }
-        }
 
-        return output
+            return output
+        } catch (t: Throwable) {
+            if (!output.isRecycled) output.recycle()
+            throw t
+        }
     }
 
     /**

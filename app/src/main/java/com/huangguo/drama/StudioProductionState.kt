@@ -55,39 +55,51 @@ internal fun studioProductionActions(
     }
 
     LaunchedEffect(projectId, eps, wave3RefreshTick) {
-        val (entries, warnings, presets) = withContext(Dispatchers.IO) {
+        val (uiItems, warningCount, warningSummary, presetItems) = withContext(Dispatchers.IO) {
             val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
             val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
-            Triple(cStore.listEntries(projectId), cStore.detectContinuityWarnings(projectId, epEntities),
-                repository.presetStore(context.filesDir).listAllPresets())
-        }
-        wave3ContinuityWarningCount = warnings.size
-        wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
-        wave3ContinuityItems = entries.map { entry ->
-            val endEpisodeIndex = entry.endEpisodeIndex
-            val entryWarnings = warnings.filter { warning ->
-                when {
-                    warning.entryId != null -> warning.entryId == entry.id
-                    warning.category != entry.category -> false
-                    !entry.isActive -> false
-                    warning.subjectName?.equals(entry.subjectName, ignoreCase = true) != true -> false
-                    warning.episodeIndex < entry.startEpisodeIndex -> false
-                    endEpisodeIndex != null && warning.episodeIndex > endEpisodeIndex -> false
-                    else -> true
+            val entries = cStore.listEntries(projectId)
+            val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
+            val presets = repository.presetStore(context.filesDir).listAllPresets()
+
+            val warningsByEntryId = warnings
+                .filter { it.entryId != null }
+                .groupBy { it.entryId!! }
+            val warningsBySlot = warnings
+                .filter { it.entryId == null && it.category != null && it.subjectName != null }
+                .groupBy { it.category!! to it.subjectName!!.trim().lowercase() }
+
+            val mappedItems = entries.map { entry ->
+                val endEpisodeIndex = entry.endEpisodeIndex
+                val directMatch = warningsByEntryId[entry.id]?.firstOrNull()
+                val slotMatch = if (directMatch == null && entry.isActive) {
+                    warningsBySlot[entry.category to entry.subjectName.trim().lowercase()]?.firstOrNull { warning ->
+                        warning.episodeIndex >= entry.startEpisodeIndex &&
+                            (endEpisodeIndex == null || warning.episodeIndex <= endEpisodeIndex)
+                    }
+                } else {
+                    null
                 }
+                val matchedWarning = directMatch ?: slotMatch
+                ContinuityStateUiItem(
+                    id = entry.id,
+                    category = mapContinuityCategoryToUi(entry.category),
+                    subject = entry.subjectName,
+                    description = entry.description,
+                    startEpisodeIndex = entry.startEpisodeIndex,
+                    endEpisodeIndex = entry.endEpisodeIndex,
+                    isActive = entry.isActive,
+                    isWarning = matchedWarning != null,
+                    warningMessage = matchedWarning?.detail.orEmpty()
+                )
             }
-            ContinuityStateUiItem(
-                id = entry.id,
-                category = mapContinuityCategoryToUi(entry.category),
-                subject = entry.subjectName,
-                description = entry.description,
-                startEpisodeIndex = entry.startEpisodeIndex,
-                endEpisodeIndex = entry.endEpisodeIndex,
-                isWarning = entryWarnings.isNotEmpty(),
-                warningMessage = entryWarnings.firstOrNull()?.detail.orEmpty()
-            )
+            val summary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
+            Quad(mappedItems, warnings.size, summary, presets.map { it.toPresetUiItem() })
         }
-        wave3PromptPresets = presets.map { it.toPresetUiItem() }
+        wave3ContinuityWarningCount = warningCount
+        wave3ContinuityWarningSummary = warningSummary
+        wave3ContinuityItems = uiItems
+        wave3PromptPresets = presetItems
     }
     LaunchedEffect(projectId, eps, shots, chars, wave3RefreshTick) {
         kotlinx.coroutines.delay(150)
@@ -123,3 +135,5 @@ internal fun studioProductionActions(
         onUpdatePacing = episodeState::updatePacing
     )
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

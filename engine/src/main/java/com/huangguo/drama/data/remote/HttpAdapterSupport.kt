@@ -6,7 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -18,7 +22,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,8 +40,8 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-internal const val DEFAULT_OKHTTP_MAX_REQUESTS: Int = 64
-internal const val DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST: Int = 16
+internal const val DEFAULT_OKHTTP_MAX_REQUESTS: Int = 128
+internal const val DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST: Int = 64
 
 internal fun createHighConcurrencyOkHttpDispatcher(
     maxRequests: Int = DEFAULT_OKHTTP_MAX_REQUESTS,
@@ -43,6 +49,58 @@ internal fun createHighConcurrencyOkHttpDispatcher(
 ): Dispatcher = Dispatcher().apply {
     this.maxRequests = maxRequests.coerceAtLeast(1)
     this.maxRequestsPerHost = maxRequestsPerHost.coerceIn(1, this.maxRequests)
+}
+
+internal fun createHighConcurrencyConnectionPool(
+    maxIdleConnections: Int = DEFAULT_OKHTTP_MAX_REQUESTS_PER_HOST,
+    keepAliveMinutes: Long = 5L
+): ConnectionPool = ConnectionPool(
+    maxIdleConnections.coerceAtLeast(5),
+    keepAliveMinutes.coerceAtLeast(1L),
+    TimeUnit.MINUTES
+)
+
+/**
+ * Coroutine-friendly sliding-window RPM limiter per model profile / endpoint bucket.
+ */
+internal class ProviderRpmLimiter(
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    private val windowMs: Long = 60_000L
+) {
+    private class Bucket {
+        val mutex = Mutex()
+        val timestamps = ArrayDeque<Long>()
+    }
+
+    private val buckets = ConcurrentHashMap<String, Bucket>()
+
+    suspend fun acquire(bucketKey: String, rpmLimit: Int) {
+        val limit = rpmLimit.coerceIn(0, 600)
+        if (limit <= 0 || bucketKey.isBlank()) return
+        val bucket = buckets.computeIfAbsent(bucketKey) { Bucket() }
+        while (true) {
+            coroutineContext.ensureActive()
+            val waitMs = bucket.mutex.withLock {
+                val now = nowProvider()
+                val cutoff = now - windowMs
+                while (bucket.timestamps.isNotEmpty() && bucket.timestamps.first() <= cutoff) {
+                    bucket.timestamps.removeFirst()
+                }
+                if (bucket.timestamps.size < limit) {
+                    bucket.timestamps.addLast(now)
+                    0L
+                } else {
+                    (bucket.timestamps.first() + windowMs - now).coerceAtLeast(10L)
+                }
+            }
+            if (waitMs <= 0L) return
+            delay(waitMs)
+        }
+    }
+
+    companion object {
+        val shared = ProviderRpmLimiter()
+    }
 }
 
 object SecretRedactor {

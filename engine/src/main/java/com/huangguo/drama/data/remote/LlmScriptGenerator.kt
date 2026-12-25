@@ -285,7 +285,12 @@ class LlmScriptGenerator(
             parsed.toScriptProtocolBody(protocol, profile).toString()
         }
         val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
+        val rpmBucket = profile?.id?.trim()?.ifEmpty { providerId } ?: providerId
+        val rpmLimit = profile?.rpmLimit ?: 0
         val doPost: suspend () -> HttpCallResult = {
+            if (rpmLimit > 0) {
+                ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
+            }
             if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
                 support.postJsonSseAssembled(endpoint, requestBody, headers, protocol)
             } else {

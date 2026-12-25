@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -52,6 +53,7 @@ import java.io.IOException
 import java.util.Base64
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
+import kotlin.random.Random
 
 data class GeneratedKeyframeResult(
     val localFile: File,
@@ -114,10 +116,14 @@ internal fun IOException.isPreConnectImageFailure(): Boolean =
 internal fun providerRetryBackoffMs(
     retryAfterMs: Long?,
     attempt: Int,
-    baseBackoffMs: Long = 1500L
-): Long = retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
-    ?: (baseBackoffMs * (1L shl attempt.coerceIn(0, 4)))
-        .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+    baseBackoffMs: Long = 1500L,
+    jitterMs: Long = Random.nextLong(150L, 650L)
+): Long {
+    val safeJitter = jitterMs.coerceAtLeast(0L)
+    val base = retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+        ?: (baseBackoffMs * (1L shl attempt.coerceIn(0, 4)))
+    return (base + safeJitter).coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+}
 
 /**
  * 生图提交仅在明确拒绝（429/503）或建连前失败时按配置预算退避重试，
@@ -161,10 +167,16 @@ internal suspend fun postImageSubmissionWithRetry(
 
 private const val UPLOAD_BASE_BACKOFF_MS = 800L
 
-private fun uploadBackoffMs(retryAfterMs: Long?, attempt: Int): Long =
-    retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+private fun uploadBackoffMs(
+    retryAfterMs: Long?,
+    attempt: Int,
+    jitterMs: Long = Random.nextLong(100L, 450L)
+): Long {
+    val safeJitter = jitterMs.coerceAtLeast(0L)
+    val base = retryAfterMs?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
         ?: (UPLOAD_BASE_BACKOFF_MS * (1L shl attempt.coerceIn(0, 4)))
-            .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+    return (base + safeJitter).coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+}
 
 class ImageGenerationService(
     private val support: HttpAdapterSupport,
@@ -2319,7 +2331,13 @@ class ImageHostUploader(
     private val httpClient: OkHttpClient,
     private val circuitBreaker: ProviderCircuitBreaker? = ProviderCircuitBreaker.shared
 ) {
+    private data class CachedUpload(
+        val url: String,
+        val expiresAtMs: Long
+    )
 
+    private val uploadCache = java.util.concurrent.ConcurrentHashMap<String, CachedUpload>()
+    private val inFlightLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         return uploadFile(config, imageFile, imageUploadMime(imageFile))
@@ -2335,12 +2353,62 @@ class ImageHostUploader(
         }
 
         val mediaType = mimeType.trim().toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-
-        when (config.mode) {
-            ImageHostMode.LITTERBOX_FREE -> uploadToLitterbox(config, file, mediaType)
-            ImageHostMode.PRESIGNED_PUT -> uploadViaPresignedPut(config, file, mediaType)
-            ImageHostMode.CUSTOM_MULTIPART -> uploadViaCustomMultipart(config, file, mediaType)
+        val cacheKey = buildUploadCacheKey(config, file, mediaType.toString())
+        val ttlMs = uploadCacheTtlMs(config.mode)
+        if (ttlMs > 0L) {
+            val now = System.currentTimeMillis()
+            uploadCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@withContext it.url }
         }
+
+        val fileLock = inFlightLocks.computeIfAbsent(cacheKey) { kotlinx.coroutines.sync.Mutex() }
+        fileLock.withLock {
+            if (ttlMs > 0L) {
+                val now = System.currentTimeMillis()
+                uploadCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@withLock it.url }
+            }
+            val uploadedUrl = when (config.mode) {
+                ImageHostMode.LITTERBOX_FREE -> uploadToLitterbox(config, file, mediaType)
+                ImageHostMode.PRESIGNED_PUT -> uploadViaPresignedPut(config, file, mediaType)
+                ImageHostMode.CUSTOM_MULTIPART -> uploadViaCustomMultipart(config, file, mediaType)
+            }
+            if (ttlMs > 0L && uploadedUrl.isNotBlank()) {
+                if (uploadCache.size >= MAX_UPLOAD_CACHE_ENTRIES) {
+                    val now = System.currentTimeMillis()
+                    uploadCache.entries.removeIf { it.value.expiresAtMs <= now }
+                    if (uploadCache.size >= MAX_UPLOAD_CACHE_ENTRIES) {
+                        uploadCache.clear()
+                    }
+                }
+                uploadCache[cacheKey] = CachedUpload(
+                    url = uploadedUrl,
+                    expiresAtMs = System.currentTimeMillis() + ttlMs
+                )
+            }
+            uploadedUrl
+        }
+    }
+
+    private fun uploadCacheTtlMs(mode: ImageHostMode): Long = when (mode) {
+        ImageHostMode.LITTERBOX_FREE -> 12L * 60L * 60L * 1000L
+        ImageHostMode.CUSTOM_MULTIPART -> 6L * 60L * 60L * 1000L
+        ImageHostMode.PRESIGNED_PUT -> 0L
+    }
+
+    private fun buildUploadCacheKey(config: ImageHostConfig, file: File, mediaType: String): String {
+        val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        return listOf(
+            config.mode.name,
+            config.uploadUrl.trim(),
+            config.publicBaseUrl.trim(),
+            config.formFieldName.trim(),
+            config.responseUrlJsonPath.trim(),
+            config.authHeaderName.trim(),
+            config.authHeaderValue.hashCode().toString(),
+            canonicalPath,
+            file.length().toString(),
+            file.lastModified().toString(),
+            mediaType
+        ).joinToString("|")
     }
 
     private suspend fun uploadToLitterbox(
@@ -2588,6 +2656,7 @@ class ImageHostUploader(
     }
 
     companion object {
+        private const val MAX_UPLOAD_CACHE_ENTRIES = 256
         const val DEFAULT_LITTERBOX_UPLOAD_URL =
             "https://litterbox.catbox.moe/resources/internals/api.php"
         private const val MAX_UPLOAD_RETRIES = 2

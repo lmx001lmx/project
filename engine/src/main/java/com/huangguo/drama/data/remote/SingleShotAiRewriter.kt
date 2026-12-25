@@ -165,8 +165,14 @@ class SingleShotAiRewriter(
             val estimate = estimateRewriteCostCny(body.length)
             (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单镜AI改写($model)")
             val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
+            val providerId = config.providerLabel.ifBlank { model }
+            val rpmBucket = profile?.id?.trim()?.ifEmpty { providerId } ?: providerId
+            val rpmLimit = profile?.rpmLimit ?: 0
             val doPost: suspend () -> HttpCallResult = {
-                circuitBreaker.withProviderRequest(config.providerLabel.ifBlank { model }, support) {
+                if (rpmLimit > 0) {
+                    ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
+                }
+                circuitBreaker.withProviderRequest(providerId, support) {
                 if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
                     support.postJsonSseAssembled(endpoint, body, headers, protocol)
                 } else {

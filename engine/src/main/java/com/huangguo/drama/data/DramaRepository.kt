@@ -13,6 +13,7 @@ import com.huangguo.drama.data.local.toEntity
 import android.content.Context
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.createHighConcurrencyConnectionPool
 import com.huangguo.drama.data.remote.createHighConcurrencyOkHttpDispatcher
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
@@ -222,6 +223,7 @@ class DramaRepository(
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
             .dispatcher(createHighConcurrencyOkHttpDispatcher())
+            .connectionPool(createHighConcurrencyConnectionPool())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

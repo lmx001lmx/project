@@ -69,6 +69,7 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     onAddContinuityState: (ContinuityCategoryUi, String, String) -> Unit,
     onDeleteContinuityState: (String) -> Unit,
     onAutoExtractContinuity: () -> Unit,
+    onCompactContinuity: (() -> Unit)? = null,
     promptPresets: List<PromptPresetUiItem>,
     onApplyPresetToShot: (shotId: String, preset: PromptPresetUiItem) -> Unit,
     onApplyPresetToEpisode: (preset: PromptPresetUiItem) -> Unit,
@@ -273,7 +274,8 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                     onAddStateWithEndEpisode = onAddContinuityStateWithEndEpisode,
                     onToggleStateActive = onToggleContinuityStateActive,
                     onDeleteState = onDeleteContinuityState,
-                    onAutoExtractFromChapter = onAutoExtractContinuity
+                    onAutoExtractFromChapter = onAutoExtractContinuity,
+                    onCompactRedundant = onCompactContinuity
                 )
 
                 PromptPresetLibraryPanel(
