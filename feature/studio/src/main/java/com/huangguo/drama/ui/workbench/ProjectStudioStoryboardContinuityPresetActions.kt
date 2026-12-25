@@ -165,7 +165,7 @@ internal fun storyboardWiringOnCompactContinuity(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    session.statusBanner = "清理冗余连续性失败：${err.message ?: "未知错误"}"
+                    session.statusBanner = "清理冗余连续性失败：${e.message ?: "未知错误"}"
                 } finally {
                     session.isExtractingContinuity = false
                 }
