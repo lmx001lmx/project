@@ -94,6 +94,8 @@ class NovelFaithfulPipelineTest {
         tempDir.deleteRecursively()
     }
 
+    private fun ids(count: Int) = (1..count).joinToString(",", "[", "]") { "\"S${it.toString().padStart(3, '0')}\"" }
+
     private fun enqueueScript(content: String, finish: String = "stop") {
         server.enqueue(MockResponse().setBody(
             """{"choices":[{"finish_reason":"$finish","message":{"content":${JsonPrimitive(content)}}}]}"""))
@@ -117,14 +119,14 @@ class NovelFaithfulPipelineTest {
     fun `repeated dialogue continues from first match including short tails and retries only failed part`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
         val text = "“你千万不要回头。”刺客出现。“你千万不要回头。”"
-        enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"桥头","dialogue":"你千万不要回头。"}]}]}""", "length")
+        enqueueScript("""{"episodes":[{"shots":[{"sourceIds":${ids(1)},"visualPrompt":"桥头","dialogue":"你千万不要回头。"}]}]}""", "length")
         server.enqueue(MockResponse().setResponseCode(500))
         suspend fun adapt() = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥", text, targetShotCount = 20)
         assertTrue(runCatching { adapt() }.isFailure)
         assertEquals(2, server.requestCount)
         assertTrue(server.takeRequest().body.readUtf8().contains("约 20 个漫画分镜"))
         assertTrue(server.takeRequest().body.readUtf8().substringAfterLast("原著章节正文").contains("刺客出现"))
-        enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"刺客出现","narration":"刺客出现。","dialogue":"你千万不要回头。"}]}]}""")
+        enqueueScript("""{"episodes":[{"shots":[{"sourceIds":${ids(2)},"visualPrompt":"刺客出现","narration":"刺客出现。","dialogue":"你千万不要回头。"}]}]}""")
         val result = adapt()
         assertEquals(listOf("桥头", "刺客出现"), result.shots.map { it.visualPrompt })
         assertEquals(3, server.requestCount)
@@ -134,21 +136,21 @@ class NovelFaithfulPipelineTest {
     fun `truncation allocates shots for the remaining source and keeps prior facts`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
         val tail = "风雪漫天。".repeat(180)
-        enqueueScript("""{"episodes":[{"storyMemorySummary":"桥已断。","shots":[{"visualPrompt":"桥头","narration":"木桥断裂。","dialogue":"沈明远：别过去！"}]}]}""", "length")
-        enqueueScript("""{"storyMemorySummary":"雪落。","episodes":[{"shots":[{"visualPrompt":"风雪漫天","narration":"风雪漫天。"}]}]}""")
+        enqueueScript("""{"episodes":[{"storyMemorySummary":"桥已断。","shots":[{"sourceIds":${ids(2)},"visualPrompt":"桥头","narration":"木桥断裂。","dialogue":"沈明远：别过去！"}]}]}""", "length")
+        enqueueScript("""{"storyMemorySummary":"雪落。","episodes":[{"shots":[{"sourceIds":${ids(180)},"visualPrompt":"风雪漫天","narration":"风雪漫天。"}]}]}""")
         val result = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥",
             "木桥断裂。“别过去！”$tail", previousChapterSummary = "未解伏笔：船票失踪。", targetShotCount = 1)
         server.takeRequest()
         val next = server.takeRequest().body.readUtf8()
         assertTrue(next.contains("约 5 个漫画分镜"))
         assertFalse(next.substringAfterLast("原著章节正文").contains("别过去"))
-        for (fact in listOf("船票失踪", "桥已断", "雪落")) assertTrue(result.storyMemorySummary.contains(fact))
+        for (fact in listOf("船票失踪", "木桥断裂", "风雪漫天")) assertTrue(result.storyMemorySummary.contains(fact))
     }
 
     @Test
     fun `unmatched last shot and partial repeated continuation cannot be saved`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
-        val first = """{"visualPrompt":"断桥","narration":"木桥断裂。"}"""
+        val first = """{"sourceIds":${ids(1)},"visualPrompt":"断桥","narration":"木桥断裂。"}"""
         enqueueScript("""{"episodes":[{"shots":[$first,{"visualPrompt":"无关场景","narration":"夕阳西下"}]}]}""", "length")
         suspend fun adapt(n: Int) = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, n, "桥", "木桥断裂。刺客出现。")
         assertTrue(runCatching { adapt(1) }.isFailure)
@@ -161,7 +163,7 @@ class NovelFaithfulPipelineTest {
     @Test
     fun `chapter shots use one budget across five requests`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
-        repeat(5) { enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"江畔"}]}]}""") }
+        repeat(5) { enqueueScript("""{"episodes":[{"shots":[{"sourceIds":${ids(1)},"visualPrompt":"江畔"}]}]}""") }
         val text = "雨".repeat(9500)
         generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "雨", text, targetShotCount = 8)
         assertEquals(5, server.requestCount)
@@ -179,7 +181,7 @@ class NovelFaithfulPipelineTest {
         val text = "沈明远说：“快跑！林青芷已经走了。”林青芷说：「别回头！」"
         val shots = generator.adaptNovelChapterFaithfully(LlmModelConfig(apiKey = ""), widescreenNovelProject,
             1, "雨", text, existingCharacters).shots
-        assertEquals(listOf("沈明远：“快跑！林青芷已经走了。”", "林青芷：「别回头！」"), shots.map { it.dialogue })
+        assertEquals(listOf("“快跑！林青芷已经走了。”", "「别回头！」"), shots.map { it.dialogue })
         assertEquals(listOf("char_smy"), shots.first().characterIds)
         assertFalse("林青芷" in shots.first().visualPrompt)
         val ids = generator.resolveShotCharacterIds("沈明远", "沈明远独坐", existingCharacters, "", "想起林青芷。")
@@ -267,7 +269,7 @@ class NovelFaithfulPipelineTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
         val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
         fun response(name: String): MockResponse {
-            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
+            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"sourceIds":${ids(200)},"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
             return MockResponse().setBody("""{"choices":[{"message":{"content":${JsonPrimitive(payload)}}}]}""")
         }
         server.enqueue(response("甲"))
@@ -292,12 +294,12 @@ class NovelFaithfulPipelineTest {
         assertEquals(listOf(1, 2), result.shots.map { it.shotIndex })
         server.takeRequest()
         val second = server.takeRequest().body.readUtf8()
-        assertTrue(second.contains("记忆甲") && second.contains("林掌柜") && second.contains("河堤"))
+        assertTrue(second.contains("前段江畔旧雨") && second.contains("林掌柜") && second.contains("河堤"))
         assertFalse(checkpoint.exists())
     }
 
     @Test
-    fun `adaptNovelChapterFaithfully remote injects storyBibleNotes previousSummary and parses narration into StoryboardShot`() = runTest {
+    fun `adaptNovelChapterFaithfully remote injects storyBibleNotes previousSummary and discards invented script text`() = runTest {
         val mockReply = """
             ```json
             {
@@ -327,6 +329,7 @@ class NovelFaithfulPipelineTest {
                     {
                       "scale": "WS",
                       "camera": "PULL_OUT",
+                      "sourceIds": ["S001"],
                       "characterName": "沈明远",
                       "sceneName": "青石古渡口",
                       "visualPrompt": "16:9电影宽屏全景，江南秋雨中的青石渡口薄雾弥漫，沈明远持油纸伞缓步走下湿滑石阶",
@@ -338,6 +341,7 @@ class NovelFaithfulPipelineTest {
                     {
                       "scale": "OTS",
                       "camera": "FIXED",
+                      "sourceIds": ["S002"],
                       "characterName": "沈明远、林青芷",
                       "sceneName": "青石古渡口",
                       "visualPrompt": "过肩镜头，油灯暖光照亮沈明远微湿的侧脸与左手虎口旧伤，他将油纸包递向林青芷",
@@ -367,7 +371,7 @@ class NovelFaithfulPipelineTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedChatResponse))
 
         val previousSummary = "第二章：沈明远在旧书铺暗格中找到沉船账册线索。"
-        val chapterText = "秋雨绵绵，沈明远来到青石古渡口与林青芷会面，交出十年前的账册。"
+        val chapterText = "秋雨绵绵，沈明远来到青石古渡口。林青芷说：「你凭什么替我做决定！」"
         val bundle = generator.adaptNovelChapterFaithfully(
             config = LlmModelConfig(
                 baseUrl = server.url("/v1").toString(),
@@ -389,17 +393,12 @@ class NovelFaithfulPipelineTest {
         assertEquals(chapterText, bundle.episode.sourceNovelText)
         assertEquals(2, bundle.shots.size)
 
-        // Verify narration parsed into StoryboardShot.narration
-        assertEquals(
-            "秋雨绵绵，青石古渡口的石阶早已被雨水浸透，远处的江面浮起一层淡淡白雾。",
-            bundle.shots[0].narration
-        )
+        assertEquals("秋雨绵绵，沈明远来到青石古渡口。", bundle.shots[0].narration)
         assertEquals("", bundle.shots[0].dialogue)
-        assertEquals(
-            "他停在灯笼下，声音被雨声衬得格外低沉。",
-            bundle.shots[1].narration
-        )
-        assertEquals("「林姑娘，十年前那艘货船的账册，我终于找到了。」", bundle.shots[1].dialogue)
+        assertEquals("林青芷说：", bundle.shots[1].narration)
+        assertEquals("「你凭什么替我做决定！」", bundle.shots[1].dialogue)
+        assertFalse(bundle.storyMemorySummary.contains("船东下落"))
+        assertTrue(bundle.episode.hookEnding.isBlank())
         assertEquals("scene_ferry", bundle.shots[0].sceneId)
         assertTrue("char_smy" in bundle.shots[1].characterIds)
         assertTrue("char_lqz" in bundle.shots[1].characterIds)
@@ -411,7 +410,7 @@ class NovelFaithfulPipelineTest {
         assertTrue(reqBody.contains("左手虎口有旧伤疤"))
         assertTrue(reqBody.contains("第二章：沈明远在旧书铺暗格中找到沉船账册线索"))
         assertTrue(reqBody.contains("青石古渡口"))
-        assertTrue(reqBody.contains("narration"))
+        assertTrue(reqBody.contains("sourceIds") && reqBody.contains("[S002]"))
     }
 
 
@@ -491,7 +490,7 @@ class NovelFaithfulPipelineTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
         val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
         fun response(name: String): MockResponse {
-            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
+            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"sourceIds":${ids(200)},"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
             return MockResponse().setBody("""{"choices":[{"message":{"content":${JsonPrimitive(payload)}}}]}""")
         }
 

@@ -345,8 +345,8 @@ internal fun StudioRouteContent(
             onAdaptChapterFaithfully = { input, targetShotCount ->
                 repository.adaptImportedChapterFaithfully(input.episode.id, targetShotCount,
                     expectedProjectId = projectId, expectedInput = input).onSuccess {
-                    if (repository.getLastChapterAdaptationFallback(input.episode.id) != null) {
-                        Toast.makeText(context, "未配置编剧模型，已生成本地草稿", Toast.LENGTH_LONG).show()
+                    repository.getLastChapterAdaptationFallback(input.episode.id)?.let { note ->
+                        Toast.makeText(context, note, Toast.LENGTH_LONG).show()
                     }
                 }
             },

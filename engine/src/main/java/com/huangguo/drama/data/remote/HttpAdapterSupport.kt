@@ -440,14 +440,16 @@ class HttpAdapterSupport(
                                 val reason = first?.get("finish_reason") as? JsonPrimitive
                                 reason?.contentOrNull?.takeIf { it.isNotBlank() }?.let { finishReason = it }
                                 val d = (first?.get("delta") as? JsonObject) ?: (first?.get("message") as? JsonObject)
+                                if (d?.hasRefusal() == true) finishReason = "refusal"
                                 (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
                             }
                         }
+                        if (isScriptBlockedReason(finishReason)) break
                         assembled.append(delta)
                     }
                 }
                 sseErrorResult?.let { return@executeCancellable it }
-                if (assembled.isEmpty()) {
+                if (assembled.isEmpty() && !isScriptBlockedReason(finishReason)) {
                     val emptyMsg = "SSE 流未返回有效文本内容"
                     return@executeCancellable HttpCallResult(
                         code = resp.code,

@@ -229,21 +229,21 @@ class NovelMultiEpisodeSplitTest {
     fun `online split binds each request to the exact source and carries story memory`() = runTest {
         val source = "过桥。\n下雨。\n\n大雨倾盆。\n他撑开伞。"
         for (name in listOf("过桥", "撑伞")) {
-            val json = """{"episodes":[{"title":"$name","hookEnding":"余韵$name","storyMemorySummary":"记忆$name","shots":[{"visualPrompt":"画面$name"}]}]}"""
+            val json = """{"episodes":[{"title":"$name","hookEnding":"余韵$name","storyMemorySummary":"记忆$name","shots":[{"sourceIds":["S001","S002"],"visualPrompt":"画面$name"}]}]}"""
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":${kotlinx.serialization.json.JsonPrimitive(json)}}}]}"""))
         }
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
         val results = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 2, firstEpisodeNumber = 4)
         assertEquals(source, results.joinToString("") { it.episode.sourceNovelText })
         assertEquals(listOf(4, 5), results.map { it.episode.episodeNumber })
-        assertEquals(listOf("过桥", "撑伞"), results.map { it.episode.title })
-        assertEquals("余韵过桥", results.first().episode.hookEnding)
+        assertEquals(listOf("第4章：过桥。", "第5章：大雨倾盆。"), results.map { it.episode.title })
+        assertTrue(results.first().episode.hookEnding.isEmpty())
         results.forEachIndexed { i, result ->
             assertTrue(result.usedRemoteLlm)
             val request = server.takeRequest().body.readUtf8()
-            assertTrue(request.contains(result.episode.sourceNovelText.trim().replace("\n", "\\n")))
+            result.episode.sourceNovelText.lines().filter { it.isNotBlank() }.forEach { assertTrue(request.contains(it)) }
             assertFalse(request.contains("脚本扩写模式"))
-            if (i == 0) assertFalse(request.contains("他撑开伞")) else assertTrue(request.contains("记忆过桥"))
+            if (i == 0) assertFalse(request.contains("他撑开伞")) else assertTrue(request.contains("过桥。\\n下雨。") && !request.contains("记忆过桥"))
         }
         server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
         val failure = runCatching { generator.splitNovelIntoEpisodes(config, sampleProject(), source, 2) }

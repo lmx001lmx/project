@@ -256,6 +256,19 @@ internal fun StoryboardPipelineTab(
                 item(key = "source_novel_preview_${currentEp.id}") {
                     SourceNovelPreviewCard(
                         sourceNovelText = currentEp.sourceNovelText,
+                        shots = shots.filter { it.episodeId == currentEp.id }.sortedBy { it.shotIndex },
+                        characters = characters,
+                        onAppend = if (creatingShot || onCreateShot == null) null else { passage ->
+                            val draft = StoryboardShot(
+                                id = "shot_${java.util.UUID.randomUUID()}", episodeId = currentEp.id,
+                                projectId = project.id, shotIndex = (shots.maxOfOrNull { it.shotIndex } ?: 0) + 1,
+                                dialogue = passage.dialogue, narration = passage.narration,
+                                visualPrompt = passage.narration.trim().take(120).ifBlank { "说话者神情特写" },
+                                providerId = project.defaultProviderId
+                            )
+                            editingShot = draft
+                            newShotId = draft.id
+                        },
                         expanded = showSourceNovelText,
                         onToggleExpanded = { showSourceNovelText = !showSourceNovelText }
                     )

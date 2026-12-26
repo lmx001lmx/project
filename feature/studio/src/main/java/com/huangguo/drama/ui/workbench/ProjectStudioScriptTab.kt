@@ -124,7 +124,7 @@ internal fun ProjectStudioScriptTabHost(
         } else if (!session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
             scope.launch {
                 session.isAdaptingFaithfully = true
-                session.statusBanner = "正在按原著忠实拆解第${input.episode.episodeNumber}章分镜（目标 ${targetShots} 镜）..."
+                session.statusBanner = "正在按「${input.mode.label}」拆解第${input.episode.episodeNumber}章分镜（目标 ${targetShots} 镜）..."
                 try {
                     val res = adapter(input, targetShots)
                     session.statusBanner = res.fold(
@@ -132,12 +132,12 @@ internal fun ProjectStudioScriptTabHost(
                             selectEpisode(epId)
                             "第${input.episode.episodeNumber}章已生成 ${generatedShots.size} 个分镜"
                         },
-                        onFailure = { err -> "原著忠实拆解失败：${err.message ?: "未知错误"}" }
+                        onFailure = { err -> "${input.mode.label}失败：${err.message ?: "未知错误"}" }
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    session.statusBanner = "原著忠实拆解失败：${e.message ?: "未知错误"}"
+                    session.statusBanner = "${input.mode.label}失败：${e.message ?: "未知错误"}"
                 } finally {
                     session.isAdaptingFaithfully = false
                 }
@@ -147,7 +147,7 @@ internal fun ProjectStudioScriptTabHost(
     pendingReplacement?.let { (input, targetShots) ->
         DestructiveActionDialog(
             title = "替换「${formatEpisodeDisplayTitle(input.episode.episodeNumber, input.episode.title)}」的 ${input.shots.size} 个分镜？",
-            message = "将按已保存的原文重拆。本章现有分镜和手工修改会被替换，关联漫画格可能需要重新绑定。替换前会自动备份分镜和历史版本。",
+            message = "将以「${input.mode.label}」重拆已保存的原文。本章现有分镜和手工修改会被替换，关联漫画格可能需要重新绑定。替换前会自动备份分镜和历史版本。",
             confirmLabel = "备份并重拆",
             onDismiss = { pendingReplacement = null },
             onConfirm = {
@@ -167,12 +167,12 @@ internal fun ProjectStudioScriptTabHost(
         isAdaptingFaithfully = session.isAdaptingFaithfully,
         isBatchAdaptingFaithfully = session.isBatchAdaptingFaithfully,
         isContinuingNext = session.isContinuingNextEpisode,
-        onAdaptChapterFaithfully = { epId, targetShots ->
+        onAdaptChapterFaithfully = { epId, targetShots, mode ->
             val episode = episodes.firstOrNull { it.id == epId }
             if (episode == null || episode.sourceNovelText.isBlank()) {
                 session.statusBanner = "请先保存本章原著正文"
             } else {
-                val input = ChapterAdaptationInput(episode, allShots.filter { it.episodeId == epId })
+                val input = ChapterAdaptationInput(episode, allShots.filter { it.episodeId == epId }, mode)
                 if (input.shots.isEmpty()) adapt(input, targetShots)
                 else pendingReplacement = input to targetShots
             }

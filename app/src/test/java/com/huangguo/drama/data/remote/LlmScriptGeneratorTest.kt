@@ -220,6 +220,7 @@ class LlmScriptGeneratorTest {
                   "hookEnding": "全场手机同时弹出顾氏破产推送",
                   "shots": [
                     {
+                      "sourceIds": ["S001", "S002"],
                       "scale": "ECU",
                       "camera": "PUSH_IN",
                       "characterName": "林渊",
@@ -230,6 +231,7 @@ class LlmScriptGeneratorTest {
                       "durationSeconds": 5
                     },
                     {
+                      "sourceIds": ["S003", "S004"],
                       "scale": "CU",
                       "camera": "ORBIT",
                       "characterName": "苏晚",

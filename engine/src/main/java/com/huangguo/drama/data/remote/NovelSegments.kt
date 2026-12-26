@@ -63,13 +63,14 @@ internal object NovelSegments {
         return parts
     }
 
-    fun chunks(text: String, limit: Int): List<String> = buildList {
+    fun chunks(text: String, limit: Int, keepWhitespace: Boolean = false): List<String> = buildList {
         val current = StringBuilder()
         fun flush() {
-            if (current.isNotBlank()) add(current.toString().trim())
+            if (current.isNotBlank()) add(if (keepWhitespace) current.toString() else current.toString().trim())
+            else if (keepWhitespace && current.isNotEmpty()) return
             current.clear()
         }
-        for (paragraph in units(text.trim(), paragraphsOnly = true)) {
+        for (paragraph in units(if (keepWhitespace) text else text.trim(), paragraphsOnly = true)) {
             val parts = if (paragraph.trimEnd().length <= limit) listOf(paragraph) else units(paragraph)
             for (part in parts) {
                 if (current.length + part.trimEnd().length > limit) flush()

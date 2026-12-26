@@ -7,6 +7,8 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.NovelHandoff
+import com.huangguo.drama.data.remote.ChapterScriptMode
+import com.huangguo.drama.data.remote.NovelSourcePassage
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelChapterParser
@@ -702,8 +704,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     projectId: String,
     novelText: String,
     targetEpisodeCount: Int): Result<List<Episode>> = runSuspendCatching {
-    val cleanNovel = novelText.trim()
-    require(cleanNovel.isNotEmpty()) { "小说文本不能为空" }
+    require(novelText.isNotBlank()) { "小说文本不能为空" }
     val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val existingSummaries = dao.getEpisodeSummaries(projectId)
     val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
@@ -718,7 +719,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
             withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
                 config = llmCfg,
                 project = project,
-                novelText = cleanNovel,
+                novelText = novelText,
                 targetEpisodeCount = safeTargetCount,
                 characters = existingChars,
                 scenes = existingScenes,
@@ -766,6 +767,9 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     generatedResults.forEachIndexed { idx, res ->
         val epNumber = startEpisodeNumber + idx
         require(res.episode.sourceNovelText.isNotBlank() && res.shots.isNotEmpty()) { "拆集结果缺少原文或分镜" }
+        require(NovelSourcePassage.verifiedRanges(res.episode.sourceNovelText, res.shots) != null) {
+            "第${epNumber}章分镜与原文不一致，已取消导入"
+        }
         val normalizedEp = res.episode.copy(
             projectId = projectId,
             episodeNumber = epNumber,
@@ -857,7 +861,11 @@ private suspend fun DramaRepository.recentStoryMemory(projectId: String, newestF
     return NovelHandoff.memory(*history.asReversed().toTypedArray())
 }
 
-data class ChapterAdaptationInput(val episode: Episode, val shots: List<StoryboardShot>) {
+data class ChapterAdaptationInput(
+    val episode: Episode,
+    val shots: List<StoryboardShot>,
+    val mode: ChapterScriptMode = ChapterScriptMode.LOCKED
+) {
     fun requireUnchanged(current: Episode, currentShots: List<StoryboardShot>) {
         require(current == episode && shots.size == currentShots.size &&
             shots.associateBy { it.id } == currentShots.associateBy { it.id }) { "章节或分镜已变更，请重新确认拆解" }
@@ -927,12 +935,19 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         continuityStateStore.formatPromptDirectives(activeEntries)
     }.getOrDefault("")
 
-    val chapterText = episode.sourceNovelText.trim()
+    val mode = expectedInput?.mode ?: ChapterScriptMode.LOCKED
+    val chapterText = episode.sourceNovelText
     require(chapterText.isNotBlank()) { "请先保存本章原著正文，再进行忠实拆解" }
 
     val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
-    val bundle = withScriptExecutionConfig {
+    val bundle = if (mode == ChapterScriptMode.LOCAL) {
+        scriptGenerator.adaptNovelChapterFaithfully(
+            com.huangguo.drama.domain.model.LlmModelConfig(apiKey = ""), project,
+            episode.episodeNumber, episode.title, chapterText, existingChars, existingScenes,
+            previousSummary, resolvedTargetShotCount, mode = mode
+        )
+    } else withScriptExecutionConfig {
         val llmConfig = resolveLlmConfigForProject(project.id)
         // Resolving the preceding memory and project context can take time on long novels.
         val beforeRequest = dao.getEpisodeShots(episode.id)
@@ -957,7 +972,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 targetShotCount = resolvedTargetShotCount,
                 budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
                 arcContextBlock = arcContextBlock,
-                continuityDirectiveBlock = continuityDirectiveBlock
+                continuityDirectiveBlock = continuityDirectiveBlock,
+                mode = mode
             ) }
         }
     } ?: return emptyList()
@@ -1094,6 +1110,11 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 )
             }
             checkGeneratedShots(project.id, listOf(episode), txShots, txAllChars, txAllScenes)
+            if (!bundle.usedRemoteLlm || mode == ChapterScriptMode.LOCKED) {
+                require(NovelSourcePassage.verifiedRanges(chapterText, txShots) != null) {
+                    "分镜与原文不一致，已取消替换"
+                }
+            }
             if (originalShots.isNotEmpty()) {
                 saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots)
             }

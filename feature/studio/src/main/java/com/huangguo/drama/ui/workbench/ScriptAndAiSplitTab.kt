@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.remote.ChapterScriptMode
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,7 +56,7 @@ internal fun ScriptAndAiSplitTab(
     isAdaptingFaithfully: Boolean = false,
     isBatchAdaptingFaithfully: Boolean = false,
     isContinuingNext: Boolean,
-    onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit = { _, _ -> },
+    onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int, mode: ChapterScriptMode) -> Unit = { _, _, _ -> },
     onBatchAdaptChaptersFaithfully: (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit = { _, _, _ -> },
     onImportNovelFile: (File) -> Unit = {},
     onStatusMessage: (String) -> Unit = {},

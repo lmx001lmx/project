@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.remote.ChapterScriptMode
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,7 +79,7 @@ internal fun NovelImportAndSettingsCard(
     onLaunchMarkdownFilePicker: () -> Unit,
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit,
-    onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
+    onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int, mode: ChapterScriptMode) -> Unit,
     onBatchAdaptChaptersFaithfully: (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit,
     onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)?,
     onImportStoryboardMarkdown: ((String) -> Unit)?,
@@ -297,7 +298,22 @@ internal fun NovelImportAndSettingsCard(
                 }
             }
         }
-        Text("批量拆解会跳过已有分镜或缺少原文的章节。未配置编剧模型时生成本地草稿。",
+        var mode by remember(single?.id) { mutableStateOf(ChapterScriptMode.LOCKED) }
+        if (single != null) {
+            Text("单章拆解方式", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChapterScriptMode.entries.forEach { option ->
+                    ChipButton(option.label, selected = mode == option, enabled = controlsEnabled) { mode = option }
+                }
+            }
+            Text(when (mode) {
+                ChapterScriptMode.LOCKED -> "模型只规划画面。对白和旁白逐字取自原文，漏段时停止保存。"
+                ChapterScriptMode.FAITHFUL -> "保留原文对白，允许省略画面已表达的旁白。"
+                ChapterScriptMode.CREATIVE -> "允许模型改写本章对白和旁白。导入的原文仍保留。"
+                ChapterScriptMode.LOCAL -> "不调用模型，按原文生成分镜草稿。请核对画面和说话人。"
+            }, color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+        }
+        Text("批量拆解固定使用原著锁定，跳过已有分镜或缺少原文的章节。未配置编剧模型时生成本地草稿。",
             color = HuangguoColors.TextMuted, fontSize = 11.sp)
         if (editingChapters) {
             Text("请先完成章节编辑或保存，再进行拆解。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
@@ -310,7 +326,7 @@ internal fun NovelImportAndSettingsCard(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "原著忠实拆镜",
+                text = "目标镜数",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -326,10 +342,10 @@ internal fun NovelImportAndSettingsCard(
             }
             if (single != null) {
                 ChipButton(
-                    label = if (isAdaptingFaithfully) "忠实拆解中..." else "按原著拆解第${single.episodeNumber}章",
+                    label = if (isAdaptingFaithfully) "拆解中..." else "${mode.label} · 第${single.episodeNumber}章",
                     selected = true,
                     enabled = controlsEnabled && single.sourceNovelText.isNotBlank()
-                ) { onAdaptChapterFaithfully(single.id, faithfulTargetShots) }
+                ) { onAdaptChapterFaithfully(single.id, faithfulTargetShots, mode) }
             }
             ChipButton(
                 label = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解${range}未拆章节（${ids.size}）",
