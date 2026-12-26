@@ -1,6 +1,7 @@
 package com.huangguo.drama
 
 import com.huangguo.drama.data.estimateRemainingProduction
+import com.huangguo.drama.data.getLastChapterAdaptationFallback
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -322,7 +323,11 @@ internal fun StudioRouteContent(
                 repository.generateAllProjectCharacterPortraitsAndScenes(projId)
             },
             onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
-                repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
+                repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount).onSuccess { imported ->
+                    if (imported.any { repository.getLastChapterAdaptationFallback(it.id) != null }) {
+                        Toast.makeText(context, "未配置编剧模型，已生成本地草稿", Toast.LENGTH_LONG).show()
+                    }
+                }
             },
             onEstimateEpisodeCost = { episodeId -> repository.estimateRemainingProduction(projectId, episodeId) },
             onExportProjectBackup = { projId ->
@@ -349,8 +354,13 @@ internal fun StudioRouteContent(
                     "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
                 }
             },
-            onAdaptChapterFaithfully = { epId, targetShotCount ->
-                repository.adaptImportedChapterFaithfully(epId, targetShotCount)
+            onAdaptChapterFaithfully = { input, targetShotCount ->
+                repository.adaptImportedChapterFaithfully(input.episode.id, targetShotCount,
+                    expectedProjectId = projectId, expectedInput = input).onSuccess {
+                    if (repository.getLastChapterAdaptationFallback(input.episode.id) != null) {
+                        Toast.makeText(context, "未配置编剧模型，已生成本地草稿", Toast.LENGTH_LONG).show()
+                    }
+                }
             },
             onExtractStoryBible = { projId ->
                 repository.extractStoryBibleFromNovel(projId).onSuccess {

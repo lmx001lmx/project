@@ -328,12 +328,6 @@ class LlmScriptGenerator(
         explicitNulls = false
     }
 
-    // Keep rejecting prose markers like [编剧提示], but accept complete model JSON with trailing commas.
-    @OptIn(ExperimentalSerializationApi::class)
-
-    private fun safeFailure(error: Exception, apiKey: String, limit: Int = 60): String =
-        SecretRedactor.redactKnown(error.message ?: error.javaClass.simpleName, apiKey).take(limit)
-
     private fun panelFraming(aspect: ComicAspectRatio, visualStyle: String): String =
         "${aspect.displayName}，${visualStyle.trim().ifBlank { "漫画单格，构图清晰，造型统一" }}"
 
@@ -369,142 +363,100 @@ class LlmScriptGenerator(
             )
         }
 
-        return try {
-            val endpoint = scriptEndpoint(llmConfig)
-            val isNovelAdaptationMode = premise.length >= NOVEL_ADAPTATION_MIN_LENGTH
-            val charSummary = if (characters.isEmpty()) {
-                "请严格从原文/梗概中提取真实出场人物，严禁杜撰不存在的角色"
-            } else {
-                characters.joinToString("；") { "${it.name}(${it.roleTag}): ${it.appearancePrompt}" }
-            }
+        val endpoint = scriptEndpoint(llmConfig)
+        val charSummary = if (characters.isEmpty()) {
+            "请严格从原文/梗概中提取真实出场人物，严禁杜撰不存在的角色"
+        } else {
+            characters.joinToString("；") { "${it.name}(${it.roleTag}): ${it.appearancePrompt}" }
+        }
 
-            val adaptationRuleBlock = if (isNovelAdaptationMode) {
-                """
-                【长篇原著严格忠实改编模式已启用】
-                - 严格忠实原著剧情脉络、叙事节奏与人物性格，严禁魔改剧情或杜撰原著不存在的反转；
-                - 忠实保留原著引号内的真实人物对白（dialogue）与叙事描写/心理活动（narration），无对话的镜头将 dialogue 置为空字符串 ""；
-                - 自动从原著中提取真实角色库（characters）与场景库（scenes），每个分镜准确绑定 characterName 与 sceneName。
-                """.trimIndent()
-            } else {
-                """
-                【长篇漫画脚本扩写模式】
-                - 依据核心梗概自然展开叙事，补全立体的角色设定（characters）与 场景环境（scenes），每个分镜准确绑定 characterName 与 sceneName。
-                """.trimIndent()
-            }
-
-            val systemPrompt = """
-                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
-                核心创作准则：
-                1. 严格忠实原著文本、时代背景、人物关系与自然叙事节奏，严禁套用微短剧套路或杜撰夸张反转；
-                2. 每个分镜清晰区分画面描述（visualPrompt）、原著旁白（narration）与原著人物对白（dialogue），无对白镜头留空 dialogue；
-                3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""）。
-                $PANEL_RULES
-                $adaptationRuleBlock
-                必须严格只返回纯 JSON，格式如下：
+        val systemPrompt = """
+            你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
+            核心创作准则：
+            1. 严格忠实原著文本、时代背景、人物关系与自然叙事节奏，严禁套用微短剧套路或杜撰夸张反转；
+            2. 每个分镜清晰区分画面描述（visualPrompt）、原著旁白（narration）与原著人物对白（dialogue），无对白镜头留空 dialogue；
+            3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""）。
+            $PANEL_RULES
+            【长篇漫画脚本扩写模式】依据梗概自然展开叙事，补全角色设定和场景环境。
+            必须严格只返回纯 JSON，格式如下：
+            {
+              "characters": [
                 {
-                  "characters": [
+                  "name": "角色名",
+                  "roleTag": "主角|配角|关键人物",
+                  "appearancePrompt": "角色外貌与年龄气质锚点描述",
+                  "wardrobePrompt": "符合时代与原著描写的服装与配饰"
+                }
+              ],
+              "scenes": [
+                {
+                  "name": "场景名",
+                  "environmentPrompt": "空间环境与美术陈设细节",
+                  "lightingStyle": "场景光影与氛围风格"
+                }
+              ],
+              "episodes": [
+                {
+                  "episodeNumber": 1,
+                  "title": "第1章：...",
+                  "synopsis": "本章客观剧情梗概",
+                  "hookEnding": "自然章末余韵（无则留空）",
+                  "shots": [
                     {
-                      "name": "角色名",
-                      "roleTag": "主角|配角|关键人物",
-                      "appearancePrompt": "角色外貌与年龄气质锚点描述",
-                      "wardrobePrompt": "符合时代与原著描写的服装与配饰"
-                    }
-                  ],
-                  "scenes": [
-                    {
-                      "name": "场景名",
-                      "environmentPrompt": "空间环境与美术陈设细节",
-                      "lightingStyle": "场景光影与氛围风格"
-                    }
-                  ],
-                  "episodes": [
-                    {
-                      "episodeNumber": 1,
-                      "title": "第1章：...",
-                      "synopsis": "本章客观剧情梗概",
-                      "hookEnding": "自然章末余韵（无则留空）",
-                      "shots": [
-                        {
-                          "scale": "ECU|CU|MS|WS|OTS",
-                          "characterName": "角色名",
-                          "sceneName": "对应 scenes 中的场景名",
-                          "visualPrompt": "${aspect.displayName}漫画单格画面描述（含光影、构图、人物动作）",
-                          "narration": "忠实原著的旁白（无则留空）",
-                          "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪标签"
-                        }
-                      ]
+                      "scale": "ECU|CU|MS|WS|OTS",
+                      "characterName": "角色名",
+                      "sceneName": "对应 scenes 中的场景名",
+                      "visualPrompt": "${aspect.displayName}漫画单格画面描述（含光影、构图、人物动作）",
+                      "narration": "忠实原著的旁白（无则留空）",
+                      "dialogue": "原著人物真实对白（无则留空）",
+                      "emotionMood": "原著氛围情绪标签"
                     }
                   ]
                 }
-            """.trimIndent()
-
-            val memoryBlock = if (storyMemorySummary.isNotBlank()) {
-                "前情提要与伏笔记忆（请严格承接，不要吃书）：\n$storyMemorySummary\n"
-            } else {
-                ""
+              ]
             }
-            val premiseSection = if (isNovelAdaptationMode) {
-                "原著小说章节正文（请严格忠实原著拆解，完整保留原著核心叙事与真实对白）：\n$premise"
-            } else {
-                "核心故事梗概：$premise"
-            }
-            val safeEpisodeCount = episodeCount.coerceIn(1, MAX_EPISODES_PER_REQUEST)
-            val safeShotsPerEpisode = shotsPerEpisode.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
-            val userPrompt = """
-                作品名：《$title》
-                题材：${genre.label}
-                画幅：${aspect.displayName}
-                视觉风格：${visualStyle.ifBlank { "沿用原著设定" }}
-                $premiseSection
-                已有角色参考：$charSummary
-                ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续漫画分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
-            """.trimIndent()
+        """.trimIndent()
 
-            val body = scriptRequestBody(llmConfig) {
-                put("messages", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
-                })
-            }.toString()
-
-            val (bundle, wasTruncated) = storyboardResponse(projectId, budgetGate, llmConfig, endpoint, body, "编剧脚本生成")
-            val validEpisodes = bundle.episodes.filter { it.shots.isNotEmpty() }
-            val truncationSuffix = if (wasTruncated) "（注意：LLM输出曾触发截断并已自动修复，建议核对尾部镜头完整性）" else ""
-            mapBundleToDomain(
-                projectId = projectId,
-                existingCharacters = characters,
-                defaultProviderId = defaultProviderId,
-                bundle = bundle.copy(episodes = validEpisodes),
-                usedRemote = true,
-                note = "已通过 ${llmConfig.modelName} 生成 ${validEpisodes.size} 集 AI 分镜$truncationSuffix"
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (be: BudgetExceededException) {
-            throw be
-        } catch (err: Exception) {
-            if (err.isFatalProviderAuthFailure()) throw err
-            buildStructuredOfflineScript(
-                projectId = projectId,
-                title = title,
-                genre = genre,
-                premise = premise,
-                characters = characters,
-                episodeCount = episodeCount,
-                shotsPerEpisode = shotsPerEpisode,
-                defaultProviderId = defaultProviderId,
-                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜",
-                aspectRatio = aspect.ratio,
-                visualStyle = visualStyle
-            )
+        val memoryBlock = if (storyMemorySummary.isNotBlank()) {
+            "前情提要与伏笔记忆（请严格承接，不要吃书）：\n$storyMemorySummary\n"
+        } else {
+            ""
         }
+        val safeEpisodeCount = episodeCount.coerceIn(1, MAX_EPISODES_PER_REQUEST)
+        val safeShotsPerEpisode = shotsPerEpisode.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
+        val userPrompt = """
+            作品名：《$title》
+            题材：${genre.label}
+            画幅：${aspect.displayName}
+            视觉风格：${visualStyle.ifBlank { "沿用原著设定" }}
+            核心故事梗概：$premise
+            已有角色参考：$charSummary
+            ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续漫画分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
+        """.trimIndent()
+
+        val body = scriptRequestBody(llmConfig) {
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", userPrompt)
+                })
+            })
+        }.toString()
+
+        val (bundle) = storyboardResponse(projectId, budgetGate, llmConfig, endpoint, body, "编剧脚本生成",
+            expectedEpisodes = safeEpisodeCount)
+        return mapBundleToDomain(
+            projectId = projectId,
+            existingCharacters = characters,
+            defaultProviderId = defaultProviderId,
+            bundle = bundle,
+            usedRemote = true,
+            note = "已通过 ${llmConfig.modelName} 生成 ${bundle.episodes.size} 集 AI 分镜"
+        )
     }
 
     suspend fun generateNextEpisodeContinuation(
@@ -532,7 +484,7 @@ class LlmScriptGenerator(
             else -> 4
         }
 
-        if (trimmedSourceNovel.length > LONG_CHAPTER_CHUNK_THRESHOLD || trimmedSourceNovel.length > MAX_REMOTE_NOVEL_CHARS) {
+        if (trimmedSourceNovel.isNotEmpty()) {
             return adaptNovelChapterFaithfully(
                 config = config,
                 project = project,
@@ -562,203 +514,172 @@ class LlmScriptGenerator(
             )
         }
 
-        return try {
-            val endpoint = scriptEndpoint(config)
-            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
+        val endpoint = scriptEndpoint(config)
+        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
 
-            val characterContext = if (characters.isEmpty()) {
-                "暂无预设角色，请依据作品与原文自然提取真实人物"
-            } else {
-                characters.joinToString("\n") { char ->
-                    val outfit = char.outfitState.trim().ifBlank { char.wardrobePrompt.trim() }
-                    "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；当前造型状态(outfitState)=${outfit}"
-                }
+        val characterContext = if (characters.isEmpty()) {
+            "暂无预设角色，请依据作品与原文自然提取真实人物"
+        } else {
+            characters.joinToString("\n") { char ->
+                val outfit = char.outfitState.trim().ifBlank { char.wardrobePrompt.trim() }
+                "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；当前造型状态(outfitState)=${outfit}"
             }
+        }
 
-            val sceneContext = if (scenes.isEmpty()) {
-                "暂无预设场景，请依据剧情延续复用或新建场景"
-            } else {
-                scenes.joinToString("\n") { scene ->
-                    "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
-                }
+        val sceneContext = if (scenes.isEmpty()) {
+            "暂无预设场景，请依据剧情延续复用或新建场景"
+        } else {
+            scenes.joinToString("\n") { scene ->
+                "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
             }
+        }
 
-            val prevHistoryBlock = if (sortedPrev.isEmpty()) {
-                "当前为第1章开篇。"
-            } else {
-                sortedPrev.takeLast(3).joinToString("\n") { ep ->
-                    val tailInfo = ep.hookEnding.trim().takeIf { it.isNotEmpty() }?.let { "；章末余韵=$it" }.orEmpty()
-                    "第${ep.episodeNumber}章《${ep.title}》：梗概=${ep.synopsis}$tailInfo"
-                }
+        val prevHistoryBlock = if (sortedPrev.isEmpty()) {
+            "当前为第1章开篇。"
+        } else {
+            sortedPrev.takeLast(3).joinToString("\n") { ep ->
+                val tailInfo = ep.hookEnding.trim().takeIf { it.isNotEmpty() }?.let { "；章末余韵=$it" }.orEmpty()
+                "第${ep.episodeNumber}章《${ep.title}》：梗概=${ep.synopsis}$tailInfo"
             }
+        }
 
-            val lastShotBlock = if (previousLastShot != null) {
-                "上章末镜画面：${previousLastShot.visualPrompt}\n上章末镜旁白：${previousLastShot.narration}\n上章末镜对白：${previousLastShot.dialogue}"
-            } else {
-                "上章末镜：无具体分镜记录，请直接承接上章剧情脉络。"
-            }
+        val lastShotBlock = if (previousLastShot != null) {
+            "上章末镜画面：${previousLastShot.visualPrompt}\n上章末镜旁白：${previousLastShot.narration}\n上章末镜对白：${previousLastShot.dialogue}"
+        } else {
+            "上章末镜：无具体分镜记录，请直接承接上章剧情脉络。"
+        }
 
-            val sourceNovelSection = if (trimmedSourceNovel.isNotEmpty()) {
-                """
-                本章原著小说正文（请严格忠实原文逐段拆解，完整保留原著叙事与真实人物对白，禁止杜撰原文不存在的反转）：
-                $trimmedSourceNovel
-                """.trimIndent()
-            } else {
-                ""
-            }
-
-            val systemPrompt = """
-                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
-                当前任务：在已有跨章上下文基础上，自然承接上一章的剧情进展、人物状态与末镜画面，创作第 $nextEpisodeNumber 章的漫画分镜脚本，并输出更新后的客观剧情记忆总结（storyMemorySummary）。
-                核心要求：
-                1. 严格保持前后章节的时空、人物外貌、当前 outfitState 造型与伏笔连续性，优先复用已有角色与场景名称；
-                2. 若提供了本章原著小说正文，必须严格忠实原文逐段拆解，完整保留原著旁白（narration）与真实对白（dialogue），严禁加入微短剧套话或强行反转；
-                3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""），storyMemorySummary 汇总截至第 $nextEpisodeNumber 章的最新剧情进展、人物状态变化与未解伏笔。
-                $PANEL_RULES
-                必须严格只返回纯 JSON，格式如下：
+        val systemPrompt = """
+            你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
+            当前任务：在已有跨章上下文基础上，自然承接上一章的剧情进展、人物状态与末镜画面，创作第 $nextEpisodeNumber 章的漫画分镜脚本，并输出更新后的客观剧情记忆总结（storyMemorySummary）。
+            核心要求：
+            1. 严格保持前后章节的时空、人物外貌、当前 outfitState 造型与伏笔连续性，优先复用已有角色与场景名称；
+            2. 若提供了本章原著小说正文，必须严格忠实原文逐段拆解，完整保留原著旁白（narration）与真实对白（dialogue），严禁加入微短剧套话或强行反转；
+            3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""），storyMemorySummary 汇总截至第 $nextEpisodeNumber 章的最新剧情进展、人物状态变化与未解伏笔。
+            $PANEL_RULES
+            必须严格只返回纯 JSON，格式如下：
+            {
+              "storyMemorySummary": "截至第${nextEpisodeNumber}章结束的最新客观剧情记忆与伏笔追踪总结",
+              "characters": [
                 {
-                  "storyMemorySummary": "截至第${nextEpisodeNumber}章结束的最新客观剧情记忆与伏笔追踪总结",
-                  "characters": [
+                  "name": "角色名",
+                  "roleTag": "主角|配角|关键人物",
+                  "appearancePrompt": "角色外貌描述",
+                  "wardrobePrompt": "服装描述"
+                }
+              ],
+              "scenes": [
+                {
+                  "name": "场景名",
+                  "environmentPrompt": "${aspect.ratio}空间环境细节",
+                  "lightingStyle": "场景光影氛围"
+                }
+              ],
+              "episodes": [
+                {
+                  "episodeNumber": $nextEpisodeNumber,
+                  "title": "第${nextEpisodeNumber}章：...",
+                  "synopsis": "本章客观剧情梗概",
+                  "hookEnding": "自然章末余韵（无则留空）",
+                  "storyMemorySummary": "本章更新后的客观剧情记忆总结",
+                  "shots": [
                     {
-                      "name": "角色名",
-                      "roleTag": "主角|配角|关键人物",
-                      "appearancePrompt": "角色外貌描述",
-                      "wardrobePrompt": "服装描述"
-                    }
-                  ],
-                  "scenes": [
-                    {
-                      "name": "场景名",
-                      "environmentPrompt": "${aspect.ratio}空间环境细节",
-                      "lightingStyle": "场景光影氛围"
-                    }
-                  ],
-                  "episodes": [
-                    {
-                      "episodeNumber": $nextEpisodeNumber,
-                      "title": "第${nextEpisodeNumber}章：...",
-                      "synopsis": "本章客观剧情梗概",
-                      "hookEnding": "自然章末余韵（无则留空）",
-                      "storyMemorySummary": "本章更新后的客观剧情记忆总结",
-                      "shots": [
-                        {
-                          "scale": "ECU|CU|MS|WS|OTS",
-                          "characterName": "角色名",
-                          "sceneName": "场景名",
-                          "visualPrompt": "${aspect.displayName}漫画单格画面描述",
-                          "narration": "忠实原著的旁白（无则留空）",
-                          "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪"
-                        }
-                      ]
+                      "scale": "ECU|CU|MS|WS|OTS",
+                      "characterName": "角色名",
+                      "sceneName": "场景名",
+                      "visualPrompt": "${aspect.displayName}漫画单格画面描述",
+                      "narration": "忠实原著的旁白（无则留空）",
+                      "dialogue": "原著人物真实对白（无则留空）",
+                      "emotionMood": "原著氛围情绪"
                     }
                   ]
                 }
-            """.trimIndent()
+              ]
+            }
+        """.trimIndent()
 
-            val userPrompt = """
-                作品名：《${project.title}》
-                题材：${project.genre.label}
-                画幅：${aspect.displayName}
-                视觉风格：${project.visualStyle.ifBlank { "沿用原著设定" }}
-                核心梗概：${project.logline}
-                待改编章节号：第 $nextEpisodeNumber 章
-                上章标题：${latestEpisode?.title.orEmpty()}
-                上章梗概：${latestEpisode?.synopsis.orEmpty()}
-                上章章末余韵(hookEnding)：${latestEpisode?.hookEnding.orEmpty()}
-                累计剧情记忆(storyMemorySummary)：${latestMemorySummary.ifBlank { "无" }}
-                近期章节脉络：
-                $prevHistoryBlock
-                $lastShotBlock
-                角色与当前造型状态(outfitState)：
-                $characterContext
-                已有场景库：
-                $sceneContext
-                $sourceNovelSection
-                请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个漫画分镜与更新后的 storyMemorySummary。
-            """.trimIndent()
+        val userPrompt = """
+            作品名：《${project.title}》
+            题材：${project.genre.label}
+            画幅：${aspect.displayName}
+            视觉风格：${project.visualStyle.ifBlank { "沿用原著设定" }}
+            核心梗概：${project.logline}
+            待改编章节号：第 $nextEpisodeNumber 章
+            上章标题：${latestEpisode?.title.orEmpty()}
+            上章梗概：${latestEpisode?.synopsis.orEmpty()}
+            上章章末余韵(hookEnding)：${latestEpisode?.hookEnding.orEmpty()}
+            累计剧情记忆(storyMemorySummary)：${latestMemorySummary.ifBlank { "无" }}
+            近期章节脉络：
+            $prevHistoryBlock
+            $lastShotBlock
+            角色与当前造型状态(outfitState)：
+            $characterContext
+            已有场景库：
+            $sceneContext
+            请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个漫画分镜与更新后的 storyMemorySummary。
+        """.trimIndent()
 
-            val body = scriptRequestBody(config) {
-                put("messages", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
+        val body = scriptRequestBody(config) {
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
                 })
-            }.toString()
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", userPrompt)
+                })
+            })
+        }.toString()
 
-            val (bundle, wasTruncated) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "连载续写")
-            val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
+        val (bundle) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "连载续写")
+        val targetEpItem = bundle.episodes.single()
 
-            val updatedMemory = bundle.storyMemorySummary.trim()
-                .ifBlank { targetEpItem.storyMemorySummary.trim() }
-                .ifBlank {
-                    buildUpdatedMemorySummary(
-                        previousMemory = latestMemorySummary,
-                        episodeNumber = nextEpisodeNumber,
-                        title = targetEpItem.title,
-                        synopsis = targetEpItem.synopsis,
-                        hookEnding = targetEpItem.hookEnding
-                    )
-                }
+        val updatedMemory = bundle.storyMemorySummary.trim()
+            .ifBlank { targetEpItem.storyMemorySummary.trim() }
+            .ifBlank {
+                buildUpdatedMemorySummary(
+                    previousMemory = latestMemorySummary,
+                    episodeNumber = nextEpisodeNumber,
+                    title = targetEpItem.title,
+                    synopsis = targetEpItem.synopsis,
+                    hookEnding = targetEpItem.hookEnding
+                )
+            }
 
-            val normalizedBundle = bundle.copy(
-                episodes = listOf(
-                    targetEpItem.copy(
-                        episodeNumber = nextEpisodeNumber,
-                        storyMemorySummary = updatedMemory
-                    )
-                ),
-                storyMemorySummary = updatedMemory
-            )
+        val normalizedBundle = bundle.copy(
+            episodes = listOf(
+                targetEpItem.copy(
+                    episodeNumber = nextEpisodeNumber,
+                    storyMemorySummary = updatedMemory
+                )
+            ),
+            storyMemorySummary = updatedMemory
+        )
 
-            val truncationSuffix = if (wasTruncated) "（注意：LLM输出曾触发截断并已自动修复）" else ""
-            val mapped = mapBundleToDomain(
-                projectId = project.id,
-                existingCharacters = characters,
-                existingScenes = scenes,
-                defaultProviderId = project.defaultProviderId,
-                bundle = normalizedBundle,
-                usedRemote = true,
-                note = "已通过 ${config.modelName} 续写第${nextEpisodeNumber}集 AI 分镜$truncationSuffix"
-            )
-            val mappedEpisode = mapped.episodes.first().copy(
-                episodeNumber = nextEpisodeNumber,
-                storyMemorySummary = updatedMemory,
-                sourceNovelText = trimmedSourceNovel.ifBlank { mapped.episodes.first().sourceNovelText }
-            )
-            GeneratedScriptResult(
-                episode = mappedEpisode,
-                shots = mapped.shots.map { it.copy(episodeId = mappedEpisode.id) },
-                storyMemorySummary = updatedMemory,
-                usedRemoteLlm = true,
-                note = mapped.note,
-                characters = mapped.characters,
-                scenes = mapped.scenes
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (be: BudgetExceededException) {
-            throw be
-        } catch (err: Exception) {
-            if (err.isFatalProviderAuthFailure()) throw err
-            buildOfflineEpisodeContinuation(
-                project = project,
-                nextEpisodeNumber = nextEpisodeNumber,
-                latestEpisode = latestEpisode,
-                previousMemorySummary = latestMemorySummary,
-                characters = characters,
-                scenes = scenes,
-                previousLastShot = previousLastShot,
-                sourceNovelText = trimmedSourceNovel,
-                targetShotCount = resolvedShotCount,
-                note = "远程LLM续写回退(${safeFailure(err, config.apiKey)})，已切换原著连载本地引擎生成第${nextEpisodeNumber}章"
-            )
-        }
+        val mapped = mapBundleToDomain(
+            projectId = project.id,
+            existingCharacters = characters,
+            existingScenes = scenes,
+            defaultProviderId = project.defaultProviderId,
+            bundle = normalizedBundle,
+            usedRemote = true,
+            note = "已通过 ${config.modelName} 续写第${nextEpisodeNumber}集 AI 分镜"
+        )
+        val mappedEpisode = mapped.episodes.first().copy(
+            episodeNumber = nextEpisodeNumber,
+            storyMemorySummary = updatedMemory,
+            sourceNovelText = trimmedSourceNovel.ifBlank { mapped.episodes.first().sourceNovelText }
+        )
+        return GeneratedScriptResult(
+            episode = mappedEpisode,
+            shots = mapped.shots.map { it.copy(episodeId = mappedEpisode.id) },
+            storyMemorySummary = updatedMemory,
+            usedRemoteLlm = true,
+            note = mapped.note,
+            characters = mapped.characters,
+            scenes = mapped.scenes
+        )
     }
 
     suspend fun splitNovelIntoEpisodes(
@@ -768,7 +689,9 @@ class LlmScriptGenerator(
         targetEpisodeCount: Int = 3,
         characters: List<CharacterAsset> = emptyList(),
         scenes: List<SceneAsset> = emptyList(),
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        firstEpisodeNumber: Int = 1,
+        previousChapterSummary: String = ""
     ): List<GeneratedScriptResult> {
         val trimmedNovel = novelText.trim()
         if (trimmedNovel.isEmpty()) {
@@ -776,29 +699,16 @@ class LlmScriptGenerator(
         }
         val count = targetEpisodeCount.coerceIn(1, MAX_EPISODES_PER_REQUEST)
 
-        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
-            return buildOfflineSplitEpisodes(
-                project = project,
-                novelText = trimmedNovel,
-                count = count,
-                characters = characters,
-                scenes = scenes,
-                note = "未配置编剧大模型 Key，已使用原著忠实本地拆章引擎拆分为 $count 章"
-            )
-        }
-
-        // For long novels exceeding single-request limit, split chronologically and adapt each chapter via
-        // adaptNovelChapterFaithfully (which chunks automatically) so zero middle text is ever dropped.
-        if (trimmedNovel.length > MAX_REMOTE_NOVEL_CHARS) return checkpoints.resume(
-            "novel", project.id, config.baseUrl, config.modelName, config.temperature.toString(), count.toString(), trimmedNovel
-        ) {
-            val segments = segmentNovelText(trimmedNovel, count)
+        // The exact same source slices drive the prompts, offline adaptation and stored episodes.
+        val segments = segmentNovelText(trimmedNovel, count)
+        require(segments.size == count) { "原文无法安全拆成 $count 章，请减少章数或补充正文" }
+        suspend fun adaptSegments(): List<GeneratedScriptResult> {
             val results = mutableListOf<GeneratedScriptResult>()
             var accumulatedCharacters = characters
             var accumulatedScenes = scenes
-            var runningMemory = ""
+            var runningMemory = previousChapterSummary
             segments.forEachIndexed { idx, segment ->
-                val epNum = idx + 1
+                val epNum = firstEpisodeNumber + idx
                 val adapted = adaptNovelChapterFaithfully(
                     config = config,
                     project = project,
@@ -831,206 +741,13 @@ class LlmScriptGenerator(
                     )
                 )
             }
-            results
+            return results
         }
-
-        return try {
-            val endpoint = scriptEndpoint(config)
-            val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
-
-            val characterContext = if (characters.isEmpty()) {
-                "暂无预设角色，请严格从原文提取真实出场人物，严禁杜撰不存在的角色"
-            } else {
-                characters.joinToString("\n") { char ->
-                    "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；服装=${char.wardrobePrompt}"
-                }
-            }
-
-            val sceneContext = if (scenes.isEmpty()) {
-                "暂无预设场景，请从原文自动提炼真实核心场景"
-            } else {
-                scenes.joinToString("\n") { scene ->
-                    "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
-                }
-            }
-
-            val systemPrompt = """
-                你是一位擅长长篇小说改编的漫画编剧与漫画分镜导演。
-                当前任务：将用户提供的小说正文按原著自然叙事结构与时间顺序，忠实拆解为 $count 章连续漫画分镜脚本。
-                核心拆解原则：
-                1. 严格忠实原著剧情、人物性格、时代质感与叙事顺序，严禁魔改剧情、严禁删减中段情节、严禁加入微短剧套话或强行反转；
-                2. 每章提炼客观剧情梗概（episodeSynopsis）、契合原著的章节标题（episodeTitle），hookEnding 仅记录本章自然的章末余韵或留白（无则留空字符串 ""）；
-                3. 每章生成契合篇幅的 ${aspect.ratio} 漫画分镜，清晰区分旁白（narration）与原著真实人物对白（dialogue），无对白镜头留空 dialogue；
-                4. 为每章提取或复用原著真实角色（characters）与场景（scenes），确保每个分镜绑定准确的 characterName 与 sceneName。
-                $PANEL_RULES
-                必须严格只返回纯 JSON，格式如下：
-                {
-                  "episodes": [
-                    {
-                      "episodeNumber": 1,
-                      "episodeTitle": "第1章：...",
-                      "episodeSynopsis": "本章客观剧情梗概",
-                      "hookEnding": "自然章末余韵（无则留空）",
-                      "characters": [
-                        {
-                          "name": "角色名",
-                          "roleTag": "主角|配角|关键人物",
-                          "appearancePrompt": "符合原著描写的外貌气质锚点",
-                          "wardrobePrompt": "符合时代背景与原著描写的服装造型"
-                        }
-                      ],
-                      "scenes": [
-                        {
-                          "name": "场景名",
-                          "environmentPrompt": "${aspect.ratio}场景空间与美术陈设细节",
-                          "lightingStyle": "场景光影氛围"
-                        }
-                      ],
-                      "shots": [
-                        {
-                          "scale": "ECU|CU|MS|WS|OTS",
-                          "characterName": "角色名",
-                          "sceneName": "场景名",
-                          "visualPrompt": "${aspect.displayName}漫画单格画面描述",
-                          "narration": "忠实原著的旁白（无则留空）",
-                          "dialogue": "原著人物真实对白（无则留空）",
-                          "emotionMood": "原著氛围情绪"
-                        }
-                      ]
-                    }
-                  ]
-                }
-            """.trimIndent()
-
-            val userPrompt = """
-                作品名：《${project.title}》
-                题材：${project.genre.label}
-                画幅：${aspect.displayName}
-                视觉风格：${project.visualStyle.ifBlank { "沿用原著设定" }}
-                作品简介：${project.logline}
-                目标拆解章数：$count 章
-                已有角色参考：
-                $characterContext
-                已有场景参考：
-                $sceneContext
-                原著小说正文（共 ${trimmedNovel.length} 字，请严格忠实原著按顺序拆解为 $count 章，不得遗漏原著关键叙事与对白）：
-                $trimmedNovel
-            """.trimIndent()
-
-            val body = scriptRequestBody(config) {
-                put("messages", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
-                })
-            }.toString()
-
-            val response = storyboardResponse(project.id, budgetGate, config, endpoint, body, "长文本智能拆集", splitNovel = true)
-            val splitBundle = checkNotNull(response.split)
-            val wasTruncated = response.truncated
-            val validEpisodes = splitBundle.episodes.filter { it.shots.isNotEmpty() }
-
-            val targetEpisodes = validEpisodes.take(count)
-            val sourceSegments = segmentNovelText(trimmedNovel, targetEpisodes.size)
-            val results = mutableListOf<GeneratedScriptResult>()
-            var accumulatedCharacters = characters
-            var accumulatedScenes = scenes
-            var runningMemory = splitBundle.storyMemorySummary.trim()
-            val truncationSuffix = if (wasTruncated) "（注意：LLM输出曾触发截断并已自动修复）" else ""
-
-            targetEpisodes.forEachIndexed { idx, epItem ->
-                val epNum = if (epItem.episodeNumber > 0) epItem.episodeNumber else idx + 1
-                val segmentText = sourceSegments.getOrElse(idx) { trimmedNovel }
-                val epTitle = epItem.episodeTitle.trim()
-                    .ifBlank { epItem.title.trim() }
-                    .ifBlank { extractFaithfulSegmentTitle(segmentText, epNum) }
-                val epSynopsis = epItem.episodeSynopsis.trim()
-                    .ifBlank { epItem.synopsis.trim() }
-                    .ifBlank { buildObjectiveChapterSynopsis(segmentText) }
-                val epHook = epItem.hookEnding.trim()
-
-                runningMemory = epItem.storyMemorySummary.trim().ifBlank {
-                    buildUpdatedMemorySummary(
-                        previousMemory = runningMemory,
-                        episodeNumber = epNum,
-                        title = epTitle,
-                        synopsis = epSynopsis,
-                        hookEnding = epHook
-                    )
-                }
-
-                val singleBundle = GeneratedStoryboardBundle(
-                    characters = if (idx == 0) (splitBundle.characters + epItem.characters) else epItem.characters,
-                    scenes = if (idx == 0) (splitBundle.scenes + epItem.scenes) else epItem.scenes,
-                    episodes = listOf(
-                        GeneratedEpisodeItem(
-                            episodeNumber = epNum,
-                            title = epTitle,
-                            synopsis = epSynopsis,
-                            hookEnding = epHook,
-                            storyMemorySummary = runningMemory,
-                            shots = epItem.shots
-                        )
-                    ),
-                    storyMemorySummary = runningMemory
-                )
-
-                val mapped = mapBundleToDomain(
-                    projectId = project.id,
-                    existingCharacters = accumulatedCharacters,
-                    existingScenes = accumulatedScenes,
-                    defaultProviderId = project.defaultProviderId,
-                    bundle = singleBundle,
-                    usedRemote = true,
-                    note = "已通过 ${config.modelName} 原著忠实拆解为 ${targetEpisodes.size} 章（第${epNum}章）$truncationSuffix"
-                )
-                val newChars = mapped.characters.filter { char ->
-                    accumulatedCharacters.none { it.id == char.id }
-                }
-                val newScenes = mapped.scenes.filter { scene ->
-                    accumulatedScenes.none { it.id == scene.id }
-                }
-                accumulatedCharacters = accumulatedCharacters + newChars
-                accumulatedScenes = accumulatedScenes + newScenes
-
-                val mappedEpisode = mapped.episodes.first().copy(
-                    episodeNumber = epNum,
-                    storyMemorySummary = runningMemory,
-                    sourceNovelText = segmentText
-                )
-                results.add(
-                    GeneratedScriptResult(
-                        episode = mappedEpisode,
-                        shots = mapped.shots.map { it.copy(episodeId = mappedEpisode.id) },
-                        storyMemorySummary = runningMemory,
-                        usedRemoteLlm = true,
-                        note = mapped.note,
-                        characters = newChars,
-                        scenes = newScenes
-                    )
-                )
-            }
-            results
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (be: BudgetExceededException) {
-            throw be
-        } catch (err: Exception) {
-            if (err.isFatalProviderAuthFailure()) throw err
-            buildOfflineSplitEpisodes(
-                project = project,
-                novelText = trimmedNovel,
-                count = count,
-                characters = characters,
-                scenes = scenes,
-                note = "远程LLM拆集回退(${safeFailure(err, config.apiKey)})，已切换原著忠实本地拆章引擎"
-            )
-        }
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) return adaptSegments()
+        return checkpoints.resume(
+            "novel", project.id, config.baseUrl, config.modelName, config.temperature.toString(),
+            count.toString(), trimmedNovel, firstEpisodeNumber.toString(), previousChapterSummary
+        ) { adaptSegments() }
     }
 
     suspend fun adaptNovelChapterFaithfully(
@@ -1070,8 +787,9 @@ class LlmScriptGenerator(
             )
         }
 
-        if (trimmedChapter.length > LONG_CHAPTER_CHUNK_THRESHOLD || trimmedChapter.length > MAX_REMOTE_NOVEL_CHARS) {
+        if (trimmedChapter.length > LONG_CHAPTER_CHUNK_THRESHOLD) {
             val chunks = splitLongChapterIntoChunks(trimmedChapter, DEFAULT_LONG_CHAPTER_CHUNK_CHARS)
+            require(chunks.all { it.length <= MAX_REMOTE_NOVEL_CHARS }) { "单段对白过长，请先将正文分段" }
             if (chunks.size > 1) {
                 return withCheckpoint {
                     adaptLongChapterInChunks(
@@ -1086,7 +804,7 @@ class LlmScriptGenerator(
                         previousChapterSummary = previousChapterSummary,
                         arcContextBlock = arcContextBlock,
                         continuityDirectiveBlock = continuityDirectiveBlock,
-                        targetShotCount = safeShotCount,
+                        targetShotCount = if (targetShotCount <= 0) maxOf(safeShotCount, chunks.size) else safeShotCount,
                         budgetGate = budgetGate
                     )
                 }
@@ -1113,28 +831,9 @@ class LlmScriptGenerator(
             )
         }
 
-        return try {
-            withCheckpoint {
-                adaptSingleChapterChunkRemote(
-                    config = config,
-                    project = project,
-                    chapterNumber = safeChapterNumber,
-                    chapterTitle = resolvedTitle,
-                    chapterText = trimmedChapter,
-                    existingCharacters = existingCharacters,
-                    existingScenes = existingScenes,
-                    previousChapterSummary = combinedSingleChunkContext,
-                    targetShotCount = safeShotCount.coerceAtMost(MAX_SHOTS_PER_CHUNK),
-                    budgetGate = budgetGate
-                )
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (be: BudgetExceededException) {
-            throw be
-        } catch (err: Exception) {
-            if (err.isFatalProviderAuthFailure()) throw err
-            buildFaithfulOfflineChapterBundle(
+        return withCheckpoint {
+            adaptSingleChapterChunkRemote(
+                config = config,
                 project = project,
                 chapterNumber = safeChapterNumber,
                 chapterTitle = resolvedTitle,
@@ -1143,7 +842,7 @@ class LlmScriptGenerator(
                 existingScenes = existingScenes,
                 previousChapterSummary = combinedSingleChunkContext,
                 targetShotCount = safeShotCount,
-                note = "远程LLM原著改编回退(${safeFailure(err, config.apiKey)})，已切换原著忠实本地拆解引擎"
+                budgetGate = budgetGate
             )
         }
     }
@@ -1152,83 +851,8 @@ class LlmScriptGenerator(
         text: String,
         maxChunkChars: Int = DEFAULT_LONG_CHAPTER_CHUNK_CHARS
     ): List<String> {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val limit = maxChunkChars.coerceAtLeast(100)
-        if (trimmed.length <= limit) return listOf(trimmed)
-
-        val paragraphs = trimmed.split(Regex("\\n+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        if (paragraphs.isEmpty()) return listOf(trimmed)
-
-        val chunks = mutableListOf<String>()
-        val current = StringBuilder()
-
-        fun flushCurrent() {
-            if (current.isNotEmpty()) {
-                chunks.add(current.toString())
-                current.setLength(0)
-            }
-        }
-
-        fun splitOversizedParagraph(paragraph: String): List<String> {
-            if (paragraph.length <= limit) return listOf(paragraph)
-            val pieces = mutableListOf<String>()
-            val sentences = Regex("[^。！？；.!?\n]+[。！？；.!?\n]?")
-                .findAll(paragraph)
-                .map { it.value }
-                .filter { it.isNotEmpty() }
-                .toList()
-            val sentenceBuf = StringBuilder()
-
-            fun flushSentenceBuf() {
-                if (sentenceBuf.isNotEmpty()) {
-                    pieces.add(sentenceBuf.toString())
-                    sentenceBuf.setLength(0)
-                }
-            }
-
-            for (sentence in sentences) {
-                if (sentence.length > limit) {
-                    flushSentenceBuf()
-                    var start = 0
-                    while (start < sentence.length) {
-                        var end = (start + limit).coerceAtMost(sentence.length)
-                        if (end < sentence.length && Character.isLowSurrogate(sentence[end])) {
-                            end = (end - 1).coerceAtLeast(start + 1)
-                        }
-                        pieces.add(sentence.substring(start, end))
-                        start = end
-                    }
-                } else {
-                    if (sentenceBuf.isNotEmpty() && sentenceBuf.length + sentence.length > limit) {
-                        flushSentenceBuf()
-                    }
-                    sentenceBuf.append(sentence)
-                }
-            }
-            flushSentenceBuf()
-            return pieces
-        }
-
-        for (paragraph in paragraphs) {
-            if (paragraph.length > limit) {
-                flushCurrent()
-                chunks.addAll(splitOversizedParagraph(paragraph))
-            } else {
-                val sepLen = if (current.isEmpty()) 0 else 1
-                if (current.isNotEmpty() && current.length + sepLen + paragraph.length > limit) {
-                    flushCurrent()
-                }
-                if (current.isNotEmpty()) {
-                    current.append('\n')
-                }
-                current.append(paragraph)
-            }
-        }
-        flushCurrent()
-        return chunks
+        if (text.isBlank()) return emptyList()
+        return NovelSegments.chunks(text, maxChunkChars.coerceAtLeast(100))
     }
 
     private suspend fun adaptLongChapterInChunks(
@@ -1246,7 +870,7 @@ class LlmScriptGenerator(
         targetShotCount: Int,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptBundle {
-        val totalChunkChars = chunks.sumOf { it.length }.coerceAtLeast(1)
+        val targets = NovelSegments.shotTargets(chunks, targetShotCount)
         val hasRemoteConfig = config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()
 
         val mergedShots = mutableListOf<StoryboardShot>()
@@ -1255,8 +879,6 @@ class LlmScriptGenerator(
         val newlyDiscoveredCharacters = mutableListOf<CharacterAsset>()
         val newlyDiscoveredScenes = mutableListOf<SceneAsset>()
 
-        var anyRemoteUsed = false
-        var fallbackCount = 0
         var lastTailSummary = ""
         val (extractedPinned, pureRollingSummary) = splitPinnedDirectivesFromSummary(previousChapterSummary)
         val pinnedDirectives = combinePinnedDirectives(
@@ -1271,9 +893,7 @@ class LlmScriptGenerator(
         val chunkSynopses = mutableListOf<String>()
 
         chunks.forEachIndexed { idx, chunkText ->
-            val perChunkShotCount = round(
-                targetShotCount.toDouble() * (chunkText.length.toDouble() / totalChunkChars.toDouble())
-            ).toInt().coerceIn(4, MAX_SHOTS_PER_CHUNK)
+            val perChunkShotCount = targets[idx]
 
             val tailSummaryWithHeader = if (lastTailSummary.isNotBlank()) {
                 "【上段末句承接摘要（第${idx}/${chunks.size}段）】$lastTailSummary"
@@ -1299,40 +919,18 @@ class LlmScriptGenerator(
                     note = "未配置编剧大模型 Key，已使用原著忠实本地分段拆解引擎（第${idx + 1}/${chunks.size}段）"
                 )
             } else {
-                try {
-                    val remoteResult = adaptSingleChapterChunkRemote(
-                        config = config,
-                        project = project,
-                        chapterNumber = chapterNumber,
-                        chapterTitle = "$chapterTitle（第${idx + 1}/${chunks.size}段）",
-                        chapterText = chunkText,
-                        existingCharacters = accumulatedCharacters,
-                        existingScenes = accumulatedScenes,
-                        previousChapterSummary = chunkContext,
-                        targetShotCount = perChunkShotCount,
-                        budgetGate = budgetGate
-                    )
-                    anyRemoteUsed = true
-                    remoteResult
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (be: BudgetExceededException) {
-                    throw be
-                } catch (err: Exception) {
-                    if (err.isFatalProviderAuthFailure()) throw err
-                    fallbackCount++
-                    buildFaithfulOfflineChapterBundle(
-                        project = project,
-                        chapterNumber = chapterNumber,
-                        chapterTitle = chapterTitle,
-                        chapterText = chunkText,
-                        existingCharacters = accumulatedCharacters,
-                        existingScenes = accumulatedScenes,
-                        previousChapterSummary = chunkContext,
-                        targetShotCount = perChunkShotCount,
-                        note = "第${idx + 1}/${chunks.size}段远程回退(${safeFailure(err, config.apiKey, 40)})，已切换本地分段拆解"
-                    )
-                }
+                adaptSingleChapterChunkRemote(
+                    config = config,
+                    project = project,
+                    chapterNumber = chapterNumber,
+                    chapterTitle = "$chapterTitle（第${idx + 1}/${chunks.size}段）",
+                    chapterText = chunkText,
+                    existingCharacters = accumulatedCharacters,
+                    existingScenes = accumulatedScenes,
+                    previousChapterSummary = chunkContext,
+                    targetShotCount = perChunkShotCount,
+                    budgetGate = budgetGate
+                )
             }
 
             chunkBundle.characters.forEach { ch ->
@@ -1419,16 +1017,14 @@ class LlmScriptGenerator(
 
         val mergedNote = when {
             !hasRemoteConfig -> "未配置编剧大模型 Key，已将超长第${chapterNumber}章自动切分为${chunks.size}段并合并为${renumberedShots.size}镜"
-            anyRemoteUsed && fallbackCount == 0 -> "已通过 ${config.modelName} 将超长第${chapterNumber}章自动分段（${chunks.size}段）顺序拆镜并合并（共${renumberedShots.size}镜）"
-            anyRemoteUsed -> "已将超长第${chapterNumber}章分段拆镜合并（${chunks.size}段，其中${fallbackCount}段本地兜底，共${renumberedShots.size}镜）"
-            else -> "远程LLM分段调用回退，已使用本地原著忠实分段拆解引擎完整保留全部${chunks.size}段（共${renumberedShots.size}镜）"
+            else -> "已通过 ${config.modelName} 将超长第${chapterNumber}章自动分段（${chunks.size}段）顺序拆镜并合并（共${renumberedShots.size}镜）"
         }
 
         return GeneratedScriptBundle(
             episode = mergedEpisode,
             shots = renumberedShots,
             storyMemorySummary = updatedMemory,
-            usedRemoteLlm = anyRemoteUsed,
+            usedRemoteLlm = hasRemoteConfig,
             note = mergedNote,
             characters = newlyDiscoveredCharacters,
             scenes = newlyDiscoveredScenes
@@ -1463,16 +1059,27 @@ class LlmScriptGenerator(
         endpoint: String,
         body: String,
         action: String,
-        splitNovel: Boolean = false
+        expectedEpisodes: Int = 1,
+        allowContinuation: Boolean = false
     ): ChapterResponse {
         val digest = body.encodeUtf8().sha256().hex()
+        fun validate(response: ChapterResponse) {
+            val episodes = response.bundle.episodes
+            require(episodes.size == expectedEpisodes) { "$action 应返回 $expectedEpisodes 章，实际返回 ${episodes.size} 章" }
+            require(episodes.all { ep -> ep.shots.isNotEmpty() && ep.shots.all { shot ->
+                shot.visualPrompt.any { it.isLetterOrDigit() }
+            } }) { "$action 返回空分镜或缺少有效画面描述" }
+            require(!response.truncated || allowContinuation) { "$action 输出被截断，请减少单次生成量后重试" }
+        }
         suspend fun request(): ChapterResponse {
             val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
             val cached = checkpoint?.let { synchronized(it.responses) { it.responses[digest] } }
             if (cached != null) {
-                val valid = if (splitNovel) cached.split?.episodes?.any { it.shots.isNotEmpty() } == true
-                    else cached.bundle.episodes.any { it.shots.isNotEmpty() }
-                if (!valid) throw BudgetExceededException("改编断点内容异常，已阻止重复付费请求")
+                try {
+                    validate(cached)
+                } catch (error: IllegalArgumentException) {
+                    throw BudgetExceededException("改编断点内容异常，已阻止重复付费请求：${error.message}")
+                }
                 return cached
             }
             val resp = postScriptRequest(budgetGate, config, endpoint, body, action)
@@ -1483,18 +1090,14 @@ class LlmScriptGenerator(
             val content = extractScriptResponseText(json, protocol)
             if (content.isBlank()) throw AdapterException(resp.code, "LLM ${action}返回空文本内容", resp.body)
             val extracted = extractJsonPayloadWithStatus(content)
-            val truncated = extracted.wasTruncatedRepaired ||
-                extractScriptFinishReason(json, protocol).equals("length", ignoreCase = true)
+            val finish = extractScriptFinishReason(json, protocol).lowercase()
+            val hitLimit = finish in setOf("length", "max_tokens", "model_context_window_exceeded")
+            require(hitLimit || finish in setOf("", "stop", "end_turn", "stop_sequence")) { "$action 未正常结束" }
+            val truncated = extracted.wasTruncatedRepaired || hitLimit
             if (truncated) logger.warning("$action: LLM JSON output was truncated")
-            val response = if (splitNovel) {
-                val split = parseSplitNovelBundle(extracted.json, alreadyExtracted = true)
-                if (split.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
-                ChapterResponse(GeneratedStoryboardBundle(), truncated, split)
-            } else {
-                val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
-                if (bundle.episodes.none { it.shots.isNotEmpty() }) throw AdapterException(resp.code, "LLM 返回空分镜列表", resp.body)
-                ChapterResponse(bundle, truncated)
-            }
+            val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
+            val response = ChapterResponse(bundle, truncated)
+            validate(response)
             checkpoint?.record(digest, response)
             return response
         }
@@ -1634,14 +1237,17 @@ class LlmScriptGenerator(
 
         // Re-map validated responses to the current asset IDs. The exact request body binds each
         // hit to the rolling story memory, character and scene inputs, prompt and model settings.
-        val (bundle, wasTruncated) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "原著章节忠实改编")
-        val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
+        val (bundle, wasTruncated) = storyboardResponse(
+            project.id, budgetGate, config, endpoint, body, "原著章节忠实改编",
+            allowContinuation = maxTailContinuationRounds > 0
+        )
+        val targetEpItem = bundle.episodes.single()
 
         val resolvedEpTitle = targetEpItem.title.trim().ifBlank { chapterTitle }
         val resolvedSynopsis = targetEpItem.synopsis.trim()
             .ifBlank { buildObjectiveChapterSynopsis(chapterText) }
-        val updatedMemory = bundle.storyMemorySummary.trim()
-            .ifBlank { targetEpItem.storyMemorySummary.trim() }
+        val updatedMemory = targetEpItem.storyMemorySummary.trim()
+            .ifBlank { bundle.storyMemorySummary.trim() }
             .ifBlank {
                 buildFaithfulMemorySummary(
                     previousSummary = previousChapterSummary,
@@ -1687,86 +1293,64 @@ class LlmScriptGenerator(
 
         if (wasTruncated) {
             val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
-            var completedRetryRounds = 0
-            var previousTailLen = Int.MAX_VALUE
-            var round = 0
-            while (round < maxTailContinuationRounds) {
-                val remainingTail = extractUncoveredChapterTail(chapterText, finalShots)
-                if (remainingTail.length < 120 || remainingTail.length >= previousTailLen - 40) {
-                    break
+            val remainingTail = extractUncoveredChapterTail(chapterText, finalShots)
+            val round = MAX_TAIL_CONTINUATION_ROUNDS - maxTailContinuationRounds + 1
+            val remainingShots = (targetShotCount - finalShots.size).coerceAtLeast(1)
+            val coveredPrefixLen = (chapterText.length - remainingTail.length).coerceAtLeast(0)
+            val tailHint = buildChunkTailSummary(chapterText.take(coveredPrefixLen), finalShots)
+            val retryContext = buildPinnedAndRollingContext(
+                pinnedDirectives = pinnedForRetry,
+                rollingMemory = finalMemory.takeLast(MAX_STORY_MEMORY_CHARS),
+                tailSummary = if (tailHint.isNotBlank()) "【截断续补承接（第${round}轮）】$tailHint" else ""
+            )
+            val retryBundle = adaptSingleChapterChunkRemote(
+                config = config,
+                project = project,
+                chapterNumber = chapterNumber,
+                chapterTitle = "${resolvedEpTitle}（尾段续补${round}）",
+                chapterText = remainingTail,
+                existingCharacters = (existingCharacters + finalChars).distinctBy { it.id },
+                existingScenes = (existingScenes + finalScenes).distinctBy { it.id },
+                previousChapterSummary = retryContext,
+                targetShotCount = remainingShots,
+                budgetGate = budgetGate,
+                maxTailContinuationRounds = maxTailContinuationRounds - 1
+            )
+            val repeatedOutput = retryBundle.shots.map { it.dialogue to it.narration } ==
+                finalShots.map { it.dialogue to it.narration }
+            if (repeatedOutput) {
+                val retryText = retryBundle.shots.joinToString("") { it.dialogue + it.narration }
+                require(remainingTail.filter { it.isLetterOrDigit() } in retryText.filter { it.isLetterOrDigit() }) {
+                    "截断续补重复了前文，未确认剩余正文已覆盖，请缩短章节后重试"
                 }
-                previousTailLen = remainingTail.length
-                round++
-
-                val remainingShots = (targetShotCount - finalShots.size).coerceIn(2, MAX_SHOTS_PER_CHUNK)
-                val coveredPrefixLen = (chapterText.length - remainingTail.length).coerceAtLeast(0)
-                val tailHint = buildChunkTailSummary(chapterText.take(coveredPrefixLen), finalShots)
-                val retryContext = buildPinnedAndRollingContext(
-                    pinnedDirectives = pinnedForRetry,
-                    rollingMemory = finalMemory.takeLast(MAX_STORY_MEMORY_CHARS),
-                    tailSummary = if (tailHint.isNotBlank()) "【截断续补承接（第${round}轮）】$tailHint" else ""
-                )
-                val retryBundle = try {
-                    adaptSingleChapterChunkRemote(
-                        config = config,
-                        project = project,
-                        chapterNumber = chapterNumber,
-                        chapterTitle = "${resolvedEpTitle}（尾段续补${round}）",
-                        chapterText = remainingTail,
-                        existingCharacters = (existingCharacters + finalChars).distinctBy { it.id },
-                        existingScenes = (existingScenes + finalScenes).distinctBy { it.id },
-                        previousChapterSummary = retryContext,
-                        targetShotCount = remainingShots,
-                        budgetGate = budgetGate,
-                        maxTailContinuationRounds = 0
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (be: BudgetExceededException) {
-                    throw be
-                } catch (retryErr: Exception) {
-                    if (retryErr.isFatalProviderAuthFailure()) throw retryErr
-                    logger.warning("adaptSingleChapterChunkRemote: tail retry round $round failed: ${safeFailure(retryErr, config.apiKey)}")
-                    null
-                }
-
-                if (retryBundle == null || retryBundle.shots.isEmpty()) {
-                    break
-                }
-                val combinedShots = (finalShots + retryBundle.shots).mapIndexed { index, shot ->
-                    shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
-                }
-                finalShots = combinedShots
-                val mergedCharPool = finalChars.toMutableList()
-                val extraChars = retryBundle.characters.filter { ch ->
-                    val key = normalizeAssetKeyForMatch(ch.name)
-                    if (key.isEmpty()) return@filter false
-                    val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(mergedCharPool)
-                    val aliasKeys = ch.aliases.map { normalizeAssetKeyForMatch(it) }.filter { it.isNotEmpty() }
-                    val dup = mergedCharPool.any { it.id == ch.id || normalizeAssetKeyForMatch(it.name) == key } ||
-                        key in existingIndex ||
-                        aliasKeys.any { it in existingIndex }
-                    if (!dup) mergedCharPool.add(ch)
-                    !dup
-                }
-                finalChars = finalChars + extraChars
-                val existingSceneKeys = finalScenes.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
-                val extraScenes = retryBundle.scenes.filter { sc ->
-                    val k = normalizeAssetKeyForMatch(sc.name)
-                    k.isNotEmpty() && existingSceneKeys.add(k)
-                }
-                finalScenes = finalScenes + extraScenes
-                if (retryBundle.storyMemorySummary.isNotBlank()) {
-                    finalMemory = mergeMemoryWindow(finalMemory, retryBundle.storyMemorySummary, MAX_STORY_MEMORY_CHARS)
-                }
-                completedRetryRounds++
             }
-
-            finalNote = if (completedRetryRounds > 0) {
-                "已通过 ${config.modelName} 原著忠实改编第${chapterNumber}章（共${finalShots.size}镜；检测到截断并已自动续补尾段 ${completedRetryRounds} 轮）"
-            } else {
-                "${mapped.note}（注意：LLM输出曾触发截断并已自动修复，请检查尾段分镜完整性）"
+            val combinedShots = (finalShots + retryBundle.shots).mapIndexed { index, shot ->
+                shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
             }
+            finalShots = combinedShots
+            val mergedCharPool = finalChars.toMutableList()
+            val extraChars = retryBundle.characters.filter { ch ->
+                val key = normalizeAssetKeyForMatch(ch.name)
+                if (key.isEmpty()) return@filter false
+                val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(mergedCharPool)
+                val aliasKeys = ch.aliases.map { normalizeAssetKeyForMatch(it) }.filter { it.isNotEmpty() }
+                val dup = mergedCharPool.any { it.id == ch.id || normalizeAssetKeyForMatch(it.name) == key } ||
+                    key in existingIndex ||
+                    aliasKeys.any { it in existingIndex }
+                if (!dup) mergedCharPool.add(ch)
+                !dup
+            }
+            finalChars = finalChars + extraChars
+            val existingSceneKeys = finalScenes.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
+            val extraScenes = retryBundle.scenes.filter { sc ->
+                val k = normalizeAssetKeyForMatch(sc.name)
+                k.isNotEmpty() && existingSceneKeys.add(k)
+            }
+            finalScenes = finalScenes + extraScenes
+            if (retryBundle.storyMemorySummary.isNotBlank()) {
+                finalMemory = mergeMemoryWindow(finalMemory, retryBundle.storyMemorySummary, MAX_STORY_MEMORY_CHARS)
+            }
+            finalNote = "已通过 ${config.modelName} 原著忠实改编第${chapterNumber}章（含截断续补，共${finalShots.size}镜）"
         }
 
         return GeneratedScriptBundle(
@@ -1841,94 +1425,24 @@ class LlmScriptGenerator(
         }
     }
 
-    private fun extractUncoveredChapterTail(
-        chapterText: String,
-        coveredShots: List<StoryboardShot>
-    ): String {
-        if (chapterText.length < 240 || coveredShots.isEmpty()) return ""
-
-        val normBuilder = StringBuilder(chapterText.length)
-        val origIndexMap = IntArray(chapterText.length)
-        var normLen = 0
-        for (i in chapterText.indices) {
-            val ch = chapterText[i]
-            if (Character.isLetterOrDigit(ch)) {
-                normBuilder.append(ch.lowercaseChar())
-                origIndexMap[normLen++] = i
-            }
+    private fun extractUncoveredChapterTail(chapterText: String, shots: List<StoryboardShot>): String {
+        val offsets = chapterText.indices.filter { chapterText[it].isLetterOrDigit() }
+        val source = chapterText.filter { it.isLetterOrDigit() }
+        var cursor = 0
+        // Earliest forward matches keep a repeated opening line from consuming the ending.
+        for (shot in shots) {
+            val next = listOf(shot.narration, shot.dialogue).mapNotNull { text ->
+                val anchor = text.substringAfterLast('：').substringAfterLast(':')
+                    .filter { it.isLetterOrDigit() }.takeLast(16)
+                if (anchor.length < 3) return@mapNotNull null
+                val start = source.indexOf(anchor, cursor)
+                if (start < 0) null else start + anchor.length
+            }.minOrNull()
+            if (next != null) cursor = next
         }
-        if (normLen < 20) return ""
-        val normChapter = normBuilder.toString()
-
-        val anchorCandidates = coveredShots.takeLast(3).flatMap { shot ->
-            listOf(shot.dialogue, shot.narration)
-                .map { raw ->
-                    buildString {
-                        for (c in raw) {
-                            if (Character.isLetterOrDigit(c)) append(c.lowercaseChar())
-                        }
-                    }
-                }
-                .filter { it.length >= 6 }
-        }
-
-        var lastCoveredEnd = -1
-        for (normAnchor in anchorCandidates) {
-            val suffixLen = minOf(normAnchor.length, 16)
-            val probe = normAnchor.takeLast(suffixLen)
-            val exactPos = normChapter.lastIndexOf(probe)
-            if (exactPos >= 0) {
-                val endNormIdx = (exactPos + probe.length - 1).coerceIn(0, normLen - 1)
-                val endOrigPos = origIndexMap[endNormIdx] + 1
-                if (endOrigPos > lastCoveredEnd) {
-                    lastCoveredEnd = endOrigPos
-                }
-                continue
-            }
-
-            val tailWindow = normAnchor.takeLast(minOf(normAnchor.length, 28))
-            if (tailWindow.length < 6) continue
-            val anchorBigrams = HashSet<String>(tailWindow.length)
-            for (i in 0 until tailWindow.length - 1) {
-                anchorBigrams.add(tailWindow.substring(i, i + 2))
-            }
-            if (anchorBigrams.isEmpty()) continue
-
-            val winSize = (tailWindow.length + 10).coerceAtMost(normLen)
-            val step = (winSize / 3).coerceAtLeast(4)
-            var bestScore = 0.0
-            var bestEndNorm = -1
-            var start = 0
-            while (start < normLen) {
-                val end = (start + winSize).coerceAtMost(normLen)
-                var hits = 0
-                val matched = HashSet<String>(anchorBigrams.size)
-                for (j in start until end - 1) {
-                    val bg = normChapter.substring(j, j + 2)
-                    if (bg in anchorBigrams && matched.add(bg)) {
-                        hits++
-                    }
-                }
-                val recall = hits.toDouble() / anchorBigrams.size.toDouble()
-                if (hits >= 3 && recall >= 0.45 && (recall > bestScore || (recall == bestScore && end > bestEndNorm))) {
-                    bestScore = recall
-                    bestEndNorm = end
-                }
-                if (end == normLen) break
-                start += step
-            }
-            if (bestEndNorm > 0) {
-                val endOrigPos = origIndexMap[(bestEndNorm - 1).coerceIn(0, normLen - 1)] + 1
-                if (endOrigPos > lastCoveredEnd) {
-                    lastCoveredEnd = endOrigPos
-                }
-            }
-        }
-
-        if (lastCoveredEnd < 0 || lastCoveredEnd >= chapterText.length - 80) {
-            return ""
-        }
-        return chapterText.substring(lastCoveredEnd).trim()
+        require(cursor in 1 until offsets.size) { "输出被截断，无法可靠定位未完成正文，请缩短章节后重试" }
+        val tail = chapterText.substring(offsets[cursor - 1] + 1)
+        return tail.trimStart { it.isWhitespace() || it in "。，、！？；,.!?;”」』" }
     }
 
     internal fun buildFaithfulOfflineChapterBundle(
@@ -1965,14 +1479,14 @@ class LlmScriptGenerator(
         val shots = shotSegments.mapIndexed { idx, segment ->
             val (extractedDialogue, preservedNarration) = extractFaithfulDialogueAndNarration(segment)
             val matchedCharacters = CharacterNameMatcher.matchCharactersInText(
-                text = segment,
+                text = CharacterNameMatcher.visibleContext(preservedNarration, extractedDialogue),
                 characters = existingCharacters,
                 minLength = 1,
                 ignoreCase = true
             )
             val matchedScene = existingScenes.firstOrNull { scene ->
-                scene.name.isNotBlank() && segment.contains(scene.name.trim())
-            } ?: existingScenes.firstOrNull()
+                scene.name.isNotBlank() && preservedNarration.contains(scene.name.trim())
+            }
 
             val hasDialogue = extractedDialogue.isNotBlank()
             val scale = when {
@@ -1990,7 +1504,7 @@ class LlmScriptGenerator(
                 else -> "叙事铺陈"
             }
 
-            val visualBasis = preservedNarration.ifBlank { segment }
+            val visualBasis = preservedNarration.ifBlank { "对白场景，聚焦说话者的神情" }
                 .replace(Regex("\\s+"), " ")
                 .trim()
                 .let { if (it.length > 120) "${it.take(120)}…" else it }
@@ -2043,52 +1557,39 @@ class LlmScriptGenerator(
     }
 
     private fun splitChapterIntoFaithfulSegments(chapterText: String, targetShotCount: Int): List<String> {
-        val cleaned = chapterText.trim()
-        if (cleaned.isEmpty()) return emptyList()
-        val paragraphs = cleaned.split(Regex("\\n+"))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-
-        if (paragraphs.size > targetShotCount) {
-            return partitionUnitsEvenly(paragraphs, targetShotCount, "\n")
-        }
-        if (paragraphs.size >= 2) {
-            return paragraphs
-        }
-
-        val sentences = Regex("[^。！？；.!?\\n]+[。！？；.!?\\n]?")
-            .findAll(cleaned)
-            .map { it.value.trim() }
-            .filter { it.isNotBlank() }
-            .toList()
-        if (sentences.size >= 2) {
-            val count = minOf(sentences.size, targetShotCount)
-            return partitionUnitsEvenly(sentences, count, "")
-        }
-        return listOf(cleaned)
+        val paragraphs = NovelSegments.units(chapterText, paragraphsOnly = true)
+        val units = if (paragraphs.size > 1) paragraphs else NovelSegments.units(chapterText)
+        if (units.isEmpty()) return emptyList()
+        return partitionUnitsEvenly(units, minOf(units.size, targetShotCount), "").map { it.trim() }
     }
 
     private fun extractFaithfulDialogueAndNarration(segment: String): Pair<String, String> {
-        val quoteRegex = Regex("""[“「『"]([^”」』"\n]+)[”」』"]""")
-        val matches = quoteRegex.findAll(segment).toList()
+        val matches = NovelSegments.quotes(segment)
         if (matches.isEmpty()) {
             return "" to segment.trim()
         }
 
         val dialogue = matches
             .mapNotNull { match ->
-                val rawQuote = match.value.trim()
+                val rawQuote = segment.substring(match)
                 if (rawQuote.isBlank()) return@mapNotNull null
-                val speaker = inferLeadingSpeakerPrefix(segment, match.range.first)
+                val speaker = inferLeadingSpeakerPrefix(segment, match.first)
                 if (speaker != null && !rawQuote.startsWith("$speaker：") && !rawQuote.startsWith("$speaker:")) {
                     "$speaker：$rawQuote"
                 } else {
                     rawQuote
                 }
             }
-            .joinToString(" ")
+            .joinToString("\n")
 
-        val rawNarration = quoteRegex.replace(segment, " ")
+        val rawNarration = buildString {
+            var offset = 0
+            for (range in matches) {
+                append(segment, offset, range.first).append(' ')
+                offset = range.last + 1
+            }
+            append(segment, offset, segment.length)
+        }
             .replace(Regex("""[:：]\s*(?=[。！？；，、\s]|$)"""), "")
             .replace(Regex("""[ \t]+"""), " ")
             .replace(Regex("""\n{2,}"""), "\n")
@@ -2172,128 +1673,10 @@ class LlmScriptGenerator(
         }
     }
 
-    private fun parseSplitNovelBundle(raw: String, alreadyExtracted: Boolean = false): SplitNovelBundle {
-        val cleaned = (if (alreadyExtracted) raw else extractJsonPayload(raw)).trim()
-        if (cleaned.startsWith("[")) {
-            val list = lenientJson.decodeFromString<List<SplitNovelEpisodeItem>>(cleaned)
-            return SplitNovelBundle(episodes = list)
-        }
-        return lenientJson.decodeFromString<SplitNovelBundle>(cleaned)
-    }
-
-    private fun buildOfflineSplitEpisodes(
-        project: DramaProject,
-        novelText: String,
-        count: Int,
-        characters: List<CharacterAsset>,
-        scenes: List<SceneAsset>,
-        note: String
-    ): List<GeneratedScriptResult> {
-        val newCharacters = if (characters.isEmpty()) {
-            buildDefaultOfflineCharacters(project.id, project.genre)
-        } else {
-            emptyList()
-        }
-        val activeCharacters = if (characters.isNotEmpty()) characters else newCharacters
-
-        val newScenes = if (scenes.isEmpty()) {
-            buildDefaultOfflineScenes(project.id, project.genre)
-        } else {
-            emptyList()
-        }
-        val activeScenes = if (scenes.isNotEmpty()) scenes else newScenes
-
-        val segments = segmentNovelText(novelText, count)
-        val results = mutableListOf<GeneratedScriptResult>()
-        var runningMemory = ""
-
-        segments.forEachIndexed { idx, segment ->
-            val epNum = idx + 1
-            val epId = "ep_${UUID.randomUUID().toString().take(8)}"
-            val epTitle = extractFaithfulSegmentTitle(segment, epNum)
-            val objectiveSynopsis = buildObjectiveChapterSynopsis(segment)
-
-            runningMemory = buildFaithfulMemorySummary(
-                previousSummary = runningMemory,
-                chapterNumber = epNum,
-                chapterTitle = epTitle,
-                synopsis = objectiveSynopsis
-            )
-
-            val shots = buildOfflineSplitShots(
-                epId = epId,
-                project = project,
-                segment = segment,
-                activeCharacters = activeCharacters,
-                activeScenes = activeScenes
-            )
-
-            val episode = Episode(
-                id = epId,
-                projectId = project.id,
-                episodeNumber = epNum,
-                title = epTitle,
-                synopsis = objectiveSynopsis,
-                hookEnding = "",
-                storyMemorySummary = runningMemory,
-                sourceNovelText = segment
-            )
-
-            results.add(
-                GeneratedScriptResult(
-                    episode = episode,
-                    shots = shots,
-                    storyMemorySummary = runningMemory,
-                    usedRemoteLlm = false,
-                    note = note,
-                    characters = if (idx == 0) newCharacters else emptyList(),
-                    scenes = if (idx == 0) newScenes else emptyList()
-                )
-            )
-        }
-        return results
-    }
-
     private fun segmentNovelText(novelText: String, count: Int): List<String> {
-        val cleaned = novelText.trim()
-        if (count <= 1) return listOf(cleaned)
-
-        val paragraphs = cleaned.split(Regex("\\n+"))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-
-        if (paragraphs.size >= count) {
-            return partitionUnitsEvenly(paragraphs, count, "\n")
-        }
-
-        val sentences = Regex("[^。！？；.!?\n]+[。！？；.!?\n]?")
-            .findAll(cleaned)
-            .map { it.value.trim() }
-            .filter { it.isNotBlank() }
-            .toList()
-
-        if (sentences.size >= count) {
-            return partitionUnitsEvenly(sentences, count, "")
-        }
-
-        if (cleaned.length >= count) {
-            return (0 until count).map { idx ->
-                var start = idx * cleaned.length / count
-                var end = (idx + 1) * cleaned.length / count
-                if (start > 0 && start < cleaned.length && Character.isLowSurrogate(cleaned[start])) {
-                    start++
-                }
-                if (end > start && end < cleaned.length && Character.isLowSurrogate(cleaned[end])) {
-                    end++
-                }
-                if (start >= end) {
-                    cleaned
-                } else {
-                    cleaned.substring(start, end).trim().ifBlank { cleaned }
-                }
-            }
-        }
-        return List(count) { cleaned }
+        val units = NovelSegments.slices(novelText.trim(), count)
+        if (units.size <= count) return units
+        return partitionUnitsEvenly(units, count, "")
     }
 
     private fun partitionUnitsEvenly(units: List<String>, count: Int, joiner: String): List<String> {
@@ -2329,67 +1712,6 @@ class LlmScriptGenerator(
             cursor = end
         }
         return result
-    }
-
-    private fun buildOfflineSplitShots(
-        epId: String,
-        project: DramaProject,
-        segment: String,
-        activeCharacters: List<CharacterAsset>,
-        activeScenes: List<SceneAsset>
-    ): List<StoryboardShot> {
-        val aspect = ComicAspectRatio.fromRatio(project.aspectRatio)
-        val targetCount = computeDynamicShotCount(segment.length).coerceIn(4, 24)
-        val shotSegments = splitChapterIntoFaithfulSegments(segment, targetCount)
-            .ifEmpty { listOf(segment.trim()) }
-
-        return shotSegments.mapIndexed { idx, piece ->
-            val (extractedDialogue, preservedNarration) = extractFaithfulDialogueAndNarration(piece)
-            val matchedCharacters = activeCharacters.filter { ch ->
-                ch.name.isNotBlank() && piece.contains(ch.name.trim())
-            }.ifEmpty { listOfNotNull(activeCharacters.firstOrNull()) }
-            val boundScene = activeScenes.firstOrNull { sc ->
-                sc.name.isNotBlank() && piece.contains(sc.name.trim())
-            } ?: activeScenes[idx % activeScenes.size]
-
-            val hasDialogue = extractedDialogue.isNotBlank()
-            val scale = when {
-                idx == 0 && !hasDialogue -> ShotScale.WS
-                hasDialogue && matchedCharacters.size >= 2 -> ShotScale.OTS
-                hasDialogue -> ShotScale.CU
-                idx == shotSegments.lastIndex -> ShotScale.WS
-                idx % 2 == 1 -> ShotScale.MS
-                else -> ShotScale.CU
-            }
-            val mood = when {
-                idx == 0 -> "开篇氛围"
-                idx == shotSegments.lastIndex -> "章末余韵"
-                hasDialogue -> "人物对白"
-                else -> "叙事铺陈"
-            }
-            val visualBasis = preservedNarration.ifBlank { piece }
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .let { if (it.length > 100) "${it.take(100)}…" else it }
-            val charNames = matchedCharacters.joinToString("、") { it.name }
-            val charHint = if (charNames.isNotBlank()) "，出镜人物：$charNames" else ""
-
-            StoryboardShot(
-                id = "shot_${UUID.randomUUID().toString().take(8)}",
-                episodeId = epId,
-                projectId = project.id,
-                shotIndex = idx + 1,
-                scale = scale,
-                characterIds = matchedCharacters.map { it.id }.distinct(),
-                visualPrompt = "$visualBasis$charHint，场景：${boundScene.name}（${boundScene.lightingStyle}），${panelFraming(aspect, project.visualStyle)}",
-                dialogue = extractedDialogue,
-                emotionMood = mood,
-                providerId = project.defaultProviderId,
-                status = ShotStatus.DRAFT,
-                sceneId = boundScene.id,
-                narration = preservedNarration
-            )
-        }
     }
 
     private fun buildOfflineEpisodeContinuation(
@@ -3086,7 +2408,9 @@ class LlmScriptGenerator(
                     title = epItem.title.trim().ifBlank { "第${epNum}章" },
                     synopsis = epItem.synopsis.trim(),
                     hookEnding = epItem.hookEnding.trim(),
-                    storyMemorySummary = epItem.storyMemorySummary.ifBlank { bundle.storyMemorySummary }
+                    storyMemorySummary = epItem.storyMemorySummary.ifBlank {
+                        if (bundle.episodes.size == 1) bundle.storyMemorySummary else ""
+                    }
                 )
             )
             epItem.shots.forEachIndexed { sIdx, sItem ->
@@ -3186,12 +2510,7 @@ class LlmScriptGenerator(
                 )
             }
         }
-        val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(dialogue)
-        val combinedText = buildString {
-            if (visualPrompt.isNotBlank()) append(visualPrompt).append('\n')
-            if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
-            if (narration.isNotBlank()) append(narration)
-        }
+        val combinedText = CharacterNameMatcher.visibleContext(visualPrompt, dialogue)
         if (combinedText.isNotBlank()) {
             matched.addAll(
                 CharacterNameMatcher.matchCharacterIdsInText(
@@ -4037,7 +3356,6 @@ class LlmScriptGenerator(
     companion object {
         private const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
         private val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
-        private const val NOVEL_ADAPTATION_MIN_LENGTH = 120
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000
         private const val MAX_STORY_BIBLE_SAMPLE_CHARS = 14_000
         private const val DEFAULT_LLM_MAX_TOKENS = 8_192
@@ -4060,9 +3378,8 @@ class LlmScriptGenerator(
             "说着", "问道", "答道", "回道", "开口", "闻言", "见状", "于是", "可是", "但是"
         )
         private val SPEAKER_ATTRIBUTION_BEFORE_QUOTE_REGEX = Regex(
-            """([\u4e00-\u9fa5]{2,4})(?:[\u4e00-\u9fa5]{0,4}(?:道|说|问|喊|喝|叹|答|回|笑|怒|惊|叫|唤|嘱咐|开口|冷笑|轻叹|喃喃|自语))?[:：]?$"""
+            """^([\u4e00-\u9fa5]{2,4}?)(?:(?:沉声|低声|轻声|高声|冷笑|微笑|笑|怒|缓缓|大声|小声|轻轻|冷冷|突然|接着|连忙|低头|抬头)*(?:说道|问道|喊道|答道|道|说|问|喊|喝|叹|答|回|笑|叫|唤|嘱咐|开口|冷笑|轻叹|喃喃|自语))?[:：]?$"""
         )
-        private const val MAX_SHOTS_PER_CHUNK = 15
         private const val MAX_TAIL_CONTINUATION_ROUNDS = 3
         private const val SCRIPT_MAX_RETRIES = 2
         private const val SCRIPT_BASE_BACKOFF_MS = 800L

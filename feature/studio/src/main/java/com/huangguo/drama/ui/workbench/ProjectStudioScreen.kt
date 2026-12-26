@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ChapterAdaptationInput
 import com.huangguo.drama.data.ComicProjectProgressSummary
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
@@ -94,7 +95,7 @@ fun ProjectStudioScreen(
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
-    onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
+    onAdaptChapterFaithfully: (suspend (input: ChapterAdaptationInput, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
     onBatchGenerateVisualAssets: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
@@ -237,6 +238,7 @@ fun ProjectStudioScreen(
 
         when (selectedTab) {
             0 -> ProjectStudioScriptTabHost(
+                allShots = allShots,
                 project = project,
                 episodes = episodes,
                 onGenerateScript = onGenerateScript,

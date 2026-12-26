@@ -137,6 +137,18 @@ object CharacterNameMatcher {
         return characters.firstOrNull { it.id == targetId }
     }
 
+    private val mentionClause = Regex("(?:回忆起?|想起|思念|提到|谈起|听说|想念|记起|梦见|得知)[^，。？！；\\n]*")
+
+    /** Only visual evidence and speaker cues can add cast members to a shot. */
+    fun visibleContext(visualPrompt: String, dialogue: String): String {
+        val visual = mentionClause.replace(QUOTED_SPOKEN_BODY_REGEX.replace(visualPrompt, " "), " ")
+        val speakers = dialogue.lineSequence().map { line ->
+            val quote = line.indexOfAny(charArrayOf('“', '「', '『', '‘', '"'))
+            if (quote >= 0) line.take(quote) else stripQuotedSpokenBodies(line)
+        }.filter { it.isNotBlank() }.joinToString("\n")
+        return "$visual\n$speakers"
+    }
+
     fun stripQuotedSpokenBodies(dialogue: String): String {
         val trimmed = dialogue.trim()
         if (trimmed.isEmpty()) return ""

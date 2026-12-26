@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.huangguo.drama.data.ChapterAdaptationInput
 import com.huangguo.drama.data.ChapterCutRequired
 import com.huangguo.drama.data.ChapterMusicRequired
 import com.huangguo.drama.data.ProjectGlossaryConfig
@@ -26,11 +27,12 @@ import java.io.File
 internal fun ProjectStudioScriptTabHost(
     project: DramaProject,
     episodes: List<Episode>,
+    allShots: List<StoryboardShot>,
     onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
-    onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
+    onAdaptChapterFaithfully: (suspend (input: ChapterAdaptationInput, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onOpenQueue: () -> Unit,
@@ -111,6 +113,49 @@ internal fun ProjectStudioScriptTabHost(
             }
         )
     }
+    var pendingReplacement by remember(project.id, selectedEpisodeId) {
+        mutableStateOf<Pair<ChapterAdaptationInput, Int>?>(null)
+    }
+    fun adapt(input: ChapterAdaptationInput, targetShots: Int) {
+        val epId = input.episode.id
+        val adapter = onAdaptChapterFaithfully
+        if (adapter == null) {
+            session.statusBanner = "当前环境暂未接入原著忠实拆解服务"
+        } else if (!session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
+            scope.launch {
+                session.isAdaptingFaithfully = true
+                session.statusBanner = "正在按原著忠实拆解本章分镜（目标 ${targetShots} 镜）..."
+                try {
+                    val res = adapter(input, targetShots)
+                    session.statusBanner = res.fold(
+                        onSuccess = { generatedShots ->
+                            selectEpisode(epId)
+                            "已生成 ${generatedShots.size} 个分镜！"
+                        },
+                        onFailure = { err -> "原著忠实拆解失败：${err.message ?: "未知错误"}" }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.statusBanner = "原著忠实拆解失败：${e.message ?: "未知错误"}"
+                } finally {
+                    session.isAdaptingFaithfully = false
+                }
+            }
+        }
+    }
+    pendingReplacement?.let { (input, targetShots) ->
+        DestructiveActionDialog(
+            title = "替换《${input.episode.title}》的 ${input.shots.size} 个分镜？",
+            message = "将按已保存的原文重拆。本章现有分镜和手工修改会被替换，关联漫画格可能需要重新绑定。替换前会自动备份分镜和历史版本。",
+            confirmLabel = "备份并重拆",
+            onDismiss = { pendingReplacement = null },
+            onConfirm = {
+                pendingReplacement = null
+                adapt(input, targetShots)
+            }
+        )
+    }
     ScriptAndAiSplitTab(
         project = project,
         episodes = episodes,
@@ -123,30 +168,13 @@ internal fun ProjectStudioScriptTabHost(
         isBatchAdaptingFaithfully = session.isBatchAdaptingFaithfully,
         isContinuingNext = session.isContinuingNextEpisode,
         onAdaptChapterFaithfully = { epId, targetShots ->
-            val adapter = onAdaptChapterFaithfully
-            if (adapter == null) {
-                session.statusBanner = "当前环境暂未接入原著忠实拆解服务"
-            } else if (!session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
-                scope.launch {
-                    session.isAdaptingFaithfully = true
-                    session.statusBanner = "正在按原著忠实拆解本章分镜（目标 ${targetShots} 镜）..."
-                    try {
-                        val res = adapter(epId, targetShots)
-                        session.statusBanner = res.fold(
-                            onSuccess = { generatedShots ->
-                                selectEpisode(epId)
-                                "已按原著忠实拆解生成 ${generatedShots.size} 个分镜！"
-                            },
-                            onFailure = { err -> "原著忠实拆解失败：${err.message ?: "未知错误"}" }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "原著忠实拆解失败：${e.message ?: "未知错误"}"
-                    } finally {
-                        session.isAdaptingFaithfully = false
-                    }
-                }
+            val episode = episodes.firstOrNull { it.id == epId }
+            if (episode == null || episode.sourceNovelText.isBlank()) {
+                session.statusBanner = "请先保存本章原著正文"
+            } else {
+                val input = ChapterAdaptationInput(episode, allShots.filter { it.episodeId == epId })
+                if (input.shots.isEmpty()) adapt(input, targetShots)
+                else pendingReplacement = input to targetShots
             }
         },
         onBatchAdaptChaptersFaithfully = { targetShots, maxConcurrency ->
@@ -256,20 +284,20 @@ internal fun ProjectStudioScriptTabHost(
             if (!session.isImportingNovel && !session.isGeneratingScript && !session.isContinuingNextEpisode) {
                 scope.launch {
                     session.isImportingNovel = true
-                    session.statusBanner = "正在拆解长小说为多集分镜..."
+                    session.statusBanner = "正在按正文拆解 $count 章..."
                     try {
                         val res = onImportNovelSplitEpisodes(project.id, novelText, count)
                         session.statusBanner = res.fold(
                             onSuccess = { eps ->
                                 eps.firstOrNull()?.let { selectEpisode(it.id) }
-                                "已从长小说拆出 ${eps.size} 集剧本与分镜！"
+                                "已按原文新增 ${eps.size} 章及分镜"
                             },
-                            onFailure = { "长小说拆集失败：${it.message}" }
+                            onFailure = { "原文拆解失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.statusBanner = "长小说拆集失败：${e.message}"
+                        session.statusBanner = "原文拆解失败：${e.message}"
                     } finally {
                         session.isImportingNovel = false
                     }

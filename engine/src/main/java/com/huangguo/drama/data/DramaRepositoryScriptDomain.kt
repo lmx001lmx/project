@@ -113,12 +113,7 @@ fun enrichShotCharacterIds(
 ): List<String> {
     if (allCharacters.isEmpty()) return shot.characterIds.distinct()
     val merged = LinkedHashSet<String>(shot.characterIds)
-    val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(shot.dialogue)
-    val combinedText = buildString {
-        if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
-        if (shot.narration.isNotBlank()) append(shot.narration).append('\n')
-        if (shot.visualPrompt.isNotBlank()) append(shot.visualPrompt)
-    }
+    val combinedText = CharacterNameMatcher.visibleContext(shot.visualPrompt, shot.dialogue)
     if (combinedText.isNotBlank()) {
         merged.addAll(
             CharacterNameMatcher.matchCharacterIdsInText(
@@ -578,22 +573,25 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         baseShot.copy(characterIds = enrichShotCharacterIds(baseShot, allCharactersAfterGen))
     }
 
-    val maxExistingNumber = existingSummaries.maxOfOrNull { it.episodeNumber } ?: 0
-    val normalizedEpisodes = if (maxExistingNumber > 0 && rawResult.episodes.any { it.episodeNumber <= maxExistingNumber }) {
-        rawResult.episodes.sortedBy { it.episodeNumber }.mapIndexed { idx, ep ->
-            ep.copy(
-                episodeNumber = maxExistingNumber + idx + 1,
-                storyMemorySummary = memorySummary
-            )
-        }
-    } else {
-        rawResult.episodes.map { it.copy(storyMemorySummary = memorySummary) }
-    }
+    val normalizedEpisodes = normalizeGeneratedEpisodes(existingSummaries.maxOfOrNull { it.episodeNumber } ?: 0,
+        recentEpisodes, rawResult.episodes)
 
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, chars, existingScenes,
         newCharactersToInsert, newScenesToInsert, recentEpisodes)
     checkpointCommit.markCommitted()
     return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
+}
+
+internal fun normalizeGeneratedEpisodes(lastNumber: Int, recent: List<Episode>, generated: List<Episode>): List<Episode> {
+    val renumber = lastNumber > 0 && generated.any { it.episodeNumber <= lastNumber }
+    val history = recent.toMutableList()
+    return generated.sortedBy { it.episodeNumber }.mapIndexed { index, episode ->
+        val current = if (renumber) episode.copy(episodeNumber = lastNumber + index + 1) else episode
+        history.add(current)
+        current.copy(storyMemorySummary = current.storyMemorySummary.ifBlank {
+            PromptCompiler.buildStoryMemorySummary(history.takeLast(5))
+        })
+    }
 }
 
 internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String): Result<Episode> = runSuspendCatching {
@@ -723,6 +721,10 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
                 targetEpisodeCount = safeTargetCount,
                 characters = existingChars,
                 scenes = existingScenes,
+                firstEpisodeNumber = startEpisodeNumber,
+                previousChapterSummary = existingSummaries.maxByOrNull { it.episodeNumber }?.let {
+                    dao.getEpisode(it.id)?.storyMemorySummary
+                }.orEmpty(),
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }
@@ -764,18 +766,11 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     val normalizedShots = mutableListOf<StoryboardShot>()
     generatedResults.forEachIndexed { idx, res ->
         val epNumber = startEpisodeNumber + idx
-        val fallbackSegment = if (generatedResults.size == 1) {
-            cleanNovel
-        } else {
-            val segStart = (idx * cleanNovel.length) / generatedResults.size
-            val segEnd = ((idx + 1) * cleanNovel.length) / generatedResults.size
-            cleanNovel.substring(segStart.coerceIn(0, cleanNovel.length), segEnd.coerceIn(0, cleanNovel.length)).trim()
-        }
+        require(res.episode.sourceNovelText.isNotBlank() && res.shots.isNotEmpty()) { "拆集结果缺少原文或分镜" }
         val normalizedEp = res.episode.copy(
             projectId = projectId,
             episodeNumber = epNumber,
-            storyMemorySummary = res.storyMemorySummary.ifBlank { res.episode.storyMemorySummary },
-            sourceNovelText = res.episode.sourceNovelText.ifBlank { fallbackSegment }
+            storyMemorySummary = res.storyMemorySummary.ifBlank { res.episode.storyMemorySummary }
         )
         normalizedEpisodes.add(normalizedEp)
         res.shots.forEachIndexed { shotIdx, shot ->
@@ -803,6 +798,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, existingChars, existingScenes,
         newCharactersToInsert, newScenesToInsert)
     checkpointCommit.markCommitted()
+    generatedResults.filterNot { it.usedRemoteLlm }.forEach { adaptationFallbacks.putBounded(it.episode.id, it.note) }
     normalizedEpisodes
 }
 
@@ -849,18 +845,26 @@ internal suspend fun DramaRepository.importNovelFileImpl(
     book
 }
 
+data class ChapterAdaptationInput(val episode: Episode, val shots: List<StoryboardShot>) {
+    fun requireUnchanged(current: Episode, currentShots: List<StoryboardShot>) {
+        require(current == episode && shots.size == currentShots.size &&
+            shots.associateBy { it.id } == currentShots.associateBy { it.id }) { "章节或分镜已变更，请重新确认拆解" }
+    }
+}
+
 internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     episodeId: String,
     targetShotCount: Int,
     revisionFeedback: String = "",
     onlyIfEmpty: Boolean = false,
-    expectedProjectId: String? = null
+    expectedProjectId: String? = null,
+    expectedInput: ChapterAdaptationInput? = null
 ): Result<List<StoryboardShot>> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
     val claim = this to episodeId
     check(adaptingChapters.add(claim)) { "本章正在拆解，请勿重复提交" }
     try {
-        adaptClaimedChapter(episodeId, targetShotCount, revisionFeedback, onlyIfEmpty, expectedProjectId)
+        adaptClaimedChapter(episodeId, targetShotCount, revisionFeedback, onlyIfEmpty, expectedProjectId, expectedInput)
     } finally {
         adaptingChapters.remove(claim)
     }
@@ -868,13 +872,15 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
 
 private suspend fun DramaRepository.adaptClaimedChapter(
     episodeId: String, targetShotCount: Int, revisionFeedback: String,
-    onlyIfEmpty: Boolean, expectedProjectId: String?
+    onlyIfEmpty: Boolean, expectedProjectId: String?, expectedInput: ChapterAdaptationInput?
 ): List<StoryboardShot> {
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
     require(expectedProjectId == null || episode.projectId == expectedProjectId) { "章节归属已变化" }
     val shotsAtStart = dao.getEpisodeShots(episode.id)
     if (onlyIfEmpty && shotsAtStart.isNotEmpty()) return emptyList()
     val originalShots = shotsAtStart.map { it.toDomain() }
+    require(originalShots.isEmpty() || expectedInput != null) { "已有分镜，请先确认替换" }
+    expectedInput?.requireUnchanged(episode, originalShots)
     require(originalShots.none { it.projectId != episode.projectId || isShotLocked(it.id) || it.hasActiveShotWork() }) {
         "章节包含已锁定、生成中或归属异常的分镜，请先检查后重试"
     }
@@ -921,8 +927,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         continuityStateStore.formatPromptDirectives(activeEntries)
     }.getOrDefault("")
 
-    val chapterText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
-    require(chapterText.isNotBlank()) { "当前章节缺少原著正文与剧情梗概，无法忠实拆解" }
+    val chapterText = episode.sourceNovelText.trim()
+    require(chapterText.isNotBlank()) { "请先保存本章原著正文，再进行忠实拆解" }
 
     val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
@@ -1108,7 +1114,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         return emptyList()
     }
     checkpointCommit.markCommitted()
-    if (!bundle.usedRemoteLlm || "本地兜底" in bundle.note) {
+    if (!bundle.usedRemoteLlm) {
         adaptationFallbacks.putBounded(episode.id, bundle.note.ifBlank { "本章使用本地拆解" })
     } else {
         adaptationFallbacks.remove(episode.id)
@@ -1171,9 +1177,11 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
     val allSummaries = dao.getEpisodeSummaries(projectId)
         .sortedBy { it.episodeNumber }
     val selection = episodeIds.toSet()
-    val populated = dao.getProjectEpisodeProgress(projectId).filter { it.totalShots > 0 }.mapTo(hashSetOf()) { it.episodeId }
+    val index = dao.getEpisodeIndex(projectId)
+    val populated = index.filter { it.totalShots > 0 }.mapTo(hashSetOf()) { it.id }
+    val withSource = index.filter { it.sourceCodePoints > 0 }.mapTo(hashSetOf()) { it.id }
     val targetEpisodes = allSummaries.filter { ep ->
-        (selection.isEmpty() || ep.id in selection) && ep.id !in populated
+        (selection.isEmpty() || ep.id in selection) && ep.id in withSource && ep.id !in populated
     }
     if (targetEpisodes.isEmpty()) return@runSuspendCatching 0
 
@@ -1205,7 +1213,7 @@ suspend fun runFaithfulBatch(
     val pending = mutableListOf<String>()
     var paused: BudgetExceededException? = null
     if (concurrency <= 1) {
-        targetEpisodes.forEachIndexed { index, ep ->
+        targetEpisodes.sortedBy { it.episodeNumber }.forEachIndexed { index, ep ->
             currentCoroutineContext().ensureActive()
             val label = chapterDisplayLabel(ep.episodeNumber, ep.title)
             if (paused != null) {

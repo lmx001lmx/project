@@ -30,7 +30,7 @@ fun DramaRepository.projectArcStore(): ProjectArcStore {
 
 /**
  * 零 LLM 成本自动补绑原著忠实度漏绑角色：
- * 扫描当前章节所有未锁定分镜，若 `visualPrompt` / `dialogue` / `narration` 中出现
+ * 扫描当前章节所有未锁定分镜，若画面描述或对白说话人中出现
  * `analyzeEpisodeNovelFidelity(episodeId)` 检出的漏绑角色名，则仅更新 `characterIds` 并通过
  * 事务校验后使依赖旧角色的媒体版本失效。
  *
@@ -61,12 +61,7 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     val updatedShots = mutableListOf<StoryboardShot>()
     for (shot in shots) {
         if (isShotLocked(shot.id) || shot.hasActiveShotWork()) continue
-        val speakerContext = CharacterNameMatcher.stripQuotedSpokenBodies(shot.dialogue)
-        val corpus = buildString {
-            if (shot.visualPrompt.isNotBlank()) append(shot.visualPrompt).append('\n')
-            if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
-            if (shot.narration.isNotBlank()) append(shot.narration)
-        }
+        val corpus = CharacterNameMatcher.visibleContext(shot.visualPrompt, shot.dialogue)
         val matchedAll = CharacterNameMatcher.matchCharacterIdsInText(
             text = corpus,
             characters = characters,

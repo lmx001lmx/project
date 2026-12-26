@@ -50,14 +50,7 @@ internal fun ScriptAiOutlineCard(
     onEpCountChange: (Int) -> Unit,
     shotsPerEp: Int,
     onShotsPerEpChange: (Int) -> Unit,
-    faithfulTargetShots: Int,
-    splitConcurrency: Int = 2,
-    hasCurrentNovelSource: Boolean,
-    hasAnyNovelSource: Boolean,
-    currentEpisodeId: String?,
     onImportNovelSplit: (String, Int) -> Unit,
-    onAdaptChapterFaithfully: (String, Int) -> Unit,
-    onBatchAdaptChaptersFaithfully: (Int, Int) -> Unit,
     onGenerate: (String, Int, Int) -> Unit
 ) {
     Column(
@@ -120,9 +113,9 @@ internal fun ScriptAiOutlineCard(
                 onImportNovelSplit = onImportNovelSplit
             )
         }
-        if (isNovelMode && hasCurrentNovelSource) {
+        if (isNovelMode) {
             Text(
-                text = "已检测到原著正文，将提取角色和场景，按原文顺序逐段拆解为漫画分镜。",
+                text = "粘贴的正文将另存为新章节，镜数按正文长度估算。重拆已保存的原文请使用上方的本章拆解。",
                 color = HuangguoColors.WarningInk,
                 fontSize = 11.sp
             )
@@ -143,7 +136,7 @@ internal fun ScriptAiOutlineCard(
             colors = studioFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
-        if (!hasCurrentNovelSource && !hasAnyNovelSource) {
+        if (!isNovelMode) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -169,29 +162,17 @@ internal fun ScriptAiOutlineCard(
                 }
             }
         }
-        val useFaithfulCurrent = isNovelMode && hasCurrentNovelSource
-        val useFaithfulBatch = isNovelMode && !hasCurrentNovelSource && hasAnyNovelSource
+        val busy = isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully || isImportingNovel || isContinuingNext
         MangoGradientButton(
             text = when {
-                isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully -> "正在拆解生成中..."
-                useFaithfulCurrent -> "按原著忠实拆解本章"
-                useFaithfulBatch -> "批量拆解未拆章节(${splitConcurrency}线程)"
-                isNovelMode -> "按章节正文拆解分镜"
+                busy -> "正在处理章节..."
+                isNovelMode -> "按粘贴正文新建并拆解一章"
                 else -> "AI 生成剧本与分镜"
             },
-            enabled = !isGenerating && !isAdaptingFaithfully && !isBatchAdaptingFaithfully,
+            enabled = !busy && (!isNovelMode || premise.isNotBlank()),
             onClick = {
-                when {
-                    useFaithfulCurrent -> {
-                        currentEpisodeId?.let { onAdaptChapterFaithfully(it, faithfulTargetShots) }
-                    }
-                    useFaithfulBatch -> {
-                        onBatchAdaptChaptersFaithfully(faithfulTargetShots, splitConcurrency)
-                    }
-                    else -> {
-                        onGenerate(premise, epCount, shotsPerEp)
-                    }
-                }
+                if (isNovelMode) onImportNovelSplit(premise.trim(), 1)
+                else onGenerate(premise, epCount, shotsPerEp)
             },
             icon = {
                 Icon(

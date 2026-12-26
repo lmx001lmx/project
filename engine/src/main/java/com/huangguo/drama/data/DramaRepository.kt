@@ -1344,14 +1344,16 @@ class DramaRepository(
         targetShotCount: Int = 0,
         revisionFeedback: String = "",
         onlyIfEmpty: Boolean = false,
-        expectedProjectId: String? = null
+        expectedProjectId: String? = null,
+        expectedInput: ChapterAdaptationInput? = null
     ): Result<List<StoryboardShot>> =
         adaptImportedChapterFaithfullyImpl(
             episodeId = episodeId,
             targetShotCount = targetShotCount,
             revisionFeedback = revisionFeedback,
             onlyIfEmpty = onlyIfEmpty,
-            expectedProjectId = expectedProjectId
+            expectedProjectId = expectedProjectId,
+            expectedInput = expectedInput
         )
 
     suspend fun batchAdaptChaptersFaithfully(

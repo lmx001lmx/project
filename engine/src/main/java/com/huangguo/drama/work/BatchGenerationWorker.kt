@@ -957,7 +957,13 @@ class BatchGenerationWorker(
                     // Deleted or moved chapters also invalidate the saved progress when the scope is rejected.
                     revalidateCompleted(checkpointStore, workName, loadAdapted())
                 }
-                scope
+                scope?.let { selected ->
+                    // Keep the saved scope intact. Only change execution order for serial batches.
+                    if (maxConcurrency > 1) selected else {
+                        val selectedIds = selected.toHashSet()
+                        available.filter { it in selectedIds }
+                    }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -965,8 +971,9 @@ class BatchGenerationWorker(
             } ?: return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "章节范围为空、已变化或不属于当前项目"))
             // Persist the resolved selection before the first paid call or a possible timeout.
             val checkpoint = checkpointStore.update(workName) { current ->
-                current?.copy(episodeIds = requested) ?: WorkerCheckpoint(workName, mode, projectId = rawProjectId,
-                    episodeIds = requested,
+                val savedScope = targetEpisodeIds.ifEmpty { current?.episodeIds.orEmpty() }.ifEmpty { requested }
+                current?.copy(episodeIds = savedScope) ?: WorkerCheckpoint(workName, mode, projectId = rawProjectId,
+                    episodeIds = savedScope,
                     maxBudgetCny = maxBudgetCny, targetShotCount = targetShotCount)
             }
             if (checkpoint == null) return Result.retry()
@@ -1448,7 +1455,11 @@ class BatchGenerationWorker(
             }
 
             val completed = doneIds.toHashSet()
-            val pendingIndices = allEpisodeIds.indices.filter { allEpisodeIds[it] !in completed && allEpisodeIds[it] !in alreadyPopulated }
+            val pending = allEpisodeIds.indices.filter { allEpisodeIds[it] !in completed && allEpisodeIds[it] !in alreadyPopulated }
+            val pendingIndices = if (safeConcurrency == 1 && episodeIds != allEpisodeIds) {
+                val order = episodeIds.withIndex().associate { it.value to it.index }
+                pending.sortedBy { order[allEpisodeIds[it]] ?: Int.MAX_VALUE }
+            } else pending
             val total = allEpisodeIds.size
             val checkedAtStart = total - pendingIndices.size
             val initialPercent = if (total > 0) checkedAtStart * 100 / total else existingCheckpoint?.progressPercent ?: 0

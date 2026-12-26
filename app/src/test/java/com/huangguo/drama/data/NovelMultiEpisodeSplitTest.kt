@@ -226,78 +226,41 @@ class NovelMultiEpisodeSplitTest {
     }
 
     @Test
-    fun `online splitNovelIntoEpisodes parses remote JSON episodes and falls back safely on server error`() = runTest {
-        val remoteJson = """
-            {
-              "episodes": [
-                {
-                  "episodeNumber": 1,
-                  "episodeTitle": "第1集：暴雨退婚现场",
-                  "episodeSynopsis": "沈砚舟当众遭遇退婚羞辱",
-                  "hookEnding": "下集预告：黑金车队骤然降临",
-                  "characters": [
-                    {"name": "沈砚舟", "roleTag": "男主", "appearancePrompt": "冷峻青年", "wardrobePrompt": "黑西装"}
-                  ],
-                  "scenes": [
-                    {"name": "宴会厅", "environmentPrompt": "水晶吊灯大厅", "lightingStyle": "冷暖强对比"}
-                  ],
-                  "shots": [
-                    {"scale": "ECU", "camera": "PUSH_IN", "characterName": "沈砚舟", "sceneName": "宴会厅", "visualPrompt": "沈砚舟捏紧协议指节发白", "dialogue": "「你会跪着求我。」", "emotionMood": "黄金钩子", "durationSeconds": 5}
-                  ]
-                },
-                {
-                  "episodeNumber": 2,
-                  "episodeTitle": "第2集：黑金令现身",
-                  "episodeSynopsis": "特助宣读控股交割令",
-                  "hookEnding": "下集预告：神秘幕后大佬现身",
-                  "shots": [
-                    {"scale": "OTS", "camera": "FOLLOW", "characterName": "沈砚舟", "sceneName": "宴会厅", "visualPrompt": "过肩镜头对峙顾明轩", "dialogue": "「股权交割完毕。」", "emotionMood": "反转爆点", "durationSeconds": 5}
-                  ]
-                }
-              ]
-            }
-        """.trimIndent()
-        val wrappedReply = """
-            {
-              "choices": [
-                {
-                  "message": {
-                    "content": ${kotlinx.serialization.json.JsonPrimitive(remoteJson)}
-                  }
-                }
-              ]
-            }
-        """.trimIndent()
-
-        server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedReply))
-
-        val onlineConfig = LlmModelConfig(
-            baseUrl = server.url("/v1").toString(),
-            apiKey = "sk-test-split",
-            modelName = "deepseek-chat"
-        )
-        val onlineResults = generator.splitNovelIntoEpisodes(
-            config = onlineConfig,
-            project = sampleProject(),
-            novelText = buildLongNovelOver1200Chars(),
-            targetEpisodeCount = 2
-        )
-        assertEquals(2, onlineResults.size)
-        assertTrue(onlineResults.all { it.usedRemoteLlm })
-        assertEquals("第1集：暴雨退婚现场", onlineResults[0].episode.title)
-        assertEquals("下集预告：黑金车队骤然降临", onlineResults[0].episode.hookEnding)
-        assertEquals("第2集：黑金令现身", onlineResults[1].episode.title)
-
-        // Verify safe fallback when remote fails with HTTP 500
+    fun `online split binds each request to the exact source and carries story memory`() = runTest {
+        val source = "过桥。\n下雨。\n\n大雨倾盆。\n他撑开伞。"
+        for (name in listOf("过桥", "撑伞")) {
+            val json = """{"episodes":[{"title":"$name","hookEnding":"余韵$name","storyMemorySummary":"记忆$name","shots":[{"visualPrompt":"画面$name"}]}]}"""
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":${kotlinx.serialization.json.JsonPrimitive(json)}}}]}"""))
+        }
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val results = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 2, firstEpisodeNumber = 4)
+        assertEquals(source, results.joinToString("") { it.episode.sourceNovelText })
+        assertEquals(listOf(4, 5), results.map { it.episode.episodeNumber })
+        assertEquals(listOf("过桥", "撑伞"), results.map { it.episode.title })
+        assertEquals("余韵过桥", results.first().episode.hookEnding)
+        results.forEachIndexed { i, result ->
+            assertTrue(result.usedRemoteLlm)
+            val request = server.takeRequest().body.readUtf8()
+            assertTrue(request.contains(result.episode.sourceNovelText.trim().replace("\n", "\\n")))
+            assertFalse(request.contains("脚本扩写模式"))
+            if (i == 0) assertFalse(request.contains("他撑开伞")) else assertTrue(request.contains("记忆过桥"))
+        }
         server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
-        val fallbackResults = generator.splitNovelIntoEpisodes(
-            config = onlineConfig,
-            project = sampleProject(),
-            novelText = buildLongNovelOver1200Chars(),
-            targetEpisodeCount = 3
-        )
-        assertEquals(3, fallbackResults.size)
-        assertTrue(fallbackResults.all { !it.usedRemoteLlm })
-        assertTrue(fallbackResults.all { it.shots.size in 4..6 })
+        val failure = runCatching { generator.splitNovelIntoEpisodes(config, sampleProject(), source, 2) }
+        assertTrue(failure.isFailure)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `offline scenery introduces neither people nor locations and cannot duplicate a short source`() = runTest {
+        val config = LlmModelConfig(apiKey = "")
+        val source = "月亮升起。荒山上空无一人。"
+        val result = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 1,
+            sampleCharacters(), sampleScenes()).single()
+        assertTrue(result.shots.all { it.characterIds.isEmpty() && it.sceneId.isEmpty() })
+        assertTrue(result.shots.none { "出镜人物" in it.visualPrompt || "场景：" in it.visualPrompt })
+        val emptyAssets = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 1).single()
+        assertTrue(emptyAssets.characters.isEmpty() && emptyAssets.scenes.isEmpty())
+        assertTrue(runCatching { generator.splitNovelIntoEpisodes(config, sampleProject(), "月。", 3) }.isFailure)
     }
 }

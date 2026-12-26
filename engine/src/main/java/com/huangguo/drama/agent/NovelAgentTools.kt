@@ -950,7 +950,7 @@ class RepositoryNovelToolExecutor(
         }
         context.onStatusUpdate("正在忠实改编第 ${episode.episodeNumber} 章《${episode.title}》分镜脚本...")
 
-        val sourceText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
+        val sourceText = episode.sourceNovelText.trim()
         val callScope = operationScope(
             episode.projectId,
             episode.id,
@@ -968,7 +968,8 @@ class RepositoryNovelToolExecutor(
             chapterNumber = episode.episodeNumber
         ) {
             val shots = repository.adaptImportedChapterFaithfully(
-                episode.id, targetShots, revisionFeedback
+                episode.id, targetShots, revisionFeedback,
+                expectedInput = com.huangguo.drama.data.ChapterAdaptationInput(episode, existingShots)
             ).getOrThrow()
             check(shots.isNotEmpty()) { "改编未生成分镜" }
             val fallback = repository.getLastChapterAdaptationFallback(episode.id)

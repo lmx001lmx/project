@@ -18,6 +18,32 @@ import java.nio.file.Files
 
 class Wave13BatchWorkerEdgeCasesTest {
     @Test
+    fun sequentialResumeUsesChapterOrderWithoutChangingSavedSelection() = runTest {
+        val dir = Files.createTempDirectory("serial-chapters").toFile()
+        try {
+            val store = WorkerCheckpointStore(dir)
+            val ids = listOf("late", "early")
+            store.update("serial") {
+                WorkerCheckpoint("serial", BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS,
+                    projectId = "p", episodeIds = ids)
+            }
+            val calls = mutableListOf<String>()
+            val result = BatchGenerationWorker.executeBatchAdaptChaptersWork(
+                projectId = "p", episodeIds = ids.reversed(), runAttemptCount = 0,
+                checkpointStore = store, workName = "serial", maxConcurrency = 1
+            ) { _, batch, _ ->
+                calls += batch.single()
+                assertEquals(ids, store.load("serial")?.episodeIds)
+                Result.success(1)
+            }
+            assertTrue(result is ListenableWorker.Result.Success)
+            assertEquals(ids.reversed(), calls)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun terminalFailureOverridesEarlierTransientErrorInConcurrentBatch() = runTest {
         val dir = Files.createTempDirectory("mixed-chapters").toFile()
         try {

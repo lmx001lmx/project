@@ -23,6 +23,42 @@ class ChapterFidelityAuditTest {
     private val shot = StoryboardShot("s", "e", "p", 1, visualPrompt = "雨", dialogue = "")
 
     @Test
+    fun shortNarrationRequiresEvidenceAndEmptySourceGetsNoPass() {
+        fun report(source: String, narration: String) = NovelFidelityChecker.analyze(
+            episode.copy(sourceNovelText = source), listOf(shot.copy(narration = narration)), emptyList())
+        val source = "门开了。灯灭了。他死了。"
+        val unrelated = report(source, "今天的花开得真漂亮。")
+        assertEquals(0, unrelated.overallFidelityPercent)
+        assertEquals(3, unrelated.missingNarrationSentences.size)
+        assertEquals(100, report(source, source).overallFidelityPercent)
+        val empty = report("……", "无关旁白")
+        assertEquals(0, empty.overallFidelityPercent)
+        assertFalse(empty.suggestions.any { "可直接进入" in it })
+    }
+
+    @Test
+    fun replacementRejectsNewShotsAndEditsSinceConfirmation() {
+        val input = ChapterAdaptationInput(episode, listOf(shot))
+        input.requireUnchanged(episode, listOf(shot))
+        assertTrue(runCatching { input.requireUnchanged(episode, listOf(shot.copy(narration = "手工修改"))) }.isFailure)
+        assertTrue(runCatching { input.requireUnchanged(episode.copy(sourceNovelText = "刚修改"), listOf(shot)) }.isFailure)
+        assertTrue(runCatching { ChapterAdaptationInput(episode, emptyList()).requireUnchanged(episode, listOf(shot)) }.isFailure)
+    }
+
+    @Test
+    fun serialBatchWaitsForEarlierChaptersEvenWithReversedSelection() = runTest {
+        val rows = listOf(2, 1).map { EpisodeSummaryRow("e$it", "p", it, "标题", "") }
+        val sequence = mutableListOf<String>()
+        runFaithfulBatch(rows, emptyList(), { _, _, _ -> }) { id ->
+            if (id == "e2") assertEquals(listOf("e1"), sequence)
+            kotlinx.coroutines.delay(5)
+            sequence += id
+            Result.success(listOf(shot))
+        }
+        assertEquals(listOf("e1", "e2"), sequence)
+    }
+
+    @Test
     fun repeatedSpeechConsumesDistinctPositionsAndNeverCountsNarration() {
         val result = NovelFidelityChecker.analyze(episode, listOf(shot.copy(narration = "等我回来。")), emptyList())
         assertEquals(0, result.dialogueCoveragePercent)

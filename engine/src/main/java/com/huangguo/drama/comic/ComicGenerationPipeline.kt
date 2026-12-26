@@ -3,6 +3,7 @@ package com.huangguo.drama.comic
 import com.huangguo.drama.media.moveFileAtomically
 import android.graphics.Bitmap
 import com.huangguo.drama.agent.AgentLlmBackend
+import com.huangguo.drama.agent.incompleteReason
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.data.remote.ImageGenerationService
@@ -487,16 +488,15 @@ class ComicGenerationPipeline(
                     readingDirection = readingDirection, previousChapterContext = chunkContinuity)
                 val modelPart = if (llmBackend == null || llmProfile == null || messages.isEmpty()) {
                     null
-                } else try {
+                } else {
                     val turn = if (llmProfile.requiresApiKey || isRemoteHttpUrl(llmProfile.baseUrl.trim())) remoteCall(projectId, chapterId, "SCRIPT",
                         llmProfile.modelName, estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length })) {
                         llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     } else llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
+                    turn.incompleteReason()?.let { throw IllegalArgumentException("漫画分格未完成：$it") }
+                    require(turn.toolCalls.isEmpty()) { "漫画分格返回了未执行的工具请求" }
                     ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
                         chapterTitle, format, artStyle, chapterNumber, readingDirection)
-                } catch (error: Exception) {
-                    error.rethrowComicStop()
-                    null
                 }
                 val part = modelPart ?: offline()
                 val offset = chunkRange?.start ?: 0

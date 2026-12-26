@@ -290,8 +290,11 @@ object ComicScriptAdapter {
         val panelsArray = (root["panels"] ?: root["frames"] ?: root["storyboard"]) as? JsonArray
             ?: throw IllegalArgumentException("漫画分镜 JSON 缺少 panels 数组")
 
-        val rawPanels = panelsArray.take(MAX_LLM_PANELS).mapIndexedNotNull { idx, elem ->
-            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+        require(panelsArray.size <= MAX_LLM_PANELS) {
+            "模型返回 ${panelsArray.size} 格，超过单次 $MAX_LLM_PANELS 格上限，请缩短正文后重试"
+        }
+        val rawPanels = panelsArray.mapIndexed { idx, elem ->
+            val obj = elem as? JsonObject ?: throw IllegalArgumentException("第 ${idx + 1} 格内容无效")
             parsePanelObject(
                 obj = obj,
                 chapterId = chapterId,
@@ -410,12 +413,12 @@ object ComicScriptAdapter {
             val hold = rawSegment.isBlank() && lastBeat >= 0
             val source = if (hold) segments[lastBeat] else rawSegment
             val matchedChars = matchCharactersInSegment(source, characters)
-            val matchedScene = matchSceneInSegment(source, scenes)
+            val matchedScene = matchSceneInSegment(stripDialogueQuotes(source), scenes)
             val bubbles = extractBubblesFromSegment(
                 segment = rawSegment,
                 panelId = panelId,
                 knownCharacters = characters,
-                matchedCharacters = matchedChars, readingDirection = readingDirection, illustration = illustration
+                matchedCharacters = matchedChars, readingDirection = readingDirection
             )
             val visualPrompt = buildCleanVisualPrompt(
                 rawSegment = if (hold && illustration) "延续上一页同一时刻，改变观察角度，保持人物和环境位置" else source,
@@ -1140,10 +1143,10 @@ object ComicScriptAdapter {
     }
 
     private fun parseBubbles(element: JsonElement?, panelId: String, readingDirection: ComicReadingDirection, format: ComicFormat): List<ComicSpeechBubble> {
-        val arr = element as? JsonArray ?: return emptyList()
-        val items = if (format == ComicFormat.ILLUSTRATION_PAGE) arr else arr.take(MAX_LLM_BUBBLES_PER_PANEL)
-        return items.mapIndexedNotNull { idx, item ->
-            val obj = item as? JsonObject ?: return@mapIndexedNotNull null
+        if (element == null || element is kotlinx.serialization.json.JsonNull) return emptyList()
+        val arr = element as? JsonArray ?: throw IllegalArgumentException("气泡必须是数组")
+        val bubbles = arr.mapIndexedNotNull { idx, item ->
+            val obj = item as? JsonObject ?: throw IllegalArgumentException("第 ${idx + 1} 个气泡无效")
             val rawText = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
             if (rawText.isEmpty()) return@mapIndexedNotNull null
             val text = rawText
@@ -1161,6 +1164,10 @@ object ComicScriptAdapter {
                 normalizedY = coordinate("normalized_y", anchor.defaultY)
             )
         }
+        require(format == ComicFormat.ILLUSTRATION_PAGE || bubbles.size <= MAX_LLM_BUBBLES_PER_PANEL) {
+            "单格返回 ${bubbles.size} 个气泡，超过 $MAX_LLM_BUBBLES_PER_PANEL 个上限，请增加分格后重试"
+        }
+        return bubbles
     }
 
     fun parsePanelAspect(raw: String?, format: ComicFormat): ComicPanelAspect {
@@ -1363,14 +1370,13 @@ object ComicScriptAdapter {
         panelId: String,
         knownCharacters: List<CharacterAsset>,
         matchedCharacters: List<CharacterAsset>,
-        readingDirection: ComicReadingDirection,
-        illustration: Boolean
+        readingDirection: ComicReadingDirection
     ): List<ComicSpeechBubble> {
         val bubbles = mutableListOf<ComicSpeechBubble>()
         val matches = dialogueRegex.findAll(segment).toList()
 
-        (if (illustration) matches else matches.take(MAX_LLM_BUBBLES_PER_PANEL)).forEachIndexed { idx, match ->
-            val dialogueText = match.groupValues[2].trim().let { if (illustration) it else it.safePrefix(240) }
+        matches.forEachIndexed { idx, match ->
+            val dialogueText = match.groupValues[2].trim()
             if (dialogueText.isEmpty()) return@forEachIndexed
             val previousEnd = if (idx == 0) 0 else matches[idx - 1].range.last + 1
             val prefix = segment.substring(maxOf(previousEnd, match.range.first - 40), match.range.first)
@@ -1505,11 +1511,7 @@ object ComicScriptAdapter {
         characters: List<CharacterAsset>
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
-        val narrationAndSpeakerPrefix = buildString {
-            val withoutQuotes = stripDialogueQuotes(segment)
-            if (withoutQuotes.isNotBlank()) append(withoutQuotes)
-        }
-        val target = narrationAndSpeakerPrefix.ifBlank { segment }
+        val target = CharacterNameMatcher.visibleContext(stripDialogueQuotes(segment), "")
         return CharacterNameMatcher.matchCharactersInText(target, characters, minLength = 1, ignoreCase = true)
     }
 

@@ -50,7 +50,7 @@ internal fun checkGeneratedShots(
     val sceneIds = scenes.mapTo(hashSetOf()) { it.id }
     require(episodeIds.size == episodes.size && shots.distinctBy { it.id }.size == shots.size &&
         episodes.all { it.id.isNotBlank() && it.projectId == projectId } && shots.all {
-        it.id.isNotBlank() && it.projectId == projectId && it.episodeId in episodeIds &&
+        it.id.isNotBlank() && it.visualPrompt.isNotBlank() && it.projectId == projectId && it.episodeId in episodeIds &&
             characterIds.containsAll(it.characterIds) && (it.sceneId.isBlank() || it.sceneId in sceneIds)
     }) { "生成章节、分镜或素材引用归属异常" }
 }

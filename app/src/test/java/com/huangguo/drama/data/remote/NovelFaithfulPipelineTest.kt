@@ -94,6 +94,75 @@ class NovelFaithfulPipelineTest {
         tempDir.deleteRecursively()
     }
 
+    private fun enqueueScript(content: String, finish: String = "stop") {
+        server.enqueue(MockResponse().setBody(
+            """{"choices":[{"finish_reason":"$finish","message":{"content":${JsonPrimitive(content)}}}]}"""))
+    }
+
+    @Test
+    fun `invalid paid results never become local or partial chapters`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val group = """{"shots":[{"visualPrompt":"过桥"}]}"""
+        for (groups in listOf("", """{"shots":[{}]}""", """{"shots":[{"visualPrompt":"桥"},{}]}""", "$group,$group")) {
+            enqueueScript("""{"episodes":[$groups]}""")
+            val result = runCatching { generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥", "先过桥，后下雨。") }
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        }
+        enqueueScript("""{"episodes":[$group]}""", "length")
+        assertTrue(runCatching { generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥", "先过桥，后下雨。") }.isFailure)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun `repeated dialogue continues from first match including short tails and retries only failed part`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val text = "“你千万不要回头。”刺客出现。“你千万不要回头。”"
+        enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"桥头","dialogue":"你千万不要回头。"}]}]}""", "length")
+        server.enqueue(MockResponse().setResponseCode(500))
+        suspend fun adapt() = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥", text, targetShotCount = 20)
+        assertTrue(runCatching { adapt() }.isFailure)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("约 20 个漫画分镜"))
+        assertTrue(server.takeRequest().body.readUtf8().substringAfterLast("原著章节正文").contains("刺客出现"))
+        enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"刺客出现","narration":"刺客出现。","dialogue":"你千万不要回头。"}]}]}""")
+        val result = adapt()
+        assertEquals(listOf("桥头", "刺客出现"), result.shots.map { it.visualPrompt })
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `chapter shots use one budget across five requests`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        repeat(5) { enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"江畔"}]}]}""") }
+        val text = "雨".repeat(9500)
+        generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "雨", text, targetShotCount = 8)
+        assertEquals(5, server.requestCount)
+        val targets = List(5) {
+            Regex("约 (\\d+) 个漫画分镜").find(server.takeRequest().body.readUtf8())!!.groupValues[1].toInt()
+        }
+        assertTrue(targets.all { it > 0 })
+        assertEquals(8, targets.sum())
+        assertTrue(runCatching { generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "雨", text, targetShotCount = 4) }.isFailure)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun `adjacent quoted speakers stay intact and mentions do not bind references`() = runTest {
+        val text = "沈明远说：“快跑！林青芷已经走了。”林青芷说：「别回头！」"
+        val shots = generator.adaptNovelChapterFaithfully(LlmModelConfig(apiKey = ""), widescreenNovelProject,
+            1, "雨", text, existingCharacters).shots
+        assertEquals(listOf("沈明远：“快跑！林青芷已经走了。”", "林青芷：「别回头！」"), shots.map { it.dialogue })
+        assertEquals(listOf("char_smy"), shots.first().characterIds)
+        assertFalse("林青芷" in shots.first().visualPrompt)
+        val ids = generator.resolveShotCharacterIds("沈明远", "沈明远独坐", existingCharacters, "", "想起林青芷。")
+        assertEquals(listOf("char_smy"), ids)
+        assertEquals(ids, com.huangguo.drama.data.enrichShotCharacterIds(
+            shots.first().copy(narration = "沈明远想起林青芷。"), existingCharacters))
+        val quote = "“你看！\n「下雨了。」快走！”"
+        val chunks = generator.splitLongChapterIntoChunks("天".repeat(95) + "。" + quote + "雨".repeat(90), 100)
+        assertTrue(chunks.any { quote in it })
+    }
+
     @Test
     fun `adaptNovelChapterFaithfully offline splits paragraphs preserves narration separates quoted dialogue and avoids short-drama cliches`() = runTest {
         val chapterText = """

@@ -104,6 +104,7 @@ internal fun ScriptAndAiSplitTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var premise by remember(project.id) { mutableStateOf(project.logline) }
+    var pastedChapter by remember(project.id) { mutableStateOf("") }
     var isNovelMode by remember(project.id) { mutableStateOf(false) }
     var showNovelSplitPanel by remember(project.id) { mutableStateOf(false) }
     var longNovelText by remember(project.id) { mutableStateOf("") }
@@ -115,7 +116,7 @@ internal fun ScriptAndAiSplitTab(
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     val studioPrefs = remember(context) { context.getSharedPreferences("hg_studio_split_prefs", Context.MODE_PRIVATE) }
     var splitConcurrency by remember(project.id) {
-        mutableIntStateOf(studioPrefs.getInt("batch_split_concurrency", 2).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
+        mutableIntStateOf(studioPrefs.getInt("batch_split_concurrency", 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
     }
     val activeAspectRatio = ComicAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
@@ -253,7 +254,8 @@ internal fun ScriptAndAiSplitTab(
     }
 
     val unadaptedEpisodeIds = remember(episodes, episodeProgressById) {
-        episodes.filter { (episodeProgressById[it.id]?.totalShots ?: 0) == 0 }.map { it.id }
+        episodes.filter { it.sourceNovelText.isNotBlank() && (episodeProgressById[it.id]?.totalShots ?: 0) == 0 }
+            .sortedBy { it.episodeNumber }.map { it.id }
     }
     val filteredEpisodes = remember(episodes, chapterFidelityFilter, fidelityReportsByEpisode, episodeProgressById) {
         filterEpisodesByFidelity(
@@ -338,8 +340,6 @@ internal fun ScriptAndAiSplitTab(
         }
 
         item(key = "ai_script_split_card") {
-            val hasCurrentNovelSource = currentEp != null && currentEp.sourceNovelText.isNotBlank()
-            val hasAnyNovelSource = episodes.any { it.sourceNovelText.isNotBlank() }
             ScriptAiOutlineCard(
                 visualStyle = project.visualStyle,
                 isGenerating = isGenerating,
@@ -347,8 +347,8 @@ internal fun ScriptAndAiSplitTab(
                 isAdaptingFaithfully = isAdaptingFaithfully,
                 isBatchAdaptingFaithfully = isBatchAdaptingFaithfully,
                 isImportingNovel = isImportingNovel,
-                premise = premise,
-                onPremiseChange = { premise = it },
+                premise = if (isNovelMode) pastedChapter else premise,
+                onPremiseChange = { if (isNovelMode) pastedChapter = it else premise = it },
                 isNovelMode = isNovelMode,
                 onNovelModeChange = { isNovelMode = it },
                 showNovelSplitPanel = showNovelSplitPanel,
@@ -361,14 +361,7 @@ internal fun ScriptAndAiSplitTab(
                 onEpCountChange = { epCount = it },
                 shotsPerEp = shotsPerEp,
                 onShotsPerEpChange = { shotsPerEp = it },
-                faithfulTargetShots = faithfulTargetShots,
-                splitConcurrency = splitConcurrency,
-                hasCurrentNovelSource = hasCurrentNovelSource,
-                hasAnyNovelSource = hasAnyNovelSource,
-                currentEpisodeId = currentEp?.id,
                 onImportNovelSplit = onImportNovelSplit,
-                onAdaptChapterFaithfully = onAdaptChapterFaithfully,
-                onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
                 onGenerate = onGenerate
             )
         }

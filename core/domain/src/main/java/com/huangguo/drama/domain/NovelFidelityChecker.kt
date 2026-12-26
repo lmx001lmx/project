@@ -50,7 +50,7 @@ object NovelFidelityChecker {
 
     private const val MAX_LCS_TEXT_LEN = 800
     private const val FAITHFUL_MATCH_THRESHOLD = 0.50
-    private const val MIN_NARRATION_CORE_LEN = 6
+    private const val MIN_FUZZY_NARRATION_LEN = 6
 
     fun analyze(
         episode: Episode,
@@ -70,8 +70,7 @@ object NovelFidelityChecker {
         val (narrationCoveragePercent, missingNarrationSentences) = evaluateSegmentCoverage(
             segments = extractedNarrations,
             shotCoreTexts = shotCoreTexts,
-            storyboardCorpus = storyboardCorpus,
-            shotCount = shotCount
+            storyboardCorpus = storyboardCorpus
         )
 
         val (dialogueCoveragePercent, missingDialogues) = if (extractedQuotes.isNotEmpty()) {
@@ -82,8 +81,7 @@ object NovelFidelityChecker {
             // Quote-less chapters are scored on narration/plot coverage instead of returning a fake 100%
             narrationCoveragePercent to emptyList()
         } else {
-            val fallbackPercent = if (sourceText.isNotBlank() && shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
-            fallbackPercent to emptyList()
+            0 to emptyList()
         }
 
         val overallFidelityPercent = when {
@@ -101,7 +99,7 @@ object NovelFidelityChecker {
 
         val boundCharacterIds = shots.flatMap { it.characterIds }.toSet()
         val matchedSourceIds = CharacterNameMatcher.matchCharacterIdsInText(
-            text = sourceText,
+            text = CharacterNameMatcher.visibleContext(QUOTED_DIALOGUE_REGEX.replace(sourceText, " "), ""),
             characters = projectCharacters,
             minLength = 1,
             ignoreCase = false
@@ -258,7 +256,7 @@ object NovelFidelityChecker {
             val trimmed = part.trim().trim('：', ':', '，', ',', '、', '—', '-')
             if (trimmed.isEmpty()) continue
             val core = normalizeCoreText(trimmed)
-            if (core.length >= MIN_NARRATION_CORE_LEN && seenCores.add(core)) {
+            if (core.isNotEmpty() && seenCores.add(core)) {
                 segments.add(ExtractedSegment(raw = trimmed, core = core))
             }
         }
@@ -268,13 +266,9 @@ object NovelFidelityChecker {
     private fun evaluateSegmentCoverage(
         segments: List<ExtractedSegment>,
         shotCoreTexts: List<String>,
-        storyboardCorpus: String,
-        shotCount: Int
+        storyboardCorpus: String
     ): Pair<Int, List<String>> {
-        if (segments.isEmpty()) {
-            val percent = if (shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
-            return percent to emptyList()
-        }
+        if (segments.isEmpty()) return 0 to emptyList()
         if (storyboardCorpus.isEmpty()) {
             return 0 to segments.map { it.raw }.distinct()
         }
@@ -284,6 +278,7 @@ object NovelFidelityChecker {
         for (segment in segments) {
             val needleCore = segment.core
             val score = when {
+                needleCore.length < MIN_FUZZY_NARRATION_LEN -> if (shotCoreTexts.any { needleCore in it }) 1.0 else 0.0
                 storyboardCorpus.contains(needleCore) -> 1.0
                 else -> {
                     val bestShotRatio = shotCoreTexts.maxOfOrNull { shotCore ->
@@ -417,6 +412,9 @@ object NovelFidelityChecker {
         }
         if (sourceText.isBlank()) {
             list.add("当前章节缺少原著正文与剧情梗概，建议补充原稿后再执行忠实度核对。")
+        }
+        if (extractedQuoteCount == 0 && extractedNarrationCount == 0) {
+            list.add("缺少可核对的原著对白或叙事，请补充正文。")
         }
         if (extractedQuoteCount > 0 && dialogueCoveragePercent < 60) {
             list.add("原著核心对白覆盖率偏低（${dialogueCoveragePercent}%），建议补齐遗漏的关键台词以保留剧情张力。")

@@ -2,6 +2,7 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -172,7 +173,7 @@ class LlmScriptGeneratorTest {
     }
 
     @Test
-    fun `novel adaptation mode activates for long premise extracts characters scenes and deduplicates existing characters`() = runTest {
+    fun `explicit novel adaptation mode extracts characters scenes and deduplicates existing characters`() = runTest {
         val longNovelChapter = """
             暴雨倾盆，天穹大厦门口霓虹倒影破碎。林渊穿着湿透的外卖服站在旋转门前，手里紧攥着一枚刻有龙纹的黑金令牌。
             宴会厅内，苏晚正被顾明轩逼着签下股权转让协议，全场宾客冷嘲热讽：「一个送外卖的废物，也配踏进顶层水晶宴会大厅？」
@@ -266,16 +267,14 @@ class LlmScriptGeneratorTest {
             wardrobePrompt = "黑色战神风衣"
         )
 
-        val out = generator.generateEpisodesAndShots(
-            projectId = "p_novel",
-            title = "天穹龙主",
-            genre = DramaGenre.GOD_OF_WAR,
-            premise = longNovelChapter,
-            characters = listOf(existingLead),
-            episodeCount = 1,
-            shotsPerEpisode = 2,
-            defaultProviderId = "seedance",
-            llmConfig = LlmModelConfig(
+        val out = generator.adaptNovelChapterFaithfully(
+            project = DramaProject("p_novel", "天穹龙主", DramaGenre.GOD_OF_WAR, ""),
+            chapterNumber = 1,
+            chapterTitle = "暴雨",
+            chapterText = longNovelChapter,
+            existingCharacters = listOf(existingLead),
+            targetShotCount = 2,
+            config = LlmModelConfig(
                 baseUrl = server.url("/v1").toString(),
                 modelName = "deepseek-chat",
                 apiKey = "sk-test-novel"
@@ -284,6 +283,7 @@ class LlmScriptGeneratorTest {
 
         val reqBody = server.takeRequest().body.readUtf8()
         assertTrue(reqBody.contains("原著"))
+        assertEquals(longNovelChapter, out.episode.sourceNovelText)
         assertTrue(reqBody.contains("sceneName"))
 
         assertTrue(out.usedRemoteLlm)
@@ -306,7 +306,7 @@ class LlmScriptGeneratorTest {
     }
 
     @Test
-    fun `falls back to offline engine when remote llm returns empty episodes list`() = runTest {
+    fun `rejects remote empty episodes without fabricating offline work`() = runTest {
         val emptyBundleJson = """{"episodes":[]}"""
         val wrappedChatResponse = """
             {
@@ -321,27 +321,25 @@ class LlmScriptGeneratorTest {
         """.trimIndent()
         server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedChatResponse))
 
-        val out = generator.generateEpisodesAndShots(
-            projectId = "p3",
-            title = "空集回退测试",
-            genre = DramaGenre.DOMINEERING_CEO,
-            premise = "反转开局",
-            characters = emptyList(),
-            episodeCount = 1,
-            shotsPerEpisode = 2,
-            defaultProviderId = "local_demo",
-            llmConfig = LlmModelConfig(
-                baseUrl = server.url("/v1").toString(),
-                modelName = "deepseek-chat",
-                apiKey = "sk-test-llm"
+        val error = runCatching {
+            generator.generateEpisodesAndShots(
+                projectId = "p3",
+                title = "空集回退测试",
+                genre = DramaGenre.DOMINEERING_CEO,
+                premise = "反转开局",
+                characters = emptyList(),
+                episodeCount = 1,
+                shotsPerEpisode = 2,
+                defaultProviderId = "local_demo",
+                llmConfig = LlmModelConfig(
+                    baseUrl = server.url("/v1").toString(),
+                    modelName = "deepseek-chat",
+                    apiKey = "sk-test-llm"
+                )
             )
-        )
-
-        assertFalse(out.usedRemoteLlm)
-        assertEquals(1, out.episodes.size)
-        assertEquals(2, out.shots.size)
-        assertEquals(2, out.characters.size)
-        assertEquals(2, out.scenes.size)
+        }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertEquals(1, server.requestCount)
     }
 
     @Test

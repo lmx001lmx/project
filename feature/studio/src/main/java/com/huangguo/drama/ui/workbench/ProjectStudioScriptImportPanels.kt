@@ -73,7 +73,7 @@ internal fun NovelImportAndSettingsCard(
     isBatchAdaptingFaithfully: Boolean,
     faithfulTargetShots: Int,
     onFaithfulTargetShotsChange: (Int) -> Unit,
-    splitConcurrency: Int = 2,
+    splitConcurrency: Int = 1,
     onSplitConcurrencyChange: (Int) -> Unit = {},
     onLaunchNovelFilePicker: () -> Unit,
     onLaunchMarkdownFilePicker: () -> Unit,
@@ -265,6 +265,13 @@ internal fun NovelImportAndSettingsCard(
                 modifier = Modifier.padding(top = 7.dp)
             )
         }
+        Text(
+            text = if (splitConcurrency == 1) "按章节顺序拆解，逐章承接记忆与角色状态。"
+                else "并行拆解可能缺少前章最新记忆和角色状态。重视连贯性时请选择 1 线程。",
+            color = if (splitConcurrency == 1) HuangguoColors.TextSecondary else HuangguoColors.WarningInk,
+            fontSize = 11.sp
+        )
+        Text("未配置编剧模型时将生成本地草稿。已有分镜的章节会跳过。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -288,7 +295,7 @@ internal fun NovelImportAndSettingsCard(
             ChipButton(
                 label = if (isAdaptingFaithfully) "忠实拆解中..." else "按原著忠实拆解本章",
                 selected = true,
-                enabled = currentEp != null && !isAdaptingFaithfully && !isBatchAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile
+                enabled = !currentEp?.sourceNovelText.isNullOrBlank() && !isAdaptingFaithfully && !isBatchAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile
             ) {
                 currentEp?.let { ep ->
                     onAdaptChapterFaithfully(ep.id, faithfulTargetShots)
@@ -392,6 +399,7 @@ internal fun LongNovelSplitSubPanel(
                 }
             }
         }
+        Text("在线拆集会按章依次请求模型，每章至少一次，长章节可能分段计费。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
         MangoGradientButton(
             text = if (isImportingNovel) "正在拆分为多集..." else "一键拆分为多集",
             enabled = !isImportingNovel && longNovelText.isNotBlank(),
