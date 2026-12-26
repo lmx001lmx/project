@@ -254,7 +254,8 @@ class SecureConfigStore(
                 modelName = director.modelName.trim().ifBlank { fallback.modelName },
                 apiKey = if (director.requiresApiKey) slots.getApiKey(director.apiKeyAlias) else "",
                 temperature = director.temperature.toFloat().coerceIn(0f, 1.5f),
-                providerKindId = director.providerKind.name
+                providerKindId = director.providerKind.name,
+                timeoutSec = director.timeoutSec
             )
         }
     }.flowOn(Dispatchers.IO)
@@ -302,6 +303,7 @@ class SecureConfigStore(
             maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
             rpmBucketKey = imageProfile.id.trim(),
             rpmLimit = imageProfile.rpmLimit,
+            timeoutSec = imageProfile.timeoutSec,
             maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
                 ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
                 ?: fallback.effectiveMaxConsecutiveFailures()

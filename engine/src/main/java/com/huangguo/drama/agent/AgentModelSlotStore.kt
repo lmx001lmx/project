@@ -4,6 +4,7 @@ import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ModelTimeout
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.CompletableDeferred
@@ -62,7 +63,8 @@ private data class PersistedAgentModelStore(
     val schemaVersion: Int = 1,
     val registry: AgentModelRegistryState = AgentModelRegistryState(),
     val approvalPolicy: AgentApprovalPolicy = AgentApprovalPolicy(),
-    val clearedKeyAliases: Set<String> = emptySet()
+    val clearedKeyAliases: Set<String> = emptySet(),
+    val usesIdleTimeout: Boolean = false
 )
 
 /**
@@ -595,7 +597,7 @@ class AgentModelSlotStore(
                     apiKeyAlias = ALIAS_DIRECTOR_KEY,
                     maxConcurrency = 2,
                     rpmLimit = 30,
-                    timeoutSec = 120,
+                    timeoutSec = ModelTimeout.DEFAULT_SECONDS,
                     temperature = 0.2,
                     maxTokens = 8192
                 )
@@ -609,7 +611,7 @@ class AgentModelSlotStore(
                     apiKeyAlias = ALIAS_SCRIPT_KEY,
                     maxConcurrency = 2,
                     rpmLimit = 30,
-                    timeoutSec = 120,
+                    timeoutSec = ModelTimeout.DEFAULT_SECONDS,
                     temperature = llmCfg.temperature.toDouble().coerceIn(0.0, 1.5),
                     maxTokens = 8192
                 )
@@ -624,7 +626,7 @@ class AgentModelSlotStore(
                     maxConcurrency = imageCfg.effectiveMaxConcurrency(),
                     maxConsecutiveFailures = imageCfg.effectiveMaxConsecutiveFailures(),
                     rpmLimit = 20,
-                    timeoutSec = 120
+                    timeoutSec = ModelTimeout.DEFAULT_SECONDS
                 )
 
                 val visionProfile = buildDefaultVisionProfile(llmCfg.baseUrl, llmCfg.modelName)
@@ -791,7 +793,8 @@ class AgentModelSlotStore(
                 modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
                 apiKey = resolvedKey,
                 temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f),
-                providerKindId = scriptProfile.providerKind.name
+                providerKindId = scriptProfile.providerKind.name,
+                timeoutSec = scriptProfile.timeoutSec
             )
             AgentExecutionConfig(script, image = null, scriptProfile = scriptProfile)
         }
@@ -821,7 +824,8 @@ class AgentModelSlotStore(
                 modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
                 apiKey = resolvedKey,
                 temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f),
-                providerKindId = scriptProfile.providerKind.name
+                providerKindId = scriptProfile.providerKind.name,
+                timeoutSec = scriptProfile.timeoutSec
             )
         }
 
@@ -866,6 +870,7 @@ class AgentModelSlotStore(
                 maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
                 rpmBucketKey = imageProfile.id.trim(),
                 rpmLimit = imageProfile.rpmLimit,
+                timeoutSec = imageProfile.timeoutSec,
                 maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
                     ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
                     ?: existingImg.effectiveMaxConsecutiveFailures()
@@ -965,7 +970,7 @@ class AgentModelSlotStore(
             apiKeyAlias = ALIAS_VISION_KEY,
             maxConcurrency = 2,
             rpmLimit = 20,
-            timeoutSec = 90,
+            timeoutSec = ModelTimeout.DEFAULT_SECONDS,
             temperature = 0.1,
             maxTokens = 2048
         )
@@ -980,7 +985,15 @@ class AgentModelSlotStore(
             if (raw.isEmpty()) {
                 PersistedAgentModelStore()
             } else {
-                json.decodeFromString(PersistedAgentModelStore.serializer(), raw)
+                val saved = json.decodeFromString(PersistedAgentModelStore.serializer(), raw)
+                // Old versions serialized 120 even when the user never edited the default.
+                // A separate marker keeps the existing slot bootstrap version independent.
+                if (saved.usesIdleTimeout) saved else saved.copy(
+                    registry = saved.registry.copy(profiles = saved.registry.profiles.map { profile ->
+                        if (profile.timeoutSec == 120) profile.copy(timeoutSec = ModelTimeout.DEFAULT_SECONDS) else profile
+                    }),
+                    usesIdleTimeout = true
+                )
             }
         } catch (_: Exception) {
             quarantineCorruptedFile(registryFile)
@@ -991,7 +1004,7 @@ class AgentModelSlotStore(
 
     private fun writePersistedStoreAtomically(store: PersistedAgentModelStore) {
         filesDir.mkdirs()
-        val encoded = json.encodeToString(PersistedAgentModelStore.serializer(), store)
+        val encoded = json.encodeToString(PersistedAgentModelStore.serializer(), store.copy(usesIdleTimeout = true))
         writeFileAtomically(registryFile, encoded)
     }
 

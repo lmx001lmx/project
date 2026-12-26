@@ -74,6 +74,7 @@ import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ModelTimeout
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Job
@@ -114,7 +115,7 @@ internal fun AgentModelProfileEditorDialog(
 
     var maxConcurrencyText by rememberSaveable(editorId) { mutableStateOf((seed?.maxConcurrency ?: 2).toString()) }
     var rpmLimitText by rememberSaveable(editorId) { mutableStateOf((seed?.rpmLimit ?: 30).toString()) }
-    var timeoutSecText by rememberSaveable(editorId) { mutableStateOf((seed?.timeoutSec ?: 120).toString()) }
+    var timeoutSecText by rememberSaveable(editorId) { mutableStateOf((seed?.timeoutSec ?: ModelTimeout.DEFAULT_SECONDS).toString()) }
     var temperatureText by rememberSaveable(editorId) { mutableStateOf((seed?.temperature ?: 0.2).toString()) }
     var maxTokensText by rememberSaveable(editorId) {
         mutableStateOf((seed?.maxTokens ?: 8192).takeIf { it > 0 }?.toString().orEmpty())
@@ -183,7 +184,7 @@ internal fun AgentModelProfileEditorDialog(
     val parsedRpm = rpmLimitText.trim().toIntOrNull()
     val isRpmOutOfRange = parsedRpm == null || parsedRpm !in 1..600
     val parsedTimeout = timeoutSecText.trim().toIntOrNull()
-    val isTimeoutOutOfRange = parsedTimeout == null || parsedTimeout !in 15..600
+    val isTimeoutOutOfRange = parsedTimeout == null || parsedTimeout !in ModelTimeout.IDLE_SECONDS
     val parsedTemp = temperatureText.trim().toDoubleOrNull()
     val isTempOutOfRange = parsedTemp == null || parsedTemp !in 0.0..2.0
     val parsedMaxTokens = maxTokensText.trim().toIntOrNull()
@@ -653,7 +654,8 @@ internal fun AgentModelProfileEditorDialog(
                                 OutlinedTextField(
                                     value = timeoutSecText,
                                     onValueChange = { timeoutSecText = it },
-                                    label = { Text("超时秒数 (15-600)") },
+                                    label = { Text("读取超时（秒）") },
+                                    supportingText = { Text("${ModelTimeout.IDLE_SECONDS.first}–${ModelTimeout.IDLE_SECONDS.last} 秒无数据时断开") },
                                     singleLine = true,
                                     isError = isTimeoutOutOfRange,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -869,7 +871,7 @@ internal fun AgentModelProfileEditorDialog(
                                 apiKeyAlias = finalAlias,
                                 maxConcurrency = (parsedConcurrency ?: 2).coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
                                 rpmLimit = (parsedRpm ?: 30).coerceIn(1, 600),
-                                timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
+                                timeoutSec = (parsedTimeout ?: ModelTimeout.DEFAULT_SECONDS).coerceIn(ModelTimeout.IDLE_SECONDS),
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
                                 maxTokens = parsedMaxTokens?.takeIf { it > 0 } ?: 0,
                                 thinkingEnabled = thinkingEnabled,

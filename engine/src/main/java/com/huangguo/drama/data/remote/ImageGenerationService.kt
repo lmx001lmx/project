@@ -1061,7 +1061,8 @@ class ImageGenerationService(
     private suspend fun postMultipartForResult(
         url: String,
         headers: Map<String, String>,
-        body: MultipartBody
+        body: MultipartBody,
+        timeoutSec: Int
     ): HttpCallResult = withContext(Dispatchers.IO) {
         val request = try {
             Request.Builder()
@@ -1076,7 +1077,7 @@ class ImageGenerationService(
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容 multipart 接口地址或鉴权头无效")
         }
-        support.executeCancellable(request) { resp ->
+        support.executeCancellable(request, timeoutSec = timeoutSec) { resp ->
             val raw = resp.body?.boundedText().orEmpty()
             val bodyText = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *SecretRedactor.credentials(headers))
             HttpCallResult(
@@ -1106,7 +1107,7 @@ class ImageGenerationService(
         retryBudget = retryBudget,
         baseBackoffMs = DASH_POLL_INTERVAL_MS
     ) {
-        postMultipartForResult(url, headers, body)
+        postMultipartForResult(url, headers, body, config.timeoutSec)
     }
 
     private suspend fun generateViaOpenAiCompatEdit(
@@ -1511,7 +1512,7 @@ class ImageGenerationService(
             retryBudget = submitBudget,
             baseBackoffMs = DASH_POLL_INTERVAL_MS
         ) {
-            support.postJson(submitEndpoint, body, submitHeaders)
+            support.postJson(submitEndpoint, body, submitHeaders, timeoutSec = config.timeoutSec)
         }
         var submitResp = try {
             postDashSubmit(buildDashBody(includeMultiRefImages = true))
@@ -1641,7 +1642,7 @@ class ImageGenerationService(
                 retryBudget = submitBudget,
                 baseBackoffMs = DASH_POLL_INTERVAL_MS
             ) {
-                support.postJson(submitEndpoint, bodyJson, submitHeaders)
+                support.postJson(submitEndpoint, bodyJson, submitHeaders, timeoutSec = config.timeoutSec)
             }
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "通义万相局部重绘接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
@@ -1787,7 +1788,7 @@ class ImageGenerationService(
         retryBudget = retryBudget,
         baseBackoffMs = DASH_POLL_INTERVAL_MS
     ) {
-        support.postJson(endpoint, bodyJson, headers)
+        support.postJson(endpoint, bodyJson, headers, timeoutSec = config.timeoutSec)
     }
 
     private suspend fun getDashScopePollWithRateLimitRetry(

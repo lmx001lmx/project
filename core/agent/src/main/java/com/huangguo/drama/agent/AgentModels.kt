@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.domain.model.ModelTimeout
 import kotlinx.serialization.Serializable
 
 fun Double.safeCny(): Double = if (isFinite() && this >= 0.0) this else 0.0
@@ -101,7 +102,7 @@ data class AgentModelProfile(
     val apiKeyAlias: String,
     val maxConcurrency: Int = 2,
     val rpmLimit: Int = 30,
-    val timeoutSec: Int = 120,
+    val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS,
     val temperature: Double = 0.2,
     val maxTokens: Int = 8192,
     val thinkingEnabled: Boolean = false,

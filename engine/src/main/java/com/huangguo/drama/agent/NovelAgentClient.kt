@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.data.remote.SecretRedactor
 import com.huangguo.drama.data.remote.forModelSubmissions
+import com.huangguo.drama.data.remote.withModelTimeouts
+import com.huangguo.drama.data.remote.modelFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -769,16 +771,7 @@ class NovelAgentClient(
         rpmBucketKey: String = "",
         rpmLimit: Int = 0
     ): String = withContext(Dispatchers.IO) {
-        val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
-        val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
-            submissionClient
-        } else {
-            submissionClient.newBuilder()
-                .readTimeout(effectiveTimeout, TimeUnit.SECONDS)
-                .writeTimeout(effectiveTimeout, TimeUnit.SECONDS)
-                .callTimeout(effectiveTimeout + 30L, TimeUnit.SECONDS)
-                .build()
-        }
+        val client = submissionClient.withModelTimeouts(timeoutSec, streaming = false)
 
         val submission = currentCoroutineContext()[ModelSubmission]
         val credentials = SecretRedactor.credentials(headers)
@@ -848,7 +841,7 @@ class NovelAgentClient(
                     delay(computeBackoffDelayMs(attempt, null))
                     continue
                 }
-                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.modelFailure().message.orEmpty(), *credentials))
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
@@ -918,16 +911,7 @@ class NovelAgentClient(
         rpmBucketKey: String = "",
         rpmLimit: Int = 0
     ): AgentLlmTurnResult = withContext(Dispatchers.IO) {
-        val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
-        val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
-            submissionClient
-        } else {
-            submissionClient.newBuilder()
-                .readTimeout(effectiveTimeout, TimeUnit.SECONDS)
-                .writeTimeout(effectiveTimeout, TimeUnit.SECONDS)
-                .callTimeout(effectiveTimeout + 30L, TimeUnit.SECONDS)
-                .build()
-        }
+        val client = submissionClient.withModelTimeouts(timeoutSec, streaming = true)
 
         val submission = currentCoroutineContext()[ModelSubmission]
         val credentials = SecretRedactor.credentials(headers)
@@ -1020,7 +1004,7 @@ class NovelAgentClient(
                     delay(computeBackoffDelayMs(attempt, null))
                     continue
                 }
-                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.modelFailure().message.orEmpty(), *credentials))
             }
         }
         throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
@@ -1075,7 +1059,8 @@ class NovelAgentClient(
                 }
                 if (!trimmed.startsWith("data:")) continue
                 val data = trimmed.removePrefix("data:").trim()
-                if (data.isEmpty() || data == "[DONE]") continue
+                if (data == "[DONE]") break
+                if (data.isEmpty()) continue
                 val root = try {
                     json.parseToJsonElement(data).asJsonObjectOrNull()
                 } catch (_: Exception) {
@@ -1176,7 +1161,8 @@ class NovelAgentClient(
                 }
                 if (!trimmed.startsWith("data:")) continue
                 val data = trimmed.removePrefix("data:").trim()
-                if (data.isEmpty() || data == "[DONE]") continue
+                if (data == "[DONE]") break
+                if (data.isEmpty()) continue
                 val root = try {
                     json.parseToJsonElement(data).asJsonObjectOrNull()
                 } catch (_: Exception) {
@@ -1188,6 +1174,7 @@ class NovelAgentClient(
                 if (root == null) continue
                 sawAnyEvent = true
                 when (root["type"].asStringOrNull()?.lowercase(Locale.ROOT)) {
+                    "message_stop" -> break
                     "content_block_start" -> {
                         val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: blocks.size
                         val cb = root["content_block"].asJsonObjectOrNull() ?: continue
@@ -1331,7 +1318,8 @@ class NovelAgentClient(
                 if (line.startsWith("event:")) { currentEvent = line.substringAfter(':').trim(); continue }
                 if (!line.startsWith("data:")) continue
                 val data = line.substringAfter(':').trim()
-                if (data.isEmpty() || data == "[DONE]") continue
+                if (data == "[DONE]") break
+                if (data.isEmpty()) continue
                 val root = json.parseToJsonElement(data) as? JsonObject
                     ?: throw IOException("Gemini SSE 数据帧无效")
                 extractSseErrorDetail(currentEvent, data, root)?.let { throw IOException(it) }

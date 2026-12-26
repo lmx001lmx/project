@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.domain.model.ModelTimeout
 import java.net.URI
 import java.util.Locale
 
@@ -233,7 +234,7 @@ object AgentProviderCatalog {
             apiKeyAlias = group.apiKeyAlias,
             maxConcurrency = baseProfile?.maxConcurrency ?: 2,
             rpmLimit = baseProfile?.rpmLimit ?: 30,
-            timeoutSec = baseProfile?.timeoutSec ?: 120,
+            timeoutSec = baseProfile?.timeoutSec ?: ModelTimeout.DEFAULT_SECONDS,
             temperature = baseProfile?.temperature ?: 0.2,
             maxTokens = baseProfile?.maxTokens ?: 8192
         )

@@ -38,6 +38,14 @@ enum class ImageProviderType(
         get() = this != LOCAL_KEYFRAME && this != COMFYUI
 }
 
+/** Profiles set the idle limit. Each transport has its own total deadline. */
+object ModelTimeout {
+    const val DEFAULT_SECONDS = 300
+    val IDLE_SECONDS = 15..1800
+    const val STREAM_SECONDS = 1800
+    const val REQUEST_SECONDS = 600
+}
+
 @Serializable
 data class ImageModelConfig(
     val providerType: ImageProviderType = ImageProviderType.LOCAL_KEYFRAME,
@@ -59,7 +67,8 @@ data class ImageModelConfig(
     val maxConsecutiveFailures: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
     // Supplied by the active slot. Never persist its identity in legacy settings or backups.
     @kotlinx.serialization.Transient val rpmBucketKey: String = "",
-    @kotlinx.serialization.Transient val rpmLimit: Int = 0
+    @kotlinx.serialization.Transient val rpmLimit: Int = 0,
+    @kotlinx.serialization.Transient val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
@@ -139,7 +148,8 @@ data class LlmModelConfig(
     val modelName: String = "deepseek-chat",
     val apiKey: String = "",
     val temperature: Float = 0.8f,
-    val providerKindId: String = ""
+    val providerKindId: String = "",
+    @kotlinx.serialization.Transient val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS
 )
 
 @Serializable

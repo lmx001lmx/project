@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.agent.ScriptChatProtocol
+import com.huangguo.drama.domain.model.ModelTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -207,6 +208,27 @@ internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T {
     }
 }
 
+/** Derive from the guarded client so redirects, the connection pool and POST replay policy survive. */
+internal fun OkHttpClient.withModelTimeouts(timeoutSec: Int, streaming: Boolean): OkHttpClient {
+    val idle = timeoutSec.coerceIn(ModelTimeout.IDLE_SECONDS).toLong()
+    val total = if (streaming) ModelTimeout.STREAM_SECONDS.toLong()
+        else maxOf(ModelTimeout.REQUEST_SECONDS.toLong(), idle + 30)
+    return newBuilder()
+        .readTimeout(idle, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(total, TimeUnit.SECONDS)
+        .build()
+}
+
+internal fun IOException.modelFailure(): IOException = when {
+    this is java.net.SocketTimeoutException -> java.net.SocketTimeoutException("模型连接或读写超时 (timeout)，请检查网络和模型的读取超时设置")
+    this is java.io.InterruptedIOException && message == "timeout" ->
+        java.io.InterruptedIOException("模型请求总时长超限 (timeout)，请缩短单次生成内容")
+    this is java.io.EOFException || message?.contains("unexpected end of stream", ignoreCase = true) == true ->
+        IOException("模型响应中途断开 (unexpected end of stream)，请检查网络或中转服务")
+    else -> this
+}
+
 fun OkHttpClient.forModelSubmissions(): OkHttpClient = newBuilder()
     .sameOriginRedirects()
     .retryOnConnectionFailure(false)
@@ -291,180 +313,179 @@ class HttpAdapterSupport(
         url: String,
         bodyJson: String,
         headers: Map<String, String> = emptyMap(),
-        sameOriginOnly: Boolean = true
-    ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly)
+        sameOriginOnly: Boolean = true,
+        timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS
+    ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly, timeoutSec)
 
     internal suspend fun postJsonSseAssembled(
         url: String,
         bodyJson: String,
         headers: Map<String, String> = emptyMap(),
         protocol: ScriptChatProtocol,
+        timeoutSec: Int,
         sameOriginOnly: Boolean = true
     ): HttpCallResult = withContext(Dispatchers.IO) {
         val parsedBody = JsonPathExtractor.parseOrNull(bodyJson) as? JsonObject
-            ?: return@withContext postJson(url, bodyJson, headers, sameOriginOnly)
+            ?: return@withContext postJson(url, bodyJson, headers, sameOriginOnly, timeoutSec)
         val streamBody = JsonObject(parsedBody + ("stream" to JsonPrimitive(true))).toString()
         val credentials = SecretRedactor.credentials(headers)
-        val submission = coroutineContext[ModelSubmission]
         val job = coroutineContext[Job]
-        var receivedDelta = false
-        try {
-            withRedactedErrors(*credentials) {
-                val builder = requestBuilder(url, sameOriginOnly)
-                    .post(streamBody.toRequestBody(jsonMediaType))
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream, application/json")
-                headers.forEach { (key, value) ->
-                    if (key.isNotBlank()) builder.header(key.trim(), value.trim())
+        withRedactedErrors(*credentials) {
+            val builder = requestBuilder(url, sameOriginOnly)
+                .post(streamBody.toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream, application/json")
+            headers.forEach { (key, value) ->
+                if (key.isNotBlank()) builder.header(key.trim(), value.trim())
+            }
+            executeCancellable(builder.build(), timeoutSec = timeoutSec, streaming = true) { resp ->
+                if (!resp.isSuccessful) {
+                    val raw = resp.body?.boundedText().orEmpty()
+                    val body = SecretRedactor.redactKnown(raw, *credentials)
+                    return@executeCancellable HttpCallResult(
+                        code = resp.code,
+                        isSuccessful = false,
+                        body = body,
+                        parsedJson = JsonPathExtractor.parseOrNull(body),
+                        retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                    )
                 }
-                executeCancellable(builder.build()) { resp ->
-                    if (!resp.isSuccessful) {
-                        val raw = resp.body?.boundedText().orEmpty()
-                        val body = SecretRedactor.redactKnown(raw, *credentials)
-                        return@executeCancellable HttpCallResult(
-                            code = resp.code,
-                            isSuccessful = false,
-                            body = body,
-                            parsedJson = JsonPathExtractor.parseOrNull(body),
-                            retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
-                        )
-                    }
-                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                    if (!contentType.contains("text/event-stream")) {
-                        val raw = resp.body?.boundedText().orEmpty()
-                        return@executeCancellable HttpCallResult(
-                            code = resp.code,
-                            isSuccessful = true,
-                            body = raw,
-                            parsedJson = JsonPathExtractor.parseOrNull(raw),
-                            retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
-                        )
-                    }
-                    val stream = resp.body?.byteStream() ?: throw IOException("SSE 响应体为空")
-                    val assembled = StringBuilder()
-                    var currentEvent = ""
-                    var sseErrorResult: HttpCallResult? = null
-                    BoundedSseReader(stream).use { reader ->
-                        while (true) {
-                            if (job?.isActive == false) throw CancellationException("SSE stream cancelled")
-                            val line = reader.readLine() ?: break
-                            val trimmed = line.trim()
-                            if (trimmed.isEmpty()) {
-                                currentEvent = ""
-                                continue
-                            }
-                            if (trimmed.startsWith("event:")) {
-                                currentEvent = trimmed.removePrefix("event:").trim()
-                                continue
-                            }
-                            if (!trimmed.startsWith("data:")) continue
-                            val data = trimmed.removePrefix("data:").trim()
-                            if (data.isEmpty() || data == "[DONE]") continue
-                            val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject
-                            val isErrorEvent = currentEvent.equals("error", ignoreCase = true) ||
-                                (obj != null && (
-                                    (obj["type"] as? JsonPrimitive)?.contentOrNull.equals("error", ignoreCase = true) ||
-                                        when (val err = obj["error"]) {
-                                            null, is JsonNull -> false
-                                            is JsonPrimitive -> {
-                                                val c = err.contentOrNull.orEmpty()
-                                                c.isNotBlank() && !c.equals("false", ignoreCase = true)
-                                            }
-                                            is JsonObject -> err.isNotEmpty()
-                                            is JsonArray -> err.isNotEmpty()
-                                        }
-                                    ))
-                            if (isErrorEvent) {
-                                val redacted = SecretRedactor.redactKnown(data, *credentials)
-                                val errJson = JsonPathExtractor.parseOrNull(redacted)
-                                    ?: buildJsonObject { put("message", redacted.take(300)) }
-                                sseErrorResult = HttpCallResult(
-                                    code = resp.code,
-                                    isSuccessful = false,
-                                    body = redacted,
-                                    parsedJson = errJson,
-                                    retryAfterMs = null
-                                )
-                                break
-                            }
-                            if (obj == null) continue
-                            val delta = when (protocol) {
-                                ScriptChatProtocol.ANTHROPIC -> {
-                                    when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase()) {
-                                        "content_block_delta" -> {
-                                            val d = obj["delta"] as? JsonObject
-                                            if ((d?.get("type") as? JsonPrimitive)?.contentOrNull == "text_delta") {
-                                                (d["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                            } else ""
-                                        }
-                                        "content_block_start" -> {
-                                            val cb = obj["content_block"] as? JsonObject
-                                            if ((cb?.get("type") as? JsonPrimitive)?.contentOrNull == "text") {
-                                                (cb["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                            } else ""
-                                        }
-                                        else -> ""
-                                    }
-                                }
-                                else -> {
-                                    val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
-                                    val d = (first?.get("delta") as? JsonObject) ?: (first?.get("message") as? JsonObject)
-                                    (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                }
-                            }
-                            if (delta.isNotEmpty()) {
-                                receivedDelta = true
-                                assembled.append(delta)
-                            }
-                        }
-                    }
-                    sseErrorResult?.let { return@executeCancellable it }
-                    if (!receivedDelta) {
-                        val emptyMsg = "SSE 流未返回有效文本内容"
-                        return@executeCancellable HttpCallResult(
-                            code = resp.code,
-                            isSuccessful = false,
-                            body = emptyMsg,
-                            parsedJson = buildJsonObject { put("message", emptyMsg) },
-                            retryAfterMs = null
-                        )
-                    }
-                    val syntheticJson = when (protocol) {
-                        ScriptChatProtocol.ANTHROPIC -> buildJsonObject {
-                            put("content", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("type", "text")
-                                    put("text", assembled.toString())
-                                })
-                            })
-                        }
-                        else -> buildJsonObject {
-                            put("choices", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("message", buildJsonObject {
-                                        put("role", "assistant")
-                                        put("content", assembled.toString())
-                                    })
-                                })
-                            })
-                        }
-                    }
-                    HttpCallResult(
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if (!contentType.contains("text/event-stream")) {
+                    val raw = resp.body?.boundedText().orEmpty()
+                    return@executeCancellable HttpCallResult(
                         code = resp.code,
                         isSuccessful = true,
-                        body = syntheticJson.toString(),
-                        parsedJson = syntheticJson,
+                        body = raw,
+                        parsedJson = JsonPathExtractor.parseOrNull(raw),
+                        retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                    )
+                }
+                val stream = resp.body?.byteStream() ?: throw IOException("SSE 响应体为空")
+                val assembled = StringBuilder()
+                var currentEvent = ""
+                var finishReason = ""
+                var sseErrorResult: HttpCallResult? = null
+                BoundedSseReader(stream).use { reader ->
+                    while (true) {
+                        if (job?.isActive == false) throw CancellationException("SSE stream cancelled")
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.isEmpty()) {
+                            currentEvent = ""
+                            continue
+                        }
+                        if (trimmed.startsWith("event:")) {
+                            currentEvent = trimmed.removePrefix("event:").trim()
+                            continue
+                        }
+                        if (!trimmed.startsWith("data:")) continue
+                        val data = trimmed.removePrefix("data:").trim()
+                        if (data == "[DONE]") break
+                        if (data.isEmpty()) continue
+                        val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject
+                        val isErrorEvent = currentEvent.equals("error", ignoreCase = true) ||
+                            (obj != null && (
+                                (obj["type"] as? JsonPrimitive)?.contentOrNull.equals("error", ignoreCase = true) ||
+                                    when (val err = obj["error"]) {
+                                        null, is JsonNull -> false
+                                        is JsonPrimitive -> {
+                                            val c = err.contentOrNull.orEmpty()
+                                            c.isNotBlank() && !c.equals("false", ignoreCase = true)
+                                        }
+                                        is JsonObject -> err.isNotEmpty()
+                                        is JsonArray -> err.isNotEmpty()
+                                    }
+                                ))
+                        if (isErrorEvent) {
+                            val redacted = SecretRedactor.redactKnown(data, *credentials)
+                            val errJson = JsonPathExtractor.parseOrNull(redacted)
+                                ?: buildJsonObject { put("message", redacted.take(300)) }
+                            sseErrorResult = HttpCallResult(
+                                code = resp.code,
+                                isSuccessful = false,
+                                body = redacted,
+                                parsedJson = errJson,
+                                retryAfterMs = null
+                            )
+                            break
+                        }
+                        if (obj == null) continue
+                        val delta = when (protocol) {
+                            ScriptChatProtocol.ANTHROPIC -> {
+                                when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase()) {
+                                    "message_stop" -> break
+                                    "message_delta" -> {
+                                        val reason = (obj["delta"] as? JsonObject)?.get("stop_reason") as? JsonPrimitive
+                                        reason?.contentOrNull?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                                        ""
+                                    }
+                                    "content_block_delta" -> {
+                                        val d = obj["delta"] as? JsonObject
+                                        if ((d?.get("type") as? JsonPrimitive)?.contentOrNull == "text_delta") {
+                                            (d["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                        } else ""
+                                    }
+                                    "content_block_start" -> {
+                                        val cb = obj["content_block"] as? JsonObject
+                                        if ((cb?.get("type") as? JsonPrimitive)?.contentOrNull == "text") {
+                                            (cb["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                        } else ""
+                                    }
+                                    else -> ""
+                                }
+                            }
+                            else -> {
+                                val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+                                val reason = first?.get("finish_reason") as? JsonPrimitive
+                                reason?.contentOrNull?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                                val d = (first?.get("delta") as? JsonObject) ?: (first?.get("message") as? JsonObject)
+                                (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            }
+                        }
+                        assembled.append(delta)
+                    }
+                }
+                sseErrorResult?.let { return@executeCancellable it }
+                if (assembled.isEmpty()) {
+                    val emptyMsg = "SSE 流未返回有效文本内容"
+                    return@executeCancellable HttpCallResult(
+                        code = resp.code,
+                        isSuccessful = false,
+                        body = emptyMsg,
+                        parsedJson = buildJsonObject { put("message", emptyMsg) },
                         retryAfterMs = null
                     )
                 }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ioe: IOException) {
-            if (ioe !is StreamSizeLimitException && !receivedDelta && submission?.unresolved != true) {
-                postJson(url, bodyJson, headers, sameOriginOnly)
-            } else {
-                throw ioe
+                val syntheticJson = when (protocol) {
+                    ScriptChatProtocol.ANTHROPIC -> buildJsonObject {
+                        if (finishReason.isNotBlank()) put("stop_reason", finishReason)
+                        put("content", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", assembled.toString())
+                            })
+                        })
+                    }
+                    else -> buildJsonObject {
+                        put("choices", buildJsonArray {
+                            add(buildJsonObject {
+                                if (finishReason.isNotBlank()) put("finish_reason", finishReason)
+                                put("message", buildJsonObject {
+                                    put("role", "assistant")
+                                    put("content", assembled.toString())
+                                })
+                            })
+                        })
+                    }
+                }
+                HttpCallResult(
+                    code = resp.code,
+                    isSuccessful = true,
+                    body = syntheticJson.toString(),
+                    parsedJson = syntheticJson,
+                    retryAfterMs = null
+                )
             }
         }
     }
@@ -477,18 +498,26 @@ class HttpAdapterSupport(
 
     internal suspend fun <T> executeCancellable(
         request: Request,
-        client: OkHttpClient = if (request.method == "POST") submissionClient else httpClient,
+        client: OkHttpClient? = null,
+        timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS,
+        streaming: Boolean = false,
         block: (Response) -> T
     ): T {
-        val call = client.newCall(request)
+        val isModelPost = request.method == "POST" && client == null
+        val transport = client ?: if (isModelPost) submissionClient.withModelTimeouts(timeoutSec, streaming) else httpClient
+        val call = transport.newCall(request)
         val submission = if (request.method == "POST") coroutineContext[ModelSubmission] else null
         submission?.begin(request)
-        return call.readCancellable { response ->
-            if (request.method == "POST" && response.request.method != "POST") {
-                throw IOException("模型请求被重定向为非提交请求，已停止重试")
+        return try {
+            call.readCancellable { response ->
+                if (request.method == "POST" && response.request.method != "POST") {
+                    throw IOException("模型请求被重定向为非提交请求，已停止重试")
+                }
+                submission?.received(response.code)
+                block(response)
             }
-            submission?.received(response.code)
-            block(response)
+        } catch (error: IOException) {
+            throw if (isModelPost) error.modelFailure() else error
         }
     }
 
@@ -504,7 +533,8 @@ class HttpAdapterSupport(
         url: String,
         headers: Map<String, String>,
         bodyJson: String?,
-        sameOriginOnly: Boolean
+        sameOriginOnly: Boolean,
+        timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS
     ): HttpCallResult =
         withContext(Dispatchers.IO) {
             val credentials = SecretRedactor.credentials(headers)
@@ -516,7 +546,7 @@ class HttpAdapterSupport(
                 headers.forEach { (key, value) ->
                     if (key.isNotBlank()) builder.header(key.trim(), value.trim())
                 }
-                executeCancellable(builder.build()) { resp ->
+                executeCancellable(builder.build(), timeoutSec = timeoutSec) { resp ->
                     val raw = resp.body?.boundedText().orEmpty()
                     val body = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *credentials)
                     HttpCallResult(
@@ -553,6 +583,7 @@ class HttpAdapterSupport(
             "detail"
         )
         val rawMessage = when {
+            result.code == 504 || result.code == 524 -> "HTTP ${result.code} 网关等待上游服务超时，请检查中转服务或模型服务端。${fromJson.take(240)}"
             fromJson.isNotBlank() -> "HTTP ${result.code}: $fromJson"
             result.body.isNotBlank() -> "HTTP ${result.code}: ${redactSensitiveText(result.body).take(240)}"
             else -> "HTTP ${result.code}"

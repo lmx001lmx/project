@@ -137,7 +137,7 @@ class ComfyUiImageClient(
                 circuitBreaker = circuitBreaker,
                 retryBudget = PaidRetryBudget(config.effectiveMaxRetries())
             ) {
-                support.postJson("$base/prompt", payload, headers, sameOriginOnly = true)
+                support.postJson("$base/prompt", payload, headers, sameOriginOnly = true, timeoutSec = config.timeoutSec)
             }
             if (!submitResp.isSuccessful) {
                 val errDetail = extractComfyError(submitResp)
