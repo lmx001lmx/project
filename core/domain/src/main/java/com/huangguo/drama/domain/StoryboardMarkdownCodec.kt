@@ -152,12 +152,8 @@ object StoryboardMarkdownCodec {
                             ?: "-"
                         val moodCell = shot.emotionMood.trim().ifBlank { "-" }
                         val visualCell = escapeCell(shot.visualPrompt)
-                        val narrationCell = shot.narration.trim().ifBlank { "-" }.let {
-                            if (it == "-") "-" else escapeCell(it)
-                        }
-                        val dialogueCell = shot.dialogue.trim().ifBlank { "-" }.let {
-                            if (it == "-") "-" else escapeCell(it)
-                        }
+                        val narrationCell = escapeScriptText(shot.narration)
+                        val dialogueCell = escapeScriptText(shot.dialogue)
                         appendLine(
                             "| $shotNumCell | ${escapeCell(scaleCell)} | ${escapeCell(charCell)} | " +
                                 "${escapeCell(sceneCell)} | ${escapeCell(moodCell)} | $visualCell | " +
@@ -620,8 +616,8 @@ object StoryboardMarkdownCodec {
         }
         val sceneName = normalizeOptionalCell(unescapeCell(cells[3]))
         val emotionMood = normalizeOptionalCell(unescapeCell(cells[4]))
-        val narration = normalizeOptionalCell(unescapeCell(cells[6]))
-        val dialogue = normalizeOptionalCell(unescapeCell(cells[7]))
+        val narration = readScriptText(cells[6])
+        val dialogue = readScriptText(cells[7])
 
         return ParsedMarkdownShotRow(
             shotId = shotId,
@@ -703,6 +699,32 @@ object StoryboardMarkdownCodec {
         if (escaped) current.append('\\')
         if (current.isNotEmpty()) cells.add(current.toString().trim())
         return cells
+    }
+
+    // Mark escaped cells so legacy Markdown keeps its placeholder and entity semantics.
+    private const val EXACT_TEXT = "<!--exact-->"
+    private fun escapeScriptText(raw: String): String {
+        if (raw.isEmpty()) return "-"
+        val first = raw.indexOfFirst { !it.isWhitespace() }
+        val last = raw.indexOfLast { !it.isWhitespace() }
+        val placeholder = raw in EMPTY_PLACEHOLDERS
+        val encoded = buildString {
+            raw.forEachIndexed { index, c ->
+                if (index < first || index > last || c == '\r' || c == '<' || c == '&' || (placeholder && index == 0)) {
+                    append("&#${c.code};")
+                } else append(c)
+            }
+        }
+        return escapeCell(encoded) + if (encoded == raw) "" else EXACT_TEXT
+    }
+
+    private fun readScriptText(cell: String): String {
+        val text = normalizeOptionalCell(unescapeCell(cell))
+        if (!cell.endsWith(EXACT_TEXT)) return text
+        return NAME_ENTITY.replace(text) { match ->
+            val code = match.groupValues[1].toInt()
+            if (code <= Char.MAX_VALUE.code) code.toChar().toString() else match.value
+        }
     }
 
     private fun escapeCell(raw: String): String {

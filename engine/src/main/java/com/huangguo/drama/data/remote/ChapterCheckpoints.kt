@@ -30,11 +30,37 @@ data class ChapterResponse(
     val split: SplitNovelBundle? = null
 )
 
+private class ConfirmedRequest(val digest: String) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ConfirmedRequest>
+}
+
+class ChangedChapterRequest internal constructor(private val digest: String, position: String, count: Int) :
+    IllegalArgumentException("$position 起的输入与已付费断点不同，还有 $count 个旧响应未复用。继续将重新请求不匹配的片段，可能再次计费。") {
+    suspend fun <T> confirm(work: suspend () -> T): T = withContext(ConfirmedRequest(digest)) { work() }
+}
+
 class ChapterCheckpoint(
     val responses: MutableMap<String, ChapterResponse>,
     private val onPersist: (suspend () -> Unit)? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ChapterCheckpoint>
+
+    // Chunks run in order. A cache miss before all previous responses have
+    // been consumed can replay an already paid step with different inputs.
+    private val pending = responses.keys.toMutableSet()
+
+    internal suspend fun lookup(digest: String, position: String?): ChapterResponse? {
+        val confirmed = coroutineContext[ConfirmedRequest]?.digest == digest
+        return synchronized(responses) {
+            val cached = responses[digest]
+            if (cached != null) pending.remove(digest)
+            else if (position != null && pending.isNotEmpty()) {
+                if (!confirmed) throw ChangedChapterRequest(digest, position, pending.size)
+                pending.clear()
+            }
+            cached
+        }
+    }
 
     suspend fun record(requestKey: String, response: ChapterResponse) {
         synchronized(responses) {
@@ -184,24 +210,14 @@ class ChapterCheckpoints {
         } catch (_: Exception) {
             throw BudgetExceededException("无法读取改编断点，已暂停重复付费请求，请检查存储后重试")
         }
-        val decoded = try {
+        // A real empty map has no paid responses. An unreadable map may be the only
+        // copy of a paid chunk. Keep it in place so a restart cannot turn it into a miss.
+        try {
             Json.decodeFromString<MutableMap<String, ChapterResponse>>(text)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            null
-        }
-        if (decoded != null && decoded.isNotEmpty()) return@withContext decoded
-        // Decodable text that holds no response cannot carry a paid result, so it must not block
-        // every retry behind a budget exception. Keep it as evidence and start a fresh run.
-        quarantine(source)
-        mutableMapOf()
-    }
-
-    private fun quarantine(source: File) {
-        runCatching {
-            val parent = source.parentFile ?: return@runCatching
-            source.renameTo(File(parent, "${source.name}.corrupt-${System.currentTimeMillis()}.bak"))
+            throw BudgetExceededException("改编断点损坏或版本不兼容，已保留文件并暂停付费请求。请恢复断点或使用本地无损草稿")
         }
     }
 

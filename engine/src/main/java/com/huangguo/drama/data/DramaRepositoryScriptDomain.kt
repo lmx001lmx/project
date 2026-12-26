@@ -383,6 +383,22 @@ class ChapterMusicRequired(
     val first: String, val second: String, val confirm: suspend (Boolean) -> Result<Episode>
 ) : IllegalStateException("两章使用不同配乐，请选择合章后保留的配乐")
 
+/** Only assign the inserted separator when both chapters were already verbatim. */
+internal fun joinChapterShots(
+    left: String, leftShots: List<StoryboardShot>, right: String, rightShots: List<StoryboardShot>, merged: String
+): List<StoryboardShot> {
+    val joined = leftShots + rightShots
+    if (leftShots.isEmpty() || rightShots.isEmpty() ||
+        NovelSourcePassage.verifiedRanges(left, leftShots) == null ||
+        NovelSourcePassage.verifiedRanges(right, rightShots) == null) return joined
+    val result = if (merged == "$left\n\n$right") {
+        val last = leftShots.last()
+        leftShots.dropLast(1) + last.copy(narration = last.narration + "\n\n") + rightShots
+    } else joined
+    require(NovelSourcePassage.verifiedRanges(merged, result) != null) { "合章后对白边界发生变化，请检查章节引号" }
+    return result
+}
+
 internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
     episodeId: String, expectedMusic: Pair<String, String>? = null, useNextMusic: Boolean = false,
     expectedEpisodes: Pair<Episode, Episode>? = null
@@ -435,7 +451,8 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
                 mergeEpisodeWithNextImpl(episodeId, leftMusic to rightMusic, useNext, current to next)
             }
         }
-        val combinedShots = (currentShots + nextShots).mapIndexed { index, shot ->
+        val joined = joinChapterShots(current.sourceNovelText, currentShots, next.sourceNovelText, nextShots, mergedSource)
+        val combinedShots = joined.mapIndexed { index, shot ->
             shot.copy(
                 episodeId = current.id,
                 shotIndex = index + 1,

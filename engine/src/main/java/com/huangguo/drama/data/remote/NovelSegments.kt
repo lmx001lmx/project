@@ -1,23 +1,12 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.NovelQuotes
+
 /** Keep offsets in the original string. Nested speech belongs to the outer speaker. */
 internal object NovelSegments {
-    private val pairs = mapOf('“' to '”', '「' to '」', '『' to '』', '‘' to '’', '"' to '"')
     private const val stops = "。！？；.!?;…"
 
-    fun quotes(text: String): List<IntRange> = buildList {
-        val stack = ArrayDeque<Char>()
-        var start = 0
-        text.forEachIndexed { i, c ->
-            if (stack.lastOrNull() == c) {
-                stack.removeLast()
-                if (stack.isEmpty()) add(start..i)
-            } else pairs[c]?.let { close ->
-                if (stack.isEmpty()) start = i
-                stack.addLast(close)
-            }
-        }
-    }
+    fun quotes(text: String): List<IntRange> = NovelQuotes.scan(text).ranges
 
     // Delimiters and inter-paragraph whitespace stay with their source slice.
     fun units(text: String, paragraphsOnly: Boolean = false): List<String> = buildList {

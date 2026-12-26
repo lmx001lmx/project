@@ -43,6 +43,7 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -294,10 +295,26 @@ class LlmScriptGenerator(
             if (rpmLimit > 0) {
                 ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
             }
-            if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
-                support.postJsonSseAssembled(endpoint, requestBody, headers, protocol, timeoutSec)
-            } else {
-                support.postJson(endpoint, requestBody, headers, timeoutSec = timeoutSec)
+            val submission = currentCoroutineContext()[ModelSubmission]
+            try {
+                val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                    support.postJsonSseAssembled(endpoint, requestBody, headers, protocol, timeoutSec)
+                } else {
+                    support.postJson(endpoint, requestBody, headers, timeoutSec = timeoutSec)
+                }
+                if (submission?.unresolved == true && response.code !in 200..299) {
+                    checkScriptResponse(response, protocol)
+                    throw BudgetExceededException("HTTP ${response.code}，编剧请求费用待核实，已停止自动重试")
+                }
+                response
+            } catch (error: java.io.IOException) {
+                if (error is java.net.ConnectException || error is java.net.UnknownHostException ||
+                    error is java.net.NoRouteToHostException) {
+                    submission?.connectionFailedBeforeSend()
+                } else if (submission?.unresolved == true) {
+                    throw BudgetExceededException("编剧请求中断，费用待核实，已停止自动重试：${error.message}")
+                }
+                throw error
             }
         }
         val send: suspend () -> HttpCallResult = {
@@ -306,7 +323,7 @@ class LlmScriptGenerator(
                 var resp = doPost()
                 var attempt = 0
                 while ((resp.code == 429 || resp.code == 503) && attempt < SCRIPT_MAX_RETRIES) {
-                    (resp.parsedJson as? JsonObject)?.let { checkScriptResponse(it, protocol) }
+                    checkScriptResponse(resp, protocol)
                     val submission = currentCoroutineContext()[ModelSubmission]
                     // An unresolved submission may already have been charged upstream; never replay it.
                     if (submission?.unresolved == true) break
@@ -903,6 +920,7 @@ class LlmScriptGenerator(
         var resolvedHookEnding = ""
         val chunkSynopses = mutableListOf<String>()
 
+        var sourceOffset = 0
         chunks.forEachIndexed { idx, chunkText ->
             val perChunkShotCount = targets[idx]
 
@@ -936,6 +954,9 @@ class LlmScriptGenerator(
                     chapterNumber = chapterNumber,
                     chapterTitle = "$chapterTitle（第${idx + 1}/${chunks.size}段）",
                     mode = mode,
+                    sourceOffset = sourceOffset,
+                    needsCreativeText = mode == ChapterScriptMode.CREATIVE && idx == chunks.lastIndex &&
+                        mergedShots.none { it.dialogue.isNotBlank() || it.narration.isNotBlank() },
                     chapterText = chunkText,
                     existingCharacters = accumulatedCharacters,
                     existingScenes = accumulatedScenes,
@@ -945,6 +966,7 @@ class LlmScriptGenerator(
                 )
             }
 
+            sourceOffset += chunkText.length
             chunkBundle.characters.forEach { ch ->
                 val existingIndex = CharacterNameMatcher.buildUniqueNameIndex(accumulatedCharacters)
                 val chKey = normalizeAssetKeyForMatch(ch.name)
@@ -1077,6 +1099,7 @@ class LlmScriptGenerator(
             val episodes = response.bundle.episodes
             require(episodes.size == expectedEpisodes) { "$action 应返回 $expectedEpisodes 章，实际返回 ${episodes.size} 章" }
             require(episodes.all { ep -> ep.shots.isNotEmpty() && ep.shots.all { shot ->
+                require(!isVisualRefusal(shot.visualPrompt)) { "画面描述中含模型拒绝说明，已停止写入" }
                 shot.visualPrompt.any { it.isLetterOrDigit() }
             } }) { "$action 返回空分镜或缺少有效画面描述" }
             require(!response.truncated || allowContinuation) { "$action 输出被截断，请减少单次生成量后重试" }
@@ -1084,7 +1107,13 @@ class LlmScriptGenerator(
         }
         suspend fun request(): ChapterResponse {
             val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
-            val cached = checkpoint?.let { synchronized(it.responses) { it.responses[digest] } }
+            if (plan != null && checkpoint != null && synchronized(checkpoint.responses) {
+                    checkpoint.responses.values.any { old -> old.bundle.episodes.isEmpty() ||
+                        old.bundle.episodes.any { ep -> ep.shots.isEmpty() || ep.shots.any { it.sourceIds.isEmpty() } } }
+                }) {
+                throw BudgetExceededException("检测到旧版付费断点，缺少原文编号。已保留断点并停止请求，可选择本地无损草稿")
+            }
+            val cached = checkpoint?.lookup(digest, plan?.startPosition)
             if (cached != null) {
                 try {
                     return validate(cached)
@@ -1092,29 +1121,25 @@ class LlmScriptGenerator(
                     throw BudgetExceededException("改编断点内容异常，已阻止重复付费请求：${error.message}")
                 }
             }
-            if (plan != null && checkpoint != null && synchronized(checkpoint.responses) {
-                    checkpoint.responses.values.any { old -> old.bundle.episodes.isEmpty() ||
-                        old.bundle.episodes.any { ep -> ep.shots.isEmpty() || ep.shots.any { it.sourceIds.isEmpty() } } }
-                }) {
-                throw BudgetExceededException("检测到旧版付费断点，缺少原文编号。已保留断点并停止请求，可选择本地无损草稿")
-            }
             val resp = postScriptRequest(budgetGate, config, endpoint, body, action)
             val protocol = scriptProtocolFor(config)
-            (resp.parsedJson as? JsonObject)?.let { checkScriptResponse(it, protocol) }
-            if (!resp.isSuccessful) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-            val json = resp.parsedJson as? JsonObject
-                ?: throw AdapterException(resp.code, "LLM ${action}返回非 JSON 对象响应", resp.body)
+            checkScriptResponse(resp, protocol)
+            if (resp.code !in 200..299) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            require(resp.isSuccessful) { "$action 响应不完整，已停止自动重试：${support.extractErrorMessage(resp)}" }
+            val json = requireNotNull(resp.parsedJson as? JsonObject) { "$action 返回空内容或非 JSON 响应，已停止自动重试" }
             val content = extractScriptResponseText(json, protocol)
             require(content.isNotBlank()) { "模型返回空内容，已停止写入" }
             require(!isScriptRefusal(stripReasoningThinkBlocks(content))) { "模型拒绝生成，已停止写入" }
             val finish = extractScriptFinishReason(json, protocol).lowercase()
             val hitLimit = finish in setOf("length", "max_tokens", "model_context_window_exceeded")
             require(hitLimit || finish in setOf("", "stop", "end_turn", "stop_sequence")) { "$action 未正常结束" }
-            val extracted = extractJsonPayloadWithStatus(content)
+            val extracted = LlmJsonPayloads.extractJsonPayloadWithStatus(content, completeShotsOnly = plan != null && hitLimit)
             require(plan == null || hitLimit || !extracted.wasTruncatedRepaired) { "模型返回残缺 JSON，未确认截断，已停止续补" }
             val truncated = extracted.wasTruncatedRepaired || hitLimit
             if (truncated) logger.warning("$action: LLM JSON output was truncated")
-            val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
+            val root = requireNotNull(lenientJson.parseToJsonElement(extracted.json) as? JsonObject) { "剧本格式错误" }
+            checkStoryboardPayload(root, creative = plan?.creative == true)
+            val bundle = lenientJson.decodeFromJsonElement<GeneratedStoryboardBundle>(root)
             val response = validate(ChapterResponse(bundle, truncated))
             checkpoint?.record(digest, response)
             return response
@@ -1138,6 +1163,8 @@ class LlmScriptGenerator(
         targetShotCount: Int,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         mode: ChapterScriptMode,
+        sourceOffset: Int = 0,
+        needsCreativeText: Boolean = mode == ChapterScriptMode.CREATIVE,
         maxTailContinuationRounds: Int = MAX_TAIL_CONTINUATION_ROUNDS
     ): GeneratedScriptBundle {
         val endpoint = scriptEndpoint(config)
@@ -1166,7 +1193,8 @@ class LlmScriptGenerator(
         val previousSummaryBlock = previousChapterSummary.trim()
             .ifBlank { "无前章回顾（本章为起始章节或独立章节）" }
 
-        val plan = NovelSourcePlan(chapterText, mode)
+        val plan = NovelSourcePlan(chapterText, mode, chapterNumber, sourceOffset, needsCreativeText)
+        val textFields = if (plan.creative) """"dialogue": "改编对白", "narration": "改编旁白", """ else ""
         val systemPrompt = """
             你是漫画分镜导演。将原著章节逐段拆解为约 $targetShotCount 个漫画分镜。
             $PANEL_RULES
@@ -1200,7 +1228,7 @@ class LlmScriptGenerator(
                       "characterName": "出场角色名（纯空镜可留空）",
                       "sceneName": "对应 scenes 中的场景名",
                       "visualPrompt": "漫画单格画面描述（含光影、构图、人物微表情与动作）",
-                      "sourceIds": ["S001"],
+                      ${textFields}"sourceIds": ["S001"],
                       "emotionMood": "原著氛围情绪"
                     }
                   ]
@@ -1319,6 +1347,8 @@ class LlmScriptGenerator(
                 targetShotCount = remainingShots,
                 budgetGate = budgetGate,
                 mode = mode,
+                sourceOffset = sourceOffset + coveredPrefix.length,
+                needsCreativeText = needsCreativeText && finalShots.none { it.dialogue.isNotBlank() || it.narration.isNotBlank() },
                 maxTailContinuationRounds = maxTailContinuationRounds - 1
             )
             // The validated ID prefix fixes the boundary even when identical sentences recur.

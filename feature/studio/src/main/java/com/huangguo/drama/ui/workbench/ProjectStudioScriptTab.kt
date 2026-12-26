@@ -10,6 +10,7 @@ import com.huangguo.drama.data.ChapterCutRequired
 import com.huangguo.drama.data.ChapterMusicRequired
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
+import com.huangguo.drama.data.remote.ChangedChapterRequest
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelFidelityReport
@@ -116,7 +117,10 @@ internal fun ProjectStudioScriptTabHost(
     var pendingReplacement by remember(project.id, selectedEpisodeId) {
         mutableStateOf<Pair<ChapterAdaptationInput, Int>?>(null)
     }
-    fun adapt(input: ChapterAdaptationInput, targetShots: Int) {
+    var pendingCharge by remember(project.id, selectedEpisodeId) {
+        mutableStateOf<Triple<ChapterAdaptationInput, Int, ChangedChapterRequest>?>(null)
+    }
+    fun adapt(input: ChapterAdaptationInput, targetShots: Int, approval: ChangedChapterRequest? = null) {
         val epId = input.episode.id
         val adapter = onAdaptChapterFaithfully
         if (adapter == null) {
@@ -126,7 +130,10 @@ internal fun ProjectStudioScriptTabHost(
                 session.isAdaptingFaithfully = true
                 session.statusBanner = "正在按「${input.mode.label}」拆解第${input.episode.episodeNumber}章分镜（目标 ${targetShots} 镜）..."
                 try {
-                    val res = adapter(input, targetShots)
+                    val res = if (approval == null) adapter(input, targetShots)
+                        else approval.confirm { adapter(input, targetShots) }
+                    val changed = res.exceptionOrNull() as? ChangedChapterRequest
+                    if (changed != null) pendingCharge = Triple(input, targetShots, changed)
                     session.statusBanner = res.fold(
                         onSuccess = { generatedShots ->
                             selectEpisode(epId)
@@ -143,6 +150,18 @@ internal fun ProjectStudioScriptTabHost(
                 }
             }
         }
+    }
+    pendingCharge?.let { (input, targetShots, changed) ->
+        DestructiveActionDialog(
+            title = "重新请求变更的片段？",
+            message = changed.message.orEmpty() + "取消会保留断点和原分镜。",
+            confirmLabel = "确认重新请求",
+            onDismiss = { pendingCharge = null },
+            onConfirm = {
+                pendingCharge = null
+                adapt(input, targetShots, changed)
+            }
+        )
     }
     pendingReplacement?.let { (input, targetShots) ->
         DestructiveActionDialog(

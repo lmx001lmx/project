@@ -38,10 +38,6 @@ object NovelFidelityChecker {
         val core: String
     )
 
-    private val QUOTED_DIALOGUE_REGEX = Regex(
-        "“([^”\\r\\n]+)”|「([^」\\r\\n]+)」|『([^』\\r\\n]+)』|\"([^\"\\r\\n]+)\""
-    )
-
     private val NARRATION_SENTENCE_SPLIT_REGEX = Regex("[。！？!?；;\\r\\n]+")
 
     private val NON_CORE_CHAR_REGEX = Regex(
@@ -99,7 +95,7 @@ object NovelFidelityChecker {
 
         val boundCharacterIds = shots.flatMap { it.characterIds }.toSet()
         val matchedSourceIds = CharacterNameMatcher.matchCharacterIdsInText(
-            text = CharacterNameMatcher.visibleContext(QUOTED_DIALOGUE_REGEX.replace(sourceText, " "), ""),
+            text = CharacterNameMatcher.visibleContext(NovelQuotes.withoutDialogue(sourceText, " "), ""),
             characters = projectCharacters,
             minLength = 1,
             ignoreCase = false
@@ -165,9 +161,10 @@ object NovelFidelityChecker {
     }
 
     private data class SpokenRange(val start: Int, val end: Int, val speaker: String?, val ids: List<String>)
-    private val speakerLabel = Regex("""^([^：:“「『"]{1,16})[：:]""")
+    private val dialogueLine = Regex("""[^\r\n]+""")
+    private val speakerLabel = Regex("""^([^：:“‘「『"]{1,16})[：:]""")
     private val speechVerb = Regex("""(?:说道|说|问道|问|答道|答|喊道|喊|道)?[：:,，]?$""")
-    private val clauseBoundary = Regex("""[。！？!?；;，,\r\n”」』"]""")
+    private val clauseBoundary = Regex("""[。！？!?；;，,\r\n”’」』"]""")
     private val bareName = Regex("""[\p{L}·]{1,4}""")
     private val speechSuffix = Regex("""(?:(?:沉声|低声|轻声|高声|冷笑|苦笑|微笑|笑|怒|哽咽|缓缓|平静|激动|大声|小声|轻轻|冷冷|突然|接着|连忙|低头|抬头)(?:地|着)?)*(?:说道|说|问道|问|答道|答|喊道|喊|道)""")
 
@@ -179,25 +176,32 @@ object NovelFidelityChecker {
     ): List<DialogueCheck> {
         val ranges = mutableListOf<SpokenRange>()
         val speech = buildString {
-            for (shot in shots) for (raw in shot.dialogue.lineSequence()) {
-                val line = raw.trim()
-                val label = speakerLabel.find(line)
-                val start = length
-                append(normalizeCoreText(line.removePrefix(label?.value.orEmpty())))
-                if (length > start) ranges += SpokenRange(start, length, label?.groupValues?.get(1)?.trim(), shot.characterIds)
+            for (shot in shots) {
+                val quotes = NovelQuotes.scan(shot.dialogue).ranges
+                var index = 0
+                for (raw in dialogueLine.findAll(shot.dialogue)) {
+                    while (index < quotes.size && quotes[index].last < raw.range.first) index++
+                    val line = raw.value.trim()
+                    // A colon inside a multi-line quote belongs to the speaker's words.
+                    val insideQuote = index < quotes.size && raw.range.first in quotes[index]
+                    val label = if (insideQuote) null else speakerLabel.find(line)
+                    val start = length
+                    append(normalizeCoreText(line.removePrefix(label?.value.orEmpty())))
+                    if (length > start) ranges += SpokenRange(start, length, label?.groupValues?.get(1)?.trim(), shot.characterIds)
+                }
             }
         }
         val narration = shots.joinToString("") { normalizeCoreText(it.narration) }
         val used = BooleanArray(speech.length)
         var cursor = 0
         var narrationCursor = 0
-        return QUOTED_DIALOGUE_REGEX.findAll(source).mapNotNull { quote ->
-            val body = quote.value.drop(1).dropLast(1)
+        return NovelQuotes.scan(source).ranges.mapNotNull { quote ->
+            val body = source.substring(quote.first + 1, quote.last)
             val text = body.trim()
             val core = normalizeCoreText(text)
             if (core.isEmpty()) return@mapNotNull null
-            val start = quote.range.first + 1 + body.indexOf(text)
-            val prefix = source.substring(maxOf(0, quote.range.first - 40), quote.range.first).trimEnd()
+            val start = quote.first + 1 + body.indexOf(text)
+            val prefix = source.substring(maxOf(0, quote.first - 40), quote.first).trimEnd()
             val speakerContext = clauseBoundary.split(speechVerb.replace(prefix, "")).last().trim()
             val speakerClause = clauseBoundary.split(prefix).last().trim().trimEnd('：', ':').trimEnd()
             val expectedMatch = characters.flatMap { character ->
@@ -249,7 +253,7 @@ object NovelFidelityChecker {
 
     private fun extractKeyNarrationSentences(sourceText: String): List<ExtractedSegment> {
         if (sourceText.isBlank()) return emptyList()
-        val withoutQuotes = QUOTED_DIALOGUE_REGEX.replace(sourceText, "\n")
+        val withoutQuotes = NovelQuotes.withoutDialogue(sourceText, "\n")
         val segments = mutableListOf<ExtractedSegment>()
         val seenCores = HashSet<String>()
         for (part in NARRATION_SENTENCE_SPLIT_REGEX.split(withoutQuotes)) {

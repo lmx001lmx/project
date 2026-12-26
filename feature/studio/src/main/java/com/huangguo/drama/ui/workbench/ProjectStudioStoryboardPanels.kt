@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import com.huangguo.drama.data.remote.NovelSourcePassage
 import com.huangguo.drama.domain.DialogueStatus
 import com.huangguo.drama.domain.NovelFidelityChecker
+import com.huangguo.drama.domain.NovelQuotes
 import com.huangguo.drama.domain.model.CharacterAsset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +73,16 @@ internal fun SourceNovelPreviewCard(
                 fontWeight = FontWeight.SemiBold
             )
         }
+        val repeats = remember(shots) { NovelSourcePassage.repeatedVisuals(shots) }
+        if (repeats.isNotEmpty()) {
+            val numbers = repeats.joinToString("、", limit = 5) { shots[it].shotIndex.toString() }
+            Text("第 $numbers 镜画面描述与前镜相同，请核对是否有意重复", color = HuangguoColors.WarningInk, fontSize = 12.sp)
+        }
         if (expanded) {
+            val unclosed = remember(sourceNovelText) { NovelQuotes.scan(sourceNovelText).unclosedStart }
+            if (unclosed != null) {
+                Text("原文第 ${unclosed + 1} 字符起的引号未闭合，请核对对白归属", color = HuangguoColors.WarningInk, fontSize = 12.sp)
+            }
             val verified = remember(sourceNovelText, shots) {
                 NovelSourcePassage.verifiedRanges(sourceNovelText, shots)
             }
@@ -125,7 +135,7 @@ internal fun SourceNovelPreviewCard(
                 ChipButton("下一段", selected = false, enabled = page < parts.lastIndex) { page++ }
                 val nextSpeech = checks.firstOrNull { it.start >= part.endExclusive && it.status != DialogueStatus.MATCHED }
                 val nextIndex = (page + 1..parts.lastIndex).firstOrNull { i ->
-                    i in missingNarration || (nextSpeech != null && nextSpeech.start < parts[i].endExclusive)
+                    i in missingNarration || (verified != null && i in repeats) || (nextSpeech != null && nextSpeech.start < parts[i].endExclusive)
                 }
                 if (nextIndex != null) {
                     ChipButton("下一处疑点", selected = false) { page = nextIndex }

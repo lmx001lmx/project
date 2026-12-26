@@ -364,6 +364,7 @@ class HttpAdapterSupport(
                 val stream = resp.body?.byteStream() ?: throw IOException("SSE 响应体为空")
                 val assembled = StringBuilder()
                 var currentEvent = ""
+                var sawTerminal = false
                 var finishReason = ""
                 var sseErrorResult: HttpCallResult? = null
                 BoundedSseReader(stream).use { reader ->
@@ -381,7 +382,10 @@ class HttpAdapterSupport(
                         }
                         if (!trimmed.startsWith("data:")) continue
                         val data = trimmed.removePrefix("data:").trim()
-                        if (data == "[DONE]") break
+                        if (data == "[DONE]") {
+                            sawTerminal = true
+                            break
+                        }
                         if (data.isEmpty()) continue
                         val obj = JsonPathExtractor.parseOrNull(data) as? JsonObject
                         val isErrorEvent = currentEvent.equals("error", ignoreCase = true) ||
@@ -410,11 +414,18 @@ class HttpAdapterSupport(
                             )
                             break
                         }
-                        if (obj == null) continue
+                        requireNotNull(obj) { "SSE 数据帧损坏，已停止写入" }
+                        if (obj.hasRefusal()) {
+                            finishReason = "refusal"
+                            break
+                        }
                         val delta = when (protocol) {
                             ScriptChatProtocol.ANTHROPIC -> {
                                 when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase()) {
-                                    "message_stop" -> break
+                                    "message_stop" -> {
+                                        sawTerminal = true
+                                        break
+                                    }
                                     "message_delta" -> {
                                         val reason = (obj["delta"] as? JsonObject)?.get("stop_reason") as? JsonPrimitive
                                         reason?.contentOrNull?.takeIf { it.isNotBlank() }?.let { finishReason = it }
@@ -449,13 +460,15 @@ class HttpAdapterSupport(
                     }
                 }
                 sseErrorResult?.let { return@executeCancellable it }
-                if (assembled.isEmpty() && !isScriptBlockedReason(finishReason)) {
-                    val emptyMsg = "SSE 流未返回有效文本内容"
+                val incomplete = finishReason.isBlank() && !sawTerminal
+                val empty = assembled.isBlank() && !isScriptBlockedReason(finishReason)
+                if (incomplete || empty) {
+                    val streamError = if (empty) "SSE 流未返回有效文本内容" else "SSE 流意外结束，缺少结束标记"
                     return@executeCancellable HttpCallResult(
                         code = resp.code,
                         isSuccessful = false,
-                        body = emptyMsg,
-                        parsedJson = buildJsonObject { put("message", emptyMsg) },
+                        body = streamError,
+                        parsedJson = buildJsonObject { put("message", streamError) },
                         retryAfterMs = null
                     )
                 }

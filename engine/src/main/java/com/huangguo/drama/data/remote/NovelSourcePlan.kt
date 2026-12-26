@@ -45,14 +45,32 @@ data class NovelSourcePassage(val start: Int, val endExclusive: Int, val text: S
             }
         }
 
+        /** Zero-based indices of adjacent repeated descriptions. Deliberate holds remain editable. */
+        fun repeatedVisuals(shots: List<StoryboardShot>): Set<Int> {
+            val whitespace = Regex("""\s+""")
+            val descriptions = shots.map { it.visualPrompt.replace(whitespace, "").lowercase() }
+            return (1 until shots.size).filterTo(mutableSetOf()) {
+                descriptions[it].isNotEmpty() && descriptions[it] == descriptions[it - 1]
+            }
+        }
+
         /** Recompute from stored fields on reopen, undo or edit. Never search for the first matching quote. */
         fun verifiedRanges(source: String, shots: List<StoryboardShot>): List<NovelSourcePassage>? {
             var cursor = 0
+            val quotes = NovelSegments.quotes(source)
+            var quoteIndex = 0
             val ranges = shots.map { shot ->
                 val separators = (NovelSegments.quotes(shot.dialogue).size - 1).coerceAtLeast(0)
                 val end = cursor + shot.dialogue.length - separators + shot.narration.length
                 if (end <= cursor || end > source.length) return null
+                if (end < source.length && source[end].isLowSurrogate()) return null
+                val first = quoteIndex
+                while (quoteIndex < quotes.size && quotes[quoteIndex].first < end) {
+                    if (quotes[quoteIndex].last >= end) return null
+                    quoteIndex++
+                }
                 val passage = NovelSourcePassage(cursor, end, source.substring(cursor, end))
+                if (passage.quotes.size != quoteIndex - first) return null
                 if (passage.dialogue != shot.dialogue || passage.narration != shot.narration) return null
                 cursor = end
                 passage
@@ -63,7 +81,16 @@ data class NovelSourcePassage(val start: Int, val endExclusive: Int, val text: S
 }
 
 /** IDs are local to one request. The entire sequence must equal a prefix, including on cache hits. */
-internal class NovelSourcePlan(private val source: String, private val mode: ChapterScriptMode) {
+internal class NovelSourcePlan(
+    private val source: String,
+    private val mode: ChapterScriptMode,
+    private val chapterNumber: Int,
+    private val baseOffset: Int,
+    private val needsCreativeText: Boolean
+) {
+    val startPosition get() = position(0)
+    val creative = mode == ChapterScriptMode.CREATIVE
+    private fun position(index: Int) = "第${chapterNumber}章第${baseOffset + (passages.getOrNull(index)?.start ?: source.length) + 1}字符"
     private val passages = NovelSourcePassage.segments(source)
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
     val prompt = passages.mapIndexed { i, part -> "[${id(i)}] ${JsonPrimitive(part.text)}" }.joinToString("\n")
@@ -75,13 +102,16 @@ internal class NovelSourcePlan(private val source: String, private val mode: Cha
 
     fun bind(response: ChapterResponse): ChapterResponse {
         val episode = response.bundle.episodes.single()
+        require(episode.episodeNumber == 0 || episode.episodeNumber == chapterNumber) {
+            "请求第${chapterNumber}章，模型返回第${episode.episodeNumber}章，已停止写入"
+        }
         var next = 0
         val shots = episode.shots.mapIndexed { index, shot ->
             val first = next
-            require(shot.sourceIds.isNotEmpty()) { "第${index + 1}镜缺少原文编号，应从 ${id(next)} 开始" }
+            require(shot.sourceIds.isNotEmpty()) { "第${index + 1}镜缺少原文编号，应从 ${id(next)}（${position(next)}）开始" }
             for (actual in shot.sourceIds) {
                 require(next < passages.size && actual == id(next)) {
-                    "第${index + 1}镜原文编号重复、跳段、乱序或越界，应为 ${id(next)}，收到 ${actual.take(16)}"
+                    "第${index + 1}镜原文编号重复、跳段、乱序或越界，应为 ${id(next)}（${position(next)}），收到 ${actual.take(16)}"
                 }
                 next++
             }
@@ -96,7 +126,12 @@ internal class NovelSourcePlan(private val source: String, private val mode: Cha
         if (response.truncated) {
             require(next < passages.size) { "模型截断但已引用全部原文，无法确认末镜完整，已停止续补" }
         } else {
-            require(next == passages.size) { "遗漏原文 ${id(next)} 起的片段（第${passages[next].start + 1}字符起），已停止写入" }
+            // Silent shots and even silent chunks are valid, but an empty chapter must
+            // fail before the last response is persisted as a successful checkpoint.
+            require(!needsCreativeText || shots.any { it.dialogue.isNotBlank() || it.narration.isNotBlank() }) {
+                "创意改编整章对白和旁白均为空，已停止写入，请核对模型输出"
+            }
+            require(next == passages.size) { "遗漏原文 ${id(next)} 起的片段（${position(next)}起），已停止写入" }
         }
         return response.copy(bundle = response.bundle.copy(episodes = listOf(episode.copy(shots = shots))))
     }

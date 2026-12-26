@@ -1063,14 +1063,13 @@ class DramaRepository(
     ): Episode? {
         if (episodeId.isBlank()) return null
         val cleanTitle = title.trim()
-        val cleanSource = sourceNovelText.trim()
-        if (cleanTitle.isEmpty() || cleanSource.isEmpty()) return null
+        if (cleanTitle.isEmpty() || sourceNovelText.isBlank()) return null
         val expected = dao.getEpisode(episodeId) ?: return null
         return runInRoomTransaction {
             val current = dao.getEpisode(episodeId) ?: return@runInRoomTransaction null
             check(current.title == expected.title && current.sourceNovelText == expected.sourceNovelText &&
                 current.projectId == expected.projectId) { "原著已被修改，请刷新后重新校对" }
-            val updated = current.copy(title = cleanTitle, sourceNovelText = cleanSource)
+            val updated = current.copy(title = cleanTitle, sourceNovelText = sourceNovelText)
             if (updated != current) {
                 dao.upsertEpisode(updated)
                 dao.invalidateEpisodeExport(episodeId)

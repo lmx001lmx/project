@@ -2,6 +2,7 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.agent.ScriptChatProtocol
 import com.huangguo.drama.agent.extractScriptFinishReason
+import com.huangguo.drama.domain.NovelQuotes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,7 +22,17 @@ internal fun JsonObject.hasRefusal(): Boolean =
         } == true
 
 /** Check envelope fields before interpreting an empty answer or repairing partial JSON. */
-internal fun checkScriptResponse(json: JsonObject, protocol: ScriptChatProtocol) {
+internal fun checkScriptResponse(response: HttpCallResult, protocol: ScriptChatProtocol) {
+    val json = response.parsedJson as? JsonObject
+    val errorValue = json?.get("error")
+    val errorMessage = when (errorValue) {
+        is JsonObject -> errorValue["message"] as? JsonPrimitive
+        is JsonPrimitive -> errorValue
+        else -> json?.get("message") as? JsonPrimitive
+    }?.contentOrNull ?: if (json == null) response.body else ""
+    require(!policyError.containsMatchIn(errorMessage)) { "服务商已过滤内容，已停止写入" }
+    require(!isScriptRefusal(errorMessage)) { "模型拒绝生成，已停止写入" }
+    if (json == null) return
     val finish = extractScriptFinishReason(json, protocol).lowercase()
     val error = json["error"] as? JsonObject
     val block = (json["promptFeedback"] as? JsonObject)?.get("blockReason") as? JsonPrimitive
@@ -37,10 +48,41 @@ internal fun checkScriptResponse(json: JsonObject, protocol: ScriptChatProtocol)
     }
 }
 
-// Only recognize a refusal at the start of the assistant's answer. A novel may itself contain these words.
+private val policyError = Regex(
+    """content[_ -]filter(?:ed)?|content[_ -]policy[_ -]violation|blocked by (?:the )?(?:content policy|safety)|违反.{0,8}内容政策|内容(?:已被|被)?(?:拦截|过滤|审核未通过)""",
+    RegexOption.IGNORE_CASE
+)
+
+// Inspect the assistant's preamble and visual descriptions, never the novel or dialogue fields.
 private val refusalPrefix = Regex(
     """^(?:(?:很?抱歉|对不起|很遗憾)[，,。！!\s]*)?(?:我(?:无法|不能|不可以|不能够)|无法(?:提供|协助|完成|处理|生成))|^(?:(?:I'm sorry|I am sorry|sorry)[,.!\s]*)?I (?:cannot|can't|can’t|am unable to)\b""",
     RegexOption.IGNORE_CASE
 )
+private val policyRefusal = Regex(
+    """(?:抱歉|政策|安全限制|内容审核|对不起|sorry|policy)[\s\S]{0,160}?(?:无法|不能|不予|拒绝|cannot|can't|can’t|unable to)""",
+    RegexOption.IGNORE_CASE
+)
 
-internal fun isScriptRefusal(text: String) = refusalPrefix.containsMatchIn(text.trimStart())
+internal fun isScriptRefusal(text: String): Boolean {
+    val preamble = text.substringBefore('{').trimStart()
+    return refusalPrefix.containsMatchIn(preamble) || policyRefusal.containsMatchIn(preamble)
+}
+
+internal fun isVisualRefusal(text: String): Boolean =
+    isScriptRefusal(text) && isScriptRefusal(NovelQuotes.withoutDialogue(text, " "))
+
+internal fun checkStoryboardPayload(root: JsonObject, creative: Boolean) {
+    require(!root.hasRefusal()) { "模型拒绝生成，已停止写入" }
+    for (episode in (root["episodes"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()) {
+        require(!episode.hasRefusal()) { "模型拒绝生成，已停止写入" }
+        for (shot in (episode["shots"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()) {
+            require(!shot.hasRefusal()) { "模型拒绝生成，已停止写入" }
+            if (creative) {
+                require((shot["dialogue"] as? JsonPrimitive)?.isString == true &&
+                    (shot["narration"] as? JsonPrimitive)?.isString == true) {
+                    "创意改编每镜必须明确提供对白与旁白字段，无文字时请使用空字符串"
+                }
+            }
+        }
+    }
+}

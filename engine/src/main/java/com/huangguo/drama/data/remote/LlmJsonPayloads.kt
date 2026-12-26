@@ -27,7 +27,7 @@ internal object LlmJsonPayloads {
         return cleaned.trim()
     }
 
-    fun extractJsonPayloadWithStatus(raw: String): ExtractedJsonPayload {
+    fun extractJsonPayloadWithStatus(raw: String, completeShotsOnly: Boolean = false): ExtractedJsonPayload {
         val trimmed = stripReasoningThinkBlocks(raw)
         if (trimmed.isEmpty()) return ExtractedJsonPayload("", false)
         val fencedBlocks = FENCE_REGEX.findAll(trimmed)
@@ -39,7 +39,7 @@ internal object LlmJsonPayloads {
             if (isValidContainer(preferredFenced)) {
                 return ExtractedJsonPayload(preferredFenced, false)
             }
-            repairTruncatedJson(preferredFenced)?.let {
+            repairTruncatedJson(preferredFenced, completeShotsOnly)?.let {
                 return ExtractedJsonPayload(it, true)
             }
             return ExtractedJsonPayload(preferredFenced, false)
@@ -64,7 +64,7 @@ internal object LlmJsonPayloads {
             if (balanced != null && isValidContainer(balanced)) {
                 return ExtractedJsonPayload(balanced, false)
             }
-            val repaired = repairTruncatedJson(candidateSource.substring(startIdx))
+            val repaired = repairTruncatedJson(candidateSource.substring(startIdx), completeShotsOnly)
             if (repaired != null) return ExtractedJsonPayload(repaired, true)
         }
         val lastBracket = candidateSource.lastIndexOf(']')
@@ -130,13 +130,14 @@ internal object LlmJsonPayloads {
         }
     }
 
-    private fun repairTruncatedJson(truncated: String): String? {
+    private fun repairTruncatedJson(truncated: String, completeShotsOnly: Boolean): String? {
         val clean = truncated.trim()
         if (clean.isEmpty() || (clean[0] != '{' && clean[0] != '[')) return null
 
         // Collect completed container boundaries ('}' / ']') outside strings so we salvage only
         // complete objects/arrays and never fabricate half-truncated string values or empty stubs.
         val cutPoints = mutableListOf<Int>()
+        var depth = 0
         var inString = false
         var escaped = false
         for (i in clean.indices) {
@@ -153,7 +154,13 @@ internal object LlmJsonPayloads {
             }
             when (ch) {
                 '"' -> inString = true
-                '}', ']' -> cutPoints.add(i + 1)
+                '{', '[' -> depth++
+                '}', ']' -> {
+                    // In {episodes:[{shots:[{...}]}]} only a closed shot is evidence
+                    // of progress. Never synthesize a shot after closing its sourceIds.
+                    if (!completeShotsOnly || (ch == '}' && depth == 5)) cutPoints.add(i + 1)
+                    depth--
+                }
             }
         }
 
