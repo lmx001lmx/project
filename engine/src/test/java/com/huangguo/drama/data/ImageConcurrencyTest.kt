@@ -159,6 +159,18 @@ class ImageConcurrencyTest {
     }
 
     @Test
+    fun partialSuccessStillReportsTheStopAndSeparatesSkippedShots() = runBlocking {
+        val result = runBoundedShotKeyframes(listOf("a", "b", "c"), maxConcurrency = 1) { id ->
+            if (id == "a") Result.success(id) else Result.failure<String>(BudgetExceededException("费用核验异常"))
+        }
+        val error = runCatching { result.requireNotInterrupted() }.exceptionOrNull()
+        assertTrue(error?.cause is BudgetExceededException)
+        assertTrue(error?.message.orEmpty().contains("费用核验异常"))
+        assertTrue(error?.message.orEmpty().contains("成功 1 镜，失败 1 镜，跳过 1 镜"))
+        BatchShotGenerationResult(1, 1, IOException("单镜失败")).requireNotInterrupted()
+    }
+
+    @Test
     fun runBoundedShotKeyframesStopsAfterBudgetExceeded() = runBlocking {
         val invoked = AtomicInteger()
         val result = runBoundedShotKeyframes(
@@ -201,6 +213,9 @@ class ImageConcurrencyTest {
         assertEquals(5, result.failureCount)
         assertTrue(result.stoppedAfterConsecutiveFailures)
         assertEquals(2, result.failureThreshold)
+        assertEquals(3, result.skippedCount)
+        assertTrue(runCatching { result.requireNotInterrupted() }.exceptionOrNull()?.message.orEmpty()
+            .contains("失败 2 镜，跳过 3 镜"))
     }
 
     @Test

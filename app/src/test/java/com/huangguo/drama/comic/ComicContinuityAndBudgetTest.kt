@@ -174,9 +174,9 @@ class ComicContinuityAndBudgetTest {
         assertFalse(snap1.manuallyEdited)
         assertEquals("古寺庭院", snap1.sceneName)
         assertEquals("暴雨", snap1.lightingOrWeather)
-        // Anchor skips needsRedraw panel p1 and picks p0!
-        assertEquals("p0", snap1.anchorPanelId)
-        assertEquals(tailPng.absolutePath, snap1.anchorImagePath)
+        assertEquals("", snap1.anchorPanelId)
+        assertEquals("", snap1.anchorImagePath)
+        assertEquals("", ComicContinuity.resolveAnchorImagePath(ch1))
         val linmo1 = snap1.characterStates.first { it.characterName == "林墨" }
         assertEquals("夜行衣", linmo1.outfitName)
         assertTrue(linmo1.injuryState.contains("受伤"))
@@ -210,7 +210,8 @@ class ComicContinuityAndBudgetTest {
         assertTrue(snap2.characterStates.any { it.characterName == "苏璃" && it.injuryState == "轻伤" })
 
         // Manually edited snapshot is preserved on auto rebuild
-        val manual = snap1.copy(sceneName = "手动指定山洞", manuallyEdited = true)
+        val manual = snap1.copy(sceneName = "手动指定山洞", manuallyEdited = true,
+            anchorImagePath = tailPng.absolutePath, anchorPanelId = "p0")
         val rebuilt = ComicContinuity.buildChapterEndSnapshot(ch1, bible = bible, existing = manual, nowMs = 3000L)
         assertTrue(rebuilt.manuallyEdited)
         assertEquals("手动指定山洞", rebuilt.sceneName)
@@ -218,7 +219,8 @@ class ComicContinuityAndBudgetTest {
 
         // If manual anchor path is broken/missing, auto rebuild refreshes only the anchor
         val brokenAnchorManual = manual.copy(anchorImagePath = "/nonexistent/deleted.png")
-        val repaired = ComicContinuity.buildChapterEndSnapshot(ch1, bible = bible, existing = brokenAnchorManual, nowMs = 4000L)
+        val completed = ch1.copy(panels = ch1.panels.take(1))
+        val repaired = ComicContinuity.buildChapterEndSnapshot(completed, bible = bible, existing = brokenAnchorManual, nowMs = 4000L)
         assertTrue(repaired.manuallyEdited)
         assertEquals("手动指定山洞", repaired.sceneName)
         assertEquals(tailPng.absolutePath, repaired.anchorImagePath)

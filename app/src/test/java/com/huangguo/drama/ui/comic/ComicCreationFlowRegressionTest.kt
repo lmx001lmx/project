@@ -34,6 +34,39 @@ class ComicCreationFlowRegressionTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun creatingComicKeepsSelectionOnRefreshAndBlocksRemovedChapters() {
+        val chapters = mutableStateOf(listOf(1, 2))
+        var submitted: ComicCreationRequest? = null
+        composeRule.setContent {
+            HuangguoTheme {
+                ComicCreationDialog(
+                    projectTitle = "选章刷新",
+                    availableChapterNumbers = chapters.value,
+                    onDismiss = {},
+                    onConfirmRequest = { submitted = it },
+                    chapterTextPreviewProvider = { "第${it}章正文" }
+                )
+            }
+        }
+        composeRule.onNodeWithText("第 2 章").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.runOnIdle { chapters.value = listOf(1, 2, 3) }
+        composeRule.onNodeWithText("已选 2/3 章").assertExists()
+        composeRule.onNodeWithText("下一步：漫画样式").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("下一步：生成方式与确认").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.runOnIdle { chapters.value = listOf(2, 3) }
+        composeRule.onNodeWithText("下一步：漫画样式").assertIsNotEnabled()
+        composeRule.onNodeWithText("确认保留其余 1 章").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("下一步：漫画样式").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("下一步：生成方式与确认").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and
+                hasText("先生成分镜（不生图）", substring = true)
+        ).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitUntil { submitted != null }
+        assertEquals(listOf(2), submitted?.chapterNumbers)
+    }
+
+    @Test
     fun storyboardSelectionSurvivesUnrelatedPanelStatusRefresh() {
         val ready = ComicPanel(
             id = "ready",

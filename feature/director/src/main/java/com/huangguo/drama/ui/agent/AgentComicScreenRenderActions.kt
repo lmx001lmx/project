@@ -7,6 +7,7 @@ import com.huangguo.drama.agent.NovelAgentComicTools
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicQualityGate
+import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.canInspectDrawing
 import com.huangguo.drama.comic.hasReadableImage
@@ -50,6 +51,8 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
                 characterPortraitMap = ctx.characterPortraitMap,
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 seed = current.seed,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
@@ -127,6 +130,8 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
                 onProgress = { done, total, _ -> progress("$label ($done/$total)…") },
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 seed = current.seed,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
@@ -211,6 +216,8 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                 onProgress = { done, total, _ -> progress("$label ($done/$total)…") },
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 seed = current.seed,
                 qualityGate = gate,
                 qualityLlmProfile = effectiveVision?.first,

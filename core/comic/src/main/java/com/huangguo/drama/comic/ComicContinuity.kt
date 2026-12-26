@@ -140,14 +140,23 @@ object ComicContinuity {
         })
         .firstOrNull()
 
+    private fun usableTail(chapter: ComicChapter): ComicPanel? =
+        chapter.panels.maxByOrNull { it.panelIndex }?.takeIf { !it.needsRedraw && it.isUsable() }
+
     fun resolveAnchorImagePath(previousChapter: ComicChapter?): String {
         val prev = previousChapter ?: return ""
-        val snapshotPath = prev.endSnapshot?.anchorImagePath?.trim().orEmpty()
-        if (snapshotPath.isNotEmpty() && isUsableRefPath(snapshotPath)) return snapshotPath
-        val tailPanel = prev.panels.sortedByDescending { it.panelIndex }.firstOrNull {
-            !it.needsRedraw && it.hasReadableImage()
-        }
-        return tailPanel?.imagePath?.trim().orEmpty()
+        // Only a manual override may point at a different image than the current final panel.
+        prev.endSnapshot?.takeIf { it.manuallyEdited }?.anchorImagePath?.trim()
+            ?.takeIf { isUsableRefPath(it) }?.let { return it }
+        return usableTail(prev)?.imagePath?.trim().orEmpty()
+    }
+
+    fun currentSnapshot(chapter: ComicChapter?): ComicChapterEndSnapshot? {
+        val snapshot = chapter?.endSnapshot ?: return null
+        if (snapshot.manuallyEdited) return snapshot
+        val tail = chapter.panels.maxByOrNull { it.panelIndex } ?: return null
+        return snapshot.takeIf { it.anchorPanelId == tail.id && it.anchorImagePath == tail.imagePath &&
+            !tail.needsRedraw && tail.isUsable() }
     }
 
     /** Extract a deterministic end-of-chapter snapshot without overwriting user-edited snapshots. */
@@ -159,7 +168,7 @@ object ComicContinuity {
         nowMs: Long = System.currentTimeMillis()
     ): ComicChapterEndSnapshot {
         val ordered = chapter.panels.sortedBy { it.panelIndex }
-        val anchorPanel = ordered.lastOrNull { !it.needsRedraw && it.hasReadableImage() }
+        val anchorPanel = usableTail(chapter)
         val anchorId = anchorPanel?.id.orEmpty()
         val anchorPath = anchorPanel?.imagePath?.trim().orEmpty()
 

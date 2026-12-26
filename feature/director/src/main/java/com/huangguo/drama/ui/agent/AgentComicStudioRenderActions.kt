@@ -18,6 +18,7 @@ import com.huangguo.drama.comic.ComicPublishExporter
 import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.comic.ComicPublishPreflightChecker
 import com.huangguo.drama.comic.ComicQualityGate
+import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicRetryCategory
 import com.huangguo.drama.comic.ComicShareHelper
@@ -65,6 +66,8 @@ internal fun AgentComicRuntime.renderSelectedPanels(selectedIds: Set<String>) {
                 onProgress = { done, total, _ -> progress("已绘制 $done/$total 格…") },
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 seed = current.seed,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
@@ -119,6 +122,8 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
                 characterPortraitMap = ctx.characterPortraitMap,
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 seed = null,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
@@ -192,6 +197,8 @@ internal fun AgentComicRuntime.generatePanelCandidates(panelId: String, count: I
                 characterPortraitMap = ctx.characterPortraitMap,
                 sceneReferenceMap = ctx.sceneReferenceMap,
                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(ctx),
                 baseSeed = null,
                 qualityGate = gate,
                 qualityLlmProfile = vision?.first,
@@ -300,6 +307,8 @@ internal fun AgentComicRuntime.retryAllBookFailedPanels(confirmed: ComicBookRetr
                         characterPortraitMap = ctx.characterPortraitMap,
                         sceneReferenceMap = ctx.sceneReferenceMap,
                         characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                        sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                        referenceContext = ComicRenderReferenceContext.from(ctx),
                         seed = ch.seed,
                         qualityGate = gate,
                         qualityLlmProfile = vision?.first,

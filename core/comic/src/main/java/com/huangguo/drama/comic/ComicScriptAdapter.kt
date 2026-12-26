@@ -120,7 +120,7 @@ object ComicScriptAdapter {
             .trim()
             .take(100)
         val snapshotSummary = ComicContinuity.summarizeSnapshot(
-            snapshot = prev.endSnapshot,
+            snapshot = ComicContinuity.currentSnapshot(prev),
             excludeLocationNotes = prev.continuityNotes
         )
         return buildString {

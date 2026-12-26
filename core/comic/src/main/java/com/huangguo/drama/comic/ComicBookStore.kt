@@ -385,18 +385,25 @@ class ComicBookStore(
                         ComicExporter.isDecodableImage(File(path)) &&
                         File(path).canonicalFile.parentFile == staging
                 }?.let { publish(it, candidate.revision) } ?: panel.imagePath
+                val retained = if (fallbackPath != panel.imagePath) candidate else panel
+                val review = if (retained.visualPrompt != panel.visualPrompt) {
+                    candidate.recheckResult?.copy(originalVisualPrompt = panel.recheckResult?.originalVisualPrompt ?: panel.visualPrompt)
+                } else candidate.recheckResult
                 panel.copy(
                     status = ComicPanelStatus.FAILED,
                     imagePath = fallbackPath,
-                    drawnStyle = if (fallbackPath == panel.imagePath) panel.drawnStyle else candidate.drawnStyle,
+                    revision = retained.revision,
+                    seed = retained.seed,
+                    visualPrompt = retained.visualPrompt,
+                    drawnStyle = retained.drawnStyle,
                     historyImagePaths = history.distinct(),
                     historyStyles = panel.stylesForHistory(history.distinct()) { candidate.drawnStyle },
-                    usedRemote = if (fallbackPath.isNotBlank()) (candidate.usedRemote ?: panel.usedRemote) else panel.usedRemote,
+                    usedRemote = retained.usedRemote,
                     errorMessage = candidate.errorMessage,
                     failureReason = candidate.failureReason,
                     repairPrompt = candidate.repairPrompt,
                     originalScore = candidate.originalScore,
-                    recheckResult = candidate.recheckResult,
+                    recheckResult = review,
                     qualityScore = candidate.qualityScore,
                     qualityStatus = candidate.qualityStatus
                 )
@@ -2325,6 +2332,17 @@ class ComicBookStore(
         } else if (prior != null) {
             // A stale export or metadata-only save cannot undo an explicit association.
             saved = saved.copy(shotLinks = prior.shotLinks)
+        }
+        // Keep an automatic snapshot tied to the selected artwork, including candidate swaps and undo.
+        val snapshot = saved.endSnapshot
+        if (changed && snapshot != null && !snapshot.manuallyEdited && snapshot.anchorPanelId.isNotBlank()) {
+            val tail = saved.panels.maxByOrNull { it.panelIndex }
+            val updated = when {
+                tail == null || tail.id != snapshot.anchorPanelId || tail.needsRedraw || !tail.isUsable() -> null
+                tail.imagePath == snapshot.anchorImagePath -> snapshot
+                else -> snapshot.copy(anchorImagePath = tail.imagePath, updatedAtMs = saved.updatedAtMs)
+            }
+            saved = saved.copy(endSnapshot = updated)
         }
         return saved.copy(lastProductionBatchId = task?.batch?.batchId
             ?: if (changed) "" else prior?.lastProductionBatchId.orEmpty())

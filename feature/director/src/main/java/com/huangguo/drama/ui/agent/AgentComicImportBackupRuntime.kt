@@ -10,6 +10,7 @@ import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.comic.ComicPublishExporter
 import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.comic.ComicQualityGate
+import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicShareHelper
 import com.huangguo.drama.comic.canInspectDrawing
 import com.huangguo.drama.comic.withComicCancellation
@@ -211,6 +212,8 @@ internal fun AgentComicRuntime.onGalleryPickerResult(pickedUri: Uri?) {
                                 characterPortraitMap = ctx.characterPortraitMap,
                                 sceneReferenceMap = ctx.sceneReferenceMap,
                                 characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+                                sceneConsistencyAnchors = ctx.sceneConsistencyAnchors,
+                                referenceContext = ComicRenderReferenceContext.from(ctx),
                                 seed = updated.seed,
                                 qualityGate = gate,
                                 qualityLlmProfile = vision.first,

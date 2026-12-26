@@ -468,8 +468,23 @@ data class BatchShotGenerationResult(
     val failureCount: Int,
     val lastError: Throwable? = null,
     val stoppedAfterConsecutiveFailures: Boolean = false,
-    val failureThreshold: Int = ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
-)
+    val failureThreshold: Int = ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    val skippedCount: Int = 0
+) {
+    // failureCount includes queued work for compatibility with existing batch callers.
+    fun requireNotInterrupted() {
+        val reason = when {
+            lastError is BudgetExceededException -> lastError.message?.takeIf { it.isNotBlank() } ?: "费用核验中断"
+            stoppedAfterConsecutiveFailures -> "连续生图失败达到 $failureThreshold 次" +
+                lastError?.message?.takeIf { it.isNotBlank() }?.let { "，最近错误：$it" }.orEmpty()
+            else -> return
+        }
+        throw IllegalStateException(
+            "$reason，已停止后续请求：成功 $successCount 镜，失败 ${failureCount - skippedCount} 镜，跳过 $skippedCount 镜",
+            lastError
+        )
+    }
+}
 
 internal suspend fun runBoundedShotKeyframes(
     shotIds: List<String>,
@@ -482,6 +497,7 @@ internal suspend fun runBoundedShotKeyframes(
     val failureGate = ImageGenerationFailureGate(maxConsecutiveFailures)
     val ok = AtomicInteger()
     val fail = AtomicInteger()
+    val skipped = AtomicInteger()
     val lastError = AtomicReference<Throwable?>(null)
     val budgetStop = AtomicReference<BudgetExceededException?>(null)
     coroutineScope {
@@ -491,6 +507,7 @@ internal suspend fun runBoundedShotKeyframes(
                     currentCoroutineContext().ensureActive()
                     val stop = budgetStop.get()
                     if (stop != null || failureGate.isTripped()) {
+                        skipped.incrementAndGet()
                         fail.incrementAndGet()
                         lastError.compareAndSet(null, stop ?: lastError.get())
                         return@withPermit
@@ -530,6 +547,7 @@ internal suspend fun runBoundedShotKeyframes(
     return BatchShotGenerationResult(
         successCount = ok.get(),
         failureCount = fail.get(),
+        skippedCount = skipped.get(),
         lastError = budgetStop.get() ?: lastError.get(),
         stoppedAfterConsecutiveFailures = failureGate.isTripped(),
         failureThreshold = maxConsecutiveFailures.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)

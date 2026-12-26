@@ -332,17 +332,20 @@ class ComicPipelineConsistencyTest {
             chapterId = "ch_1",
             sceneReferenceMap = sceneRefs,
             characterAppearanceAnchors = anchors,
+            sceneConsistencyAnchors = mapOf("朱门" to "铸铜门环，紫色顶光"),
             seed = 20261214L,
             maxConcurrency = 1
         )
 
         val p1Prompt = receivedPrompts["p1_r1"].orEmpty()
+        assertTrue(p1Prompt.contains("铸铜门环，紫色顶光"))
         assertTrue("p1 应包含沈砚外貌锚定", p1Prompt.contains("ink-blue embroidered robe"))
         assertFalse("p1 不应混入未出场角色林晚锚定", p1Prompt.contains("silver hairpin"))
         assertEquals(20261214L, receivedSeeds["p1_r1"])
         assertEquals(listOf("https://cdn.example.invalid/gate.png"), receivedRefs["p1_r1"])
 
         val p2Prompt = receivedPrompts["p2_r1"].orEmpty()
+        assertFalse(p2Prompt.contains("紫色顶光"))
         assertTrue("p2 应包含林晚外貌锚定", p2Prompt.contains("silver hairpin"))
         assertFalse("p2 不应混入未出场角色沈砚锚定", p2Prompt.contains("jade pendant"))
         assertEquals(20261214L, receivedSeeds["p2_r1"])
@@ -355,10 +358,12 @@ class ComicPipelineConsistencyTest {
             promptOverride = "暴雨中特写转身拔剑",
             sceneReferenceMap = sceneRefs,
             characterAppearanceAnchors = anchors,
+            sceneConsistencyAnchors = mapOf("朱门" to "铸铜门环，紫色顶光"),
             seed = 998877L
         )
 
         val p1RegenPrompt = receivedPrompts["p1_r2"].orEmpty()
+        assertTrue(p1RegenPrompt.contains("铸铜门环，紫色顶光"))
         assertTrue("重绘应包含覆写提示词", p1RegenPrompt.contains("暴雨中特写转身拔剑"))
         assertTrue("提示词覆写后外貌锚定仍需保留", p1RegenPrompt.contains("ink-blue embroidered robe"))
         assertEquals(998877L, receivedSeeds["p1_r2"])

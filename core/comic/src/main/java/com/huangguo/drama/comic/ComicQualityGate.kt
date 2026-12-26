@@ -84,7 +84,9 @@ data class ComicPanelQualityReport(
     val suggestedPromptFix: String = "",
     val status: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
     val usedVisionBackend: Boolean = false,
-    val localMetrics: ComicLocalStyleMetrics? = null
+    val localMetrics: ComicLocalStyleMetrics? = null,
+    // Retain the source prompt when a rejected repair becomes the only available drawing.
+    val originalVisualPrompt: String? = null
 )
 
 @Serializable

@@ -176,10 +176,29 @@ fun ComicCreationDialog(
     // Set synchronously on tap so a second tap before recomposition cannot start a duplicate submit.
     var submissionLocked by remember { mutableStateOf(false) }
 
-    var sourceMode by remember(chapterOptions.isEmpty()) { mutableStateOf(if (chapterOptions.isEmpty()) ComicSourceMode.CUSTOM_STORY else ComicSourceMode.EXISTING_CHAPTERS) }
-    var selectedChapters by remember(chapterOptions) { mutableStateOf(chapterOptions.take(1).toSet()) }
+    // The caller keys the dialog by project/session. A changing option list must not reselect chapter one.
     var customTitle by remember { mutableStateOf("") }
     var customText by remember { mutableStateOf("") }
+    var sourceMode by remember {
+        mutableStateOf(if (chapterOptions.isEmpty()) ComicSourceMode.CUSTOM_STORY else ComicSourceMode.EXISTING_CHAPTERS)
+    }
+    var requestedChapters by remember { mutableStateOf<Set<Int>?>(chapterOptions.firstOrNull()?.let { setOf(it) }) }
+    LaunchedEffect(chapterOptions) {
+        if (requestedChapters == null && chapterOptions.isNotEmpty()) {
+            requestedChapters = setOf(chapterOptions.first())
+            if (customTitle.isEmpty() && customText.isEmpty()) sourceMode = ComicSourceMode.EXISTING_CHAPTERS
+        }
+    }
+    val selectedChapters = remember(requestedChapters, chapterOptions) {
+        requestedChapters.orEmpty().intersect(chapterOptions.toSet())
+    }
+    val staleSelection = sourceMode == ComicSourceMode.EXISTING_CHAPTERS && selectedChapters != requestedChapters.orEmpty()
+    LaunchedEffect(staleSelection) {
+        if (staleSelection) {
+            currentStep = CREATION_STEP_SOURCE
+            furthestStep = CREATION_STEP_SOURCE
+        }
+    }
     var selectedFormat by remember { mutableStateOf(ComicFormat.WEBTOON_STRIP) }
     var rightToLeft by remember { mutableStateOf(false) }
     var selectedStyle by remember { mutableStateOf(ComicArtStyle.entries.first()) }
@@ -241,7 +260,7 @@ fun ComicCreationDialog(
         (budgetValue == null || !budgetValue.isFinite() || budgetValue < 0.0)
     val effectiveBudgetCny = if (invalidBudget) 0.0 else budgetValue ?: 0.0
     val isConfirmEnabled = when (sourceMode) {
-        ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty() && !missingText
+        ComicSourceMode.EXISTING_CHAPTERS -> !staleSelection && sortedSelectedChapters.isNotEmpty() && !missingText
         ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty()
     } && !invalidSeed && !invalidBudget
     val isSubmitting = submission.busy || submissionLocked
@@ -260,6 +279,7 @@ fun ComicCreationDialog(
     }
 
     val validationMessage = when {
+        staleSelection -> "已选章节已删除或缺少正文，请重新核对章节范围"
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请至少选择 1 章"
         sourceMode == ComicSourceMode.EXISTING_CHAPTERS && missingText -> "所选章节缺少正文或摘要，请返回「1 选择剧情」重新选择"
         sourceMode == ComicSourceMode.CUSTOM_STORY && customText.trim().isEmpty() -> "请在「1 选择剧情」粘贴自定义剧情正文"
@@ -313,6 +333,7 @@ fun ComicCreationDialog(
     val confirmTitleText = when {
         isSubmitting -> "正在准备漫画…"
         validationMessage != null -> when {
+            staleSelection -> "请核对章节"
             sourceMode == ComicSourceMode.EXISTING_CHAPTERS && sortedSelectedChapters.isEmpty() -> "请选择章节"
             missingText -> "所选章节缺少正文或摘要"
             invalidSeed -> "请修正 Seed"
@@ -549,13 +570,18 @@ fun ComicCreationDialog(
                                     onSourceModeChange = { sourceMode = it },
                                     chapterOptions = chapterOptions,
                                     selectedChapters = selectedChapters,
-                                    onSelectedChaptersChange = { selectedChapters = it },
+                                    onSelectedChaptersChange = { requestedChapters = it },
                                     sortedSelectedChapters = sortedSelectedChapters,
                                     customTitle = customTitle,
                                     onCustomTitleChange = { customTitle = it },
                                     customText = customText,
                                     onCustomTextChange = { customText = it }
                                 )
+                                if (staleSelection && selectedChapters.isNotEmpty()) {
+                                    TextButton(onClick = { requestedChapters = selectedChapters }) {
+                                        Text("确认保留其余 ${selectedChapters.size} 章")
+                                    }
+                                }
                             }
 
                             CREATION_STEP_STYLE -> {

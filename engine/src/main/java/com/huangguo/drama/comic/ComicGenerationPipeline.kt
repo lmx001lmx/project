@@ -711,6 +711,9 @@ class ComicGenerationPipeline(
                 renderChapterPanels(
                     projectId = projectId,
                     chapterId = adapted.id,
+                    characterPortraitMap = creationCtx.characterPortraitMap,
+                    sceneReferenceMap = creationCtx.sceneReferenceMap,
+                    referenceContext = ComicRenderReferenceContext.from(creationCtx),
                     qualityGate = gate,
                     qualityLlmProfile = visionSlot?.first,
                     qualityApiKey = visionSlot?.second.orEmpty(),
@@ -771,16 +774,14 @@ class ComicGenerationPipeline(
                 .eachCount().entries.joinToString("，") { "${it.key} ${it.value}" }
             "$failed 格未完成。$summary"
         }
-        val needsCompose = rendered.renderedImagePaths().let { paths ->
-            paths.isEmpty() || paths.any { !ComicExporter.isDecodableImage(File(it)) }
-        }
+        val needsCompose = collectExistingChapterRenderFiles(rendered).isEmpty()
         val composed = if (!needsCompose) rendered else {
             reportStage("正在合成第 ${input.chapterNumber} 话页面…")
             composeAndExportChapter(projectId, rendered.id, exportPdf = false, exportCbz = false,
                 requireVision = visionSlot != null, expectedChapter = rendered)
                 .also { onChapterUpdated(it) }
         }
-        check(composed.renderedImagePaths().let { it.isNotEmpty() && it.all { p -> ComicExporter.isDecodableImage(File(p)) } }) {
+        check(collectExistingChapterRenderFiles(composed).isNotEmpty()) {
             "第 ${input.chapterNumber} 话合成成图不完整"
         }
         return composed
@@ -1169,11 +1170,14 @@ class ComicGenerationPipeline(
                 originalScore = null,
                 recheckResult = null
             )
+            // Native edits send the instruction separately from the panel prompt.
+            val anchoredInstruction = applyAppearanceAnchors(original.copy(visualPrompt = cleanInstruction),
+                characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors).visualPrompt
             val regionEdit = ComicRegionEditElement(
                 originalImageFile = originalImageFile,
                 maskFile = localMaskFile,
                 referenceMaskFile = referenceMask,
-                instruction = (listOf(cleanInstruction) + visual.instructions +
+                instruction = (listOf(anchoredInstruction) + visual.instructions +
                     listOfNotNull(
                         chapter.artStyle.promptPrefix.takeIf { !visual.customStyleApplied },
                         original.drawnStyle?.prompt?.takeIf { visual.customStyleApplied && it.isNotBlank() && visual.instructions.none { inst -> inst.contains(it) } }
@@ -1409,11 +1413,11 @@ class ComicGenerationPipeline(
                 panels.map { source -> async { render(source) } }.awaitAll()
             }
             val latest = comicStore.current(task)
-            if (!inspectExistingOnly && latest.panels.any { it.hasReadableImage() && !it.needsRedraw }) {
+            if (!inspectExistingOnly && latest.panels.maxByOrNull { it.panelIndex }?.let { !it.needsRedraw && it.isUsable() } == true) {
                 val snapshot = ComicContinuity.buildChapterEndSnapshot(
                     chapter = latest,
                     bible = bible,
-                    previousSnapshot = previousChapter?.endSnapshot,
+                    previousSnapshot = ComicContinuity.currentSnapshot(previousChapter),
                     existing = latest.endSnapshot
                 )
                 comicStore.recordAutoEndSnapshot(task, snapshot)
@@ -1705,16 +1709,6 @@ class ComicGenerationPipeline(
         }
     }
 
-    private fun collectExistingChapterRenderFiles(chapter: ComicChapter, expectCover: Boolean? = null): List<File> {
-        if (chapter.exportedVersion != chapter.contentVersion) return emptyList()
-        val hasCover = chapter.exportedCoverPath.isNotBlank()
-        if (expectCover != null && hasCover != expectCover) return emptyList()
-        val paths = chapter.renderedImagePaths()
-        if (paths.size <= (if (hasCover) 1 else 0)) return emptyList()
-        val files = paths.map { File(it) }
-        return if (paths.distinct().size == paths.size && files.all { ComicExporter.isDecodableImage(it) }) files else emptyList()
-    }
-
     /**
      * 多章节单行本（合集）导出：按 [chapterIds] 顺序收集各章已渲染页面/条漫长图
      * （若某章尚未排版渲染则自动触发合成），合并导出 PDF 和/或 CBZ 至
@@ -1782,7 +1776,7 @@ class ComicGenerationPipeline(
                 authorWatermark = baseConfigOptions.authorWatermark.ifBlank { loaded.authorName }
             )
             val expectedOptionsKey = chapterOptions?.cacheKey()
-            var chapterFiles = collectExistingChapterRenderFiles(loaded, expectCover = loaded.includeCoverPage)
+            var chapterFiles = collectExistingChapterRenderFiles(loaded)
                 .takeIf { expectedOptionsKey == null || loaded.exportOptionsKey == expectedOptionsKey }
                 .orEmpty()
             if (chapterFiles.isEmpty()) {
@@ -1800,7 +1794,7 @@ class ComicGenerationPipeline(
                     "合集排版期间章节已变更：$chapterId"
                 }
                 sources += composed
-                chapterFiles = collectExistingChapterRenderFiles(composed, expectCover = loaded.includeCoverPage)
+                chapterFiles = collectExistingChapterRenderFiles(composed)
             } else sources += loaded
             check(chapterFiles.isNotEmpty()) { "章节 $chapterId 缺页" }
             collectedFiles += chapterFiles
@@ -2335,6 +2329,17 @@ class ComicGenerationPipeline(
             return ComicBibleStore.mergeCreationContext(base, bible, selectedCharacterNames)
         }
 
+        private fun collectExistingChapterRenderFiles(chapter: ComicChapter): List<File> {
+            if (chapter.exportedVersion != chapter.contentVersion || !chapter.hasCompleteLayout()) return emptyList()
+            val hasCover = chapter.exportedCoverPath.isNotBlank()
+            if (hasCover != chapter.includeCoverPage) return emptyList()
+            val files = chapter.renderedImagePaths().map { File(it) }
+            val bodyCount = files.size - if (hasCover) 1 else 0
+            if (bodyCount <= 0) return emptyList()
+            if (files.distinctBy { it.absoluteFile.normalize() }.size != files.size) return emptyList()
+            return files.takeIf { it.all(ComicExporter::isDecodableImage) }.orEmpty()
+        }
+
         fun isBatchChapterComplete(
             chapter: ComicChapter?,
             meta: ComicBatchJobMetadata,
@@ -2347,9 +2352,7 @@ class ComicGenerationPipeline(
                 !panel.needsRedraw && panel.isUsable() && (!meta.enableQualityGate ||
                     (gate?.accepts(panel, visionProfile) ?: panel.hasPassingScore(visionProfile != null)))
             } &&
-                chapter.renderedImagePaths().let { paths ->
-                    paths.isNotEmpty() && paths.all { ComicExporter.isDecodableImage(File(it)) }
-                }
+                collectExistingChapterRenderFiles(chapter).isNotEmpty()
         }
 
         fun estimateStyleCost(imageCount: Int): Double = estimateModelRequestCny(1024 + 1024 * imageCount.coerceIn(1, 3))

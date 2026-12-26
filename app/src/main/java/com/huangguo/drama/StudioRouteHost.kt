@@ -284,13 +284,7 @@ internal fun StudioRouteContent(
                     it.status != ShotStatus.COMPLETED || it.keyframeLocalPath.isBlank()
                 }.ifEmpty { epShots }
                 val result = repository.batchGenerateShotKeyframes(targets.map { it.id })
-                if (result.stoppedAfterConsecutiveFailures) {
-                    val reason = result.lastError?.message?.takeIf { it.isNotBlank() }?.let { " 最近错误：$it" }.orEmpty()
-                    throw IllegalStateException(
-                        "连续生图失败达到 ${result.failureThreshold} 次，" +
-                            "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。$reason"
-                    )
-                }
+                result.requireNotInterrupted()
                 val lastError = result.lastError
                 if (result.successCount == 0 && result.failureCount > 0 && lastError != null) {
                     throw IllegalStateException(
@@ -337,13 +331,7 @@ internal fun StudioRouteContent(
                 runCatchingCancellable {
                     val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED && it.id !in status.lockedShotIds }
                     val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id })
-                    if (result.stoppedAfterConsecutiveFailures) {
-                        val reason = result.lastError?.message?.takeIf { it.isNotBlank() }?.let { " 最近错误：$it" }.orEmpty()
-                        throw IllegalStateException(
-                            "连续生图失败达到 ${result.failureThreshold} 次，" +
-                                "已停止后续请求：成功 ${result.successCount} 镜，失败 ${result.failureCount} 镜。$reason"
-                        )
-                    }
+                    result.requireNotInterrupted()
                     val lastError = result.lastError
                     if (result.successCount == 0 && lastError != null) throw lastError
                     result.successCount

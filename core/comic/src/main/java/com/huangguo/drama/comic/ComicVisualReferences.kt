@@ -314,7 +314,7 @@ fun ComicBibleState?.referencesFor(
         }
         instructions += ComicContinuity.snapshotInstructionsForPanel(
             panel = panel,
-            previousSnapshot = previousChapter.endSnapshot,
+            previousSnapshot = ComicContinuity.currentSnapshot(previousChapter),
             isOpeningPanel = panel.panelIndex == 0,
             previousContinuityNotes = previousChapter.continuityNotes
         )
