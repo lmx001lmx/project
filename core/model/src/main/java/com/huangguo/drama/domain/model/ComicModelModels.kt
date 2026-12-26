@@ -56,7 +56,10 @@ data class ImageModelConfig(
     /** Configurable max concurrent image generation requests (1..50). */
     val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     /** Stop scheduling a batch after this many consecutive image failures (1..20). */
-    val maxConsecutiveFailures: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES
+    val maxConsecutiveFailures: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    // Supplied by the active slot. Never persist its identity in legacy settings or backups.
+    @kotlinx.serialization.Transient val rpmBucketKey: String = "",
+    @kotlinx.serialization.Transient val rpmLimit: Int = 0
 ) {
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true

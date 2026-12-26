@@ -2,7 +2,6 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.domain.model.ImageModelConfig
-import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.media.moveFileAtomically
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +132,7 @@ class ComfyUiImageClient(
 
         return withRedactedErrors(config.apiKey) {
             val submitResp = postImageSubmissionWithRetry(
-                providerId = ImageProviderType.COMFYUI.id,
+                config = config,
                 support = support,
                 circuitBreaker = circuitBreaker,
                 retryBudget = PaidRetryBudget(config.effectiveMaxRetries())

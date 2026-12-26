@@ -14,6 +14,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -208,14 +210,16 @@ class NovelAgentClient(
             appendLine("检查角色、服装、场景、画风、构图、光影、解剖错误、乱码和水印。仅输出 JSON。")
             append("""{"passed":true,"score":88,"summary":"一句话总结","issues":["问题1"]}""")
         }
-        val images = try {
-            visionInputs(profile, listOf(imagePath) + referencePaths)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (err: Exception) {
-            return VisionInspectionResult(false, 0, "视觉图片加载失败，请检查原图和参考图是否可用", reviewError = true)
+        val raw = withVisionCapacity(profile) {
+            val images = try {
+                visionInputs(profile, listOf(imagePath) + referencePaths)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                return VisionInspectionResult(false, 0, "视觉图片加载失败，请检查原图和参考图是否可用", reviewError = true)
+            }
+            submitVision(profile, apiKey, prompt, images)
         }
-        val raw = submitVision(profile, apiKey, prompt, images)
         val turn = try { parseTurnResult(profile.providerKind, raw) } catch (_: IOException) { null }
         if (turn == null || turn.incompleteReason() != null || turn.toolCalls.isNotEmpty()) {
             return VisionInspectionResult(false, 0, "视觉审核未返回完整判定，请人工复核", rawResponse = raw, reviewError = true)
@@ -239,7 +243,9 @@ class NovelAgentClient(
             仅输出一个 JSON 对象，其中 line/tone/texture/detail/avoid 为必填非空短句；其余字段为推荐参数。没有明显禁忌时，avoid 填写应避免的常见质感偏差。
             {"line":"线条轻重与边缘处理","tone":"灰阶、色板和光影","texture":"上色、网点与材质","detail":"人物与背景的细节层次","avoid":"应避免的效果","negative_prompt":"english negative prompt tokens separated by commas","tone_profile":"soft_grayscale | grayscale_spot_color | mono_high_contrast | color","accent_palette_hex":["#62B1C7"],"suggested_style_weight":0.7,"suggested_grain":0.03,"suggested_vignette":0.12}
         """.trimIndent()
-        val raw = submitVision(profile, apiKey, prompt, visionInputs(profile, paths))
+        val raw = withVisionCapacity(profile) {
+            submitVision(profile, apiKey, prompt, visionInputs(profile, paths))
+        }
         val turn = parseTurnResult(profile.providerKind, raw)
         check(turn.incompleteReason() == null && turn.toolCalls.isEmpty()) { "画风提取结果不完整" }
         val obj = try { Json.parseToJsonElement(stripMarkdownCodeFences(turn.content).trim()) as? JsonObject }
@@ -302,6 +308,17 @@ class NovelAgentClient(
                 require(encodedChars <= 12L * 1024 * 1024) { "图片合计过大，请减少参考图或降低分辨率" }
                 VisionInput(encoded = data)
             }
+        }
+    }
+
+    // Bound retained bitmaps and serialized bodies across batches, including retries.
+    private suspend inline fun <T> withVisionCapacity(profile: AgentModelProfile, block: () -> T): T {
+        val bucket = profile.id.trim().ifBlank { resolveEndpointForProvider(profile) }
+        ProviderRpmLimiter.shared.awaitCapacity(bucket, profile.rpmLimit)
+        return visionSlots.withPermit {
+            // Capacity may have changed while queued for a memory slot.
+            ProviderRpmLimiter.shared.awaitCapacity(bucket, profile.rpmLimit)
+            block()
         }
     }
 
@@ -2086,6 +2103,7 @@ class NovelAgentClient(
     private fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 
     companion object {
+        private val visionSlots = Semaphore(2)
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
         private const val VISION_MAX_EDGE_PX = 1536

@@ -1566,7 +1566,10 @@ class BatchGenerationWorker(
                                                 if (stepErr is CancellationException || stepErr is Error) throw stepErr
                                                 val (_, retryable) = classifyWorkerError(stepErr)
                                                 stateMutex.withLock {
-                                                    if (firstStepErr == null) firstStepErr = stepErr
+                                                    // A terminal error must outrank a transient failure from a faster sibling.
+                                                    if (firstStepErr == null || (!retryable && !hardCancelRequested)) {
+                                                        firstStepErr = stepErr
+                                                    }
                                                     if (!retryable) hardCancelRequested = true
                                                 }
                                                 if (!retryable) {
@@ -1577,7 +1580,7 @@ class BatchGenerationWorker(
                                             }
                                             if (validateCompletion?.invoke(epId) == false) {
                                                 stateMutex.withLock {
-                                                    if (firstStepErr == null) {
+                                                    if (!hardCancelRequested) {
                                                         firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
                                                     }
                                                     hardCancelRequested = true
@@ -1629,7 +1632,6 @@ class BatchGenerationWorker(
                                         }
                                     }
                                     batchJobs += job
-                                    if (hardCancelRequested) job.cancel()
                                 }
                             }
                             if (shouldPause) {

@@ -84,7 +84,21 @@ fun ContinuityTrackerPanel(
         }
     }
     val activeEnabledCount = scopedStates.count { it.isActive }
-    var visibleLimit by remember(currentEpisodeIndex) { mutableIntStateOf(30) }
+    var showAll by remember(currentEpisodeIndex) { mutableStateOf(false) }
+    val displayedStates = if (showAll) activeStates else scopedStates
+    var visibleLimit by remember(currentEpisodeIndex, showAll) { mutableIntStateOf(30) }
+    var confirmCleanup by remember(currentEpisodeIndex, activeStates) { mutableStateOf(false) }
+    if (confirmCleanup && onCompactRedundant != null) {
+        DestructiveActionDialog(
+            title = "清理整个项目的连续性记录？",
+            message = "将合并同章完全重复的自动或旧版记录，调整自动抽取的生效区间。手工记录、停用记录和不同描述会保留。",
+            onDismiss = { confirmCleanup = false },
+            onConfirm = {
+                confirmCleanup = false
+                if (!isExtracting) onCompactRedundant()
+            }
+        )
+    }
     var deleteTarget by remember(currentEpisodeIndex) { mutableStateOf<ContinuityStateUiItem?>(null) }
     deleteTarget?.let { item ->
         DestructiveActionDialog(
@@ -204,7 +218,7 @@ fun ContinuityTrackerPanel(
 
             if (onCompactRedundant != null && (effectiveWarningCount > 0 || activeStates.size > 15)) {
                 OutlinedButton(
-                    onClick = onCompactRedundant,
+                    onClick = { confirmCleanup = true },
                     enabled = !isExtracting,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f)),
@@ -221,7 +235,7 @@ fun ContinuityTrackerPanel(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "清理冗余冲突",
+                        text = "清理重复记录",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -351,8 +365,13 @@ fun ContinuityTrackerPanel(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 当前集生效状态列表（无嵌套 LazyColumn，默认分页保护避免大列表卡顿）
-        if (scopedStates.isEmpty()) {
+        // Inverted and out-of-range records may never match a selected episode.
+        if (activeStates.size > scopedStates.size || showAll) {
+            OutlinedButton(onClick = { showAll = !showAll }) {
+                Text(if (showAll) "仅看第 ${safeEpisodeIndex} 章" else "管理全部记录（${activeStates.size}）")
+            }
+        }
+        if (displayedStates.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -369,8 +388,8 @@ fun ContinuityTrackerPanel(
                 )
             }
         } else {
-            val visibleStates = scopedStates.take(visibleLimit)
-            val remainingCount = (scopedStates.size - visibleStates.size).coerceAtLeast(0)
+            val visibleStates = displayedStates.take(visibleLimit)
+            val remainingCount = (displayedStates.size - visibleStates.size).coerceAtLeast(0)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

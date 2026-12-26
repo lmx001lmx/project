@@ -17,6 +17,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.huangguo.drama.comic.ComicImageBinding
+import com.huangguo.drama.comic.ComicPublishManifest
 import com.huangguo.drama.comic.numberedInstructions
 import com.huangguo.drama.comic.ComicRegionEditMode
 import com.huangguo.drama.comic.ComicRegionMaskCompositor
@@ -32,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -130,19 +132,21 @@ internal fun providerRetryBackoffMs(
  * 避免对结果待核实的付费请求重复提交造成双倍扣费。
  */
 internal suspend fun postImageSubmissionWithRetry(
-    providerId: String,
+    config: ImageModelConfig,
     support: HttpAdapterSupport,
     circuitBreaker: ProviderCircuitBreaker?,
     retryBudget: PaidRetryBudget,
     baseBackoffMs: Long = 1500L,
+    limiter: ProviderRpmLimiter = ProviderRpmLimiter.shared,
     block: suspend () -> HttpCallResult
 ): HttpCallResult {
     val submission = coroutineContext[ModelSubmission]
     var attempt = 0
     while (true) {
         coroutineContext.ensureActive()
+        limiter.acquire(config.rpmBucketKey.ifBlank { config.providerType.id }, config.rpmLimit)
         val resp = try {
-            circuitBreaker.withProviderRequest(providerId, support, block)
+            circuitBreaker.withProviderRequest(config.providerType.id, support, block)
         } catch (ce: CancellationException) {
             throw ce
         } catch (ioe: IOException) {
@@ -1093,10 +1097,10 @@ class ImageGenerationService(
         url: String,
         headers: Map<String, String>,
         body: MultipartBody,
-        providerId: String,
+        config: ImageModelConfig,
         retryBudget: PaidRetryBudget
     ): HttpCallResult = postImageSubmissionWithRetry(
-        providerId = providerId,
+        config = config,
         support = support,
         circuitBreaker = circuitBreaker,
         retryBudget = retryBudget,
@@ -1161,7 +1165,7 @@ class ImageGenerationService(
                     url = endpoint,
                     headers = headers,
                     body = multipart,
-                    providerId = config.providerType.id,
+                    config = config,
                     retryBudget = retryBudget
                 )
             } catch (e: IllegalArgumentException) {
@@ -1302,7 +1306,7 @@ class ImageGenerationService(
                     url = endpoint,
                     headers = headers,
                     body = multipart,
-                    providerId = config.providerType.id,
+                    config = config,
                     retryBudget = retryBudget
                 )
             } catch (e: IllegalArgumentException) {
@@ -1378,7 +1382,6 @@ class ImageGenerationService(
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-        val providerId = config.providerType.id
         val maxRetries = config.effectiveMaxRetries()
         // 多参考图 → 单参考图 → 纯文生图三条兼容回退共享同一份额外付费提交预算。
         val retryBudget = PaidRetryBudget(maxRetries)
@@ -1388,7 +1391,7 @@ class ImageGenerationService(
                 buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true),
                 headers,
                 retryBudget = retryBudget,
-                providerId = providerId
+                config = config
             )
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
@@ -1407,7 +1410,7 @@ class ImageGenerationService(
                     buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false),
                     headers,
                     retryBudget = retryBudget,
-                    providerId = providerId
+                    config = config
                 )
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
@@ -1424,7 +1427,7 @@ class ImageGenerationService(
                     ),
                     headers,
                     retryBudget = retryBudget,
-                    providerId = providerId
+                    config = config
                 )
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
@@ -1437,7 +1440,7 @@ class ImageGenerationService(
                     buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false, includeSeed = false),
                     headers,
                     retryBudget = retryBudget,
-                    providerId = providerId
+                    config = config
                 )
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
@@ -1498,12 +1501,11 @@ class ImageGenerationService(
             "Authorization" to authHeader,
             "X-DashScope-Async" to "enable"
         )
-        val providerId = config.providerType.id
         val maxRetries = config.effectiveMaxRetries()
         // 两条兼容 body 共享同一份额外付费提交预算，避免限流重试在回退分支上叠加。
         val submitBudget = PaidRetryBudget(maxRetries)
         suspend fun postDashSubmit(body: String): HttpCallResult = postImageSubmissionWithRetry(
-            providerId = providerId,
+            config = config,
             support = support,
             circuitBreaker = circuitBreaker,
             retryBudget = submitBudget,
@@ -1629,12 +1631,11 @@ class ImageGenerationService(
             "Authorization" to authHeader,
             "X-DashScope-Async" to "enable"
         )
-        val providerId = config.providerType.id
         val maxRetries = config.effectiveMaxRetries()
         val submitBudget = PaidRetryBudget(maxRetries)
         val submitResp = try {
             postImageSubmissionWithRetry(
-                providerId = providerId,
+                config = config,
                 support = support,
                 circuitBreaker = circuitBreaker,
                 retryBudget = submitBudget,
@@ -1778,9 +1779,9 @@ class ImageGenerationService(
         bodyJson: String,
         headers: Map<String, String>,
         retryBudget: PaidRetryBudget,
-        providerId: String = ImageProviderType.OPENAI_COMPAT.id
+        config: ImageModelConfig
     ): HttpCallResult = postImageSubmissionWithRetry(
-        providerId = providerId,
+        config = config,
         support = support,
         circuitBreaker = circuitBreaker,
         retryBudget = retryBudget,
@@ -2331,13 +2332,14 @@ class ImageHostUploader(
     private val httpClient: OkHttpClient,
     private val circuitBreaker: ProviderCircuitBreaker? = ProviderCircuitBreaker.shared
 ) {
-    private data class CachedUpload(
-        val url: String,
-        val expiresAtMs: Long
-    )
-
-    private val uploadCache = java.util.concurrent.ConcurrentHashMap<String, CachedUpload>()
-    private val inFlightLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    // Only the built-in public host guarantees 24h retention. No credentials or signed URLs in this cache.
+    private data class PublicUpload(val digest: String, val name: String, val mediaType: String)
+    private data class CachedUpload(val url: String, val createdNanos: Long)
+    private val publicUploads = object : LinkedHashMap<PublicUpload, CachedUpload>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PublicUpload, CachedUpload>?) =
+            size > MAX_UPLOAD_CACHE_ENTRIES
+    }
+    private val uploadLocks = Array(64) { Mutex() }
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         return uploadFile(config, imageFile, imageUploadMime(imageFile))
@@ -2353,63 +2355,29 @@ class ImageHostUploader(
         }
 
         val mediaType = mimeType.trim().toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-        val cacheKey = buildUploadCacheKey(config, file, mediaType.toString())
-        val ttlMs = uploadCacheTtlMs(config.mode)
-        if (ttlMs > 0L) {
-            val now = System.currentTimeMillis()
-            uploadCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@withContext it.url }
-        }
-
-        val fileLock = inFlightLocks.computeIfAbsent(cacheKey) { kotlinx.coroutines.sync.Mutex() }
-        fileLock.withLock {
-            if (ttlMs > 0L) {
-                val now = System.currentTimeMillis()
-                uploadCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@withLock it.url }
-            }
-            val uploadedUrl = when (config.mode) {
-                ImageHostMode.LITTERBOX_FREE -> uploadToLitterbox(config, file, mediaType)
-                ImageHostMode.PRESIGNED_PUT -> uploadViaPresignedPut(config, file, mediaType)
-                ImageHostMode.CUSTOM_MULTIPART -> uploadViaCustomMultipart(config, file, mediaType)
-            }
-            if (ttlMs > 0L && uploadedUrl.isNotBlank()) {
-                if (uploadCache.size >= MAX_UPLOAD_CACHE_ENTRIES) {
-                    val now = System.currentTimeMillis()
-                    uploadCache.entries.removeIf { it.value.expiresAtMs <= now }
-                    if (uploadCache.size >= MAX_UPLOAD_CACHE_ENTRIES) {
-                        uploadCache.clear()
-                    }
+        when (config.mode) {
+            ImageHostMode.PRESIGNED_PUT -> uploadViaPresignedPut(config, file, mediaType)
+            ImageHostMode.CUSTOM_MULTIPART -> uploadViaCustomMultipart(config, file, mediaType)
+            ImageHostMode.LITTERBOX_FREE -> {
+                val endpoint = config.uploadUrl.trim().ifEmpty { DEFAULT_LITTERBOX_UPLOAD_URL }
+                if (endpoint != DEFAULT_LITTERBOX_UPLOAD_URL || config.apiKey.isNotBlank()) {
+                    return@withContext uploadToLitterbox(config, file, mediaType)
                 }
-                uploadCache[cacheKey] = CachedUpload(
-                    url = uploadedUrl,
-                    expiresAtMs = System.currentTimeMillis() + ttlMs
-                )
+                val key = PublicUpload(ComicPublishManifest.sha256Hex(file), file.name, mediaType.toString())
+                val lock = uploadLocks[Math.floorMod(key.hashCode(), uploadLocks.size)]
+                lock.withLock {
+                    val cached = synchronized(publicUploads) { publicUploads[key] }
+                    if (cached != null && System.nanoTime() - cached.createdNanos < PUBLIC_UPLOAD_TTL_NANOS) {
+                        return@withLock cached.url
+                    }
+                    val url = uploadToLitterbox(config, file, mediaType)
+                    // The request body streams from disk. Do not cache a file that changed during upload.
+                    check(ComicPublishManifest.sha256Hex(file) == key.digest) { "上传期间文件已变更，请重试" }
+                    synchronized(publicUploads) { publicUploads[key] = CachedUpload(url, System.nanoTime()) }
+                    url
+                }
             }
-            uploadedUrl
         }
-    }
-
-    private fun uploadCacheTtlMs(mode: ImageHostMode): Long = when (mode) {
-        ImageHostMode.LITTERBOX_FREE -> 12L * 60L * 60L * 1000L
-        ImageHostMode.CUSTOM_MULTIPART -> 6L * 60L * 60L * 1000L
-        ImageHostMode.PRESIGNED_PUT -> 0L
-    }
-
-    private fun buildUploadCacheKey(config: ImageHostConfig, file: File, mediaType: String): String {
-        val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-        return listOf(
-            config.mode.name,
-            config.uploadUrl.trim(),
-            config.publicUrlOverride.trim(),
-            config.formFieldName.trim(),
-            config.responseUrlJsonPath.trim(),
-            config.authHeaderName.trim(),
-            config.authValuePrefix,
-            config.apiKey.hashCode().toString(),
-            canonicalPath,
-            file.length().toString(),
-            file.lastModified().toString(),
-            mediaType
-        ).joinToString("|")
     }
 
     private suspend fun uploadToLitterbox(
@@ -2658,6 +2626,7 @@ class ImageHostUploader(
 
     companion object {
         private const val MAX_UPLOAD_CACHE_ENTRIES = 256
+        private const val PUBLIC_UPLOAD_TTL_NANOS = 12L * 60 * 60 * 1_000_000_000
         const val DEFAULT_LITTERBOX_UPLOAD_URL =
             "https://litterbox.catbox.moe/resources/internals/api.php"
         private const val MAX_UPLOAD_RETRIES = 2

@@ -64,7 +64,7 @@ internal fun createHighConcurrencyConnectionPool(
  * Coroutine-friendly sliding-window RPM limiter per model profile / endpoint bucket.
  */
 internal class ProviderRpmLimiter(
-    private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    private val nowProvider: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     private val windowMs: Long = 60_000L
 ) {
     private class Bucket {
@@ -74,7 +74,12 @@ internal class ProviderRpmLimiter(
 
     private val buckets = ConcurrentHashMap<String, Bucket>()
 
-    suspend fun acquire(bucketKey: String, rpmLimit: Int) {
+    suspend fun acquire(bucketKey: String, rpmLimit: Int) = waitForCapacity(bucketKey, rpmLimit, consume = true)
+
+    // Vision can wait without retaining a large encoded request. The actual POST still needs a permit.
+    suspend fun awaitCapacity(bucketKey: String, rpmLimit: Int) = waitForCapacity(bucketKey, rpmLimit, consume = false)
+
+    private suspend fun waitForCapacity(bucketKey: String, rpmLimit: Int, consume: Boolean) {
         val limit = rpmLimit.coerceIn(0, 600)
         if (limit <= 0 || bucketKey.isBlank()) return
         val bucket = buckets.computeIfAbsent(bucketKey) { Bucket() }
@@ -87,7 +92,7 @@ internal class ProviderRpmLimiter(
                     bucket.timestamps.removeFirst()
                 }
                 if (bucket.timestamps.size < limit) {
-                    bucket.timestamps.addLast(now)
+                    if (consume) bucket.timestamps.addLast(now)
                     0L
                 } else {
                     (bucket.timestamps.first() + windowMs - now).coerceAtLeast(10L)

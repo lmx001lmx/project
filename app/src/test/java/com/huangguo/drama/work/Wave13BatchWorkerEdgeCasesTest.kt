@@ -2,6 +2,8 @@ package com.huangguo.drama.work
 
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -15,13 +17,34 @@ import java.net.SocketTimeoutException
 import java.nio.file.Files
 
 class Wave13BatchWorkerEdgeCasesTest {
-
-
-
-
-
-
-
+    @Test
+    fun terminalFailureOverridesEarlierTransientErrorInConcurrentBatch() = runTest {
+        val dir = Files.createTempDirectory("mixed-chapters").toFile()
+        try {
+            for (invalidated in listOf(false, true)) {
+                val started = CompletableDeferred<Unit>()
+                val result = BatchGenerationWorker.executeBatchAdaptChaptersWork(
+                    projectId = "mixed", episodeIds = listOf("slow", "invalid"), runAttemptCount = 0,
+                    checkpointStore = WorkerCheckpointStore(dir), workName = "mixed-$invalidated",
+                    maxConcurrency = 2, validateCompletion = { !invalidated }
+                ) { _, ids, _ ->
+                    if (ids.single() == "slow") {
+                        started.await()
+                        Result.failure(SocketTimeoutException("timeout"))
+                    } else {
+                        started.complete(Unit)
+                        delay(10)
+                        if (invalidated) Result.success(1) else Result.failure(IllegalArgumentException("deleted"))
+                    }
+                }
+                assertTrue(result is ListenableWorker.Result.Failure)
+                assertEquals(BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT,
+                    (result as ListenableWorker.Result.Failure).outputData.getString(BatchGenerationWorker.KEY_ERROR_CATEGORY))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun workerCheckpoint_legacyJsonWithoutTransientFailureCount_defaultsToZero() {

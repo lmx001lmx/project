@@ -86,6 +86,26 @@ class AgentScopedRoutingBackupTest {
         assertEquals("new-key", saved.getApiKey(director.apiKeyAlias))
     }
 
+    @Test fun `image RPM follows the selected profile for both workbench and scoped calls`() = runTest {
+        val slots = AgentModelSlotStore(temp.newFolder(), cipher)
+        val image = AgentModelProfile("paint", "画师", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.com/v1", "gpt-image-1", "paint-key", maxConcurrency = 50, rpmLimit = 7)
+        slots.upsertProfile(image, "test-paint")
+        slots.assignSlot(AgentModelSlot.IMAGE, image.id)
+        suspend fun checkLimits() {
+            val active = config.getImageConfig()
+            assertEquals(image.id, active.rpmBucketKey)
+            assertEquals(7, active.rpmLimit)
+            assertEquals(50, active.effectiveMaxConcurrency())
+            val serialized = Json.encodeToString(ImageModelConfig.serializer(), active)
+            val restored = Json.decodeFromString(ImageModelConfig.serializer(), serialized)
+            assertEquals(active.copy(rpmBucketKey = "", rpmLimit = 0), restored)
+        }
+        slots.withExecutionConfig(config) { checkLimits() }
+        config.bindAgentSlots(slots)
+        checkLimits()
+    }
+
     @Test fun `unassigned media slots stay local while accepted jobs keep their original route`() = runTest {
         val slots = AgentModelSlotStore(temp.newFolder(), cipher)
         val image = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, apiKey = "image-test")

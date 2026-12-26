@@ -42,7 +42,7 @@ class ImageGenerationRetryTest {
         // budget 0: single attempt, no retry on 503
         var calls = 0
         val zeroResp = postImageSubmissionWithRetry(
-            providerId = ImageProviderType.OPENAI_COMPAT.id,
+            config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
             support = support,
             circuitBreaker = null,
             retryBudget = PaidRetryBudget(0),
@@ -57,7 +57,7 @@ class ImageGenerationRetryTest {
         // budget 4: allows 4 retries (5 total calls), exceeding previous hardcoded limit of 3
         calls = 0
         val fourResp = postImageSubmissionWithRetry(
-            providerId = ImageProviderType.OPENAI_COMPAT.id,
+            config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
             support = support,
             circuitBreaker = null,
             retryBudget = PaidRetryBudget(4),
@@ -79,7 +79,7 @@ class ImageGenerationRetryTest {
         )
         val connectResp = withContext(submission) {
             postImageSubmissionWithRetry(
-                providerId = ImageProviderType.OPENAI_COMPAT.id,
+                config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
                 support = support,
                 circuitBreaker = null,
                 retryBudget = PaidRetryBudget(2),
@@ -100,7 +100,7 @@ class ImageGenerationRetryTest {
         calls = 0
         try {
             postImageSubmissionWithRetry(
-                providerId = ImageProviderType.OPENAI_COMPAT.id,
+                config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
                 support = support,
                 circuitBreaker = null,
                 retryBudget = PaidRetryBudget(3),
@@ -118,7 +118,7 @@ class ImageGenerationRetryTest {
         for (code in listOf(400, 422, 500)) {
             calls = 0
             val resp = postImageSubmissionWithRetry(
-                providerId = ImageProviderType.OPENAI_COMPAT.id,
+                config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
                 support = support,
                 circuitBreaker = null,
                 retryBudget = PaidRetryBudget(3),
@@ -135,7 +135,7 @@ class ImageGenerationRetryTest {
         calls = 0
         try {
             postImageSubmissionWithRetry(
-                providerId = ImageProviderType.OPENAI_COMPAT.id,
+                config = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
                 support = support,
                 circuitBreaker = null,
                 retryBudget = PaidRetryBudget(3),

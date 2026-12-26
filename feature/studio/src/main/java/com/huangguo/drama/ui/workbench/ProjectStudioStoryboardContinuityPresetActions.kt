@@ -150,14 +150,14 @@ internal fun storyboardWiringOnCompactContinuity(
         if (!session.isExtractingContinuity) {
             scope.launch {
                 session.isExtractingContinuity = true
-                session.statusBanner = "正在清理冗余连续性记录与重复冲突..."
+                session.statusBanner = "正在整理项目连续性记录…"
                 try {
                     compactor(project.id).fold(
                         onSuccess = { count ->
                             session.statusBanner = if (count > 0) {
-                                "已清理并收口 $count 条冗余连续性记录"
+                                "已合并或调整 $count 条连续性记录"
                             } else {
-                                "当前连续性台账无冗余记录"
+                                "没有可安全合并或调整的记录"
                             }
                         },
                         onFailure = { err -> session.statusBanner = "清理冗余连续性失败：${err.message ?: "未知错误"}" }

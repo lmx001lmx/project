@@ -44,6 +44,8 @@ enum class ContinuityCategory(
     }
 }
 
+enum class ContinuityOrigin { MANUAL, AUTO, LEGACY }
+
 /**
  * 单条跨集连续性状态台账记录。
  */
@@ -56,7 +58,8 @@ data class ContinuityEntry(
     val startEpisodeIndex: Int,
     val endEpisodeIndex: Int? = null,
     val isActive: Boolean = true,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val origin: ContinuityOrigin = ContinuityOrigin.MANUAL
 )
 
 /**
@@ -234,187 +237,109 @@ class ContinuityStateStore(private val baseDir: File) {
         lastSorted
     }
 
-    /**
-     * 幂等写入自动抽取的连续性候选：
-     * - 同主体同类别在同章内覆盖更新而非堆叠；
-     * - 跨章出现新状态时，自动将前序开放区间（endEpisodeIndex == null）截断至 episodeIndex - 1，
-     *   避免自动抽取造成跨章无限累积与冲突爆炸。
-     * 返回实际新增或更新的条目数。
-     */
+    // One person can carry multiple props. Other categories represent one state per subject.
+    private data class Slot(val category: ContinuityCategory, val subject: String, val prop: String?)
+
+    private fun ContinuityEntry.slot(): Slot = Slot(
+        category, subjectName.trim().lowercase(),
+        if (category == ContinuityCategory.PROP) description.trim().lowercase() else null
+    )
+
+    private fun ContinuityEntry.covers(episode: Int): Boolean =
+        startEpisodeIndex <= episode && (endEpisodeIndex == null || episode <= endEpisodeIndex)
+
+    /** Keep each observation, including a return to an earlier state. Only auto ranges may shrink. */
+    private fun reconcileAutoRanges(
+        entries: List<ContinuityEntry>,
+        affectedSlots: Set<Slot>? = null
+    ): List<ContinuityEntry> {
+        val sorted = sortEntries(entries)
+        val starts = mutableMapOf<Slot, java.util.TreeSet<Int>>()
+        for (entry in sorted) {
+            if (!entry.isActive || entry.startEpisodeIndex <= 0 || !entry.covers(entry.startEpisodeIndex)) continue
+            val slot = entry.slot()
+            if (affectedSlots == null || slot in affectedSlots) {
+                starts.getOrPut(slot) { java.util.TreeSet() }.add(entry.startEpisodeIndex)
+            }
+        }
+        return sorted.map { entry ->
+            if (entry.origin != ContinuityOrigin.AUTO || !entry.isActive || entry.startEpisodeIndex <= 0 ||
+                !entry.covers(entry.startEpisodeIndex)) return@map entry
+            // Imported records can share a start. They all have the same next distinct boundary.
+            val boundaries = starts[entry.slot()] ?: return@map entry
+            val next = boundaries.higher(entry.startEpisodeIndex)
+            when {
+                entry.category.isEphemeralAutoScope() -> entry.copy(endEpisodeIndex = entry.startEpisodeIndex)
+                next != null && entry.covers(next) -> entry.copy(endEpisodeIndex = next - 1)
+                else -> entry
+            }
+        }
+    }
+
     fun upsertAutoExtractedEntries(
         projectId: String,
         episodeIndex: Int,
         candidates: List<ContinuityEntry>
     ): Int = synchronized(lock) {
-        val normalizedProjectId = projectId.trim()
-        if (normalizedProjectId.isEmpty() || episodeIndex <= 0 || candidates.isEmpty()) {
-            return@synchronized 0
-        }
-        val file = storeFileFor(normalizedProjectId)
-        val existing = readEntriesLocked(file, normalizedProjectId).toMutableList()
-        val now = System.currentTimeMillis()
-        var appliedCount = 0
-
-        val uniqueBySlot = LinkedHashMap<Pair<ContinuityCategory, String>, ContinuityEntry>()
-        for (candidate in candidates) {
-            val desc = candidate.description.trim()
-            if (desc.isEmpty()) continue
-            val subject = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) }
-            val slotKey = candidate.category to subject.lowercase()
-            uniqueBySlot[slotKey] = candidate.copy(
-                projectId = normalizedProjectId,
-                subjectName = subject,
-                description = desc,
+        val owner = projectId.trim()
+        if (owner.isEmpty() || episodeIndex <= 0 || candidates.isEmpty()) return@synchronized 0
+        val file = storeFileFor(owner)
+        val existing = readEntriesLocked(file, owner).toMutableList()
+        val ids = existing.mapTo(hashSetOf()) { it.id }
+        val observations = candidates.filter { it.description.isNotBlank() }.map { candidate ->
+            candidate.copy(
+                projectId = owner,
+                subjectName = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) },
+                description = candidate.description.trim(),
                 startEpisodeIndex = episodeIndex,
                 endEpisodeIndex = if (candidate.category.isEphemeralAutoScope()) episodeIndex else candidate.endEpisodeIndex,
                 isActive = true,
-                updatedAtMs = if (candidate.updatedAtMs > 0L) candidate.updatedAtMs else now
+                origin = ContinuityOrigin.AUTO
             )
-        }
-        if (uniqueBySlot.isEmpty()) return@synchronized 0
-
-        for ((slotKey, candidate) in uniqueBySlot) {
-            val (category, subjectLower) = slotKey
-            val descLower = candidate.description.lowercase()
-            val alreadyCovered = existing.any { item ->
-                item.isActive &&
-                    item.category == category &&
-                    item.subjectName.trim().lowercase() == subjectLower &&
-                    item.description.trim().lowercase() == descLower &&
-                    item.startEpisodeIndex <= episodeIndex &&
-                    (item.endEpisodeIndex == null || episodeIndex <= item.endEpisodeIndex)
-            }
-            if (alreadyCovered) continue
-
-            // Close prior open-ended active states for the same (category, subject) so they hand off cleanly.
-            for (i in existing.indices) {
-                val item = existing[i]
-                if (!item.isActive) continue
-                if (item.category != category || item.subjectName.trim().lowercase() != subjectLower) continue
-                if (item.startEpisodeIndex < episodeIndex && item.endEpisodeIndex == null) {
-                    existing[i] = item.copy(
-                        endEpisodeIndex = episodeIndex - 1,
-                        updatedAtMs = now
-                    )
-                }
-            }
-
-            // Replace any active entry starting in the exact same episode for this slot.
-            val sameEpisodeIdx = existing.indexOfFirst { item ->
-                item.isActive &&
-                    item.category == category &&
-                    item.subjectName.trim().lowercase() == subjectLower &&
-                    item.startEpisodeIndex == episodeIndex
-            }
-            if (sameEpisodeIdx >= 0) {
-                val prev = existing[sameEpisodeIdx]
-                existing[sameEpisodeIdx] = candidate.copy(id = prev.id)
+        }.associateBy { it.slot() }
+        val changedSlots = mutableSetOf<Slot>()
+        for ((slot, candidate) in observations) {
+            val matching = existing.withIndex().filter { (_, item) -> item.slot() == slot && item.covers(episodeIndex) }
+            // Never edit a user rule, infer ownership of an old record, or undo a user's disable action.
+            if (matching.any { (_, item) ->
+                    (item.isActive && item.origin != ContinuityOrigin.AUTO) ||
+                        (!item.isActive && item.description.trim().equals(candidate.description, ignoreCase = true))
+                }) continue
+            val previous = matching.firstOrNull { (_, item) -> item.isActive && item.startEpisodeIndex == episodeIndex }
+            if (previous != null) {
+                if (previous.value.description.equals(candidate.description, ignoreCase = true)) continue
+                existing[previous.index] = candidate.copy(id = previous.value.id)
             } else {
-                val normalizedId = candidate.id.trim().ifEmpty { UUID.randomUUID().toString() }
-                existing += candidate.copy(id = normalizedId)
+                val id = candidate.id.trim().takeIf { it.isNotEmpty() && ids.add(it) } ?: UUID.randomUUID().toString()
+                existing += candidate.copy(id = id)
             }
-            appliedCount++
+            changedSlots += slot
         }
-
-        if (appliedCount > 0) {
-            val sorted = sortEntries(existing)
-            writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
-            deleteLegacyFilesQuietly(normalizedProjectId)
+        if (changedSlots.isNotEmpty()) {
+            writeEntriesAtomicallyLocked(file, owner, reconcileAutoRanges(existing, changedSlots))
+            deleteLegacyFilesQuietly(owner)
         }
-        appliedCount
+        changedSlots.size
     }
 
-    /**
-     * 清理历史冗余与冲突的连续性条目：
-     * - 合并同章同主体同类别的重复条目（保留最新一条）；
-     * - 将天气时间、场景状态等瞬时类别的开放区间收口为单章生效；
-     * - 将持久类别（服装/伤妆/道具/年龄）中连续出现的开放区间自动衔接到下一状态起始章之前。
-     * 返回被清理或收口修正的条目数。
-     */
+    /** Only collapse identical observations in the same episode. Never merge distinct chapter facts. */
     fun compactRedundantEntries(projectId: String): Int = synchronized(lock) {
-        val normalizedProjectId = projectId.trim()
-        if (normalizedProjectId.isEmpty()) return@synchronized 0
-        val file = storeFileFor(normalizedProjectId)
-        val existing = readEntriesLocked(file, normalizedProjectId)
-        if (existing.isEmpty()) return@synchronized 0
-
-        val now = System.currentTimeMillis()
-        val preserved = mutableListOf<ContinuityEntry>()
-        val validActive = mutableListOf<ContinuityEntry>()
-        for (entry in existing) {
-            val isValidRange = entry.startEpisodeIndex > 0 &&
-                (entry.endEpisodeIndex == null || entry.startEpisodeIndex <= entry.endEpisodeIndex)
-            if (entry.isActive && isValidRange) {
-                validActive += entry
-            } else {
-                preserved += entry
-            }
+        val owner = projectId.trim()
+        if (owner.isEmpty()) return@synchronized 0
+        val file = storeFileFor(owner)
+        val existing = readEntriesLocked(file, owner)
+        val seen = hashSetOf<ContinuityEntry>()
+        val compacted = reconcileAutoRanges(existing).filter { entry ->
+            !entry.isActive || entry.origin == ContinuityOrigin.MANUAL || entry.startEpisodeIndex <= 0 ||
+                !entry.covers(entry.startEpisodeIndex) || seen.add(entry.copy(id = "", updatedAtMs = 0L))
         }
-
-        var removedCount = 0
-        var adjustedCount = 0
-        val compacted = mutableListOf<ContinuityEntry>()
-
-        val grouped = validActive.groupBy { it.category to it.subjectName.trim().lowercase() }
-        for ((key, group) in grouped) {
-            val (category, _) = key
-            // 1. Within the same startEpisodeIndex, keep only the latest entry.
-            val byStartEpisode = group
-                .groupBy { it.startEpisodeIndex }
-                .toSortedMap()
-            val perEpisode = mutableListOf<ContinuityEntry>()
-            for ((_, epEntries) in byStartEpisode) {
-                val winner = epEntries.maxBy { it.updatedAtMs }
-                removedCount += (epEntries.size - 1)
-                perEpisode += winner
-            }
-
-            // 2. Deduplicate consecutive identical descriptions across episodes.
-            val deduped = mutableListOf<ContinuityEntry>()
-            for (entry in perEpisode) {
-                val prev = deduped.lastOrNull()
-                if (prev != null &&
-                    prev.description.trim().equals(entry.description.trim(), ignoreCase = true) &&
-                    (prev.endEpisodeIndex == null || prev.endEpisodeIndex >= entry.startEpisodeIndex - 1)
-                ) {
-                    val mergedEnd = when {
-                        prev.endEpisodeIndex == null || entry.endEpisodeIndex == null -> null
-                        else -> maxOf(prev.endEpisodeIndex, entry.endEpisodeIndex)
-                    }
-                    if (mergedEnd != prev.endEpisodeIndex) {
-                        deduped[deduped.lastIndex] = prev.copy(endEpisodeIndex = mergedEnd, updatedAtMs = now)
-                        adjustedCount++
-                    }
-                    removedCount++
-                } else {
-                    deduped += entry
-                }
-            }
-
-            // 3. Bound ephemeral open-ended entries and chain persistent open-ended entries.
-            for (idx in deduped.indices) {
-                var current = deduped[idx]
-                if (category.isEphemeralAutoScope() && current.endEpisodeIndex == null) {
-                    current = current.copy(endEpisodeIndex = current.startEpisodeIndex, updatedAtMs = now)
-                    adjustedCount++
-                } else if (idx + 1 < deduped.size) {
-                    val nextStart = deduped[idx + 1].startEpisodeIndex
-                    if (current.endEpisodeIndex == null && nextStart > current.startEpisodeIndex) {
-                        current = current.copy(endEpisodeIndex = nextStart - 1, updatedAtMs = now)
-                        adjustedCount++
-                    }
-                }
-                compacted += current
-            }
+        val byId = existing.associateBy { it.id }
+        val changes = existing.size - compacted.size + compacted.count { it != byId[it.id] }
+        if (changes > 0) {
+            writeEntriesAtomicallyLocked(file, owner, compacted)
+            deleteLegacyFilesQuietly(owner)
         }
-
-        val totalChanges = removedCount + adjustedCount
-        if (totalChanges > 0) {
-            val sorted = sortEntries(preserved + compacted)
-            writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
-            deleteLegacyFilesQuietly(normalizedProjectId)
-        }
-        totalChanges
+        changes
     }
 
     fun setEntryActive(projectId: String, entryId: String, active: Boolean): Boolean = synchronized(lock) {
@@ -426,7 +351,9 @@ class ContinuityStateStore(private val baseDir: File) {
         val entry = existing.firstOrNull { it.id == normalizedEntryId } ?: return@synchronized false
         if (entry.isActive != active) {
             val updated = entry.copy(isActive = active, updatedAtMs = System.currentTimeMillis())
-            val entries = sortEntries(existing.map { if (it.id == normalizedEntryId) updated else it })
+            val toggled = existing.map { if (it.id == normalizedEntryId) updated else it }
+            // Other chapters may have been extracted while this rule was disabled.
+            val entries = if (active) reconcileAutoRanges(toggled, setOf(updated.slot())) else sortEntries(toggled)
             writeEntriesAtomicallyLocked(file, normalizedProjectId, entries)
             deleteLegacyFilesQuietly(normalizedProjectId)
         }
@@ -540,19 +467,18 @@ class ContinuityStateStore(private val baseDir: File) {
         if (entries.isEmpty()) return ""
 
         val prioritizedEntries = entries.sortedWith(
-            compareByDescending<ContinuityEntry> { it.startEpisodeIndex }
+            compareBy<ContinuityEntry> { it.origin == ContinuityOrigin.AUTO }
+                .thenByDescending { it.startEpisodeIndex }
                 .thenByDescending { it.updatedAtMs }
                 .thenBy { it.category.ordinal }
                 .thenBy { it.subjectName.lowercase() }
                 .thenBy { it.id }
         )
-        val seenSlots = HashSet<Pair<ContinuityCategory, String>>()
+        val seenSlots = HashSet<Slot>()
         val selected = mutableListOf<ContinuityEntry>()
         val limit = maxEntries.coerceAtLeast(1)
         for (entry in prioritizedEntries) {
-            val subject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
-            val slot = entry.category to subject.lowercase()
-            if (seenSlots.add(slot)) {
+            if (seenSlots.add(entry.slot())) {
                 selected += entry
                 if (selected.size >= limit) break
             }
@@ -666,7 +592,7 @@ class ContinuityStateStore(private val baseDir: File) {
 
         for (epIndex in episodeIndicesToCheck) {
             val activeAtEpisode = validActiveEntries.filter { entry ->
-                entry.startEpisodeIndex <= epIndex &&
+                entry.category != ContinuityCategory.PROP && entry.startEpisodeIndex <= epIndex &&
                     (entry.endEpisodeIndex == null || epIndex <= entry.endEpisodeIndex)
             }
 
@@ -851,7 +777,8 @@ class ContinuityStateStore(private val baseDir: File) {
         description: String,
         updatedAtMs: Long
     ) {
-        val slotKey = "${category.name}|${subjectName.lowercase()}"
+        val slotKey = "${category.name}|${subjectName.lowercase()}" +
+            if (category == ContinuityCategory.PROP) "|${description.trim().lowercase()}" else ""
         val endEpisode = if (category.isEphemeralAutoScope()) episodeIndex else null
         bySlot[slotKey] = ContinuityEntry(
             id = UUID.randomUUID().toString(),
@@ -862,7 +789,8 @@ class ContinuityStateStore(private val baseDir: File) {
             startEpisodeIndex = episodeIndex,
             endEpisodeIndex = endEpisode,
             isActive = true,
-            updatedAtMs = updatedAtMs
+            updatedAtMs = updatedAtMs,
+            origin = ContinuityOrigin.AUTO
         )
     }
 
@@ -1167,6 +1095,7 @@ class ContinuityStateStore(private val baseDir: File) {
                                         put("endEpisodeIndex", JsonNull)
                                     }
                                     put("isActive", entry.isActive)
+                                    put("origin", entry.origin.name)
                                     put("updatedAtMs", entry.updatedAtMs)
                                 }
                             )
@@ -1235,7 +1164,9 @@ class ContinuityStateStore(private val baseDir: File) {
                         endEpisodeIndex = endEpisodeIndex,
                         isActive = obj["isActive"]?.jsonPrimitive?.booleanOrNull
                             ?: obj["active"]?.jsonPrimitive?.booleanOrNull ?: true,
-                        updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                        updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis(),
+                        origin = ContinuityOrigin.entries.firstOrNull { it.name == obj["origin"]?.jsonPrimitive?.contentOrNull }
+                            ?: ContinuityOrigin.LEGACY
                     )
                 }
                 result

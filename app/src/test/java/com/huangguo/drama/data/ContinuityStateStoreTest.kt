@@ -377,7 +377,7 @@ class ContinuityStateStoreTest {
     }
 
     @Test
-    fun `upsertAutoExtractedEntries closes prior open states and compactRedundantEntries cleans legacy bloat`() {
+    fun `automatic handoff and cleanup preserve distinct observations`() {
         val (store, _) = newStore()
         val ep1 = store.extractRuleBasedCandidates(
             projectId = "proj_clean",
@@ -404,25 +404,100 @@ class ContinuityStateStoreTest {
         val warnings = store.detectContinuityWarnings("proj_clean", episodes)
         assertTrue("自动衔接后不应产生跨章冲突预警: $warnings", warnings.isEmpty())
 
-        // Simulate legacy bloated entries with multiple open-ended duplicates in ep 1..3
-        store.replaceAll(
-            "proj_bloat",
-            listOf(
-                ContinuityEntry("b1", "proj_bloat", ContinuityCategory.COSTUME, "林默", "白衬衫", 1, null, true, 100L),
-                ContinuityEntry("b2", "proj_bloat", ContinuityCategory.COSTUME, "林默", "黑风衣", 1, null, true, 200L),
-                ContinuityEntry("b3", "proj_bloat", ContinuityCategory.COSTUME, "林默", "灰色外套", 3, null, true, 300L),
-                ContinuityEntry("b4", "proj_bloat", ContinuityCategory.WEATHER_TIME, "全局", "暴雨深夜", 1, null, true, 100L),
-                ContinuityEntry("b5", "proj_bloat", ContinuityCategory.WEATHER_TIME, "全局", "清晨晴空", 2, null, true, 200L)
-            )
-        )
-        val changes = store.compactRedundantEntries("proj_bloat")
-        assertTrue(changes > 0)
-        val after = store.listEntries("proj_bloat")
-        assertEquals(4, after.size)
-        assertEquals(2, after.first { it.id == "b2" }.endEpisodeIndex)
-        assertEquals(1, after.first { it.id == "b4" }.endEpisodeIndex)
-        assertEquals(2, after.first { it.id == "b5" }.endEpisodeIndex)
-        assertTrue(store.detectContinuityWarnings("proj_bloat", episodes).isEmpty())
+        val weather = ContinuityEntry("rain", "weather", ContinuityCategory.WEATHER_TIME, "全局", "雨", 1,
+            origin = ContinuityOrigin.AUTO)
+        store.replaceAll("weather", listOf(weather, weather.copy(id = "duplicate"),
+            weather.copy(id = "later", startEpisodeIndex = 5)))
+        assertTrue(store.compactRedundantEntries("weather") > 0)
+        assertEquals(listOf(1 to 1, 5 to 5), store.listEntries("weather").map { it.startEpisodeIndex to it.endEpisodeIndex })
+        assertEquals(0, store.compactRedundantEntries("weather"))
+    }
+
+    @Test
+    fun `every chapter completion order preserves returns to the same costume after reload and cleanup`() {
+        val (store, dir) = newStore()
+        for (order in listOf("245", "254", "425", "452", "524", "542")) {
+            for (last in listOf("白西装", "黑风衣")) {
+                val project = "order$order$last"
+                val descriptions = mapOf(2 to "白西装", 4 to "蓝外套", 5 to last)
+                for (digit in order) {
+                    val ep = digit.digitToInt()
+                    val item = ContinuityEntry("ep$ep", project, ContinuityCategory.COSTUME, "林默",
+                        descriptions.getValue(ep), ep)
+                    assertEquals(1, store.upsertAutoExtractedEntries(project, ep, listOf(item)))
+                }
+                val reloaded = ContinuityStateStore(dir)
+                assertEquals(0, reloaded.compactRedundantEntries(project))
+                assertEquals(listOf("白西装", "白西装", "蓝外套", last, last), (2..6).map { ep ->
+                    reloaded.resolveActiveForEpisode(project, ep).single().description
+                })
+                assertTrue(reloaded.detectContinuityWarnings(project, emptyList()).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `manual legacy and disabled rules survive extraction and cleanup`() {
+        val (store, dir) = newStore()
+        val manual = ContinuityEntry("manual", "p", ContinuityCategory.COSTUME, "林默", "婚服", 3, 6)
+        store.upsertEntry(manual)
+        val candidate = manual.copy(id = "auto", description = "风衣", endEpisodeIndex = null)
+        for (ep in listOf(3, 4)) assertEquals(0, store.upsertAutoExtractedEntries("p", ep, listOf(candidate)))
+        assertEquals(manual, ContinuityStateStore(dir).listEntries("p").single())
+        store.importJson("old", """[{"id":"legacy","subjectName":"林默","category":"COSTUME","description":"旧礼服","startEpisodeIndex":3}]""")
+        assertEquals(0, store.upsertAutoExtractedEntries("old", 4, listOf(candidate)))
+        assertEquals(ContinuityOrigin.LEGACY, store.listEntries("old").single().origin)
+        assertEquals(1, store.upsertAutoExtractedEntries("p", 7, listOf(candidate)))
+        assertTrue(store.setEntryActive("p", "auto", false))
+        assertEquals(0, store.upsertAutoExtractedEntries("p", 7, listOf(candidate.copy(id = "new"))))
+        assertEquals(0, store.compactRedundantEntries("p"))
+        assertTrue(ContinuityStateStore(dir).resolveActiveForEpisode("p", 7).isEmpty())
+    }
+
+    @Test
+    fun `distinct imported observations at the same start both stop at the next chapter change`() {
+        val (store, _) = newStore()
+        val first = ContinuityEntry("a", "p", ContinuityCategory.COSTUME, "林默", "西装", 1,
+            origin = ContinuityOrigin.AUTO)
+        store.replaceAll("p", listOf(first, first.copy(id = "b", description = "风衣"),
+            first.copy(id = "c", description = "衬衫", startEpisodeIndex = 4)))
+        assertEquals(2, store.compactRedundantEntries("p"))
+        assertEquals(setOf("西装", "风衣"), store.resolveActiveForEpisode("p", 3).map { it.description }.toSet())
+        assertEquals("衬衫", store.resolveActiveForEpisode("p", 4).single().description)
+        assertEquals(0, store.compactRedundantEntries("p"))
+    }
+
+    @Test
+    fun `reenabling a costume reconciles chapters extracted while disabled`() {
+        val (store, dir) = newStore()
+        val middle = ContinuityEntry("middle", "p", ContinuityCategory.COSTUME, "林默", "婚服", 4)
+        store.upsertAutoExtractedEntries("p", 4, listOf(middle))
+        assertTrue(store.setEntryActive("p", middle.id, false))
+        store.upsertAutoExtractedEntries("p", 6, listOf(middle.copy(id = "late", description = "黑风衣")))
+        store.upsertAutoExtractedEntries("p", 2, listOf(middle.copy(id = "early", description = "白西装")))
+        assertTrue(store.setEntryActive("p", middle.id, true))
+        val reloaded = ContinuityStateStore(dir)
+        assertEquals(listOf("白西装", "婚服", "婚服", "黑风衣"), (3..6).map { ep ->
+            reloaded.resolveActiveForEpisode("p", ep).single().description
+        })
+        assertEquals(0, reloaded.compactRedundantEntries("p"))
+    }
+
+    @Test
+    fun `multiple props coexist in prompts and distinct manual states survive cleanup`() {
+        val (store, _) = newStore()
+        val watch = ContinuityEntry("watch", "props", ContinuityCategory.PROP, "林默", "手表", 1, 4)
+        val bag = watch.copy(id = "bag", description = "背包")
+        store.replaceAll("props", listOf(watch, bag))
+        assertEquals(0, store.compactRedundantEntries("props"))
+        val prompt = store.formatPromptDirectives(store.resolveActiveForEpisode("props", 2))
+        assertTrue("手表" in prompt && "背包" in prompt)
+        assertTrue(store.detectContinuityWarnings("props", emptyList()).isEmpty())
+        val old = watch.copy(category = ContinuityCategory.COSTUME, description = "衬衫")
+        store.replaceAll("props", listOf(old, old.copy(id = "second", description = "风衣")))
+        assertEquals(0, store.compactRedundantEntries("props"))
+        assertEquals(2, store.listEntries("props").size)
+        assertTrue(store.detectContinuityWarnings("props", emptyList()).isNotEmpty())
     }
 
     @Test

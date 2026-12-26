@@ -864,6 +864,8 @@ class AgentModelSlotStore(
                 maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                     ?: existingImg.effectiveMaxRetries(),
                 maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+                rpmBucketKey = imageProfile.id.trim(),
+                rpmLimit = imageProfile.rpmLimit,
                 maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
                     ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
                     ?: existingImg.effectiveMaxConsecutiveFailures()
