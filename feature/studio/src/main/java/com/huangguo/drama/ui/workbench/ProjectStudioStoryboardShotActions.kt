@@ -15,16 +15,19 @@ internal fun storyboardWiringOnBatchGenerate(
             if (epId !in session.batchGeneratingEpisodeIds) {
                 scope.launch {
                     session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds + epId
-                    session.statusBanner = "正在批量生成本章分镜图…"
+                    val progress = "正在批量生成本章分镜图…"
+                    session.statusBanner = progress
                     try {
-                        val (ok, fail) = onBatchGenerateEpisode(epId)
-                        session.statusBanner = "批量生成结束：成功 $ok 镜，失败 $fail 镜"
+                        onBatchGenerateEpisode(epId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         session.statusBanner = "批量生成失败：${e.message}"
                     } finally {
                         session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds - epId
+                        if (session.batchGeneratingEpisodeIds.isEmpty() && session.statusBanner == progress) {
+                            session.statusBanner = null
+                        }
                     }
                 }
             }
