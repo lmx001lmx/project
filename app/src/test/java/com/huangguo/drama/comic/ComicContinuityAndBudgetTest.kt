@@ -90,7 +90,12 @@ class ComicContinuityAndBudgetTest {
         val noMandatory = raw.dropLast(1)
         val fiveResult = noMandatory.applyReferenceBudget(5)
         assertTrue(fiveResult.bindings.any { it.path == "/ref/ch1_tail.png" })
-        assertFalse(fiveResult.bindings.any { it.path == "/ref/scene_main.png" })
+        assertTrue(fiveResult.bindings.any { it.path == "/ref/scene_main.png" })
+        assertFalse(fiveResult.bindings.any { it.path == "/ref/prop.png" })
+
+        val cast = (1..3).map { ComicImageBinding.character("/$it.png", "角色$it", isPrimary = true) }
+        val four = (listOf(raw[1], raw[3]) + cast).applyReferenceBudget(4)
+        assertEquals(listOf(raw[3]) + cast, four.bindings)
     }
 
     @Test

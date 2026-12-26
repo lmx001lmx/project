@@ -77,21 +77,10 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             )?.let { charId to it }
         }.toMap()
     }
-    val effectiveChars = chars.map { ch ->
-        val variant = resolvedVariantsByCharId[ch.id] ?: return@map ch
-        val mergedAppearance = listOf(ch.appearancePrompt, variant.appearanceDelta)
-            .filter { it.isNotBlank() }
-            .joinToString("，")
-        val mergedWardrobe = variant.wardrobeOverride.ifBlank { ch.wardrobePrompt }
-        ch.copy(
-            appearancePrompt = mergedAppearance,
-            wardrobePrompt = mergedWardrobe
-        )
-    }
     val prompt = PromptCompiler.compileKeyframePrompt(
         project = effectiveProject,
         shot = shot,
-        characters = effectiveChars,
+        characters = chars,
         scene = scene,
         turnaroundCharacterIds = turnaroundCharacterIds,
         continuityDirectives = continuityDirectives,

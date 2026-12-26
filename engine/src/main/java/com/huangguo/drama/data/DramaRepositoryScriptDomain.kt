@@ -6,6 +6,7 @@ import com.huangguo.drama.data.local.EpisodeSummaryRow
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.PromptCompiler
+import com.huangguo.drama.data.remote.NovelHandoff
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelChapterParser
@@ -722,9 +723,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
                 characters = existingChars,
                 scenes = existingScenes,
                 firstEpisodeNumber = startEpisodeNumber,
-                previousChapterSummary = existingSummaries.maxByOrNull { it.episodeNumber }?.let {
-                    dao.getEpisode(it.id)?.storyMemorySummary
-                }.orEmpty(),
+                previousChapterSummary = recentStoryMemory(projectId, existingSummaries.sortedByDescending { it.episodeNumber }.map { it.id }),
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }
@@ -845,6 +844,19 @@ internal suspend fun DramaRepository.importNovelFileImpl(
     book
 }
 
+// Read single episode rows rather than a large Room cursor. Older projects may store only
+// one terse chapter summary per row, rather than a rolling handoff.
+private suspend fun DramaRepository.recentStoryMemory(projectId: String, newestFirst: List<String>): String {
+    val history = mutableListOf<String>()
+    for (id in newestFirst) {
+        val previous = dao.getEpisode(id) ?: error("前章已删除，请重试")
+        check(previous.projectId == projectId) { "前章归属已变更" }
+        if (previous.storyMemorySummary.isNotBlank()) history += previous.storyMemorySummary
+        if (history.size == 4) break
+    }
+    return NovelHandoff.memory(*history.asReversed().toTypedArray())
+}
+
 data class ChapterAdaptationInput(val episode: Episode, val shots: List<StoryboardShot>) {
     fun requireUnchanged(current: Episode, currentShots: List<StoryboardShot>) {
         require(current == episode && shots.size == currentShots.size &&
@@ -888,20 +900,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     val existingChars = dao.getCharacters(project.id).map { it.toDomain() }
     val existingScenes = dao.getScenes(project.id).map { it.toDomain() }
 
-    // Find the nearest preceding episode with a non-empty storyMemorySummary (CursorWindow-safe)
-    val summaries = dao.getEpisodeSummaries(project.id)
-    val precedingSummaries = summaries
-        .filter { it.episodeNumber < episode.episodeNumber }
-        .sortedByDescending { it.episodeNumber }
-    suspend fun previousMemory(): String {
-        for (prevRow in precedingSummaries) {
-            val previous = dao.getEpisode(prevRow.id) ?: error("前章已删除，请重试")
-            check(previous.projectId == project.id) { "前章归属已变更" }
-            if (previous.storyMemorySummary.isNotBlank()) return previous.storyMemorySummary.trim()
-        }
-        return ""
-    }
-    val previousSummary = previousMemory()
+    val previousSummary = recentStoryMemory(project.id, dao.getEpisodeSummaries(project.id)
+        .filter { it.episodeNumber < episode.episodeNumber }.sortedByDescending { it.episodeNumber }.map { it.id })
 
     // Inject ProjectArcStore & ContinuityStateStore context for cross-chapter consistency
     val arcContextBlock = runCatching {

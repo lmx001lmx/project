@@ -12,6 +12,7 @@ import com.huangguo.drama.comic.ComicCreationContextMaps
 import com.huangguo.drama.comic.ComicEpisodeSplitPart
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicRepair
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelCandidate
@@ -817,13 +818,15 @@ class NovelAgentComicToolExecutor(
                 if (script == null || (script.first.requiresApiKey && script.second.isBlank()) ||
                     (!script.first.requiresApiKey && !script.first.baseUrl.startsWith("http", ignoreCase = true))) 0.0 else {
                     parts.sumOf { part ->
-                        ComicScriptAdapter.splitLongChapterText(part.text).sumOf { text ->
-                            val messages = ComicScriptAdapter.buildComicScriptMessages(part.title, text,
+                        val chunks = ComicScriptAdapter.completeChunks(part.text)
+                        val targets = ComicScriptAdapter.panelTargets(chunks, args.int("target_panel_count"))
+                        chunks.indices.sumOf { index ->
+                            val messages = ComicScriptAdapter.buildComicScriptMessages(part.title, chunks[index],
                                 artStyle = parseComicArtStyle(args.optionalStr("art_style")) ?:
                                     if (parseComicFormat(args.optionalStr("format")) == ComicFormat.ILLUSTRATION_PAGE)
                                         ComicArtStyle.FINE_GRAYSCALE else ComicArtStyle.MANHWA_PAINTED,
                                 format = parseComicFormat(args.optionalStr("format")) ?: ComicFormat.WEBTOON_STRIP,
-                                characters = characters, scenes = scenes, targetPanelCount = args.int("target_panel_count"))
+                                characters = characters, scenes = scenes, targetPanelCount = targets[index], chunkAllocation = true)
                             val continuity = maxOf(320, args.optionalStr("previous_chapter_context").length)
                             estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + continuity + 128)
                         }
@@ -1233,7 +1236,12 @@ class NovelAgentComicToolExecutor(
                 ComicGenerationPipeline.filterCharactersForComic(characters, selected), scenes,
                 targetPanelCount = targetCount, previousChapterContext = firstContinuity)
             val model = resolvedLlm.first
-            val sourceDigest = comicRequestDigest(*parts.map { comicRequestDigest(Json.encodeToString(it)) }.toTypedArray())
+            // Keep the original draft key even when the preview's panel estimate changes.
+            val sourceDigest = comicRequestDigest(*parts.map { part ->
+                val legacy = if (targetCount > 0) part else part.copy(
+                    estimatedPanels = ComicScriptAdapter.legacyDraftPanelEstimate(part.text))
+                comicRequestDigest(Json.encodeToString(legacy))
+            }.toTypedArray())
             val digest = comicRequestDigest(context.sessionId, projectId, sourceDigest,
                 artStyle.name, format.name, readingDirection.name, aspect.name, targetCount.toString(),
                 Json.encodeToString(selected), seed?.toString(), enableQualityGate.toString(),
@@ -1754,7 +1762,8 @@ class NovelAgentComicToolExecutor(
 
         if (autoRegenerate) {
             val failedInitial = reportByPanelId.values.filter {
-                !it.passed && it.status != ComicQualityStatus.VISION_ERROR && it.suggestedPromptFix.isNotBlank()
+                !it.passed && it.status != ComicQualityStatus.VISION_ERROR &&
+                    (it.status == ComicQualityStatus.VISION_FAILED || it.suggestedPromptFix.isNotBlank())
             }
             if (failedInitial.isNotEmpty()) {
                 val creationContext = loadCreationContextMaps(args, context, chapter.selectedCharacterNames)
@@ -1762,10 +1771,7 @@ class NovelAgentComicToolExecutor(
                     // 每格严格上限 1 次自动重绘
                     if (!retriedPanelIds.add(failedReport.panelId)) continue
                     val currentPanel = chapter.panels.firstOrNull { it.id == failedReport.panelId } ?: continue
-                    val promptOverride = buildPromptOverrideWithFix(
-                        originalPrompt = currentPanel.visualPrompt,
-                        suggestedFix = failedReport.suggestedPromptFix
-                    )
+                    val promptOverride = ComicRepair.prompt(currentPanel, failedReport)
                     context.onStatusUpdate(
                         "正在自动返修《${chapter.title}》第 ${currentPanel.panelIndex + 1} 格..."
                     )
@@ -2465,20 +2471,6 @@ class NovelAgentComicToolExecutor(
             }
         )
         put("suggested_prompt_fix", sanitizeMessage(report.suggestedPromptFix))
-    }
-
-    private fun buildPromptOverrideWithFix(
-        originalPrompt: String,
-        suggestedFix: String
-    ): String? {
-        val fix = suggestedFix.trim()
-        val base = originalPrompt.trim()
-        return when {
-            fix.isEmpty() -> null
-            base.isEmpty() -> fix
-            base.contains(fix) -> base
-            else -> "$base; $fix"
-        }
     }
 
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {

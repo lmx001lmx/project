@@ -64,8 +64,26 @@ class PromptCompilerTest {
     )
 
 
-
-
+    @Test
+    fun bothCompilersKeepOneIdentityPerActorAndReserveShouldersForOTS() {
+        val cast = listOf(sampleCharacters[0].copy(outfitState = "左臂缠绷带"),
+            sampleCharacters[1].copy(outfitState = "换上白色大衣"))
+        val ids = cast.map { it.id }
+        for (scale in listOf(ShotScale.CU, ShotScale.ECU, ShotScale.OTS)) {
+            val shot = sampleShot.copy(characterIds = ids, scale = scale)
+            val prompts = listOf(
+                PromptCompiler.compileKeyframePrompt(sampleProject, shot, cast, turnaroundCharacterIds = ids.toSet()),
+                PromptCompiler.compileShotPrompt(sampleProject, shot, cast, turnaroundCharacterIds = ids.toSet()).prompt
+            )
+            for (prompt in prompts) {
+                for (detail in listOf("剑眉星目", "左臂缠绷带", "黑色高定双排扣风衣", "清冷鹅蛋脸", "白色大衣")) {
+                    assertEquals(prompt, 1, prompt.split(detail).size - 1)
+                }
+                assertFalse(prompt.contains("酒红色丝绒礼服"))
+                assertEquals(scale == ShotScale.OTS, prompt.contains("前景虚化肩背"))
+            }
+        }
+    }
     @Test
     fun compileKeyframePrompt_containsCharacterSceneAndNoWatermarkHints() {
         val prompt = PromptCompiler.compileKeyframePrompt(

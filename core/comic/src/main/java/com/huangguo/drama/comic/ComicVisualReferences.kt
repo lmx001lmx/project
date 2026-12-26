@@ -147,7 +147,7 @@ data class ComicReferenceBudgetResult(
 /**
  * Deduplicate identical paths and trim non-mandatory references to [maxImages] by priority:
  * mandatory edit inputs > primary style > primary character > previous panel >
- * cross-chapter anchor > prop > primary scene > extra style > extra character angles >
+ * cross-chapter anchor > primary scene > prop > extra style > extra character angles >
  * extra scene angles > other. Preserves the relative order of kept slots so prompt
  * numbering stays aligned with the final uploaded images.
  */
@@ -162,8 +162,8 @@ fun List<ComicImageBinding>.applyReferenceBudget(maxImages: Int): ComicReference
         b.kind == ComicReferenceKind.CHARACTER && b.isPrimary -> 2
         b.kind == ComicReferenceKind.PREVIOUS -> 3
         b.kind == ComicReferenceKind.CROSS_CHAPTER -> 4
-        b.kind == ComicReferenceKind.PROP -> 5
-        b.kind == ComicReferenceKind.SCENE && b.isPrimary -> 6
+        b.kind == ComicReferenceKind.SCENE && b.isPrimary -> 5
+        b.kind == ComicReferenceKind.PROP -> 6
         b.kind == ComicReferenceKind.STYLE -> 7
         b.kind == ComicReferenceKind.CHARACTER -> 8
         b.kind == ComicReferenceKind.SCENE -> 9

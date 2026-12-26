@@ -710,6 +710,33 @@ class ComicScriptAdapterTest {
     }
 
     @Test
+    fun automaticPlanReusesPaidFirstChunkFromLegacySixteenPanelPlan() = runTest {
+        val text = "雨".repeat(12_000) + "雪".repeat(2_000)
+        val profile = AgentModelProfile(id = "p", name = "Mock", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://example.invalid/v1", modelName = "mock", apiKeyAlias = "mock")
+        var calls = 0
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult {
+                calls++
+                if (calls == 2) throw CancellationException("第二段中断")
+                return AgentLlmTurnResult(content = """{"panels":[{"visual_prompt":"分段$calls"},{"visual_prompt":"夜景"}]}""")
+            }
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = error("unexpected vision call")
+        }
+        suspend fun adapt(target: Int) = ComicGenerationPipeline(ComicBookStore(tempFolder.root), llmBackend = backend,
+            panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") }).adaptChapter(
+            "p", "ch", "风雪", text, llmProfile = profile, apiKey = "mock", targetPanelCount = target)
+        assertTrue(runCatching { adapt(16) }.exceptionOrNull() is CancellationException)
+        // 原自动计划与显式 16 格的请求摘要和分段提示词相同。
+        val chapter = adapt(0)
+        assertEquals(3, calls)
+        assertEquals("分段1", chapter.panels.first().visualPrompt)
+        assertEquals("分段3", chapter.panels[2].visualPrompt)
+    }
+
+    @Test
     fun interruptedSecondChunkResumesWithTheFirstRemoteResponseAfterRestart() = runTest {
         val text = "雨".repeat(12_000) + "雪".repeat(2_000)
         val profile = AgentModelProfile(id = "p", name = "Mock", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
@@ -853,16 +880,31 @@ class ComicScriptAdapterTest {
         val short = pipeline.adaptChapter("project", "ch2", "short", "沈砚说：“$quote”")
         assertEquals(1, short.panels.flatMap { it.bubbles }.count { it.text == quote })
         assertTrue(short.panels.none { it.visualPrompt.contains("听我解释") })
-        val capped = pipeline.adaptChapter("project", "ch3", "capped", "雨".repeat(49000) + "“结局”", targetPanelCount = 4)
-        assertTrue(capped.truncated)
-        assertEquals(48000, capped.processedChars)
-        assertEquals(4, capped.panels.size)
-        assertEquals(listOf("结局"), capped.fidelityReport?.missingSnippets)
-        val boundary = pipeline.adaptChapter("project", "ch4", "boundary", "雨".repeat(47998) + "“别走，听我解释。”")
-        assertTrue(boundary.truncated)
-        assertEquals(47998, boundary.processedChars)
-        assertEquals(listOf("别走，听我解释。"), boundary.fidelityReport?.missingSnippets)
-        assertTrue(boundary.panels.none { it.visualPrompt.contains("别走") })
+        val oversized = listOf("雨".repeat(49000) + "“结局”", "雨".repeat(47998) + "“别走，听我解释。”")
+        for (source in oversized) {
+            val error = runCatching { pipeline.adaptChapter("project", "ch3", "超长", source, targetPanelCount = 4) }.exceptionOrNull()
+            assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("自动分话"))
+            assertTrue(ComicBookStore(tempFolder.root).loadChapter("project", "ch3") == null)
+        }
+    }
+
+    @Test
+    fun automaticLongChapterUsesTheSamePlanForPreviewAndOfflinePanels() = runTest {
+        val text = "雨".repeat(12000) + "雪".repeat(2000)
+        val parts = ComicScriptAdapter.completeChunks(text)
+        assertEquals(listOf(36, 8), ComicScriptAdapter.panelTargets(parts, 0))
+        assertEquals(listOf(3, 2), ComicScriptAdapter.panelTargets(parts, 5))
+        assertEquals(44, ComicScriptAdapter.estimateEpisodePanelCount(text))
+        fun cost(target: Int?) = ComicGenerationPipeline.estimateBatchComicCostCny(
+            listOf(ComicBatchChapterInput(1, "风雪", text)), ComicBatchJobMetadata(targetPanelCount = target),
+            emptyList(), emptyList(), null, "", 0.5, null, "")
+        assertEquals(44.0, cost(null), 0.0001)
+        assertEquals(5.0, cost(5), 0.0001)
+        val pipeline = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, _ -> error("unused") })
+        val chapter = pipeline.adaptChapter("p", "ch", "风雪", text)
+        assertEquals(44, chapter.panels.size)
+        assertEquals(text.length, chapter.processedChars)
+        assertFalse(chapter.truncated)
     }
 
     @Test

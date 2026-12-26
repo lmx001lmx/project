@@ -562,13 +562,33 @@ object ComicScriptAdapter {
         .replace("\r", "\n")
         .trim()
 
-    private fun estimateRecommendedPanelCount(text: String): Int {
+    fun legacyDraftPanelEstimate(text: String): Int {
         val dialogueCount = dialogueRegex.findAll(text).count()
         return ((dialogueCount * 0.9f + text.length / 260f).toInt()).coerceIn(6, 20)
     }
 
-    fun estimateEpisodePanelCount(text: String, targetPanelsPerEpisode: Int? = null): Int =
-        targetPanelsPerEpisode?.coerceIn(4, 36) ?: estimateRecommendedPanelCount(text)
+    /** Explicit totals remain chapter-wide. An automatic long chapter gets a budget per source chunk. */
+    fun panelTargets(chunks: List<String>, requested: Int?): List<Int?> {
+        if (chunks.isEmpty()) return emptyList()
+        val total = requested?.takeIf { it > 0 }?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        if (total != null) return chunks.indices.map { i ->
+            total / chunks.size + if (i < total % chunks.size) 1 else 0
+        }
+        if (chunks.size == 1) return listOf(null)
+        return chunks.map { part ->
+            val dialogues = dialogueRegex.findAll(part).count()
+            ((part.length + 259) / 260 + dialogues / 2).coerceIn(1, MAX_LLM_PANELS)
+        }
+    }
+
+    fun estimateEpisodePanelCount(text: String, targetPanelsPerEpisode: Int? = null): Int {
+        targetPanelsPerEpisode?.takeIf { it > 0 }?.let { return it.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS) }
+        // The creation preview must remain usable even when the user still needs to enable splitting.
+        val chunks = if (text.length > DEFAULT_CHUNK_MAX_CHARS) try {
+            splitLongChapterText(text)
+        } catch (_: IllegalArgumentException) { emptyList() } else emptyList()
+        return if (chunks.size > 1) panelTargets(chunks, null).filterNotNull().sum() else legacyDraftPanelEstimate(text)
+    }
 
     private fun singleEpisodePart(
         chapterNumber: Int,

@@ -131,6 +131,34 @@ class NovelFaithfulPipelineTest {
     }
 
     @Test
+    fun `truncation allocates shots for the remaining source and keeps prior facts`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val tail = "风雪漫天。".repeat(180)
+        enqueueScript("""{"episodes":[{"storyMemorySummary":"桥已断。","shots":[{"visualPrompt":"桥头","narration":"木桥断裂。","dialogue":"沈明远：别过去！"}]}]}""", "length")
+        enqueueScript("""{"storyMemorySummary":"雪落。","episodes":[{"shots":[{"visualPrompt":"风雪漫天","narration":"风雪漫天。"}]}]}""")
+        val result = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "桥",
+            "木桥断裂。“别过去！”$tail", previousChapterSummary = "未解伏笔：船票失踪。", targetShotCount = 1)
+        server.takeRequest()
+        val next = server.takeRequest().body.readUtf8()
+        assertTrue(next.contains("约 5 个漫画分镜"))
+        assertFalse(next.substringAfterLast("原著章节正文").contains("别过去"))
+        for (fact in listOf("船票失踪", "桥已断", "雪落")) assertTrue(result.storyMemorySummary.contains(fact))
+    }
+
+    @Test
+    fun `unmatched last shot and partial repeated continuation cannot be saved`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val first = """{"visualPrompt":"断桥","narration":"木桥断裂。"}"""
+        enqueueScript("""{"episodes":[{"shots":[$first,{"visualPrompt":"无关场景","narration":"夕阳西下"}]}]}""", "length")
+        suspend fun adapt(n: Int) = generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, n, "桥", "木桥断裂。刺客出现。")
+        assertTrue(runCatching { adapt(1) }.isFailure)
+        assertEquals(1, server.requestCount)
+        enqueueScript("""{"episodes":[{"shots":[$first]}]}""", "length")
+        enqueueScript("""{"episodes":[{"shots":[$first,{"visualPrompt":"刺客","narration":"刺客出现"}]}]}""")
+        assertTrue(runCatching { adapt(2) }.isFailure)
+        assertEquals(3, server.requestCount)
+    }
+    @Test
     fun `chapter shots use one budget across five requests`() = runTest {
         val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
         repeat(5) { enqueueScript("""{"episodes":[{"shots":[{"visualPrompt":"江畔"}]}]}""") }

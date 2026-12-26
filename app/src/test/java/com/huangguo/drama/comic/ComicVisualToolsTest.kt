@@ -15,6 +15,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
+import com.huangguo.drama.domain.model.ComfyUiConfig
+import com.huangguo.drama.domain.model.ComfyUiIpAdapterConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import okhttp3.OkHttpClient
@@ -202,6 +204,33 @@ class ComicVisualToolsTest {
         assertEquals(panel.visualPrompt, result.panels.single().visualPrompt)
         assertEquals("细线", result.panels.single().drawnStyle?.prompt)
     }
+    @Test fun comfyUiWorkflowContainsOnlyOneReferenceInstruction() = kotlinx.coroutines.runBlocking {
+        val store = ComicBookStore(tmp.root)
+        val actor = writeComicTestPng(tmp.newFile("actor.png"))
+        store.saveChapter(chapter.copy(panels = panels.take(1)))
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"name":"actor.png","type":"input","subfolder":""}"""))
+            server.enqueue(MockResponse().setBody("""{"prompt_id":"gen"}"""))
+            server.enqueue(MockResponse().setBody(
+                """{"gen":{"status":{"completed":true},"outputs":{"9":{"images":[{"filename":"img.png","type":"output"}]}}}}"""))
+            server.enqueue(MockResponse().setBody(okio.Buffer().write(actor.readBytes())))
+            val cfg = ImageModelConfig(ImageProviderType.COMFYUI, server.url("/").toString(), "sdxl.safetensors",
+                comfyUi = ComfyUiConfig(pollIntervalMs = 200L, maxPollAttempts = 2,
+                    ipAdapter = ComfyUiIpAdapterConfig(enabled = true, maxImages = 1)))
+            val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), tmp.root)
+            val generator = ComicGenerationPipeline.createImageServicePanelGenerator(service, cfg)
+            val result = ComicGenerationPipeline(store, panelImageGenerator = generator).renderChapterPanels(
+                "project", "ch", characterPortraitMap = mapOf("甲" to actor.path), maxRetriesPerPanel = 0)
+            val rendered = result.panels.single()
+            assertEquals(rendered.errorMessage, ComicPanelStatus.READY, rendered.status)
+            assertEquals(4, server.requestCount)
+            assertTrue(server.takeRequest().path.orEmpty().contains("upload"))
+            val graph = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("prompt").toString()
+            assertEquals(1, graph.split("第1张图用于角色「甲」").size - 1)
+            assertFalse(graph.contains("reference 1:") || graph.contains(tmp.root.path))
+        }
+    }
+
     @Test fun generatorUploadDeduplicatesAfterResolvingAndKeepsPromptInWireOrder() = kotlinx.coroutines.runBlocking {
         val store = ComicBookStore(tmp.root)
         val actor = writeComicTestPng(tmp.newFile("actor.png"))

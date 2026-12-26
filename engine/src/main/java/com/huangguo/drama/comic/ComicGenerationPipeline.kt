@@ -27,6 +27,7 @@ import kotlinx.coroutines.NonCancellable
 import java.util.UUID
 import java.io.IOException
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.data.remote.hasReplacementOutfit
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.async
@@ -182,9 +183,6 @@ private class ComicReferenceOrder(
         require(uploaded.size == distinct.size) { "参考图上传数量不符" }
         val finalUrls = distinct.zip(uploaded).toMap()
         return bindings.numberedInstructions(slots.map(finalUrls::getValue))
-    }
-    fun roleInstructions(): List<String> = bindings.mapIndexed { idx, binding ->
-        "reference ${idx + 1}: ${binding.purpose}"
     }
     fun annotated(uploaded: List<String>): ComicPanel = panel.copy(
         visualPrompt = (directions(uploaded) + panel.visualPrompt).joinToString(". ")
@@ -437,28 +435,31 @@ class ComicGenerationPipeline(
             val baseContinuity = previousChapterContext.trim()
                 .ifBlank { resolvePreviousChapterContinuity(comicStore, projectId, parentChapterNumber ?: chapterNumber, subEpisodeIndex) }
             val paidScript = llmBackend != null && billableScript(llmProfile, apiKey)
-            val chunks = if (paidScript) {
-                ComicScriptAdapter.completeChunks(chapterText)
-            } else ComicScriptAdapter.splitLongChapterText(chapterText).ifEmpty { listOf("") }
+            val chunks = ComicScriptAdapter.completeChunks(chapterText)
             val chunkRanges = ComicSourceMap.locateParts(chapterText, chunks)
-            val total = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36) ?: if (chunks.size > 1) 16 else null
-            val counts = chunks.indices.map { index ->
-                total?.let { it / chunks.size + if (index < it % chunks.size) 1 else 0 }
-            }
+            val counts = ComicScriptAdapter.panelTargets(chunks, targetPanelCount)
+            // Earlier automatic multi-part jobs used a fixed total. Accept only an exact old
+            // request AND per-part prompt match; all new calls use the current plan.
+            val legacyCounts = if (chunks.size > 1 && targetPanelCount <= 0)
+                ComicScriptAdapter.panelTargets(chunks, 16) else counts
             val resumeFile = if (paidScript) {
                 withComicCheckpoint("漫画改编") { comicStore.adaptationResumeFile(projectId, chapterId) }
             } else null
-            val requestDigest = comicRequestDigest(
+            fun digestFor(plan: List<Int?>) = comicRequestDigest(
                 projectId, chapterId, chapterNumber.toString(), chapterTitle, chapterText, sourceCharRangeLabel,
                 parentChapterNumber?.toString(), subEpisodeIndex?.toString(), subEpisodeTotal?.toString(),
-                artStyle.name, format.name, readingDirection.name, aspectOverride?.name, Json.encodeToString(counts),
+                artStyle.name, format.name, readingDirection.name, aspectOverride?.name, Json.encodeToString(plan),
                 Json.encodeToString(selectedCharacterNames), baseContinuity, llmProfile?.providerKind?.name,
                 llmProfile?.baseUrl, llmProfile?.modelName, llmProfile?.temperature?.toString(),
                 llmProfile?.maxTokens?.toString(), llmProfile?.thinkingEnabled?.toString(), llmProfile?.thinkingEffort?.name
             )
+            val requestDigest = digestFor(counts)
             val savedParts = withContext(Dispatchers.IO) {
                 withComicCheckpoint("漫画改编") {
-                    resumeFile?.loadAdaptationParts(requestDigest, projectId, chapterId, counts) ?: mutableMapOf()
+                    val current = resumeFile?.loadAdaptationParts(requestDigest, projectId, chapterId, counts) ?: mutableMapOf()
+                    if (current.isEmpty() && resumeFile != null && legacyCounts != counts)
+                        resumeFile.loadAdaptationParts(digestFor(legacyCounts), projectId, chapterId, legacyCounts)
+                    else current
                 }
             }
             val parts = mutableListOf<ComicChapter>()
@@ -466,8 +467,8 @@ class ComicGenerationPipeline(
                 currentCoroutineContext().ensureActive()
                 val count = counts[index]
                 val chunkContinuity = if (index == 0) baseContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(parts.lastOrNull())
-                fun scriptMessages(legacyFraming: Boolean = false) = ComicScriptAdapter.buildComicScriptMessages(
-                    chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = count,
+                fun scriptMessages(target: Int? = count, legacyFraming: Boolean = false) = ComicScriptAdapter.buildComicScriptMessages(
+                    chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = target,
                     chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming)
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
@@ -475,9 +476,11 @@ class ComicGenerationPipeline(
                 // Preserve paid parts across the framing change only when the entire old prompt still matches.
                 val promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray())
                 val cachedPart = savedParts[index]
-                if (cachedPart != null && (cachedPart.promptDigest == promptDigest ||
-                    (messages.isNotEmpty() && format != ComicFormat.ILLUSTRATION_PAGE && cachedPart.promptDigest ==
-                        comicRequestDigest(*scriptMessages(legacyFraming = true).map { it.content }.toTypedArray())))) {
+                if (cachedPart != null && messages.isNotEmpty() && listOf(count, legacyCounts[index]).distinct().any { target ->
+                    fun matches(legacy: Boolean) = cachedPart.promptDigest == comicRequestDigest(
+                        *scriptMessages(target, legacy).map { it.content }.toTypedArray())
+                    matches(false) || (format != ComicFormat.ILLUSTRATION_PAGE && matches(true))
+                }) {
                     parts += cachedPart.chapter
                     continue
                 }
@@ -530,8 +533,6 @@ class ComicGenerationPipeline(
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.distinct()
-            val processed = chunks.sumOf { chunk -> chunk.count { !it.isWhitespace() } }
-            val truncated = processed < chapterText.count { !it.isWhitespace() }
             val chapter = merged.copy(
                 panels = ComicSourceMap.assign(chapterText, styledPanels),
                 readingDirection = readingDirection,
@@ -554,8 +555,8 @@ class ComicGenerationPipeline(
                 mixedAspectRequested = aspectOverride == null,
                 requestedPanelCount = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36),
                 fidelityReport = ComicScriptAdapter.evaluateDialogueCoverage(chapterText, merged),
-                processedChars = if (truncated) chunks.sumOf { it.length } else chapterText.length,
-                truncated = truncated
+                processedChars = chapterText.length,
+                truncated = false
             )
             checkProject(projectId)
             comicStore.commitAdaptation(task, chapter).also {
@@ -655,15 +656,8 @@ class ComicGenerationPipeline(
                 input.parentChapterNumber ?: input.chapterNumber, input.subEpisodeIndex).ifBlank { previousContinuity }
             val scriptBillable = billableScript(scriptSlot?.first, scriptSlot?.second.orEmpty())
             val scriptCost = if (scriptBillable) {
-                chunks.sumOf { part ->
-                    val messages = ComicScriptAdapter.buildComicScriptMessages(
-                        input.title, part, meta.artStyle,
-                        meta.format, selectedChars, scenes,
-                        targetPanelCount = meta.targetPanelCount,
-                        previousChapterContext = continuity
-                    )
-                    estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 448)
-                }
+                estimateAdaptationCost(chunks, ComicScriptAdapter.panelTargets(chunks, meta.targetPanelCount),
+                    input.title, meta, selectedChars, scenes, continuity)
             } else 0.0
             runPaidChapterStep(
                 "adapt_comic_chapter",
@@ -1347,7 +1341,7 @@ class ComicGenerationPipeline(
                     }
                     if (readable && gate != null && heal && original.qualityStatus == ComicQualityStatus.VISION_FAILED) {
                         repair = true
-                        fix = buildAutoHealPrompt(original.visualPrompt, original.recheckResult?.suggestedPromptFix.orEmpty())
+                        fix = original.recheckResult?.let { ComicRepair.prompt(original, it) } ?: original.visualPrompt
                     }
                     val result = if (inspectExistingOnly || (readable && !repair &&
                         (gate != null || original.isUsable() || original.needsVisionReview()))) original else {
@@ -1608,8 +1602,8 @@ class ComicGenerationPipeline(
             return if (report.passed) checked else checked.failed(report.summary)
         }
         if (report.passed) return evaluated
-        if (!heal || report.status == ComicQualityStatus.VISION_ERROR || report.suggestedPromptFix.isBlank()) return evaluated.failed(report.summary)
-        val repair = buildAutoHealPrompt(first.visualPrompt, report.suggestedPromptFix)
+        if (!heal || report.status == ComicQualityStatus.VISION_ERROR) return evaluated.failed(report.summary)
+        val repair = ComicRepair.prompt(first, report)
         val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1), redraw = true)
         if (repaired.status != ComicPanelStatus.READY) {
             return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
@@ -2198,14 +2192,6 @@ class ComicGenerationPipeline(
         return filteredPanel.copy(visualPrompt = clauses.joinToString(". "))
     }
 
-    private fun buildAutoHealPrompt(basePrompt: String, suggestedFix: String): String {
-        val cleanBase = basePrompt.trim()
-        val cleanFix = suggestedFix.trim()
-        if (cleanFix.isEmpty()) return cleanBase
-        if (cleanBase.isEmpty()) return cleanFix
-        return "$cleanBase. Quality fix: $cleanFix"
-    }
-
     private fun sanitizeFileToken(raw: String): String =
         raw.trim()
             .replace(Regex("""[/\\:*?"<>|\s]+"""), "_")
@@ -2278,14 +2264,8 @@ class ComicGenerationPipeline(
         /** 根据分格质检反馈或既有返修提示词组装一键修复重绘 Prompt。 */
         fun suggestedRepairPromptFor(panel: ComicPanel): String? {
             if (panel.needsVisionReview()) return null
-            val fix = panel.recheckResult?.suggestedPromptFix?.trim().orEmpty()
-            if (fix.isNotEmpty()) {
-                val base = panel.visualPrompt.trim()
-                return when {
-                    base.isEmpty() -> fix
-                    base.contains("Quality fix: $fix") -> base
-                    else -> "$base. Quality fix: $fix"
-                }
+            panel.recheckResult?.takeIf { !it.passed && it.status != ComicQualityStatus.VISION_ERROR }?.let {
+                return ComicRepair.prompt(panel, it)
             }
             return panel.repairPrompt.trim().takeIf { it.isNotEmpty() }
         }
@@ -2323,9 +2303,9 @@ class ComicGenerationPipeline(
                 }
                 val anchorParts = listOf(
                     character.appearancePrompt.trim(),
-                    character.wardrobePrompt.trim(),
+                    character.wardrobePrompt.trim().takeUnless { character.hasReplacementOutfit() }.orEmpty(),
                     character.outfitState.trim()
-                ).filter { it.isNotEmpty() }
+                ).filter { it.isNotEmpty() }.distinct()
                 if (anchorParts.isNotEmpty()) {
                     anchors[cleanName] = anchorParts.joinToString("，")
                 }
@@ -2425,6 +2405,17 @@ class ComicGenerationPipeline(
         internal fun billableScript(profile: AgentModelProfile?, key: String): Boolean =
             profile != null && if (profile.requiresApiKey) key.isNotBlank() else isRemoteHttpUrl(profile.baseUrl.trim())
 
+        private fun estimateAdaptationCost(
+            chunks: List<String>, targets: List<Int?>, title: String, meta: ComicBatchJobMetadata,
+            characters: List<CharacterAsset>, scenes: List<SceneAsset>, previous: String = ""
+        ): Double = chunks.indices.sumOf { i ->
+            val messages = ComicScriptAdapter.buildComicScriptMessages(
+                title, chunks[i], meta.artStyle, meta.format, characters, scenes,
+                targetPanelCount = targets[i], chunkAllocation = true, previousChapterContext = previous
+            )
+            estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 448)
+        }
+
         fun estimateBatchComicCostCny(
             chapters: List<ComicBatchChapterInput>,
             meta: ComicBatchJobMetadata,
@@ -2443,17 +2434,10 @@ class ComicGenerationPipeline(
                 (!visionProfile.requiresApiKey || visionApiKey.isNotBlank())
             return chapters.sumOf { input ->
                 val existing = existingChapters[input.chapterId]
-                val scriptCost = if ((existing != null && existing.panels.isNotEmpty()) || !scriptBillable) {
-                    0.0
-                } else {
-                    ComicScriptAdapter.splitLongChapterText(input.text).sumOf { part ->
-                        val messages = ComicScriptAdapter.buildComicScriptMessages(
-                            input.title, part, meta.artStyle, meta.format,
-                            selectedChars, scenes, targetPanelCount = meta.targetPanelCount
-                        )
-                        estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 448)
-                    }
-                }
+                val chunks = if (existing?.panels.isNullOrEmpty()) ComicScriptAdapter.completeChunks(input.text) else emptyList()
+                val targets = ComicScriptAdapter.panelTargets(chunks, meta.targetPanelCount)
+                val scriptCost = if (scriptBillable) estimateAdaptationCost(chunks, targets, input.title,
+                    meta, selectedChars, scenes) else 0.0
                 val renderCost = if (meta.draftOnly) {
                     0.0
                 } else if (existing != null && existing.panels.isNotEmpty()) {
@@ -2463,11 +2447,7 @@ class ComicGenerationPipeline(
                 } else {
                     val drawMultiplier = if (useVision) 4 else 2
                     val visionPerPanel = if (useVision) estimateModelRequestCny(1280) * 2 else 0.0
-                    val maximumPanels = meta.targetPanelCount?.takeIf { it > 0 }?.coerceIn(4, 36) ?: when {
-                        ComicScriptAdapter.splitLongChapterText(input.text).size > 1 -> 16
-                        scriptProfile != null -> 36
-                        else -> 12
-                    }
+                    val maximumPanels = targets.sumOf { it ?: if (scriptProfile != null) 36 else 12 }
                     maximumPanels * (imageCostCny * drawMultiplier + visionPerPanel)
                 }
                 scriptCost + renderCost
@@ -2728,10 +2708,8 @@ class ComicGenerationPipeline(
                             check(uploaded.all(::isRemoteHttpUrl)) { "参考图未上传，请检查图床配置" }
                         }
                     }
-                    val promptPanel = if (isComfyUi) {
-                        val roles = order?.roleInstructions().orEmpty()
-                        if (roles.isEmpty()) panel else panel.copy(visualPrompt = (roles + panel.visualPrompt).joinToString(". "))
-                    } else (order?.annotated(resolvedRefs) ?: panel)
+                    // 从未编号的底稿按最终槽位生成一次指令，包含 ComfyUI 本地参考图。
+                    val promptPanel = order?.annotated(resolvedRefs) ?: panel
                     suspend fun runGen() = stagingService.generateKeyframe(
                         config = effective,
                         prompt = artStyle.compilePanelPrompt(promptPanel),

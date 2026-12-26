@@ -766,9 +766,11 @@ class ComicPipelineConsistencyTest {
         assertEquals(91, panel.qualityScore)
         assertEquals(ComicQualityStatus.VISION_PASSED, panel.recheckResult?.status)
         assertTrue(ComicExporter.isDecodableImage(File(panel.historyImagePaths.single())))
-        assertTrue(panel.visualPrompt == panel.repairPrompt && panel.repairPrompt.contains("Quality fix:"))
+        assertEquals(panel.visualPrompt, panel.repairPrompt)
+        assertFalse(panel.repairPrompt.contains("Quality fix:"))
         assertEquals(ComicPanelStatus.READY, panel.status)
-        assertTrue("自愈重绘提示词应携带 suggestedPromptFix", genPrompts[1].contains("Quality fix:"))
+        assertTrue(genPrompts[1].contains("纯净画面") && genPrompts[1].contains("服饰款式"))
+        assertFalse(genPrompts[1].contains("提示词"))
         assertTrue("自愈重绘仍应保留角色外貌锚定", genPrompts[1].contains("dark indigo robe, jade sword"))
 
         // 确认 qualityScore 已落盘持久化
@@ -1182,7 +1184,8 @@ class ComicPipelineConsistencyTest {
             recheckResult = ComicPanelQualityReport("p1", 0, false, 45, "人物衣着走样", suggestedPromptFix = "强调玄色风衣与右眉疤")
         )
         val suggestion = ComicGenerationPipeline.suggestedRepairPromptFor(panelFromRecheck)
-        assertTrue(suggestion != null && suggestion.contains("雨夜持伞站立") && suggestion.contains("Quality fix: 强调玄色风衣与右眉疤"))
+        assertTrue(suggestion != null && suggestion.contains("雨夜持伞站立") && suggestion.contains("服饰款式"))
+        assertFalse(suggestion.orEmpty().contains("强调"))
 
         val panelFromRepair = ComicPanel(id = "p2", panelIndex = 1, visualPrompt = "旧描述", repairPrompt = "手工修复Prompt")
         assertEquals("手工修复Prompt", ComicGenerationPipeline.suggestedRepairPromptFor(panelFromRepair))

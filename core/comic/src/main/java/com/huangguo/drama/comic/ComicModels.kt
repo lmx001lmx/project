@@ -143,8 +143,9 @@ enum class ComicArtStyle(
      * built-in quality/shading guards when a custom style is attached.
      */
     fun effectiveNegativePrompt(panel: ComicPanel): String {
-        if (!panel.customStyleApplied) return negativePrompt
-        val customNeg = panel.drawnStyle?.negativePrompt.orEmpty()
+        val repairNegatives = ComicRepair.negatives(panel)
+        if (!panel.customStyleApplied && repairNegatives.isEmpty()) return negativePrompt
+        val customNeg = if (panel.customStyleApplied) panel.drawnStyle?.negativePrompt.orEmpty() else ""
         val customAllowsColor = !panel.drawnStyle?.accentPaletteHex.isNullOrEmpty() ||
             panel.accentColorHint.isNotBlank() && !panel.accentColorHint.equals("none", ignoreCase = true) ||
             panel.drawnStyle?.prompt?.let { p ->
@@ -161,10 +162,11 @@ enum class ComicArtStyle(
                 merged.putIfAbsent(key, trimmed)
             }
         }
-        val skipBase = if (customAllowsColor) setOf("full color", "color", "colorful", "vibrant colors") else emptySet()
+        val skipBase = if (panel.customStyleApplied && customAllowsColor) setOf("full color", "color", "colorful", "vibrant colors") else emptySet()
         addTokens(customNeg)
         addTokens(negativePrompt, skipBase)
         addTokens("text, captions, speech bubbles, watermark")
+        repairNegatives.forEach { addTokens(it) }
         return merged.values.joinToString(", ")
     }
 

@@ -474,10 +474,8 @@ class LlmScriptGenerator(
         val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0).coerceAtLeast(0) + 1
         val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
         val latestEpisode = sortedPrev.lastOrNull()
-        val latestMemorySummary = sortedPrev
-            .mapNotNull { it.storyMemorySummary.trim().takeIf(String::isNotBlank) }
-            .lastOrNull()
-            .orEmpty()
+        val latestMemorySummary = NovelHandoff.memory(*sortedPrev.map { it.storyMemorySummary }
+            .filter(String::isNotBlank).takeLast(4).toTypedArray())
         val trimmedSourceNovel = sourceNovelText.trim()
         val resolvedShotCount = when {
             targetShotCount > 0 -> targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
@@ -636,8 +634,9 @@ class LlmScriptGenerator(
         val (bundle) = storyboardResponse(project.id, budgetGate, config, endpoint, body, "连载续写")
         val targetEpItem = bundle.episodes.single()
 
-        val updatedMemory = bundle.storyMemorySummary.trim()
-            .ifBlank { targetEpItem.storyMemorySummary.trim() }
+        val updatedMemory = targetEpItem.storyMemorySummary.trim()
+            .ifBlank { bundle.storyMemorySummary.trim() }
+            .let { if (it.isBlank()) "" else NovelHandoff.memory(latestMemorySummary, it) }
             .ifBlank {
                 buildUpdatedMemorySummary(
                     previousMemory = latestMemorySummary,
@@ -812,9 +811,10 @@ class LlmScriptGenerator(
             }
         }
 
+        val (previousPinned, previousMemory) = splitPinnedDirectivesFromSummary(previousChapterSummary)
         val combinedSingleChunkContext = buildPinnedAndRollingContext(
-            pinnedDirectives = combinePinnedDirectives(arcContextBlock, continuityDirectiveBlock),
-            rollingMemory = previousChapterSummary,
+            pinnedDirectives = combinePinnedDirectives(arcContextBlock, continuityDirectiveBlock, previousPinned),
+            rollingMemory = NovelHandoff.memory(previousMemory),
             tailSummary = ""
         )
 
@@ -887,8 +887,8 @@ class LlmScriptGenerator(
             continuityDirectiveBlock,
             extractedPinned
         )
-        var runningChunkMemory = pureRollingSummary.takeLast(MAX_STORY_MEMORY_CHARS)
-        val llmChunkMemories = mutableListOf<String>()
+        var runningChunkMemory = NovelHandoff.memory(pureRollingSummary)
+        var hasRemoteMemory = false
         val resolvedTitle = chapterTitle
         var resolvedHookEnding = ""
         val chunkSynopses = mutableListOf<String>()
@@ -903,7 +903,7 @@ class LlmScriptGenerator(
             }
             val chunkContext = buildPinnedAndRollingContext(
                 pinnedDirectives = pinnedDirectives,
-                rollingMemory = runningChunkMemory.takeLast(MAX_STORY_MEMORY_CHARS),
+                rollingMemory = runningChunkMemory,
                 tailSummary = tailSummaryWithHeader
             )
 
@@ -969,9 +969,9 @@ class LlmScriptGenerator(
                 .ifBlank { chunkBundle.episode.storyMemorySummary.trim() }
             if (chunkMemory.isNotBlank()) {
                 if (chunkBundle.usedRemoteLlm) {
-                    llmChunkMemories.add(chunkMemory)
+                    hasRemoteMemory = true
                 }
-                runningChunkMemory = mergeMemoryWindow(runningChunkMemory, chunkMemory, MAX_STORY_MEMORY_CHARS)
+                runningChunkMemory = chunkMemory
             }
             if (idx == chunks.lastIndex && chunkBundle.episode.hookEnding.isNotBlank()) {
                 resolvedHookEnding = chunkBundle.episode.hookEnding.trim()
@@ -992,10 +992,8 @@ class LlmScriptGenerator(
             .filter { it.isNotEmpty() }
             .joinToString("\n")
             .ifBlank { buildObjectiveChapterSynopsis(fullChapterText) }
-        val updatedMemory = if (llmChunkMemories.isNotEmpty()) {
-            runningChunkMemory.ifBlank {
-                llmChunkMemories.joinToString("\n").takeLast(MAX_STORY_MEMORY_CHARS)
-            }
+        val updatedMemory = if (hasRemoteMemory) {
+            runningChunkMemory
         } else {
             buildFaithfulMemorySummary(
                 previousSummary = previousChapterSummary,
@@ -1249,6 +1247,7 @@ class LlmScriptGenerator(
             .ifBlank { buildObjectiveChapterSynopsis(chapterText) }
         val updatedMemory = targetEpItem.storyMemorySummary.trim()
             .ifBlank { bundle.storyMemorySummary.trim() }
+            .let { if (it.isBlank()) "" else NovelHandoff.memory(splitPinnedDirectivesFromSummary(previousChapterSummary).second, it) }
             .ifBlank {
                 buildFaithfulMemorySummary(
                     previousSummary = previousChapterSummary,
@@ -1294,14 +1293,14 @@ class LlmScriptGenerator(
 
         if (wasTruncated) {
             val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
-            val remainingTail = extractUncoveredChapterTail(chapterText, finalShots)
+            val remainingTail = NovelHandoff.remainingTail(chapterText, finalShots)
             val round = MAX_TAIL_CONTINUATION_ROUNDS - maxTailContinuationRounds + 1
-            val remainingShots = (targetShotCount - finalShots.size).coerceAtLeast(1)
+            val remainingShots = NovelHandoff.tailTarget(targetShotCount, finalShots.size, remainingTail.length, chapterText.length)
             val coveredPrefixLen = (chapterText.length - remainingTail.length).coerceAtLeast(0)
             val tailHint = buildChunkTailSummary(chapterText.take(coveredPrefixLen), finalShots)
             val retryContext = buildPinnedAndRollingContext(
                 pinnedDirectives = pinnedForRetry,
-                rollingMemory = finalMemory.takeLast(MAX_STORY_MEMORY_CHARS),
+                rollingMemory = finalMemory,
                 tailSummary = if (tailHint.isNotBlank()) "【截断续补承接（第${round}轮）】$tailHint" else ""
             )
             val retryBundle = adaptSingleChapterChunkRemote(
@@ -1317,14 +1316,7 @@ class LlmScriptGenerator(
                 budgetGate = budgetGate,
                 maxTailContinuationRounds = maxTailContinuationRounds - 1
             )
-            val repeatedOutput = retryBundle.shots.map { it.dialogue to it.narration } ==
-                finalShots.map { it.dialogue to it.narration }
-            if (repeatedOutput) {
-                val retryText = retryBundle.shots.joinToString("") { it.dialogue + it.narration }
-                require(remainingTail.filter { it.isLetterOrDigit() } in retryText.filter { it.isLetterOrDigit() }) {
-                    "截断续补重复了前文，未确认剩余正文已覆盖，请缩短章节后重试"
-                }
-            }
+            NovelHandoff.checkContinuation(finalShots, retryBundle.shots, remainingTail)
             val combinedShots = (finalShots + retryBundle.shots).mapIndexed { index, shot ->
                 shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
             }
@@ -1349,7 +1341,7 @@ class LlmScriptGenerator(
             }
             finalScenes = finalScenes + extraScenes
             if (retryBundle.storyMemorySummary.isNotBlank()) {
-                finalMemory = mergeMemoryWindow(finalMemory, retryBundle.storyMemorySummary, MAX_STORY_MEMORY_CHARS)
+                finalMemory = retryBundle.storyMemorySummary
             }
             finalNote = "已通过 ${config.modelName} 原著忠实改编第${chapterNumber}章（含截断续补，共${finalShots.size}镜）"
         }
@@ -1385,6 +1377,7 @@ class LlmScriptGenerator(
                         inContinuityBlock = false
                     }
                 }
+                t.startsWith("【上段末句承接摘要") || t.startsWith("【截断续补承接") -> continue
                 t.startsWith("【所属卷/篇章") -> {
                     pinnedLines.add(line)
                 }
@@ -1424,26 +1417,6 @@ class LlmScriptGenerator(
             if (isNotEmpty()) append("\n")
             append(tailSummary.trim())
         }
-    }
-
-    private fun extractUncoveredChapterTail(chapterText: String, shots: List<StoryboardShot>): String {
-        val offsets = chapterText.indices.filter { chapterText[it].isLetterOrDigit() }
-        val source = chapterText.filter { it.isLetterOrDigit() }
-        var cursor = 0
-        // Earliest forward matches keep a repeated opening line from consuming the ending.
-        for (shot in shots) {
-            val next = listOf(shot.narration, shot.dialogue).mapNotNull { text ->
-                val anchor = text.substringAfterLast('：').substringAfterLast(':')
-                    .filter { it.isLetterOrDigit() }.takeLast(16)
-                if (anchor.length < 3) return@mapNotNull null
-                val start = source.indexOf(anchor, cursor)
-                if (start < 0) null else start + anchor.length
-            }.minOrNull()
-            if (next != null) cursor = next
-        }
-        require(cursor in 1 until offsets.size) { "输出被截断，无法可靠定位未完成正文，请缩短章节后重试" }
-        val tail = chapterText.substring(offsets[cursor - 1] + 1)
-        return tail.trimStart { it.isWhitespace() || it in "。，、！？；,.!?;”」』" }
     }
 
     internal fun buildFaithfulOfflineChapterBundle(
@@ -1634,21 +1607,7 @@ class LlmScriptGenerator(
         synopsis: String
     ): String {
         val entry = "第${chapterNumber}章《${chapterTitle}》：$synopsis"
-        return mergeMemoryWindow(previousSummary, entry, MAX_STORY_MEMORY_CHARS)
-    }
-
-    private fun mergeMemoryWindow(
-        previousMemory: String,
-        newEntry: String,
-        maxChars: Int
-    ): String {
-        val trimmedPrev = previousMemory.trim()
-        val trimmedNew = newEntry.trim()
-        if (trimmedNew.isBlank()) return trimmedPrev.takeLast(maxChars)
-        if (trimmedPrev.isBlank()) return trimmedNew.takeLast(maxChars)
-        if (trimmedPrev.contains(trimmedNew)) return trimmedPrev.takeLast(maxChars)
-        val merged = "$trimmedPrev\n$trimmedNew"
-        return if (merged.length > maxChars) merged.takeLast(maxChars) else merged
+        return NovelHandoff.memory(splitPinnedDirectivesFromSummary(previousSummary).second, entry)
     }
 
     private fun computeDynamicShotCount(charCount: Int): Int {
@@ -1881,7 +1840,7 @@ class LlmScriptGenerator(
     ): String {
         val tail = hookEnding.trim().takeIf { it.isNotEmpty() }?.let { "；余韵：$it" }.orEmpty()
         val currentEntry = "第${episodeNumber}章《${title}》：${synopsis}$tail"
-        return mergeMemoryWindow(previousMemory, currentEntry, MAX_STORY_MEMORY_CHARS)
+        return NovelHandoff.memory(previousMemory, currentEntry)
     }
 
     suspend fun extractStoryBible(
@@ -3360,7 +3319,6 @@ class LlmScriptGenerator(
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000
         private const val MAX_STORY_BIBLE_SAMPLE_CHARS = 14_000
         private const val DEFAULT_LLM_MAX_TOKENS = 8_192
-        private const val MAX_STORY_MEMORY_CHARS = 1_600
         private const val MAX_CHUNK_HANDOFF_TAIL_CHARS = 350
         private const val MAX_EPISODES_PER_REQUEST = 120
         private const val MAX_SHOTS_PER_CHAPTER = 120

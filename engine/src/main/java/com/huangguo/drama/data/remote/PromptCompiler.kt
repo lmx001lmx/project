@@ -16,6 +16,9 @@ data class CompiledShotPrompt(
     val negativePrompt: String
 )
 
+// 仅明确换装时替代基础服饰。淋湿、受伤、配饰等状态仍与基础服饰共存。
+private val replacementOutfit = Regex("换上|换成|改穿|换穿|换装为|身穿|改着|changed into|switched to", RegexOption.IGNORE_CASE)
+internal fun CharacterAsset.hasReplacementOutfit() = replacementOutfit.containsMatchIn(outfitState)
 object PromptCompiler {
 
     private const val MAX_MEMORY_EPISODES = 5
@@ -24,7 +27,6 @@ object PromptCompiler {
     private const val MAX_STORY_BIBLE_CHARS = 600
     private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 800
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
-    private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
     private val COSTUME_DIRECTIVE_LINE_REGEX = Regex(
         """(?:^|[-•]\s*)(?:Costume|COSTUME|服装)\b|Costume\s*\(\s*服装\s*\)""",
         RegexOption.IGNORE_CASE
@@ -93,7 +95,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         turnaroundCharacterIds: Set<String>,
         continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
+        includeOutfit: Boolean = true
     ): String {
         if (characters.isEmpty() || turnaroundCharacterIds.isEmpty()) return ""
         val normalizedIds = turnaroundCharacterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -104,6 +107,7 @@ object PromptCompiler {
 
         val cnTargets = matched.joinToString("、") { char ->
             val displayName = char.name.trim().ifBlank { char.id.trim().ifBlank { "未命名角色" } }
+            if (!includeOutfit) return@joinToString displayName
             val variant = lookupVariant(char, resolvedCharacterVariants)
             val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
             val outfit = when {
@@ -241,11 +245,7 @@ object PromptCompiler {
         }
 
         if (activeCharacters.size >= 2) {
-            parts += buildMultiCharacterIdentityLockChinese(
-                characters = activeCharacters,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-            )
+            parts += buildMultiCharacterIdentityLockChinese(activeCharacters)
         }
 
         if (isShotReverseShot(shot, activeCharacters)) {
@@ -256,7 +256,8 @@ object PromptCompiler {
             characters = activeCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
-            resolvedCharacterVariants = resolvedCharacterVariants
+            resolvedCharacterVariants = resolvedCharacterVariants,
+            includeOutfit = false
         )
         if (turnaroundHint.isNotEmpty()) {
             parts += turnaroundHint
@@ -373,11 +374,7 @@ object PromptCompiler {
         sections += "【角色一致性锁定】$characterContent"
 
         if (characters.size >= 2) {
-            sections += buildMultiCharacterIdentityLockChinese(
-                characters = characters,
-                continuityDirectives = continuityDirectives,
-                resolvedCharacterVariants = resolvedCharacterVariants
-            )
+            sections += buildMultiCharacterIdentityLockChinese(characters)
         }
 
         if (isShotReverseShot(shot, characters)) {
@@ -388,7 +385,8 @@ object PromptCompiler {
             characters = characters,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
-            resolvedCharacterVariants = resolvedCharacterVariants
+            resolvedCharacterVariants = resolvedCharacterVariants,
+            includeOutfit = false
         )
         if (turnaroundHint.isNotEmpty()) {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
@@ -427,7 +425,7 @@ object PromptCompiler {
     private fun isShotReverseShot(
         shot: StoryboardShot,
         activeCharacters: List<CharacterAsset>
-    ): Boolean = activeCharacters.size >= 2 && shot.scale in SHOT_REVERSE_SHOT_SCALES
+    ): Boolean = activeCharacters.size >= 2 && shot.scale == ShotScale.OTS
 
     private fun buildShotReverseShotChineseHint(): String =
         "180°轴线正反打构图：保持视线方向连贯不越轴，前景虚化肩背与后景正脸情绪对比"
@@ -458,7 +456,8 @@ object PromptCompiler {
             append("，外貌：")
             append(char.appearancePrompt.trim())
         }
-        if (resolvedVariant != null && resolvedVariant.appearanceDelta.isNotBlank()) {
+        if (resolvedVariant != null && resolvedVariant.appearanceDelta.isNotBlank() &&
+            resolvedVariant.appearanceDelta.trim() !in char.appearancePrompt) {
             append("，外观变化/阶段：")
             append(resolvedVariant.appearanceDelta.trim())
         }
@@ -466,7 +465,8 @@ object PromptCompiler {
             append("，当前覆盖服饰：")
             append(resolvedVariant.wardrobeOverride.trim())
         } else if (!suppressWardrobe) {
-            if (char.wardrobePrompt.isNotBlank()) {
+            if (char.wardrobePrompt.isNotBlank() && !char.hasReplacementOutfit() &&
+                char.wardrobePrompt.trim() !in char.outfitState) {
                 append("，服饰：")
                 append(char.wardrobePrompt.trim())
             }
@@ -477,43 +477,6 @@ object PromptCompiler {
         }
     }
 
-    private fun buildMultiCharacterIdentityLockChinese(
-        characters: List<CharacterAsset>,
-        continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
-    ): String {
-        val numbered = characters.mapIndexed { index, char ->
-            val variant = lookupVariant(char, resolvedCharacterVariants)
-            val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
-            buildString {
-                append("${index + 1}. ${char.name.trim().ifBlank { "角色${index + 1}" }}")
-                if (char.roleTag.isNotBlank()) {
-                    append("（${char.roleTag.trim()}）")
-                }
-                if (char.appearancePrompt.isNotBlank()) {
-                    append("：外貌锚点=${char.appearancePrompt.trim()}")
-                }
-                val outfitParts = buildList {
-                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
-                        add("外貌变化=${variant.appearanceDelta.trim()}")
-                    }
-                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
-                        add("当前覆盖服饰=${variant.wardrobeOverride.trim()}")
-                    } else if (!suppressWardrobe) {
-                        if (char.outfitState.isNotBlank()) {
-                            add("当前服装/造型状态=${char.outfitState.trim()}")
-                        }
-                        if (char.wardrobePrompt.isNotBlank()) {
-                            add("基础着装=${char.wardrobePrompt.trim()}")
-                        }
-                    }
-                }
-                if (outfitParts.isNotEmpty()) {
-                    append("；")
-                    append(outfitParts.joinToString("，"))
-                }
-            }
-        }.joinToString("；")
-        return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，务必严格区分各自面部特征与着装，禁止串脸或特征融合：$numbered"
-    }
+    private fun buildMultiCharacterIdentityLockChinese(characters: List<CharacterAsset>): String =
+        "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，严格区分各自面部特征与着装，禁止串脸或特征融合。"
 }
