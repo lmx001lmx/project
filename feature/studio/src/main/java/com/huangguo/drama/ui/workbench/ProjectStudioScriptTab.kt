@@ -124,13 +124,13 @@ internal fun ProjectStudioScriptTabHost(
         } else if (!session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
             scope.launch {
                 session.isAdaptingFaithfully = true
-                session.statusBanner = "正在按原著忠实拆解本章分镜（目标 ${targetShots} 镜）..."
+                session.statusBanner = "正在按原著忠实拆解第${input.episode.episodeNumber}章分镜（目标 ${targetShots} 镜）..."
                 try {
                     val res = adapter(input, targetShots)
                     session.statusBanner = res.fold(
                         onSuccess = { generatedShots ->
                             selectEpisode(epId)
-                            "已生成 ${generatedShots.size} 个分镜！"
+                            "第${input.episode.episodeNumber}章已生成 ${generatedShots.size} 个分镜"
                         },
                         onFailure = { err -> "原著忠实拆解失败：${err.message ?: "未知错误"}" }
                     )
@@ -146,7 +146,7 @@ internal fun ProjectStudioScriptTabHost(
     }
     pendingReplacement?.let { (input, targetShots) ->
         DestructiveActionDialog(
-            title = "替换《${input.episode.title}》的 ${input.shots.size} 个分镜？",
+            title = "替换「${formatEpisodeDisplayTitle(input.episode.episodeNumber, input.episode.title)}」的 ${input.shots.size} 个分镜？",
             message = "将按已保存的原文重拆。本章现有分镜和手工修改会被替换，关联漫画格可能需要重新绑定。替换前会自动备份分镜和历史版本。",
             confirmLabel = "备份并重拆",
             onDismiss = { pendingReplacement = null },
@@ -177,22 +177,25 @@ internal fun ProjectStudioScriptTabHost(
                 else pendingReplacement = input to targetShots
             }
         },
-        onBatchAdaptChaptersFaithfully = { targetShots, maxConcurrency ->
+        onBatchAdaptChaptersFaithfully = { episodeIds, targetShots, maxConcurrency ->
             val batchAdapter = onBatchAdaptChaptersFaithfully
-            if (batchAdapter == null) {
+            // 仓库用空列表表示全书，界面没有有效目标时绝不能提交。
+            if (episodeIds.isEmpty()) {
+                session.statusBanner = "所选范围内没有待拆解的章节"
+            } else if (batchAdapter == null) {
                 session.statusBanner = "当前环境暂未接入批量原著忠实拆解服务"
             } else if (!session.isBatchAdaptingFaithfully && !session.isAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
                 scope.launch {
                     session.isBatchAdaptingFaithfully = true
-                    session.statusBanner = "正在批量忠实拆解未拆章节（每章目标 ${targetShots} 镜，${maxConcurrency} 线程）..."
+                    session.statusBanner = "正在按原著拆解 ${episodeIds.size} 章（每章目标 ${targetShots} 镜，${maxConcurrency} 线程）..."
                     try {
-                        val res = batchAdapter(project.id, emptyList(), targetShots, maxConcurrency)
+                        val res = batchAdapter(project.id, episodeIds, targetShots, maxConcurrency)
                         session.statusBanner = res.fold(
                             onSuccess = { adaptedCount ->
                                 if (adaptedCount > 0) {
                                     "批量忠实拆解完成：本次新增拆解 $adaptedCount 章"
                                 } else {
-                                    "所有章节均已拆解，无需重复处理"
+                                    "本次范围内没有待拆解的章节"
                                 }
                             },
                             onFailure = { err ->

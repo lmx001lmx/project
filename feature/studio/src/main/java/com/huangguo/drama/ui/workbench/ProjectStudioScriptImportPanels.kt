@@ -1,7 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -9,20 +8,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -60,9 +57,11 @@ import kotlinx.coroutines.launch
 internal fun NovelImportAndSettingsCard(
     project: DramaProject,
     episodes: List<Episode>,
-    unadaptedEpisodeIds: List<String>,
-    selectedEpisodeIds: Set<String> = emptySet(),
-    currentEp: Episode?,
+    targets: ChapterAdaptationTargets,
+    checkedIds: Set<String>,
+    onToggleChapter: (String) -> Unit,
+    onClearSelection: () -> Unit,
+    editingChapters: Boolean,
     activeAspectRatio: ComicAspectRatio,
     isGenerating: Boolean,
     isImportingNovel: Boolean,
@@ -80,12 +79,14 @@ internal fun NovelImportAndSettingsCard(
     onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit,
-    onBatchAdaptChaptersFaithfully: (targetShotCount: Int, maxConcurrency: Int) -> Unit,
+    onBatchAdaptChaptersFaithfully: (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit,
     onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit)?,
     onImportStoryboardMarkdown: ((String) -> Unit)?,
     onOpenQueue: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !editingChapters &&
+        !isGenerating && !isImportingNovel && !isImportingNovelFile
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -165,8 +166,6 @@ internal fun NovelImportAndSettingsCard(
             LaunchedEffect(safeConcurrency, concurrencyFocused) {
                 if (!concurrencyFocused) concurrencyDraft = safeConcurrency.toString()
             }
-            val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
-                !isGenerating && !isImportingNovel && !isImportingNovelFile
             Text(
                 text = "拆解线程",
                 color = HuangguoColors.TextSecondary,
@@ -271,7 +270,40 @@ internal fun NovelImportAndSettingsCard(
             color = if (splitConcurrency == 1) HuangguoColors.TextSecondary else HuangguoColors.WarningInk,
             fontSize = 11.sp
         )
-        Text("未配置编剧模型时将生成本地草稿。已有分镜的章节会跳过。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+        val single = targets.single
+        val ids = targets.pendingIds
+        val range = if (checkedIds.isEmpty()) "全书" else "所选"
+        if (episodes.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = when {
+                        targets.stale -> "所选章节已变更，请清空后重新勾选"
+                        checkedIds.isEmpty() -> "指定章节（可多选）· 未勾选时批量处理全书"
+                        else -> "已勾选 ${checkedIds.size} 章，待拆解 ${ids.size} 章"
+                    },
+                    color = if (targets.stale) HuangguoColors.WarningInk else HuangguoColors.TextSecondary,
+                    fontSize = 11.sp, modifier = Modifier.weight(1f)
+                )
+                if (checkedIds.isNotEmpty()) {
+                    ChipButton("清空勾选", selected = false, enabled = controlsEnabled, onClick = onClearSelection)
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(episodes, key = { it.id }) { episode ->
+                    ChipButton(
+                        label = formatEpisodeDisplayTitle(episode.episodeNumber, episode.title),
+                        selected = episode.id in checkedIds, enabled = controlsEnabled
+                    ) { onToggleChapter(episode.id) }
+                }
+            }
+        }
+        Text("批量拆解会跳过已有分镜或缺少原文的章节。未配置编剧模型时生成本地草稿。",
+            color = HuangguoColors.TextMuted, fontSize = 11.sp)
+        if (editingChapters) {
+            Text("请先完成章节编辑或保存，再进行拆解。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
+        } else if (single != null && single.sourceNovelText.isBlank()) {
+            Text("第${single.episodeNumber}章缺少原著正文，请先保存。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -292,56 +324,22 @@ internal fun NovelImportAndSettingsCard(
                     onFaithfulTargetShotsChange(targetCount)
                 }
             }
-            ChipButton(
-                label = if (isAdaptingFaithfully) "忠实拆解中..." else "按原著忠实拆解本章",
-                selected = true,
-                enabled = !currentEp?.sourceNovelText.isNullOrBlank() && !isAdaptingFaithfully && !isBatchAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile
-            ) {
-                currentEp?.let { ep ->
-                    onAdaptChapterFaithfully(ep.id, faithfulTargetShots)
-                }
-            }
-            OutlinedButton(
-                onClick = { onBatchAdaptChaptersFaithfully(faithfulTargetShots, splitConcurrency) },
-                enabled = unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully) {
-                        HuangguoColors.MangoGold
-                    } else {
-                        HuangguoColors.BorderSubtle
-                    }
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color.White,
-                    contentColor = HuangguoColors.MangoGold,
-                    disabledContainerColor = HuangguoColors.SurfaceElevated,
-                    disabledContentColor = HuangguoColors.TextMuted
-                ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(28.dp)
-            ) {
-                Text(
-                    text = if (isBatchAdaptingFaithfully) "批量拆解中(${splitConcurrency}线程)..." else "批量拆解未拆章节(${splitConcurrency}线程)",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            if (onEnqueueBackgroundBatchAdapt != null) {
-                val ids = unadaptedEpisodeIds.filter { selectedEpisodeIds.isEmpty() || it in selectedEpisodeIds }
+            if (single != null) {
                 ChipButton(
-                    label = if (selectedEpisodeIds.isEmpty()) {
-                        "后台拆解未拆章节（${ids.size}·${splitConcurrency}线程）"
-                    } else {
-                        "后台拆解所选未拆章节（${ids.size}·${splitConcurrency}线程）"
-                    },
-                    selected = false,
-                    enabled = ids.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
-                        !isGenerating && !isImportingNovel && !isImportingNovelFile
-                ) {
-                    if (ids.isNotEmpty()) onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots, splitConcurrency)
-                }
+                    label = if (isAdaptingFaithfully) "忠实拆解中..." else "按原著拆解第${single.episodeNumber}章",
+                    selected = true,
+                    enabled = controlsEnabled && single.sourceNovelText.isNotBlank()
+                ) { onAdaptChapterFaithfully(single.id, faithfulTargetShots) }
+            }
+            ChipButton(
+                label = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解${range}未拆章节（${ids.size}）",
+                selected = false, enabled = controlsEnabled && ids.isNotEmpty()
+            ) { onBatchAdaptChaptersFaithfully(ids, faithfulTargetShots, splitConcurrency) }
+            if (onEnqueueBackgroundBatchAdapt != null) {
+                ChipButton(
+                    label = "后台拆解${range}未拆章节（${ids.size}）",
+                    selected = false, enabled = controlsEnabled && ids.isNotEmpty()
+                ) { onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots, splitConcurrency) }
             }
             if (onImportStoryboardMarkdown != null) {
                 ChipButton(

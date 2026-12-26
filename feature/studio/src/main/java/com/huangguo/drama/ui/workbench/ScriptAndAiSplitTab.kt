@@ -56,7 +56,7 @@ internal fun ScriptAndAiSplitTab(
     isBatchAdaptingFaithfully: Boolean = false,
     isContinuingNext: Boolean,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int) -> Unit = { _, _ -> },
-    onBatchAdaptChaptersFaithfully: (targetShotCount: Int, maxConcurrency: Int) -> Unit = { _, _ -> },
+    onBatchAdaptChaptersFaithfully: (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit = { _, _, _ -> },
     onImportNovelFile: (File) -> Unit = {},
     onStatusMessage: (String) -> Unit = {},
     onContinueNext: () -> Unit,
@@ -131,7 +131,11 @@ internal fun ScriptAndAiSplitTab(
         mutableStateOf(currentEp?.storyMemorySummary.orEmpty())
     }
     var showBatchManageEpisodes by remember(project.id) { mutableStateOf(false) }
-    var selectedDeleteEpIds by remember(project.id, episodes) { mutableStateOf<Set<String>>(emptySet()) }
+    // 章节摘要和分镜写回会刷新 episodes，不能因此清空勾选并扩大到全书。
+    var checkedIds by remember(project.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val toggleChecked: (String) -> Unit = { id ->
+        checkedIds = if (id in checkedIds) checkedIds - id else checkedIds + id
+    }
     var chapterFidelityFilter by remember(project.id) { mutableStateOf(ChapterFidelityFilter.ALL) }
     var showOriginalNovelDialog by remember(currentEp?.id) { mutableStateOf(false) }
     var showAdvancedScriptTools by rememberSaveable(project.id) { mutableStateOf(false) }
@@ -253,9 +257,8 @@ internal fun ScriptAndAiSplitTab(
         }
     }
 
-    val unadaptedEpisodeIds = remember(episodes, episodeProgressById) {
-        episodes.filter { it.sourceNovelText.isNotBlank() && (episodeProgressById[it.id]?.totalShots ?: 0) == 0 }
-            .sortedBy { it.episodeNumber }.map { it.id }
+    val targets = remember(episodes, selectedEpisodeId, checkedIds, episodeProgressById) {
+        chapterAdaptationTargets(episodes, selectedEpisodeId, checkedIds, episodeProgressById)
     }
     val filteredEpisodes = remember(episodes, chapterFidelityFilter, fidelityReportsByEpisode, episodeProgressById) {
         filterEpisodesByFidelity(
@@ -295,9 +298,11 @@ internal fun ScriptAndAiSplitTab(
             NovelImportAndSettingsCard(
                 project = project,
                 episodes = episodes,
-                unadaptedEpisodeIds = unadaptedEpisodeIds,
-                selectedEpisodeIds = selectedDeleteEpIds,
-                currentEp = currentEp,
+                targets = targets,
+                checkedIds = checkedIds,
+                onToggleChapter = toggleChecked,
+                onClearSelection = { checkedIds = emptySet() },
+                editingChapters = isUpdatingNovelSource || isBatchDeletingEpisodes || isEditingNovelSource,
                 activeAspectRatio = activeAspectRatio,
                 isGenerating = isGenerating,
                 isImportingNovel = isImportingNovel,
@@ -488,19 +493,10 @@ internal fun ScriptAndAiSplitTab(
             fidelityReportsByEpisode = fidelityReportsByEpisode,
             episodeProgressById = episodeProgressById,
             showBatchManageEpisodes = showBatchManageEpisodes,
-            onToggleBatchManageEpisodes = {
-                showBatchManageEpisodes = !showBatchManageEpisodes
-                if (!showBatchManageEpisodes) selectedDeleteEpIds = emptySet()
-            },
-            selectedDeleteEpIds = selectedDeleteEpIds,
-            onToggleSelectEpisode = { epId ->
-                selectedDeleteEpIds = if (epId in selectedDeleteEpIds) {
-                    selectedDeleteEpIds - epId
-                } else {
-                    selectedDeleteEpIds + epId
-                }
-            },
-            onClearSelection = { selectedDeleteEpIds = emptySet() },
+            onToggleBatchManageEpisodes = { showBatchManageEpisodes = !showBatchManageEpisodes },
+            selectedDeleteEpIds = checkedIds,
+            onToggleSelectEpisode = toggleChecked,
+            onClearSelection = { checkedIds = emptySet() },
             isBatchDeletingEpisodes = isBatchDeletingEpisodes,
             onBatchDeleteEpisodes = onBatchDeleteEpisodes,
             isContinuingNext = isContinuingNext,
