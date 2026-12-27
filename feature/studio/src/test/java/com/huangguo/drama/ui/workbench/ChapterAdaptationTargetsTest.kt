@@ -15,6 +15,13 @@ class ChapterAdaptationTargetsTest {
 
     private fun targets(vararg ids: String) = chapterAdaptationTargets(episodes, "ep1", ids.toSet(), progress)
 
+    @Test fun customShotCountsRejectInvalidValuesInsteadOfUsingThePreviousPreset() {
+        for (n in listOf(1, 2, 3, 13, 41, 120)) assertEquals(n, parseShotTarget(n.toString()))
+        for (bad in listOf("", "0", "121", "10000", "1.5", "-1", "12镜")) assertNull(parseShotTarget(bad))
+        assertEquals(0, parseShotTarget("", allowAuto = true))
+        assertNull(parseShotTarget("0", allowAuto = true))
+    }
+
     @Test fun oneCheckedChapterOverridesTheOpenChapterById() {
         val selected = targets("ep3")
         assertEquals("正文3", selected.single?.sourceNovelText)

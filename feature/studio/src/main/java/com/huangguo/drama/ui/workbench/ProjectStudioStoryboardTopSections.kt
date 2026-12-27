@@ -22,6 +22,9 @@ internal fun LazyListScope.storyboardEpisodeToolsSection(
     onSelectEpisode: (String) -> Unit,
     onStatusMessage: (String) -> Unit,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
+    chapterLocked: Boolean,
+    chapterLockEnabled: Boolean,
+    onChapterLockClick: () -> Unit,
     shotStatusFilter: String,
     onShotStatusFilterChange: (String) -> Unit,
     unresolvedReviewShotIds: Set<String>,
@@ -81,6 +84,12 @@ internal fun LazyListScope.storyboardEpisodeToolsSection(
                     onShotStatusFilterChange(filterKey)
                 }
             }
+            ChipButton(
+                label = if (chapterLocked) "解锁本章" else "锁定本章定稿",
+                selected = chapterLocked,
+                enabled = chapterLockEnabled,
+                onClick = onChapterLockClick
+            )
             ChipButton(
                 label = "历史快照",
                 selected = showSnapshotsPanel

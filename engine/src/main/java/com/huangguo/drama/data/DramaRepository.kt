@@ -1322,9 +1322,10 @@ class DramaRepository(
     suspend fun importNovelAndSplitEpisodes(
         projectId: String,
         novelText: String,
-        targetEpisodeCount: Int = 3
+        targetEpisodeCount: Int = 3,
+        targetShotCount: Int = 0
     ): Result<List<Episode>> =
-        importNovelAndSplitEpisodesImpl(projectId, novelText, targetEpisodeCount)
+        importNovelAndSplitEpisodesImpl(projectId, novelText, targetEpisodeCount, targetShotCount)
 
     suspend fun importNovelBook(
         projectId: String,

@@ -316,8 +316,8 @@ internal fun StudioRouteContent(
             onBatchGenerateCharactersAndScenes = { projId ->
                 repository.generateAllProjectCharacterPortraitsAndScenes(projId)
             },
-            onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
-                repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount).onSuccess { imported ->
+            onImportNovelSplitEpisodes = { projId, novelText, episodeCount, targetShots ->
+                repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount, targetShots).onSuccess { imported ->
                     if (imported.any { repository.getLastChapterAdaptationFallback(it.id) != null }) {
                         Toast.makeText(context, "未配置编剧模型，已生成本地草稿", Toast.LENGTH_LONG).show()
                     }
@@ -483,6 +483,7 @@ internal fun StudioRouteContent(
             wave8Actions = buildStudioWave8Actions(
                 repo = repository,
                 allShotsProvider = { shots },
+                onLocksChanged = { status.lockedShotIds = it },
                 onOpenGlobalSearch = { showWave8GlobalSearch = true },
                 onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
             ),

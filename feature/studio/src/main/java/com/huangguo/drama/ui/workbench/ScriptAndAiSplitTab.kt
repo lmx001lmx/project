@@ -62,7 +62,7 @@ internal fun ScriptAndAiSplitTab(
     onStatusMessage: (String) -> Unit = {},
     onContinueNext: () -> Unit,
     onGenerate: (String, Int, Int) -> Unit,
-    onImportNovelSplit: (novelText: String, episodeCount: Int) -> Unit,
+    onImportNovelSplit: (novelText: String, episodeCount: Int, targetShots: Int) -> Unit,
     bookRemainingCost: ProductionCostEstimate? = null,
     projectActualCostCny: Double? = null,
     longFormReadinessItems: List<PreflightCheckItem> = emptyList(),
@@ -111,11 +111,15 @@ internal fun ScriptAndAiSplitTab(
     var longNovelText by remember(project.id) { mutableStateOf("") }
     var splitEpisodeCount by remember(project.id) { mutableIntStateOf(3) }
     var epCount by remember { mutableIntStateOf(2) }
-    var shotsPerEp by remember { mutableIntStateOf(4) }
+    var outlineShots by rememberSaveable(project.id) { mutableStateOf("4") }
+    var pastedShots by rememberSaveable(project.id) { mutableStateOf("") }
     var isCopyingNovelFile by remember(project.id) { mutableStateOf(false) }
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
-    var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     val studioPrefs = remember(context) { context.getSharedPreferences("hg_studio_split_prefs", Context.MODE_PRIVATE) }
+    val shotCountKey = "chapter_shots_${project.id}"
+    var chapterShots by rememberSaveable(project.id) {
+        mutableStateOf(studioPrefs.getInt(shotCountKey, 8).toString())
+    }
     var splitConcurrency by remember(project.id) {
         mutableIntStateOf(studioPrefs.getInt("batch_split_concurrency", 1).coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY))
     }
@@ -312,8 +316,11 @@ internal fun ScriptAndAiSplitTab(
                 isReadingMarkdownFile = isReadingMarkdownFile,
                 isAdaptingFaithfully = isAdaptingFaithfully,
                 isBatchAdaptingFaithfully = isBatchAdaptingFaithfully,
-                faithfulTargetShots = faithfulTargetShots,
-                onFaithfulTargetShotsChange = { faithfulTargetShots = it },
+                shotCountText = chapterShots,
+                onShotCountChange = { text ->
+                    chapterShots = text
+                    parseShotTarget(text)?.let { studioPrefs.edit().putInt(shotCountKey, it).apply() }
+                },
                 splitConcurrency = splitConcurrency,
                 onSplitConcurrencyChange = { next ->
                     val clamped = next.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)
@@ -365,8 +372,10 @@ internal fun ScriptAndAiSplitTab(
                 onSplitEpisodeCountChange = { splitEpisodeCount = it },
                 epCount = epCount,
                 onEpCountChange = { epCount = it },
-                shotsPerEp = shotsPerEp,
-                onShotsPerEpChange = { shotsPerEp = it },
+                outlineShots = outlineShots,
+                onOutlineShotsChange = { outlineShots = it },
+                pastedShots = pastedShots,
+                onPastedShotsChange = { pastedShots = it },
                 onImportNovelSplit = onImportNovelSplit,
                 onGenerate = onGenerate
             )

@@ -225,6 +225,30 @@ class NovelMultiEpisodeSplitTest {
         assertTrue(maxClamped.all { it.episode.title.isNotBlank() && it.episode.sourceNovelText.isNotBlank() && it.shots.isNotEmpty() })
     }
 
+    @Test fun customTargetsSplitParagraphsAtSentencesAndRetainTheCompleteSource() = runTest {
+        val config = LlmModelConfig(apiKey = "")
+        val source = "甲走来。乙停下。".repeat(30) + "\n" + "丙回头。丁挥手。".repeat(30)
+        for (count in listOf(1, 2, 3, 17, 120)) {
+            val result = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 1, targetShotCount = count).single()
+            assertEquals(count, result.shots.size)
+            assertEquals(source, result.shots.joinToString("") { it.narration })
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun pastedMultiChapterRequestUsesTheSpecifiedCountForEachChapter() = runTest {
+        val source = "过桥。下雨。\n倾盆。撑伞。"
+        repeat(2) {
+            val json = """{"episodes":[{"shots":[{"sourceIds":["S001","S002"],"visualPrompt":"江畔"}]}]}"""
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":${kotlinx.serialization.json.JsonPrimitive(json)}}}]}"""))
+        }
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val result = generator.splitNovelIntoEpisodes(config, sampleProject(), source, 2, targetShotCount = 1)
+        assertEquals(listOf(1, 1), result.map { it.shots.size })
+        assertEquals(2, server.requestCount)
+        repeat(2) { assertTrue(server.takeRequest().body.readUtf8().contains("目标分镜数量：约 1 镜")) }
+    }
+
     @Test
     fun `online split binds each request to the exact source and carries story memory`() = runTest {
         val source = "过桥。\n下雨。\n\n大雨倾盆。\n他撑开伞。"

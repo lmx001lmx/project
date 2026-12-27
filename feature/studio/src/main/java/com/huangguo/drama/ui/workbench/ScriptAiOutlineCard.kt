@@ -48,9 +48,11 @@ internal fun ScriptAiOutlineCard(
     onSplitEpisodeCountChange: (Int) -> Unit,
     epCount: Int,
     onEpCountChange: (Int) -> Unit,
-    shotsPerEp: Int,
-    onShotsPerEpChange: (Int) -> Unit,
-    onImportNovelSplit: (String, Int) -> Unit,
+    outlineShots: String,
+    onOutlineShotsChange: (String) -> Unit,
+    pastedShots: String,
+    onPastedShotsChange: (String) -> Unit,
+    onImportNovelSplit: (String, Int, Int) -> Unit,
     onGenerate: (String, Int, Int) -> Unit
 ) {
     Column(
@@ -103,19 +105,25 @@ internal fun ScriptAiOutlineCard(
                 enabled = !isImportingNovel
             ) { onToggleNovelSplitPanel() }
         }
+        val busy = isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully || isImportingNovel || isContinuingNext
+        val importTarget = parseShotTarget(pastedShots, allowAuto = true)
+        if (showNovelSplitPanel || isNovelMode) {
+            ShotTargetField(pastedShots, onPastedShotsChange, !busy, "粘贴正文每章目标分镜数", allowAuto = true)
+        }
         if (showNovelSplitPanel) {
             LongNovelSplitSubPanel(
                 longNovelText = longNovelText,
                 onLongNovelTextChange = onLongNovelTextChange,
                 splitEpisodeCount = splitEpisodeCount,
                 onSplitEpisodeCountChange = onSplitEpisodeCountChange,
-                isImportingNovel = isImportingNovel,
+                isImportingNovel = busy,
+                targetShots = importTarget,
                 onImportNovelSplit = onImportNovelSplit
             )
         }
         if (isNovelMode) {
             Text(
-                text = "粘贴的正文将另存为新章节，镜数按正文长度估算。重拆已保存的原文请使用上方的本章拆解。",
+                text = "粘贴的正文将另存为新章节。重拆已保存的原文请使用上方的本章拆解。",
                 color = HuangguoColors.WarningInk,
                 fontSize = 11.sp
             )
@@ -149,30 +157,21 @@ internal fun ScriptAiOutlineCard(
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("每集分镜：$shotsPerEp 镜", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(3, 4, 5, 6).forEach { n ->
-                        ChipButton(label = "${n}镜", selected = shotsPerEp == n) { onShotsPerEpChange(n) }
-                    }
-                }
-            }
+            ShotTargetField(outlineShots, onOutlineShotsChange, !busy, "创意剧本每集目标分镜数", presets = listOf(3, 4, 5, 6))
         }
-        val busy = isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully || isImportingNovel || isContinuingNext
+        val target = if (isNovelMode) importTarget else parseShotTarget(outlineShots)
         MangoGradientButton(
             text = when {
                 busy -> "正在处理章节..."
                 isNovelMode -> "按粘贴正文新建并拆解一章"
                 else -> "AI 生成剧本与分镜"
             },
-            enabled = !busy && (!isNovelMode || premise.isNotBlank()),
+            enabled = !busy && target != null && (!isNovelMode || premise.isNotBlank()),
             onClick = {
-                if (isNovelMode) onImportNovelSplit(premise.trim(), 1)
-                else onGenerate(premise, epCount, shotsPerEp)
+                target?.let {
+                    if (isNovelMode) onImportNovelSplit(premise.trim(), 1, it)
+                    else onGenerate(premise, epCount, it)
+                }
             },
             icon = {
                 Icon(

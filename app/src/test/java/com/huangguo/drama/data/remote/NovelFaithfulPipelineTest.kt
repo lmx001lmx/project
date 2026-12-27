@@ -416,9 +416,8 @@ class NovelFaithfulPipelineTest {
 
     @Test
     fun `ImageGenerationService auto-selects 1280x720 for 16_9 and 720x1280 for 9_16 when config size is default while preserving custom size`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x41, 0x42, 0x43, 0x44
+        val fakePngBytes = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII="
         )
         val imageUrl = server.url("/cdn/widescreen_asset.png").toString()
         val service = ImageGenerationService(support, tempDir)

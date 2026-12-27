@@ -720,7 +720,9 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
 internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     projectId: String,
     novelText: String,
-    targetEpisodeCount: Int): Result<List<Episode>> = runSuspendCatching {
+    targetEpisodeCount: Int,
+    targetShotCount: Int
+): Result<List<Episode>> = runSuspendCatching {
     require(novelText.isNotBlank()) { "小说文本不能为空" }
     val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val existingSummaries = dao.getEpisodeSummaries(projectId)
@@ -738,6 +740,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
                 project = project,
                 novelText = novelText,
                 targetEpisodeCount = safeTargetCount,
+                targetShotCount = targetShotCount,
                 characters = existingChars,
                 scenes = existingScenes,
                 firstEpisodeNumber = startEpisodeNumber,
@@ -956,13 +959,12 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     val chapterText = episode.sourceNovelText
     require(chapterText.isNotBlank()) { "请先保存本章原著正文，再进行忠实拆解" }
 
-    val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val bundle = if (mode == ChapterScriptMode.LOCAL) {
         scriptGenerator.adaptNovelChapterFaithfully(
             com.huangguo.drama.domain.model.LlmModelConfig(apiKey = ""), project,
             episode.episodeNumber, episode.title, chapterText, existingChars, existingScenes,
-            previousSummary, resolvedTargetShotCount, mode = mode
+            previousSummary, targetShotCount, mode = mode
         )
     } else withScriptExecutionConfig {
         val llmConfig = resolveLlmConfigForProject(project.id)
@@ -986,7 +988,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 existingCharacters = existingChars,
                 existingScenes = existingScenes,
                 previousChapterSummary = previousSummary,
-                targetShotCount = resolvedTargetShotCount,
+                targetShotCount = targetShotCount,
                 budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
                 arcContextBlock = arcContextBlock,
                 continuityDirectiveBlock = continuityDirectiveBlock,

@@ -88,7 +88,7 @@ fun ProjectStudioScreen(
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
-    onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
+    onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int, targetShots: Int) -> Result<List<Episode>> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onUpdateProjectSettings: suspend (String, String, String) -> Unit,
     onOpenComicStudio: () -> Unit,
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,

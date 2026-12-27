@@ -31,7 +31,7 @@ internal fun ProjectStudioScriptTabHost(
     allShots: List<StoryboardShot>,
     onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
-    onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
+    onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int, targetShots: Int) -> Result<List<Episode>> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (input: ChapterAdaptationInput, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
@@ -137,7 +137,7 @@ internal fun ProjectStudioScriptTabHost(
                     session.statusBanner = res.fold(
                         onSuccess = { generatedShots ->
                             selectEpisode(epId)
-                            "第${input.episode.episodeNumber}章已生成 ${generatedShots.size} 个分镜"
+                            "第${input.episode.episodeNumber}章已生成 ${generatedShots.size} 个分镜（目标 $targetShots 镜）"
                         },
                         onFailure = { err -> "${input.mode.label}失败：${err.message ?: "未知错误"}" }
                     )
@@ -302,13 +302,13 @@ internal fun ProjectStudioScriptTabHost(
                 }
             }
         },
-        onImportNovelSplit = { novelText, count ->
+        onImportNovelSplit = { novelText, count, targetShots ->
             if (!session.isImportingNovel && !session.isGeneratingScript && !session.isContinuingNextEpisode) {
                 scope.launch {
                     session.isImportingNovel = true
                     session.statusBanner = "正在按正文拆解 $count 章..."
                     try {
-                        val res = onImportNovelSplitEpisodes(project.id, novelText, count)
+                        val res = onImportNovelSplitEpisodes(project.id, novelText, count, targetShots)
                         session.statusBanner = res.fold(
                             onSuccess = { eps ->
                                 eps.firstOrNull()?.let { selectEpisode(it.id) }

@@ -711,7 +711,8 @@ class LlmScriptGenerator(
         scenes: List<SceneAsset> = emptyList(),
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         firstEpisodeNumber: Int = 1,
-        previousChapterSummary: String = ""
+        previousChapterSummary: String = "",
+        targetShotCount: Int = 0
     ): List<GeneratedScriptResult> {
         val trimmedNovel = novelText.trim()
         if (trimmedNovel.isEmpty()) {
@@ -738,7 +739,7 @@ class LlmScriptGenerator(
                     existingCharacters = accumulatedCharacters,
                     existingScenes = accumulatedScenes,
                     previousChapterSummary = runningMemory,
-                    targetShotCount = 0,
+                    targetShotCount = targetShotCount,
                     budgetGate = budgetGate
                 )
                 val newChars = adapted.characters.filter { ch ->
@@ -1566,7 +1567,7 @@ class LlmScriptGenerator(
 
     private fun splitChapterIntoFaithfulSegments(chapterText: String, targetShotCount: Int): List<String> {
         val paragraphs = NovelSegments.units(chapterText, paragraphsOnly = true)
-        val units = if (paragraphs.size > 1) paragraphs else NovelSegments.units(chapterText)
+        val units = if (paragraphs.size >= targetShotCount) paragraphs else NovelSegments.units(chapterText)
         if (units.isEmpty()) return emptyList()
         return partitionUnitsEvenly(units, minOf(units.size, targetShotCount), "")
     }
@@ -3305,7 +3306,7 @@ class LlmScriptGenerator(
         private const val DEFAULT_LLM_MAX_TOKENS = 8_192
         private const val MAX_CHUNK_HANDOFF_TAIL_CHARS = 350
         private const val MAX_EPISODES_PER_REQUEST = 120
-        private const val MAX_SHOTS_PER_CHAPTER = 120
+        const val MAX_SHOTS_PER_CHAPTER = 120
         private val CHARACTER_NAME_DELIMITER_REGEX = Regex("""[,，、/|+&;；\s()（）\[\]【】]+""")
         private val STORY_BIBLE_QUOTE_STRIP_REGEX = Regex("""[\s“”"'‘’「」『』，,。！？!?；;：:、…—\-·•・()]+""")
         private val STORY_BIBLE_INVALID_NAMES = setOf(

@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.characterVariantStores
@@ -938,7 +939,10 @@ class RepositoryNovelToolExecutor(
     ): AgentToolExecutionResult {
         val episode = resolveEpisode(args, context)
             ?: return errorResult("未找到目标章节")
-        val targetShots = (args.int("target_shot_count") ?: 8).coerceIn(4, 40)
+        val targetShots = args.int("target_shot_count") ?: 8
+        if (targetShots !in 1..LlmScriptGenerator.MAX_SHOTS_PER_CHAPTER) {
+            return errorResult("每章目标分镜数应为 1～${LlmScriptGenerator.MAX_SHOTS_PER_CHAPTER}")
+        }
         val revisionFeedback = args.str("revision_feedback").trim()
 
         val existingShots = repository.observeEpisodeShots(episode.id).first()
@@ -1573,7 +1577,7 @@ class RepositoryNovelToolExecutor(
                         "episode_id": { "type": "string" },
                         "chapter_id": { "type": "string", "description": "可选，章节 ID 别名（与 episode_id 等价，不可同时给出不同值）" },
                         "chapter_number": { "type": "integer" },
-                        "target_shot_count": { "type": "integer", "description": "目标分镜数，默认 8" },
+                        "target_shot_count": { "type": "integer", "minimum": 1, "maximum": ${LlmScriptGenerator.MAX_SHOTS_PER_CHAPTER}, "description": "每章目标分镜数，默认 8" },
                         "revision_feedback": { "type": "string", "description": "可选，用户或导演提出的分镜修订意见，将注入本次改编提示词" }
                       }
                     }

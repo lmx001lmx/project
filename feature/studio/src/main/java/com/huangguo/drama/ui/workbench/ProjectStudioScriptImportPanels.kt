@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.ChapterScriptMode
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import androidx.compose.foundation.background
@@ -53,6 +54,45 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 
+internal fun parseShotTarget(text: String, allowAuto: Boolean = false): Int? {
+    if (allowAuto && text.isEmpty()) return 0
+    if (text.any { it !in '0'..'9' }) return null
+    return text.toIntOrNull()?.takeIf { it in 1..LlmScriptGenerator.MAX_SHOTS_PER_CHAPTER }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ShotTargetField(
+    text: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    label: String,
+    allowAuto: Boolean = false,
+    presets: List<Int> = listOf(8, 12, 20)
+) {
+    val target = parseShotTarget(text, allowAuto)
+    val range = "1～${LlmScriptGenerator.MAX_SHOTS_PER_CHAPTER}"
+    OutlinedTextField(
+        value = text,
+        onValueChange = onChange,
+        enabled = enabled,
+        label = { Text("$label（$range 镜）") },
+        placeholder = { Text(if (allowAuto) "留空按正文长度估算" else "输入镜数") },
+        isError = target == null,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        modifier = Modifier.fillMaxWidth(),
+        colors = studioFieldColors()
+    )
+    if (target == null) Text("请输入 $range 的整数", color = HuangguoColors.WarningInk, fontSize = 11.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (allowAuto) ChipButton("自动", selected = target == 0, enabled = enabled) { onChange("") }
+        presets.forEach { count ->
+            ChipButton("${count}镜", selected = target == count, enabled = enabled) { onChange(count.toString()) }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NovelImportAndSettingsCard(
@@ -71,8 +111,8 @@ internal fun NovelImportAndSettingsCard(
     isReadingMarkdownFile: Boolean,
     isAdaptingFaithfully: Boolean,
     isBatchAdaptingFaithfully: Boolean,
-    faithfulTargetShots: Int,
-    onFaithfulTargetShotsChange: (Int) -> Unit,
+    shotCountText: String,
+    onShotCountChange: (String) -> Unit,
     splitConcurrency: Int = 1,
     onSplitConcurrencyChange: (Int) -> Unit = {},
     onLaunchNovelFilePicker: () -> Unit,
@@ -320,42 +360,31 @@ internal fun NovelImportAndSettingsCard(
         } else if (single != null && single.sourceNovelText.isBlank()) {
             Text("第${single.episodeNumber}章缺少原著正文，请先保存。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
         }
+        val target = parseShotTarget(shotCountText)
+        ShotTargetField(shotCountText, onShotCountChange, controlsEnabled, "每章目标分镜数")
+        Text("单章和批量拆解均使用此目标。优先保留完整原文，实际镜数可能不同。",
+            color = HuangguoColors.TextMuted, fontSize = 11.sp)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "目标镜数",
-                color = HuangguoColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            listOf(8, 12, 20).forEach { targetCount ->
-                ChipButton(
-                    label = "${targetCount}镜",
-                    selected = faithfulTargetShots == targetCount,
-                    enabled = !isAdaptingFaithfully && !isBatchAdaptingFaithfully
-                ) {
-                    onFaithfulTargetShotsChange(targetCount)
-                }
-            }
             if (single != null) {
                 ChipButton(
                     label = if (isAdaptingFaithfully) "拆解中..." else "${mode.label} · 第${single.episodeNumber}章",
                     selected = true,
-                    enabled = controlsEnabled && single.sourceNovelText.isNotBlank()
-                ) { onAdaptChapterFaithfully(single.id, faithfulTargetShots, mode) }
+                    enabled = controlsEnabled && target != null && single.sourceNovelText.isNotBlank()
+                ) { target?.let { onAdaptChapterFaithfully(single.id, it, mode) } }
             }
             ChipButton(
                 label = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解${range}未拆章节（${ids.size}）",
-                selected = false, enabled = controlsEnabled && ids.isNotEmpty()
-            ) { onBatchAdaptChaptersFaithfully(ids, faithfulTargetShots, splitConcurrency) }
+                selected = false, enabled = controlsEnabled && target != null && ids.isNotEmpty()
+            ) { target?.let { onBatchAdaptChaptersFaithfully(ids, it, splitConcurrency) } }
             if (onEnqueueBackgroundBatchAdapt != null) {
                 ChipButton(
                     label = "后台拆解${range}未拆章节（${ids.size}）",
-                    selected = false, enabled = controlsEnabled && ids.isNotEmpty()
-                ) { onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots, splitConcurrency) }
+                    selected = false, enabled = controlsEnabled && target != null && ids.isNotEmpty()
+                ) { target?.let { onEnqueueBackgroundBatchAdapt(ids, it, splitConcurrency) } }
             }
             if (onImportStoryboardMarkdown != null) {
                 ChipButton(
@@ -378,7 +407,8 @@ internal fun LongNovelSplitSubPanel(
     splitEpisodeCount: Int,
     onSplitEpisodeCountChange: (Int) -> Unit,
     isImportingNovel: Boolean,
-    onImportNovelSplit: (novelText: String, episodeCount: Int) -> Unit
+    targetShots: Int?,
+    onImportNovelSplit: (novelText: String, episodeCount: Int, targetShots: Int) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -416,8 +446,8 @@ internal fun LongNovelSplitSubPanel(
         Text("在线拆集会按章依次请求模型，每章至少一次，长章节可能分段计费。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
         MangoGradientButton(
             text = if (isImportingNovel) "正在拆分为多集..." else "一键拆分为多集",
-            enabled = !isImportingNovel && longNovelText.isNotBlank(),
-            onClick = { onImportNovelSplit(longNovelText, splitEpisodeCount) },
+            enabled = !isImportingNovel && targetShots != null && longNovelText.isNotBlank(),
+            onClick = { targetShots?.let { onImportNovelSplit(longNovelText, splitEpisodeCount, it) } },
             modifier = Modifier.fillMaxWidth()
         )
     }

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,6 +138,47 @@ internal fun StoryboardPipelineTab(
     var wave8Selection by remember(selectedEpisodeId) { mutableStateOf(Wave8StoryboardSelectionState()) }
     var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val chapterIds = remember(shots, selectedEpisodeId) {
+        shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
+    }
+    val chapterLocked = chapterIds.isNotEmpty() && lockedShotIds.containsAll(chapterIds)
+    val chapterLockEnabled = currentEp != null && chapterIds.isNotEmpty() && wave8Actions.onSetChapterLocked != null &&
+        !wave8Busy && !isBatchGenerating && !isReorderingShots && !isRestoringSnapshot && !isBatchReplacing &&
+        busyShotActions.none { it.substringAfter(':') in chapterIds }
+    var confirmUnlock by remember(selectedEpisodeId, chapterIds, chapterLocked) { mutableStateOf(false) }
+    fun setChapterLocked(locked: Boolean) {
+        val update = wave8Actions.onSetChapterLocked ?: return
+        val number = currentEp?.episodeNumber ?: return
+        if (!chapterLockEnabled || wave8Busy) return
+        wave8Busy = true
+        scope.launch {
+            try {
+                update(selectedEpisodeId, chapterIds, locked).fold(
+                    onSuccess = {
+                        val action = if (locked) "已锁定定稿" else "已解锁"
+                        onStatusMessage("第${number}章共 ${chapterIds.size} 镜，$action")
+                    },
+                    onFailure = { onStatusMessage(it.message ?: "更新本章定稿状态失败") }
+                )
+            } finally {
+                wave8Busy = false
+            }
+        }
+    }
+    if (confirmUnlock) {
+        AlertDialog(
+            onDismissRequest = { confirmUnlock = false },
+            title = { Text("解锁本章全部分镜？") },
+            text = { Text("第${currentEp?.episodeNumber}章的 ${chapterIds.size} 个分镜将允许修改和重新生成，包括此前单独锁定的分镜。") },
+            confirmButton = {
+                TextButton(enabled = chapterLockEnabled, onClick = {
+                    confirmUnlock = false
+                    setChapterLocked(false)
+                }) { Text("全部解锁") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnlock = false }) { Text("取消") } }
+        )
+    }
     val listState = rememberLazyListState()
     var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
@@ -222,6 +265,9 @@ internal fun StoryboardPipelineTab(
                     onSelectEpisode = onSelectEpisode,
                     onStatusMessage = onStatusMessage,
                     episodeProgressById = episodeProgressById,
+                    chapterLocked = chapterLocked,
+                    chapterLockEnabled = chapterLockEnabled,
+                    onChapterLockClick = { if (chapterLocked) confirmUnlock = true else setChapterLocked(true) },
                     shotStatusFilter = shotStatusFilter,
                     onShotStatusFilterChange = { shotStatusFilter = it },
                     unresolvedReviewShotIds = unresolvedReviewShotIds,

@@ -201,6 +201,19 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     }
 }
 
+/** Read the complete chapter inside the lock transaction. A stale or filtered selection cannot finalize a subset. */
+suspend fun DramaRepository.setChapterShotsLocked(
+    episodeId: String,
+    expectedIds: Set<String>,
+    locked: Boolean
+): Int = changeShotLocks { current ->
+    require(episodeId.isNotBlank() && expectedIds.isNotEmpty()) { "本章暂无分镜" }
+    val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
+    check(shots.map { it.id }.toSet() == expectedIds) { "本章分镜已变化，请刷新后重试" }
+    if (locked) shots.forEach { requireNoActiveShotWork(it) }
+    expectedIds.count { id -> if (locked) current.add(id) else current.remove(id) }
+}
+
 /**
  * 批量设置指定分镜的锁定/解锁状态，返回实际发生状态变更的分镜数量。
  */

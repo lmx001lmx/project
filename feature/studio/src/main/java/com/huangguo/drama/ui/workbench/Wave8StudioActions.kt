@@ -11,13 +11,15 @@ data class StudioWave8Actions(
     val onOpenGlobalSearch: () -> Unit = NOOP_OPEN_GLOBAL_SEARCH,
     val onOpenSingleShotRewrite: (shotId: String) -> Unit = NOOP_OPEN_SINGLE_SHOT_REWRITE,
     val onOpenProjectModelRouting: (projectId: String) -> Unit = NOOP_OPEN_PROJECT_MODEL_ROUTING,
+    val onSetChapterLocked: (suspend (episodeId: String, expectedIds: Set<String>, locked: Boolean) -> Result<Int>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onSplitShot !== NOOP_SPLIT_SHOT ||
+        onSetChapterLocked != null ||
+            onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||
             onBatchLockShots !== NOOP_BATCH_LOCK_SHOTS ||

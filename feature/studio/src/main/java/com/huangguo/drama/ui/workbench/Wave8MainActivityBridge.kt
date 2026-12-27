@@ -12,6 +12,7 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
+import com.huangguo.drama.data.setChapterShotsLocked
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.remote.ShotRewriteContext
 import com.huangguo.drama.data.remote.ShotRewriteProposal
@@ -41,6 +42,7 @@ fun buildStudioWave8Actions(
     onOpenGlobalSearch: () -> Unit,
     onOpenSingleShotRewrite: (String) -> Unit,
     onOpenProjectModelRouting: (String) -> Unit = {},
+    onLocksChanged: (Set<String>) -> Unit = {},
 ): StudioWave8Actions = StudioWave8Actions(
     onSplitShot = { shotId ->
         withContext(Dispatchers.IO) { repo.splitStoryboardShot(shotId) }
@@ -64,7 +66,12 @@ fun buildStudioWave8Actions(
     onBatchLockShots = { shotIds, locked ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.batchSetShotsLocked(shotIds, locked) }
-        }
+        }.onSuccess { onLocksChanged(repo.getLockedShotIds()) }
+    },
+    onSetChapterLocked = { episodeId, expectedIds, locked ->
+        withContext(Dispatchers.IO) {
+            runCatchingCancellable { repo.setChapterShotsLocked(episodeId, expectedIds, locked) }
+        }.onSuccess { onLocksChanged(repo.getLockedShotIds()) }
     },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
