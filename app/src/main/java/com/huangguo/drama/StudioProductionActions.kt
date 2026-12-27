@@ -164,6 +164,20 @@ internal fun buildStudioWave3Actions(
                 Result.failure(e)
             }
         },
+        onClearAutoContinuity = { projId ->
+            try {
+                val removed = withContext(Dispatchers.IO) {
+                    val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+                    cStore.clearAutoExtractedEntries(projId)
+                }
+                onWave3Refresh()
+                Result.success(removed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
         promptPresets = wave3PromptPresets,
         onApplyPresetToShot = { shotId, presetUi ->
             try {

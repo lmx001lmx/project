@@ -57,7 +57,8 @@ data class ContinuityStateUiItem(
     val endEpisodeIndex: Int? = null,
     val isWarning: Boolean = false,
     val warningMessage: String = "",
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val isAuto: Boolean = false
 )
 
 data class PromptPresetUiItem(

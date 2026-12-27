@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.huangguo.drama.data.ContinuityOrigin
 import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.StoryboardUndoRedoManager
@@ -89,6 +90,7 @@ internal fun studioProductionActions(
                     startEpisodeIndex = entry.startEpisodeIndex,
                     endEpisodeIndex = entry.endEpisodeIndex,
                     isActive = entry.isActive,
+                    isAuto = entry.origin == ContinuityOrigin.AUTO,
                     isWarning = matchedWarning != null,
                     warningMessage = matchedWarning?.detail.orEmpty()
                 )

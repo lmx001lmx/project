@@ -172,7 +172,7 @@ class ShotModelRoutingTest {
             val shot = first.copy(keyframeLocalPath = base.absolutePath)
             shots["a"] = shot
             val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
-            repo.saveShotImageSettings(preview, ShotImageSettings(references = listOf(base.absolutePath))).getOrThrow()
+            repo.saveShotImageSettings(preview, preview.settings.copy(references = listOf(base.absolutePath), mode = ShotImageMode.IMAGE_TO_IMAGE)).getOrThrow()
             val before = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
             assertTrue(repo.selectShotImageProfile(shot, "ark").getOrThrow().contains("0 张"))
             assertEquals(0, repo.previewCompiledShotPrompt("p", "a").getOrThrow().referenceLimit)
@@ -183,52 +183,55 @@ class ShotModelRoutingTest {
         }
     }
 
-    @Test fun studioChapterPromptOnlyReplacesPositiveTextAndRestoresEachShotsOwnPrompt() = runBlocking {
+    @Test fun studioChapterPromptOnlyUpdatesMatchingModeAndRestoresIndependently() = runBlocking {
         MockWebServer().use { server ->
             val repo = repository(profiles(server))
             val base = temp.newFile("existing.png").apply { writeBytes(Base64.getDecoder().decode(png)) }
             shots["a"] = first.copy(keyframeLocalPath = base.absolutePath, status = ShotStatus.COMPLETED)
             shots["b"] = shots.getValue("b").copy(visualPrompt = "清晨的港口")
-            shots["locked"] = first.copy(id = "locked", shotIndex = 3)
-            shots["other"] = first.copy(id = "other", episodeId = "next")
+            shots["locked"] = first.copy(id = "locked", shotIndex = 3, keyframeLocalPath = base.absolutePath)
+            shots["other"] = first.copy(id = "other", episodeId = "next", keyframeLocalPath = base.absolutePath)
             val originals = shots.toMap()
             val ids = setOf("a", "b", "locked")
             val locked = setOf("locked")
             repo.selectShotImageProfile(shots.getValue("a"), "ark").getOrThrow()
             val a = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
-            repo.saveShotImageSettings(a, a.settings.copy(prompt = "旧文本", negativePrompt = "旧负向",
+            repo.saveShotImageSettings(a, a.settings.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, prompt = "旧图生图", negativePrompt = "旧负向",
                 references = listOf(base.absolutePath), includeAutomatic = true)).getOrThrow()
-            for (id in listOf("b", "locked", "other")) {
+            val bInit = repo.previewCompiledShotPrompt("p", "b").getOrThrow()
+            repo.saveShotImageSettings(bInit, bInit.settings.copy(mode = ShotImageMode.TEXT_TO_IMAGE, textPrompt = "旧文生图", textNegativePrompt = "")).getOrThrow()
+            for (id in listOf("locked", "other")) {
                 val preview = repo.previewCompiledShotPrompt("p", id).getOrThrow()
-                repo.saveShotImageSettings(preview, preview.settings.copy(prompt = "原文 $id", negativePrompt = "")).getOrThrow()
+                repo.saveShotImageSettings(preview, preview.settings.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, prompt = "原文 $id", references = listOf(base.absolutePath))).getOrThrow()
             }
             repo.batchSetShotsLocked(locked, true)
             val before = originals.keys.associateWith { repo.previewCompiledShotPrompt("p", it).getOrThrow() }
             val apply = checkNotNull(buildStudioWave8Actions(repo, { shots.values.toList() }, {}, {}).onSetChapterImagePrompt)
-            val text = "  请保持构图\n  水彩上色  "
-            assertEquals(2, apply("ep", ids, locked, text, before.getValue("a")).getOrThrow())
+            val i2iText = "  请保持构图\n  水彩上色  "
+            val t2iText = "  纯文生图统一描述  "
+            // Applying image-to-image prompt touches ONLY unlocked I2I shot `a`, never T2I shot `b`.
+            assertEquals(1, apply("ep", ids, locked, i2iText, before.getValue("a"), ShotImageMode.IMAGE_TO_IMAGE).getOrThrow())
             val reopened = repository(AgentModelSlotStore(temp.root, cipher))
-            for ((id, previous) in before) {
-                val saved = reopened.previewCompiledShotPrompt("p", id).getOrThrow()
-                val expected = if (id == "a" || id == "b") previous.settings.copy(prompt = text) else previous.settings
-                assertEquals(expected, saved.settings)
-                assertEquals(expected.prompt, saved.positivePrompt)
-            }
-            assertEquals(2, apply("ep", ids, locked, null, null).getOrThrow())
-            assertNotEquals(before.getValue("a").automaticPrompt, before.getValue("b").automaticPrompt)
-            for ((id, previous) in before) {
-                val current = repo.previewCompiledShotPrompt("p", id).getOrThrow()
-                if (id == "a" || id == "b") {
-                    assertEquals(previous.settings.copy(prompt = null), current.settings)
-                    assertEquals(previous.automaticPrompt, current.positivePrompt)
-                } else assertEquals(previous.settings, current.settings)
-            }
+            assertEquals(i2iText, reopened.previewCompiledShotPrompt("p", "a").getOrThrow().positivePrompt)
+            assertEquals("旧文生图", reopened.previewCompiledShotPrompt("p", "b").getOrThrow().positivePrompt)
+            assertEquals("原文 locked", reopened.previewCompiledShotPrompt("p", "locked").getOrThrow().positivePrompt)
+            assertEquals("原文 other", reopened.previewCompiledShotPrompt("p", "other").getOrThrow().positivePrompt)
+            // Applying text-to-image prompt touches ONLY unlocked T2I shot `b`, never I2I shot `a`.
+            assertEquals(1, apply("ep", ids, locked, t2iText, before.getValue("b"), ShotImageMode.TEXT_TO_IMAGE).getOrThrow())
+            assertEquals(i2iText, reopened.previewCompiledShotPrompt("p", "a").getOrThrow().positivePrompt)
+            assertEquals(t2iText, reopened.previewCompiledShotPrompt("p", "b").getOrThrow().positivePrompt)
+            // Restoring I2I automatic leaves T2I shot `b` intact.
+            assertEquals(1, apply("ep", ids, locked, null, null, ShotImageMode.IMAGE_TO_IMAGE).getOrThrow())
+            assertEquals(before.getValue("a").automaticPrompt, repo.previewCompiledShotPrompt("p", "a").getOrThrow().positivePrompt)
+            assertEquals(t2iText, repo.previewCompiledShotPrompt("p", "b").getOrThrow().positivePrompt)
+            assertEquals(1, apply("ep", ids, locked, null, null, ShotImageMode.TEXT_TO_IMAGE).getOrThrow())
+            assertEquals(before.getValue("b").automaticPrompt, repo.previewCompiledShotPrompt("p", "b").getOrThrow().positivePrompt)
             assertEquals(originals, shots)
             assertEquals(0, server.requestCount)
         }
     }
 
-    @Test fun chapterPromptAndSubsequentShotSaveReachBothMagpieRequestFormatsVerbatim() = runBlocking {
+    @Test fun chapterPromptAndModeSwitchKeepTextAndImageRequestsStrictlySeparated() = runBlocking {
         MockWebServer().use { server ->
             val repo = repository(profiles(server))
             repo.updateProjectStyleControls("p", moodboardUrl = server.url("/style.png").toString())
@@ -236,14 +239,16 @@ class ShotModelRoutingTest {
             shots["a"] = first.copy(keyframeLocalPath = base.absolutePath)
             repo.selectShotImageProfile(shots.getValue("a"), "ark").getOrThrow()
             val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
-            val draft = preview.settings.copy(references = listOf(base.absolutePath), negativePrompt = "本镜负向")
-            val text = "  雨夜\n  原样保留空格  "
-            repo.setChapterImagePrompt("ep", shots.keys, emptySet(), text, preview).getOrThrow()
-            val saved = preview.copy(settings = preview.settings.copy(prompt = text))
-            repo.saveShotImageSettings(saved, draft.copy(prompt = text)).getOrThrow()
+            val draft = preview.settings.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = listOf(base.absolutePath), negativePrompt = "本镜负向")
+            val i2iText = "  雨夜\n  原样保留空格  "
+            repo.saveShotImageSettings(preview, draft).getOrThrow()
+            val afterA = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.setChapterImagePrompt("ep", shots.keys, emptySet(), i2iText, afterA, ShotImageMode.IMAGE_TO_IMAGE).getOrThrow()
             val b = repo.previewCompiledShotPrompt("p", "b").getOrThrow()
-            assertEquals(1, b.automaticReferenceCount)
-            assertEquals(ShotImageSettings(prompt = text), b.settings)
+            assertEquals(ShotImageMode.TEXT_TO_IMAGE, b.mode)
+            assertNull(b.settings.prompt)
+            assertNull(b.settings.textPrompt)
+            assertEquals(b.automaticPrompt, b.positivePrompt)
             assertEquals(0, server.requestCount)
             repeat(2) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}""")) }
             val batch = repo.batchGenerateShotKeyframes(listOf("a", "b"))
@@ -251,12 +256,23 @@ class ShotModelRoutingTest {
             assertEquals(2, server.requestCount)
             val requests = List(2) { server.takeRequest() }.associateBy { it.path }
             val multipart = requests.getValue("/ark/v1/images/edits").body.readUtf8()
-            assertEquals(text, multipart.substringAfter("name=\"prompt\"").substringAfter("\r\n\r\n").substringBefore("\r\n--"))
+            assertEquals(i2iText, multipart.substringAfter("name=\"prompt\"").substringAfter("\r\n\r\n").substringBefore("\r\n--"))
             assertTrue(multipart.contains("name=\"image\""))
             assertFalse(multipart.contains("name=\"image[]\""))
             val json = Json.parseToJsonElement(requests.getValue("/gpt/v1/images/generations").body.readUtf8()).jsonObject
-            assertEquals(text, json.getValue("prompt").jsonPrimitive.content)
+            assertEquals(b.automaticPrompt, json.getValue("prompt").jsonPrimitive.content)
             assertFalse(json.containsKey("image"))
+            // Switching `a` back to T2I sends 0 images and its automatic prompt while keeping I2I drafts intact.
+            repo.selectShotImageMode(shots.getValue("a"), ShotImageMode.TEXT_TO_IMAGE).getOrThrow()
+            server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}"""))
+            repo.generateShotKeyframe("a").getOrThrow()
+            val t2iReq = server.takeRequest()
+            assertEquals("/ark/v1/images/generations", t2iReq.path)
+            val t2iJson = Json.parseToJsonElement(t2iReq.body.readUtf8()).jsonObject
+            assertFalse(t2iJson.containsKey("image"))
+            assertEquals(afterA.automaticPrompt, t2iJson.getValue("prompt").jsonPrimitive.content)
+            assertEquals(afterA.settings.references, repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings.references)
+            assertEquals(i2iText, repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings.prompt)
         }
     }
 
@@ -265,18 +281,19 @@ class ShotModelRoutingTest {
             val repo = repository(profiles(server))
             val ids = setOf("a", "b")
             val source = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
-            repo.saveShotImageSettings(source, source.settings.copy(prompt = "刚保存")).getOrThrow()
-            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), "覆盖", source).isFailure)
-            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), " \n").isFailure)
-            assertTrue(repo.setChapterImagePrompt("ep", setOf("a"), emptySet(), null).isFailure)
-            assertTrue(repo.setChapterImagePrompt("ep", ids, setOf("b"), null).isFailure)
+            repo.saveShotImageSettings(source, source.settings.copy(mode = ShotImageMode.TEXT_TO_IMAGE, textPrompt = "刚保存")).getOrThrow()
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), "覆盖", source, ShotImageMode.TEXT_TO_IMAGE).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), " \n", null, ShotImageMode.TEXT_TO_IMAGE).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", setOf("a"), emptySet(), null, null, ShotImageMode.TEXT_TO_IMAGE).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, setOf("b"), null, null, ShotImageMode.TEXT_TO_IMAGE).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), "图生图", null, ShotImageMode.IMAGE_TO_IMAGE).isFailure)
             repo.setChapterShotsLocked("ep", ids, true)
-            assertTrue(repo.setChapterImagePrompt("ep", ids, ids, null).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, ids, null, null, ShotImageMode.TEXT_TO_IMAGE).isFailure)
             repo.setChapterShotsLocked("ep", ids, false)
             shots["b"] = shots.getValue("b").copy(status = ShotStatus.POLLING)
-            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), null).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), null, null, ShotImageMode.TEXT_TO_IMAGE).isFailure)
             assertEquals("刚保存", repo.previewCompiledShotPrompt("p", "a").getOrThrow().positivePrompt)
-            assertNull(repo.previewCompiledShotPrompt("p", "b").getOrThrow().settings.prompt)
+            assertNull(repo.previewCompiledShotPrompt("p", "b").getOrThrow().settings.textPrompt)
             assertEquals(0, server.requestCount)
         }
     }
@@ -386,8 +403,8 @@ class ShotModelRoutingTest {
             assertTrue(blocker.createNewFile())
             assertTrue(repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").isFailure)
             assertEquals("gpt", repo.shotImageProfileId(first))
-            assertTrue(repo.setChapterImagePrompt("ep", shots.keys, emptySet(), "整章").isFailure)
-            assertNull(repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings.prompt)
+            assertTrue(repo.setChapterImagePrompt("ep", shots.keys, emptySet(), "整章", targetMode = ShotImageMode.TEXT_TO_IMAGE).isFailure)
+            assertNull(repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings.textPrompt)
             assertTrue(blocker.delete())
             repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").getOrThrow()
             assertEquals("ark", repo.shotImageProfileId(first))

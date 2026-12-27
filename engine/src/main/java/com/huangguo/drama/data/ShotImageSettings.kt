@@ -17,7 +17,28 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
-/** Null follows the compiler; an explicitly cleared negative prompt stays empty. */
+/** Explicit generation mode for a storyboard shot; text-to-image and image-to-image never share prompts. */
+@Serializable
+enum class ShotImageMode(val label: String) {
+    TEXT_TO_IMAGE("文生图"),
+    IMAGE_TO_IMAGE("图生图")
+}
+
+/** Lightweight, UI-safe projection of a shot's active image mode and inputs. */
+data class ShotImageSummary(
+    val mode: ShotImageMode,
+    val profileId: String,
+    val manualReferenceCount: Int,
+    val includeAutomatic: Boolean,
+    val hasCustomPrompt: Boolean,
+    val customPromptPreview: String = ""
+)
+
+/**
+ * Null follows the compiler; an explicitly cleared negative prompt stays empty.
+ * Image-to-image keeps `prompt`/`negativePrompt` for compatibility with existing manifests.
+ * Text-to-image stores independent overrides in `textPrompt`/`textNegativePrompt`.
+ */
 @Serializable
 data class ShotImageSettings(
     val prompt: String? = null,
@@ -28,20 +49,60 @@ data class ShotImageSettings(
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val includeAutomatic: Boolean = false,
     // Empty follows the default image slot. Never persist a connection or credentials here.
-    val profileId: String = ""
+    val profileId: String = "",
+    // Null preserves legacy manifests: infer I2I only when references or automatic refs are enabled.
+    val mode: ShotImageMode? = null,
+    val textPrompt: String? = null,
+    val textNegativePrompt: String? = null
 ) {
+    val effectiveMode: ShotImageMode
+        get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {
+            ShotImageMode.IMAGE_TO_IMAGE
+        } else {
+            ShotImageMode.TEXT_TO_IMAGE
+        }
+
+    fun activePromptOverride(forMode: ShotImageMode = effectiveMode): String? =
+        if (forMode == ShotImageMode.IMAGE_TO_IMAGE) prompt else textPrompt
+
+    fun activeNegativeOverride(forMode: ShotImageMode = effectiveMode): String? =
+        if (forMode == ShotImageMode.IMAGE_TO_IMAGE) negativePrompt else textNegativePrompt
+
+    fun withPromptOverride(forMode: ShotImageMode, value: String?): ShotImageSettings =
+        if (forMode == ShotImageMode.IMAGE_TO_IMAGE) copy(prompt = value) else copy(textPrompt = value)
+
+    fun withNegativeOverride(forMode: ShotImageMode, value: String?): ShotImageSettings =
+        if (forMode == ShotImageMode.IMAGE_TO_IMAGE) copy(negativePrompt = value) else copy(textNegativePrompt = value)
+
     internal fun validate(limit: Int) {
-        require(prompt == null || prompt.isNotBlank()) { "最终提示词不能为空" }
-        require(references.size <= limit) { "本镜有 ${references.size} 张手选图，当前模型上限 $limit 张，请调整后再生成" }
+        require(prompt == null || prompt.isNotBlank()) { "图生图最终提示词不能为空" }
+        require(textPrompt == null || textPrompt.isNotBlank()) { "文生图最终提示词不能为空" }
         require(references.distinct().size == references.size) { "请移除重复参考图" }
+        if (effectiveMode == ShotImageMode.IMAGE_TO_IMAGE) {
+            require(references.size <= limit) { "本镜有 ${references.size} 张手选图，当前模型上限 $limit 张，请调整后再生成" }
+        }
+    }
+
+    internal fun validateStoredReferences(limit: Int) {
+        validate(limit)
+        if (effectiveMode != ShotImageMode.IMAGE_TO_IMAGE) return
+        references.forEachIndexed { index, path ->
+            check(ComicExporter.isDecodableImage(File(path))) { "手选参考图 ${index + 1} 缺失或损坏，请移除后重新选择" }
+        }
     }
 
     internal fun selectReferences(automatic: List<String>, limit: Int): List<String> {
         validate(limit)
+        if (effectiveMode == ShotImageMode.TEXT_TO_IMAGE) return emptyList()
         references.forEachIndexed { index, path ->
             check(ComicExporter.isDecodableImage(File(path))) { "手选参考图 ${index + 1} 缺失或损坏，请移除后重新选择" }
         }
-        return (references + if (includeAutomatic) automatic else emptyList()).distinct().take(limit)
+        val selected = (references + if (includeAutomatic) automatic else emptyList()).distinct().take(limit)
+        check(selected.isNotEmpty()) {
+            if (limit <= 0) "当前模型参考图上限为 0，无法图生图；请切换支持参考图的模型或改用文生图"
+            else "图生图模式至少需要 1 张参考图，请添加参考图、开启自动补图，或切回文生图"
+        }
+        return selected
     }
 }
 
@@ -111,7 +172,7 @@ internal suspend fun DramaRepository.saveShotImageInputs(
             else importShotReference(shot, source, dir).also(created::add)
         }
         val saved = edited.copy(references = files.map { it.absolutePath })
-        saved.selectReferences(emptyList(), limit)
+        saved.validateStoredReferences(limit)
         commitShotImageSettings(shot, previous, saved) { committed = true }
         (previous.references - saved.references.toSet()).forEach { File(it).delete() }
     } finally {
@@ -151,6 +212,44 @@ private fun DramaRepository.writeShotImageSettings(shot: StoryboardShot, setting
 suspend fun DramaRepository.shotImageProfileId(shot: StoryboardShot): String =
     withContext(Dispatchers.IO) { readShotImageSettings(shot).profileId }
 
+suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSummary =
+    withContext(Dispatchers.IO) {
+        val settings = readShotImageSettings(shot)
+        val mode = settings.effectiveMode
+        val activePrompt = settings.activePromptOverride(mode)
+        ShotImageSummary(
+            mode = mode,
+            profileId = settings.profileId,
+            manualReferenceCount = settings.references.size,
+            includeAutomatic = mode == ShotImageMode.IMAGE_TO_IMAGE && settings.includeAutomatic,
+            hasCustomPrompt = activePrompt != null,
+            customPromptPreview = activePrompt.orEmpty()
+        )
+    }
+
+suspend fun DramaRepository.chapterImageModes(episodeId: String): Map<String, ShotImageMode> =
+    withContext(Dispatchers.IO) {
+        dao.getEpisodeShots(episodeId).map { it.toDomain() }.associate { it.id to readShotImageSettings(it).effectiveMode }
+    }
+
+/** Switching mode never drops either mode's prompt or references, and never submits a paid request. */
+suspend fun DramaRepository.selectShotImageMode(shot: StoryboardShot, mode: ShotImageMode): Result<String> =
+    withShotImageAction(shot.id) {
+        withContext(Dispatchers.IO) {
+            val previous = readShotImageSettings(shot)
+            val updated = previous.copy(mode = mode)
+            commitShotImageSettings(shot, previous, updated)
+            when (mode) {
+                ShotImageMode.TEXT_TO_IMAGE -> "镜 #${shot.shotIndex} 已切为文生图（不发送参考图，保留图生图草稿）"
+                ShotImageMode.IMAGE_TO_IMAGE -> {
+                    val hasRefs = updated.references.isNotEmpty() || updated.includeAutomatic
+                    if (hasRefs) "镜 #${shot.shotIndex} 已切为图生图"
+                    else "镜 #${shot.shotIndex} 已切为图生图，请添加参考图或开启自动补图后再生成"
+                }
+            }
+        }
+    }
+
 /** A route change never drops references, rewrites the prompt or submits a paid request. */
 suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profileId: String): Result<String> =
     withShotImageAction(shot.id) {
@@ -159,7 +258,8 @@ suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profile
             val config = configStore.imageConfigForShot(profileId)
             commitShotImageSettings(shot, previous, previous.copy(profileId = profileId))
             val limit = config.effectiveReferenceLimit()
-            if (previous.references.size > limit) "已切换，当前模型最多支持 $limit 张参考图，请在图生图中移除多余图片"
+            if (previous.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE && previous.references.size > limit)
+                "已切换，当前模型最多支持 $limit 张参考图，请在图生图中移除多余图片"
             else "镜 #${shot.shotIndex} 已切换为 ${config.modelName.ifBlank { config.providerType.displayName }}"
         }
     }
@@ -172,29 +272,42 @@ suspend fun DramaRepository.selectChapterImageProfile(
     val limit = config.effectiveReferenceLimit()
     var overLimit = 0
     updateChapterImageSettings(episodeId, expectedIds, expectedLocked) { previous ->
-        if (previous.references.size > limit) overLimit++
+        if (previous.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE && previous.references.size > limit) overLimit++
         previous.copy(profileId = profileId)
     }
     buildString {
         append("本章 ${expectedIds.size - expectedLocked.size} 镜已设为 $label")
         if (expectedLocked.isNotEmpty()) append("，跳过 ${expectedLocked.size} 个已锁定分镜")
-        if (overLimit > 0) append("。$overLimit 镜的手选图超过 $limit 张，请调整后再生成")
+        if (overLimit > 0) append("。$overLimit 个图生图分镜的手选图超过 $limit 张，请调整后再生成")
     }
 }
 
-/** Null restores each shot's own compiled prompt. Only the positive prompt is shared. */
+/**
+ * Null restores each matching shot's own compiled prompt.
+ * Only modifies unlocked shots in [targetMode], strictly isolating text-to-image and image-to-image prompts.
+ */
 suspend fun DramaRepository.setChapterImagePrompt(
     episodeId: String, expectedIds: Set<String>, expectedLocked: Set<String>, prompt: String?,
-    source: CompiledPromptPreview? = null
+    source: CompiledPromptPreview? = null,
+    targetMode: ShotImageMode = ShotImageMode.IMAGE_TO_IMAGE
 ): Result<Int> = runSuspendCatching {
     require(prompt == null || prompt.isNotBlank()) { "最终提示词不能为空" }
-    updateChapterImageSettings(episodeId, expectedIds, expectedLocked, source) { it.copy(prompt = prompt) }
+    updateChapterImageSettings(
+        episodeId, expectedIds, expectedLocked, source,
+        filter = { settings -> settings.effectiveMode == targetMode },
+        emptyMessage = "本章未锁定分镜中没有${targetMode.label}分镜，请先切换对应分镜的模式"
+    ) { previous ->
+        previous.withPromptOverride(targetMode, prompt).copy(mode = targetMode)
+    }
 }
 
 /** Reserve the full editable chapter before changing any settings, even when the list is filtered. */
 private suspend fun DramaRepository.updateChapterImageSettings(
     episodeId: String, expectedIds: Set<String>, expectedLocked: Set<String>,
-    source: CompiledPromptPreview? = null, transform: (ShotImageSettings) -> ShotImageSettings
+    source: CompiledPromptPreview? = null,
+    filter: (ShotImageSettings) -> Boolean = { true },
+    emptyMessage: String = "本章已全部锁定，请先解锁",
+    transform: (ShotImageSettings) -> ShotImageSettings
 ): Int = withContext(Dispatchers.IO) {
     require(episodeId.isNotBlank() && expectedIds.isNotEmpty()) { "本章暂无分镜" }
     val reserved = mutableListOf<String>()
@@ -215,18 +328,20 @@ private suspend fun DramaRepository.updateChapterImageSettings(
                     reserved.add(shot.id)
                 }
                 val inputs = targets.map { it to readShotImageSettings(it) }
+                val matched = inputs.filter { (_, settings) -> filter(settings) }
+                check(matched.isNotEmpty()) { emptyMessage }
                 if (source != null) {
-                    check(inputs.any { (shot, settings) -> shot == source.shot && settings == source.settings }) {
+                    check(matched.any { (shot, settings) -> shot == source.shot && settings == source.settings }) {
                         "当前分镜或生图设置已变化，请重新打开编辑器"
                     }
                 }
-                for ((shot, previous) in inputs) {
+                for ((shot, previous) in matched) {
                     val updated = transform(previous)
                     if (updated == previous) continue
                     writeShotImageSettings(shot, updated)
                     written.add(shot to previous)
                 }
-                targets.size
+                matched.size
             }
         } catch (failure: Throwable) {
             // Room cannot roll back the private files. Restore every completed write before releasing the shots.

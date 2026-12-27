@@ -1,7 +1,9 @@
 package com.huangguo.drama.ui.workbench
 
 import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.StoryboardShot
 
@@ -11,11 +13,15 @@ data class ShotModelActions(
     val select: suspend (StoryboardShot, String) -> Result<String>,
     val openModelHub: () -> Unit,
     val selectChapter: suspend (episodeId: String, ids: Set<String>, locked: Set<String>, profileId: String) -> Result<String>,
-    val chapterRevision: Int = 0
+    val chapterRevision: Int = 0,
+    val loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)? = null,
+    val selectMode: (suspend (StoryboardShot, ShotImageMode) -> Result<String>)? = null,
+    val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null
 )
 
 typealias SetChapterImagePrompt = suspend (
-    episodeId: String, ids: Set<String>, locked: Set<String>, prompt: String?, source: CompiledPromptPreview?
+    episodeId: String, ids: Set<String>, locked: Set<String>, prompt: String?,
+    source: CompiledPromptPreview?, targetMode: ShotImageMode
 ) -> Result<Int>
 
 data class StudioWave8Actions(

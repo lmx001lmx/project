@@ -174,7 +174,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             aspectRatio = project.aspectRatio,
             seed = prepared.seed,
             negativePrompt = preview.negativePrompt,
-            strictReferences = preview.settings.references.isNotEmpty()
+            strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE
         )
         if (result.usedRemote && estImageCost > 0.0) {
             charge(

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -51,6 +52,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     shotReviewNotes: List<ShotReviewNote>,
     unresolvedShotNotes: List<ShotReviewNote>,
     compiledPromptsByShot: Map<String, CompiledPromptPreview>,
+    activeMode: ShotImageMode = ShotImageMode.TEXT_TO_IMAGE,
     modelLabel: String?,
     isBusy: Boolean,
     hasKeyframe: Boolean = false,
@@ -140,7 +142,11 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             isBusy = wave8Busy
         )
         ChipButton(
-            label = if (promptPreviewBusy) "编译中..." else "图生图 · 编辑最终提示词",
+            label = when {
+                promptPreviewBusy -> "编译中..."
+                activeMode == ShotImageMode.IMAGE_TO_IMAGE -> "图生图 · 编辑图与提示词"
+                else -> "文生图 · 编辑提示词"
+            },
             selected = expandedPromptShotId == shot.id,
             enabled = !promptPreviewBusy
         ) {
@@ -265,12 +271,13 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 chapter = ChapterPromptTarget(selectedEpisodeId, ids, ids.intersect(lockedShotIds)),
                 chapterIdle = shot.id in ids && busyShotActions.none { it.substringAfter(':') in ids },
                 onSetChapterPrompt = wave8Actions.onSetChapterImagePrompt,
+                loadChapterModes = wave8Actions.shotModels?.loadChapterModes,
                 onCopy = { onCopyCompiledPrompt(AnnotatedString(it), "已复制镜 #${shot.shotIndex} 最终提示词") },
                 onDismiss = { onToggleExpandedPrompt(shot.id) },
-                onSaved = { generate ->
+                onSaved = { generate, savedMode ->
                     onToggleExpandedPrompt(shot.id)
                     if (generate) onGenerateKeyframe(shot.id)
-                    else onStatusMessage("已保存镜 #${shot.shotIndex} 的提示词和参考图")
+                    else onStatusMessage("已保存镜 #${shot.shotIndex} 的${savedMode.label}设置")
                 }
             )
         } else if (!promptPreviewBusy) {
@@ -321,8 +328,8 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                     text = when {
                         shot.id in lockedShotIds -> "解锁后生成"
                         modelLabel == null -> "请检查绘图模型"
-                        hasKeyframe -> "用 $modelLabel 重绘"
-                        else -> "用 $modelLabel 生成"
+                        hasKeyframe -> "用 $modelLabel ${activeMode.label}重绘"
+                        else -> "用 $modelLabel ${activeMode.label}"
                     },
                     color = HuangguoColors.MangoGold,
                     fontSize = 12.sp,

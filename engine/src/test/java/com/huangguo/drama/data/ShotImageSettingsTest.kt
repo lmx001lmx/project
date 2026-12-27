@@ -73,6 +73,10 @@ class ShotImageSettingsTest {
         val automatic = listOf("character", "scene", "style")
         val manual = reference()
         val legacy = Json.decodeFromString<ShotImageSettings>("""{"prompt":"雨夜"}""")
+        assertEquals(ShotImageMode.TEXT_TO_IMAGE, ShotImageSettings().effectiveMode)
+        assertEquals(ShotImageMode.TEXT_TO_IMAGE, legacy.effectiveMode)
+        assertNull(preview(legacy).settings.activePromptOverride(ShotImageMode.TEXT_TO_IMAGE))
+        assertEquals("自动画风与人物", preview(legacy).positivePrompt)
         for (settings in listOf(ShotImageSettings(), legacy)) {
             assertFalse(settings.includeAutomatic)
             assertTrue(settings.selectReferences(automatic, 4).isEmpty())
@@ -80,6 +84,7 @@ class ShotImageSettingsTest {
         }
         val enabled = legacy.copy(includeAutomatic = true)
         val reopened = Json.decodeFromString<ShotImageSettings>(Json.encodeToString(enabled))
+        assertEquals(ShotImageMode.IMAGE_TO_IMAGE, reopened.effectiveMode)
         assertTrue(reopened.includeAutomatic)
         assertEquals(automatic, reopened.selectReferences(automatic, 4))
     }
@@ -92,6 +97,12 @@ class ShotImageSettingsTest {
         assertEquals(listOf(first, second), draft.selectReferences(automatic, 2))
         assertEquals(listOf(first), draft.copy(includeAutomatic = false).selectReferences(automatic, 2))
         assertEquals(listOf(second, first), draft.copy(references = listOf(second, first)).selectReferences(automatic, 2))
+        // Explicit image-to-image without any reference must fail instead of falling back to text-to-image.
+        assertTrue(runCatching { ShotImageSettings(mode = ShotImageMode.IMAGE_TO_IMAGE, includeAutomatic = false).selectReferences(automatic, 2) }.isFailure)
+        // Explicit text-to-image always sends zero references even if I2I references are kept on disk.
+        val t2iWithSavedI2i = draft.copy(mode = ShotImageMode.TEXT_TO_IMAGE, textPrompt = "纯文生图描述")
+        assertEquals(emptyList<String>(), t2iWithSavedI2i.selectReferences(automatic, 2))
+        assertEquals(emptyList<String>(), t2iWithSavedI2i.selectReferences(automatic, 0))
         assertEquals(emptyList<String>(), ShotImageSettings(includeAutomatic = false).selectReferences(automatic, 2))
     }
 
@@ -116,6 +127,31 @@ class ShotImageSettingsTest {
         assertEquals("默认负向", reset.copy(providerType = ImageProviderType.COMFYUI).negativePrompt)
         assertEquals("", reset.negativePrompt)
         assertEquals("原对白", shot.dialogue)
+    }
+
+    @Test fun textAndImagePromptsStayIsolatedAcrossModeSwitches() {
+        val ref = reference()
+        val settings = ShotImageSettings(
+            prompt = "图1 保持构图，换成水彩",
+            negativePrompt = "图生图负向",
+            references = listOf(ref),
+            includeAutomatic = false,
+            mode = ShotImageMode.IMAGE_TO_IMAGE,
+            textPrompt = "雨夜街角的背影",
+            textNegativePrompt = "文生图负向"
+        )
+        val loaded = Json.decodeFromString<ShotImageSettings>(Json.encodeToString(settings))
+        assertEquals(settings, loaded)
+        val i2iPreview = preview(loaded)
+        assertEquals(ShotImageMode.IMAGE_TO_IMAGE, i2iPreview.mode)
+        assertEquals("图1 保持构图，换成水彩", i2iPreview.positivePrompt)
+        assertEquals("图生图负向", i2iPreview.copy(providerType = ImageProviderType.COMFYUI).negativePrompt)
+        val t2iPreview = preview(loaded.copy(mode = ShotImageMode.TEXT_TO_IMAGE))
+        assertEquals(ShotImageMode.TEXT_TO_IMAGE, t2iPreview.mode)
+        assertEquals("雨夜街角的背影", t2iPreview.positivePrompt)
+        assertEquals("文生图负向", t2iPreview.copy(providerType = ImageProviderType.COMFYUI).negativePrompt)
+        assertTrue(t2iPreview.settings.selectReferences(listOf("auto"), 4).isEmpty())
+        assertEquals(listOf(ref), t2iPreview.settings.references)
     }
 
     @Test fun magpieSendsOnlyTheEditedPromptAndSelectedImageForBothModelFamilies() = runTest {

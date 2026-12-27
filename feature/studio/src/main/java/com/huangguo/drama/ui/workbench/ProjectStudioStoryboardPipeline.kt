@@ -27,6 +27,7 @@ import com.huangguo.drama.data.BatchReplacePreview
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -95,6 +96,7 @@ internal fun StoryboardPipelineTab(
     onDeleteContinuityState: (String) -> Unit = {},
     onAutoExtractContinuity: () -> Unit = {},
     onCompactContinuity: (() -> Unit)? = null,
+    onClearAutoContinuity: (() -> Unit)? = null,
     promptPresets: List<PromptPresetUiItem> = emptyList(),
     onApplyPresetToShot: (shotId: String, preset: PromptPresetUiItem) -> Unit = { _, _ -> },
     onApplyPresetToEpisode: (preset: PromptPresetUiItem) -> Unit = {},
@@ -168,14 +170,17 @@ internal fun StoryboardPipelineTab(
         )
     }
     val setChapterPrompt = wave8Actions.onSetChapterImagePrompt
-    var showChapterPrompt by remember(selectedEpisodeId) { mutableStateOf(false) }
-    if (showChapterPrompt && currentEp != null && setChapterPrompt != null) {
+    var chapterPromptDialogMode by remember(selectedEpisodeId) { mutableStateOf<ShotImageMode?>(null) }
+    val activeChapterPromptMode = chapterPromptDialogMode
+    if (activeChapterPromptMode != null && currentEp != null && setChapterPrompt != null) {
         ChapterImagePromptDialog(
-            title = "第${currentEp.episodeNumber}章 · 图生图提示词",
+            title = "第${currentEp.episodeNumber}章 · ${activeChapterPromptMode.label}提示词",
             target = ChapterPromptTarget(selectedEpisodeId, chapterIds, lockedInChapter),
+            targetMode = activeChapterPromptMode,
+            loadChapterModes = modelActions?.loadChapterModes,
             enabled = chapterSettingsEnabled, onApply = setChapterPrompt,
-            onDismiss = { showChapterPrompt = false },
-            onSaved = { _, message -> onStatusMessage(message) }
+            onDismiss = { chapterPromptDialogMode = null },
+            onSaved = { _, _, message -> onStatusMessage(message) }
         )
     }
     var confirmUnlock by remember(selectedEpisodeId, chapterIds, chapterLocked) { mutableStateOf(false) }
@@ -372,7 +377,8 @@ internal fun StoryboardPipelineTab(
                         isInsertingShot = creatingShot,
                         onRetryFailed = onRetryFailed,
                         chapterSettingsEnabled = chapterSettingsEnabled,
-                        onEditChapterPrompt = if (setChapterPrompt == null) null else ({ showChapterPrompt = true }),
+                        onEditChapterTextPrompt = if (setChapterPrompt == null) null else ({ chapterPromptDialogMode = ShotImageMode.TEXT_TO_IMAGE }),
+                        onEditChapterPrompt = if (setChapterPrompt == null) null else ({ chapterPromptDialogMode = ShotImageMode.IMAGE_TO_IMAGE }),
                         onSelectChapterModel = if (modelActions == null) null else ({ showChapterModels = true }),
                         productionCostEstimate = productionCostEstimate,
                         isEstimatingCost = isEstimatingCost,
@@ -418,6 +424,7 @@ internal fun StoryboardPipelineTab(
                         onDeleteContinuityState = onDeleteContinuityState,
                         onAutoExtractContinuity = onAutoExtractContinuity,
                         onCompactContinuity = onCompactContinuity,
+                        onClearAutoContinuity = onClearAutoContinuity,
                         promptPresets = promptPresets,
                         onApplyPresetToShot = onApplyPresetToShot,
                         onApplyPresetToEpisode = onApplyPresetToEpisode,

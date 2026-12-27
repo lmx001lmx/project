@@ -342,11 +342,14 @@ class ContinuityStateStoreTest {
 
         assertTrue(candidates.all { it.projectId == "proj_1" && it.startEpisodeIndex == 3 })
         assertTrue(
-            candidates.filter { it.category == ContinuityCategory.WEATHER_TIME || it.category == ContinuityCategory.LOCATION_STATE }
-                .all { it.endEpisodeIndex == 3 }
+            candidates.filter {
+                it.category == ContinuityCategory.WEATHER_TIME ||
+                    it.category == ContinuityCategory.LOCATION_STATE ||
+                    it.category == ContinuityCategory.PROP
+            }.all { it.endEpisodeIndex == 3 }
         )
         assertTrue(
-            candidates.filter { it.category == ContinuityCategory.COSTUME || it.category == ContinuityCategory.INJURY_MAKEUP || it.category == ContinuityCategory.PROP }
+            candidates.filter { it.category == ContinuityCategory.COSTUME || it.category == ContinuityCategory.INJURY_MAKEUP }
                 .all { it.endEpisodeIndex == null }
         )
 
@@ -374,6 +377,48 @@ class ContinuityStateStoreTest {
             "应抽取出场景状态候选",
             candidates.any { it.category == ContinuityCategory.LOCATION_STATE && it.description.contains("起火燃烧") }
         )
+    }
+
+    @Test
+    fun `extractRuleBasedCandidates ignores dialogue idioms fleeting actions and wrong pronouns`() {
+        val (store, _) = newStore()
+        val noisyChapter = """
+            明明知道未来，握着鼠标的手却还是抖个不停。
+            而且股票也不是一卖就能立刻把钱取出来，甚至周末都卖不了。
+            然后双手握着开了盖的啤酒罐，深深叹了口气，咕咚咕咚灌了下去，接着就仰面躺在床上。
+            李延珠看着屏幕没有说话。
+            比起她瞒着的事情，这个事实反而更让我起了一身鸡皮疙瘩。
+            一睁开眼，我立刻掏出手机查看日期。
+            「我明明就只是拿着没动，才一天工夫就……」
+            我明明就只是拿着没动，才一天工夫就……」
+            抱着这样的想法，我凑过去想把手机从妹妹眼前拿开，可讽刺的是，妹妹看的并不是自己的账户。
+            延珠根本不等我回答，直接掏出了手机。
+        """.trimIndent()
+        val candidates = store.extractRuleBasedCandidates(
+            projectId = "proj_noise",
+            episodeIndex = 1,
+            chapterText = noisyChapter,
+            characterNames = listOf("李延珠")
+        )
+        assertTrue("噪声正文不应抽取出任何连续性记录: $candidates", candidates.isEmpty())
+    }
+
+    @Test
+    fun `clearAutoExtractedEntries removes auto entries and cleanup clamps legacy auto props`() {
+        val (store, _) = newStore()
+        val manual = ContinuityEntry("m1", "p", ContinuityCategory.PROP, "林默", "怀表", 1, null, origin = ContinuityOrigin.MANUAL)
+        val autoProp = ContinuityEntry("a1", "p", ContinuityCategory.PROP, "全局", "旧自动道具", 1, null, origin = ContinuityOrigin.AUTO)
+        val legacy = ContinuityEntry("l1", "p", ContinuityCategory.COSTUME, "林默", "旧礼服", 2, 5, origin = ContinuityOrigin.LEGACY)
+        store.replaceAll("p", listOf(manual, autoProp, legacy))
+
+        assertTrue(store.compactRedundantEntries("p") > 0)
+        assertEquals(1, store.listEntries("p").first { it.id == "a1" }.endEpisodeIndex)
+        assertNull(store.listEntries("p").first { it.id == "m1" }.endEpisodeIndex)
+        assertTrue(store.resolveActiveForEpisode("p", 30).map { it.id } == listOf("m1"))
+
+        assertEquals(1, store.clearAutoExtractedEntries("p"))
+        assertEquals(listOf("m1", "l1"), store.listEntries("p").map { it.id })
+        assertEquals(0, store.clearAutoExtractedEntries("p"))
     }
 
     @Test

@@ -35,6 +35,7 @@ data class ProjectStudioWave3Actions(
     val onDeleteContinuityState: (suspend (stateId: String) -> Result<Unit>)? = null,
     val onAutoExtractContinuity: (suspend (projectId: String, episodeId: String) -> Result<Int>)? = null,
     val onCompactContinuity: (suspend (projectId: String) -> Result<Int>)? = null,
+    val onClearAutoContinuity: (suspend (projectId: String) -> Result<Int>)? = null,
     val promptPresets: List<PromptPresetUiItem> = emptyList(),
     val onApplyPresetToShot: (suspend (shotId: String, preset: PromptPresetUiItem) -> Result<StoryboardShot>)? = null,
     val onApplyPresetToEpisode: (suspend (episodeId: String, preset: PromptPresetUiItem) -> Result<Int>)? = null,

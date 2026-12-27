@@ -47,7 +47,7 @@ class Wave8StudioActionsTest {
             StudioWave8Actions(onMoveShot = { _, _, _ -> Result.success(Unit) }),
             StudioWave8Actions(shotModels = ShotModelActions(emptyList(), { Result.success("") },
                 { _, id -> Result.success(id) }, {}, { _, _, _, id -> Result.success(id) })),
-            StudioWave8Actions(onSetChapterImagePrompt = { _, ids, locked, _, _ -> Result.success(ids.size - locked.size) }),
+            StudioWave8Actions(onSetChapterImagePrompt = { _, ids, locked, _, _, _ -> Result.success(ids.size - locked.size) }),
             StudioWave8Actions(onSaveShotImage = { _, _ -> Result.success(Unit) }),
             StudioWave8Actions(onSetChapterLocked = { _, ids, _ -> Result.success(ids.size) }),
             StudioWave8Actions(onBatchLockShots = { ids, _ -> Result.success(ids.size) }),

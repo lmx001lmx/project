@@ -174,6 +174,41 @@ internal fun storyboardWiringOnCompactContinuity(
     }
 }
 
+internal fun storyboardWiringOnClearAutoContinuity(
+    project: DramaProject,
+    wave3Actions: ProjectStudioWave3Actions,
+    scope: CoroutineScope,
+    session: ProjectStudioSessionState,
+): (() -> Unit)? {
+    val clearer = wave3Actions.onClearAutoContinuity ?: return null
+    return {
+        if (!session.isExtractingContinuity) {
+            scope.launch {
+                session.isExtractingContinuity = true
+                session.statusBanner = "正在清空自动抽取的连续性记录…"
+                try {
+                    clearer(project.id).fold(
+                        onSuccess = { count ->
+                            session.statusBanner = if (count > 0) {
+                                "已清空 $count 条自动抽取的连续性记录（已保留手工和旧版记录）"
+                            } else {
+                                "当前没有可清空的自动抽取记录"
+                            }
+                        },
+                        onFailure = { err -> session.statusBanner = "清空自动连续性记录失败：${err.message ?: "未知错误"}" }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.statusBanner = "清空自动连续性记录失败：${e.message ?: "未知错误"}"
+                } finally {
+                    session.isExtractingContinuity = false
+                }
+            }
+        }
+    }
+}
+
 internal fun storyboardWiringOnApplyPresetToShot(
     wave3Actions: ProjectStudioWave3Actions,
     scope: CoroutineScope,

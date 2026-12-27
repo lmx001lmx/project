@@ -55,6 +55,7 @@ internal fun StoryboardBatchAndDirectorSection(
     onEstimateEpisodeCost: (String) -> Unit,
     onOpenQueue: () -> Unit,
     chapterSettingsEnabled: Boolean,
+    onEditChapterTextPrompt: (() -> Unit)?,
     onEditChapterPrompt: (() -> Unit)?,
     onSelectChapterModel: (() -> Unit)?,
 ) {
@@ -113,6 +114,9 @@ internal fun StoryboardBatchAndDirectorSection(
     ) {
         if (onSelectChapterModel != null && shots.isNotEmpty()) {
             ChipButton("整章切换生图模型", selected = false, enabled = chapterSettingsEnabled, onClick = onSelectChapterModel)
+        }
+        if (onEditChapterTextPrompt != null && shots.isNotEmpty()) {
+            ChipButton("整章文生图提示词", selected = false, enabled = chapterSettingsEnabled, onClick = onEditChapterTextPrompt)
         }
         if (onEditChapterPrompt != null && shots.isNotEmpty()) {
             ChipButton("整章图生图提示词", selected = false, enabled = chapterSettingsEnabled, onClick = onEditChapterPrompt)

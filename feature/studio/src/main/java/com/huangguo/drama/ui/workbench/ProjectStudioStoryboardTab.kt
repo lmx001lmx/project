@@ -256,6 +256,12 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
+        onClearAutoContinuity = storyboardWiringOnClearAutoContinuity(
+            project,
+            wave3Actions,
+            scope,
+            session,
+        ),
         promptPresets = wave3Actions.promptPresets,
         onApplyPresetToShot = storyboardWiringOnApplyPresetToShot(
             wave3Actions,
@@ -326,25 +332,42 @@ internal fun ProjectStudioStoryboardTabHost(
             session,
             selectedEpisodeId,
         ),
-        wave8Actions = wave8Actions.copy(shotModels = wave8Actions.shotModels?.let { models ->
-            models.copy(
-                chapterRevision = modelRevision,
-                selectChapter = { episodeId, ids, locked, profileId ->
-                    try {
-                        models.selectChapter(episodeId, ids, locked, profileId)
-                    } finally {
-                        // Shot settings live outside Room. Refresh visible cards and invalidate the estimate.
-                        modelRevision++
-                    }
-                },
-                select = { shot, id ->
-                    models.select(shot, id).onSuccess {
-                        estimate = null
-                        estimating = false
-                    }
+        wave8Actions = wave8Actions.copy(
+            onSaveShotImage = wave8Actions.onSaveShotImage?.let { save ->
+                { preview, edited ->
+                    save(preview, edited).onSuccess { modelRevision++ }
                 }
-            )
-        }),
+            },
+            onSetChapterImagePrompt = wave8Actions.onSetChapterImagePrompt?.let { apply ->
+                { episodeId, ids, locked, prompt, source, targetMode ->
+                    apply(episodeId, ids, locked, prompt, source, targetMode).onSuccess { modelRevision++ }
+                }
+            },
+            shotModels = wave8Actions.shotModels?.let { models ->
+                models.copy(
+                    chapterRevision = modelRevision,
+                    selectChapter = { episodeId, ids, locked, profileId ->
+                        try {
+                            models.selectChapter(episodeId, ids, locked, profileId)
+                        } finally {
+                            // Shot settings live outside Room. Refresh visible cards and invalidate the estimate.
+                            modelRevision++
+                        }
+                    },
+                    select = { shot, id ->
+                        models.select(shot, id).onSuccess {
+                            estimate = null
+                            estimating = false
+                        }
+                    },
+                    selectMode = models.selectMode?.let { changeMode ->
+                        { shot, mode ->
+                            changeMode(shot, mode).onSuccess { modelRevision++ }
+                        }
+                    }
+                )
+            }
+        ),
         highlightShotId = highlightShotId,
         onConsumedHighlightShot = onConsumedHighlightShot,
     )

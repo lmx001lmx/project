@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -34,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -89,13 +92,50 @@ internal fun StoryboardShotCard(
 ) {
     val modelActions = wave8Actions.shotModels
     var profileId by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
+    var imageSummary by remember(shot.id, modelActions?.chapterRevision) {
+        mutableStateOf<ShotImageSummary?>(if (modelActions?.loadSummary == null) ShotImageSummary(ShotImageMode.TEXT_TO_IMAGE, "", 0, false, false) else null)
+    }
+    var switchingMode by remember(shot.id) { mutableStateOf(false) }
     var modelReadFailed by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf(false) }
     LaunchedEffect(shot.id, modelActions?.chapterRevision) {
-        modelActions?.load(shot)?.fold(
-            onSuccess = { profileId = it },
-            onFailure = { modelReadFailed = true }
-        )
+        val loader = modelActions?.loadSummary
+        if (loader != null) {
+            loader(shot).fold(
+                onSuccess = {
+                    imageSummary = it
+                    profileId = it.profileId
+                },
+                onFailure = { modelReadFailed = true }
+            )
+        } else {
+            modelActions?.load(shot)?.fold(
+                onSuccess = { profileId = it },
+                onFailure = { modelReadFailed = true }
+            )
+        }
     }
+    val activeMode = imageSummary?.mode ?: ShotImageMode.TEXT_TO_IMAGE
+    val modeStatusText = when {
+        modelReadFailed -> "无法读取本镜模式"
+        imageSummary == null -> "读取中…"
+        activeMode == ShotImageMode.TEXT_TO_IMAGE ->
+            if (imageSummary?.hasCustomPrompt == true) "自定义提示词 · 不发参考图" else "跟随分镜描述 · 不发参考图"
+        else -> {
+            val refs = imageSummary?.manualReferenceCount ?: 0
+            val auto = imageSummary?.includeAutomatic == true
+            val refText = when {
+                refs == 0 && !auto -> "未选参考图，需先添加"
+                refs > 0 && auto -> "手选 $refs 张 + 自动补图"
+                refs > 0 -> "手选 $refs 张"
+                else -> "自动补图"
+            }
+            if (imageSummary?.hasCustomPrompt == true) "$refText · 自定义提示词" else refText
+        }
+    }
+    val i2iMissingRefs = activeMode == ShotImageMode.IMAGE_TO_IMAGE &&
+        imageSummary != null &&
+        imageSummary?.manualReferenceCount == 0 &&
+        imageSummary?.includeAutomatic == false
     val selected = modelActions?.models?.firstOrNull { it.id == profileId }
     val defaultModel = projectModelOverride.ifBlank { projectImageOverride.ifBlank { "默认模型" } }
     val modelLabel = when {
@@ -250,7 +290,50 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Keyframe Thumbnail + Visual Prompt
+        // Image mode selector row: keep text-to-image and image-to-image clearly separated.
+        val canSwitchMode = !isBusy && !isShotLocked && !shotHasBusyAction && !wave8Busy &&
+            !isReorderingShots && !switchingMode && modelActions?.selectMode != null && !modelReadFailed
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ShotImageMode.entries.forEach { mode ->
+                ChipButton(
+                    label = mode.label,
+                    selected = activeMode == mode,
+                    enabled = canSwitchMode
+                ) {
+                    val switcher = modelActions?.selectMode ?: return@ChipButton
+                    if (activeMode == mode || switchingMode) return@ChipButton
+                    switchingMode = true
+                    scope.launch {
+                        try {
+                            switcher(shot, mode).fold(
+                                onSuccess = { msg ->
+                                    onStatusMessage(msg)
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage(err.message ?: "切换模式失败")
+                                }
+                            )
+                        } finally {
+                            switchingMode = false
+                        }
+                    }
+                }
+            }
+            Text(
+                text = modeStatusText,
+                color = if (i2iMissingRefs || modelReadFailed) HuangguoColors.ErrorInk else HuangguoColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Keyframe Thumbnail + Effective Visual Prompt
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -268,13 +351,42 @@ internal fun StoryboardShotCard(
                         .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                 )
             }
-            Text(
-                text = shot.visualPrompt,
-                color = HuangguoColors.TextPrimary,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val customPreview = imageSummary?.takeIf { it.hasCustomPrompt }?.customPromptPreview.orEmpty()
+                if (customPreview.isNotBlank()) {
+                    Text(
+                        text = "当前生效（${activeMode.label}自定义提示词）",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = customPreview,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (shot.visualPrompt.isNotBlank() && shot.visualPrompt != customPreview) {
+                        Text(
+                            text = "分镜原文：${shot.visualPrompt}",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = shot.visualPrompt,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
         }
 
         // Narration & Dialogue (comic text strips)
@@ -320,6 +432,7 @@ internal fun StoryboardShotCard(
             shotReviewNotes = shotReviewNotes,
             unresolvedShotNotes = unresolvedShotNotes,
             compiledPromptsByShot = compiledPromptsByShot,
+            activeMode = activeMode,
             modelLabel = modelLabel,
             isBusy = isBusy,
             hasKeyframe = hasKeyframe,

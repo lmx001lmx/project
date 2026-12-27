@@ -12,10 +12,13 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
+import com.huangguo.drama.data.chapterImageModes
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageProfile
+import com.huangguo.drama.data.selectShotImageMode
 import com.huangguo.drama.data.selectShotImageProfile
 import com.huangguo.drama.data.shotImageProfileId
+import com.huangguo.drama.data.shotImageSummary
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.data.setChapterImagePrompt
 import com.huangguo.drama.data.setChapterShotsLocked
@@ -81,7 +84,10 @@ fun buildStudioWave8Actions(
         load = { shot -> runCatchingCancellable { repo.shotImageProfileId(shot) } },
         select = { shot, id -> repo.selectShotImageProfile(shot, id) },
         openModelHub = onOpenModelHub,
-        selectChapter = repo::selectChapterImageProfile
+        selectChapter = repo::selectChapterImageProfile,
+        loadSummary = { shot -> runCatchingCancellable { repo.shotImageSummary(shot) } },
+        selectMode = { shot, mode -> repo.selectShotImageMode(shot, mode) },
+        loadChapterModes = { episodeId -> runCatchingCancellable { repo.chapterImageModes(episodeId) } }
     ),
     onSetChapterImagePrompt = repo::setChapterImagePrompt,
     onSaveShotImage = { preview, edited -> repo.saveShotImageSettings(preview, edited) },

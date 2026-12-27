@@ -27,6 +27,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.launch
@@ -41,9 +42,10 @@ internal fun ShotImageEditorDialog(
     chapter: ChapterPromptTarget,
     chapterIdle: Boolean,
     onSetChapterPrompt: SetChapterImagePrompt?,
+    loadChapterModes: (suspend (String) -> Result<Map<String, ShotImageMode>>)? = null,
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
-    onSaved: (generate: Boolean) -> Unit
+    onSaved: (generate: Boolean, mode: ShotImageMode) -> Unit
 ) {
     val shot = preview.shot
     val scope = rememberCoroutineScope()
@@ -55,34 +57,45 @@ internal fun ShotImageEditorDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
     val enabled = !readOnly && onSave != null && !saving
-    val prompt = draft.prompt ?: preview.automaticPrompt
-    val negative = draft.negativePrompt ?: preview.automaticNegativePrompt
+    val activeMode = draft.effectiveMode
+    val isI2I = activeMode == ShotImageMode.IMAGE_TO_IMAGE
+    val promptOverride = draft.activePromptOverride(activeMode)
+    val negativeOverride = draft.activeNegativeOverride(activeMode)
+    val prompt = promptOverride ?: preview.automaticPrompt
+    val negative = negativeOverride ?: preview.automaticNegativePrompt
     val limit = preview.referenceLimit
     val refs = draft.references
-    val canSave = enabled && prompt.isNotBlank() && refs.size <= limit
-    val automaticCount = if (draft.includeAutomatic) minOf(preview.automaticReferenceCount, (limit - refs.size).coerceAtLeast(0)) else 0
+    val automaticCount = if (isI2I && draft.includeAutomatic) minOf(preview.automaticReferenceCount, (limit - refs.size).coerceAtLeast(0)) else 0
+    val effectiveRefCount = if (isI2I) refs.size + automaticCount else 0
+    val modeChanged = activeMode != saved.effectiveMode
+    val hasChanges = draft.effectiveMode != saved.effectiveMode || draft.copy(mode = saved.mode) != saved
+    val refsOverLimit = isI2I && refs.size > limit
+    val missingI2IRefs = isI2I && effectiveRefCount == 0
+    val canSave = enabled && prompt.isNotBlank() && !refsOverLimit
+    val canSaveAndGenerate = canSave && !missingI2IRefs
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (enabled && uris.isNotEmpty()) {
+        if (enabled && isI2I && uris.isNotEmpty()) {
             val selected = (refs + uris.map { it.toString() }).distinct()
             if (selected.size > limit) error = "本镜最多 $limit 张，还能添加 ${limit - refs.size} 张，请重新选择"
             else {
-                draft = draft.copy(references = selected)
+                draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = selected)
                 error = null
             }
         }
     }
     fun dismiss() {
         if (saving) return
-        if (draft == saved) onDismiss() else discard = true
+        if (!hasChanges) onDismiss() else discard = true
     }
     fun save(generate: Boolean) {
-        if (!canSave || saving) return
+        if (saving || !canSave || (generate && !canSaveAndGenerate)) return
+        val toSave = draft.copy(mode = activeMode)
         saving = true
         error = null
         scope.launch {
             try {
-                onSave(preview.copy(settings = saved), draft).fold(
-                    onSuccess = { onSaved(generate) },
+                onSave(preview.copy(settings = saved), toSave).fold(
+                    onSuccess = { onSaved(generate, activeMode) },
                     onFailure = { error = it.message ?: "本镜设置保存失败" }
                 )
             } finally { saving = false }
@@ -95,92 +108,126 @@ internal fun ShotImageEditorDialog(
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("镜 #${shot.shotIndex} · 图生图", Modifier.weight(1f), color = HuangguoColors.TextPrimary,
+                    Text("镜 #${shot.shotIndex} · ${activeMode.label}", Modifier.weight(1f), color = HuangguoColors.TextPrimary,
                         fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     ChipButton("复制提示词", false) {
                         onCopy(if (preview.separateNegative && negative.isNotBlank()) "$prompt\n\nNegative: $negative" else prompt)
                     }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ShotImageMode.entries.forEach { mode ->
+                        ChipButton(mode.label, activeMode == mode, enabled) {
+                            draft = draft.copy(mode = mode)
+                            error = null
+                        }
+                    }
+                    Text("两模式独立保存，互不覆盖", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("绘图模型 · ${preview.modelName.ifBlank { preview.providerType.displayName }}",
                         color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    if (refs.size > limit) Text("超出本镜上限，请移除 ${refs.size - limit} 张参考图或切换模型。",
-                        color = HuangguoColors.ErrorInk, fontSize = 12.sp)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (limit > 0) {
-                            FilledTonalIconButton(onClick = { picker.launch("image/*") },
-                                enabled = enabled && refs.size < limit, modifier = Modifier.size(54.dp)) {
-                                Icon(Icons.Rounded.Add, contentDescription = "从相册添加参考图")
-                            }
+                    if (!isI2I) {
+                        Text("纯文生图模式：不会发送任何参考图，也与图生图提示词完全隔离。",
+                            color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        if (draft.mode == null && draft.prompt != null) {
+                            Text("检测到旧版共用提示词，已保留在「图生图」标签页中，不会用于文生图。",
+                                color = HuangguoColors.WarningInk, fontSize = 12.sp)
                         }
-                        refs.forEachIndexed { index, source ->
-                            Box(Modifier.size(88.dp).clip(RoundedCornerShape(12.dp)).background(HuangguoColors.InsetSurface)) {
-                                AsyncImage(
-                                    model = if (source.startsWith("content://")) Uri.parse(source) else File(source.removePrefix("file://")),
-                                    contentDescription = "参考图 ${index + 1}", contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Text("图 ${index + 1}", Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .65f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp, color = Color.White)
-                                if (enabled) IconButton(onClick = {
-                                    draft = draft.copy(references = refs - source)
-                                    error = null
-                                }, modifier = Modifier.align(Alignment.TopEnd).size(36.dp).background(Color.Black.copy(alpha = .7f), CircleShape)) {
-                                    Icon(Icons.Rounded.Close, "移除参考图 ${index + 1}", tint = Color.White, modifier = Modifier.size(18.dp))
+                    } else {
+                        if (refs.size > limit) Text("超出本镜上限，请移除 ${refs.size - limit} 张参考图或切换模型。",
+                            color = HuangguoColors.ErrorInk, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (limit > 0) {
+                                FilledTonalIconButton(onClick = { picker.launch("image/*") },
+                                    enabled = enabled && refs.size < limit, modifier = Modifier.size(54.dp)) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "从相册添加参考图")
                                 }
                             }
+                            refs.forEachIndexed { index, source ->
+                                Box(Modifier.size(88.dp).clip(RoundedCornerShape(12.dp)).background(HuangguoColors.InsetSurface)) {
+                                    AsyncImage(
+                                        model = if (source.startsWith("content://")) Uri.parse(source) else File(source.removePrefix("file://")),
+                                        contentDescription = "参考图 ${index + 1}", contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Text("图 ${index + 1}", Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .65f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp, color = Color.White)
+                                    if (enabled) IconButton(onClick = {
+                                        draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = refs - source)
+                                        error = null
+                                    }, modifier = Modifier.align(Alignment.TopEnd).size(36.dp).background(Color.Black.copy(alpha = .7f), CircleShape)) {
+                                        Icon(Icons.Rounded.Close, "移除参考图 ${index + 1}", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                            if (hasKeyframe && limit > 0) ChipButton("用当前成图", false,
+                                enabled && refs.size < limit && shot.keyframeLocalPath !in refs) {
+                                draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = refs + shot.keyframeLocalPath)
+                                error = null
+                            }
                         }
-                        if (hasKeyframe && limit > 0) ChipButton("用当前成图", false,
-                            enabled && refs.size < limit && shot.keyframeLocalPath !in refs) {
-                            draft = draft.copy(references = refs + shot.keyframeLocalPath)
-                            error = null
-                        }
+                        if (limit > 0) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("自动补充角色、场景和画风图", Modifier.weight(1f), fontSize = 13.sp, color = HuangguoColors.TextPrimary)
+                                Switch(checked = draft.includeAutomatic, enabled = enabled,
+                                    onCheckedChange = { draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, includeAutomatic = it) })
+                            }
+                            val transfer = if (preview.directUpload) "直传模型" else "本地图将先上传图床"
+                            Text("手选 ${refs.size} 张优先，自动 $automaticCount 张，上限 $limit 张 · $transfer。可在提示词中按图号说明用途。",
+                                fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                        } else Text("当前模型参考图上限为 0，无法图生图，请切换模型或改用「文生图」。", fontSize = 12.sp, color = HuangguoColors.WarningInk)
                     }
-                    if (limit > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("自动补充角色、场景和画风图", Modifier.weight(1f), fontSize = 13.sp, color = HuangguoColors.TextPrimary)
-                            Switch(checked = draft.includeAutomatic, enabled = enabled,
-                                onCheckedChange = { draft = draft.copy(includeAutomatic = it) })
-                        }
-                        val transfer = if (preview.directUpload) "直传模型" else "本地图将先上传图床"
-                        Text("手选 ${refs.size} 张优先，自动 $automaticCount 张，上限 $limit 张 · $transfer。可在提示词中按图号说明用途。",
-                            fontSize = 12.sp, color = HuangguoColors.TextMuted)
-                    } else Text("当前模型参考图上限为 0，可在绘图模型设置中调整。", fontSize = 12.sp, color = HuangguoColors.WarningInk)
                     OutlinedTextField(
-                        value = prompt, onValueChange = { draft = draft.copy(prompt = it.takeUnless { text -> text == preview.automaticPrompt }) },
-                        label = { Text("最终提示词 · ${prompt.length} 字") }, modifier = Modifier.fillMaxWidth(),
+                        value = prompt,
+                        onValueChange = { text ->
+                            val override = text.takeUnless { it == preview.automaticPrompt }
+                            draft = draft.withPromptOverride(activeMode, override)
+                        },
+                        label = { Text("${activeMode.label}最终提示词 · ${prompt.length} 字") }, modifier = Modifier.fillMaxWidth(),
                         readOnly = !enabled, minLines = 5, maxLines = 12, isError = prompt.isBlank(), colors = studioFieldColors()
                     )
                     if (preview.separateNegative) OutlinedTextField(
-                        value = negative, onValueChange = { draft = draft.copy(negativePrompt = it.takeUnless { text -> text == preview.automaticNegativePrompt }) },
-                        label = { Text("负向提示词（可留空）") }, modifier = Modifier.fillMaxWidth(),
+                        value = negative,
+                        onValueChange = { text ->
+                            val override = text.takeUnless { it == preview.automaticNegativePrompt }
+                            draft = draft.withNegativeOverride(activeMode, override)
+                        },
+                        label = { Text("${activeMode.label}负向提示词（可留空）") }, modifier = Modifier.fillMaxWidth(),
                         readOnly = !enabled, maxLines = 5, colors = studioFieldColors()
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val custom = draft.prompt != null || (preview.separateNegative && draft.negativePrompt != null)
+                        val custom = promptOverride != null || (preview.separateNegative && negativeOverride != null)
                         Text(if (custom) "自定义 · 按原样发送，不再自动拼接" else "自动 · 跟随分镜与项目设定",
                             Modifier.weight(1f), fontSize = 12.sp, color = HuangguoColors.TextSecondary)
                         ChipButton("恢复自动", false, enabled && custom) {
-                            draft = draft.copy(prompt = null, negativePrompt = null)
+                            draft = draft.withPromptOverride(activeMode, null).withNegativeOverride(activeMode, null)
                         }
                     }
                     if (!readOnly && onSetChapterPrompt != null) {
-                        ChipButton("应用到整章", false, enabled && chapterIdle) { showChapterPrompt = true }
+                        ChipButton("应用到整章${activeMode.label}", false, enabled && chapterIdle && !modeChanged) {
+                            showChapterPrompt = true
+                        }
+                        if (modeChanged) {
+                            Text("已切换模式，请先保存本镜后再应用到整章。", color = HuangguoColors.WarningInk, fontSize = 12.sp)
+                        }
                         chapterMessage?.let {
                             Text(it, color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                         }
                     }
-                    val estimate = if (draft.prompt == preview.settings.prompt && draft.negativePrompt == preview.settings.negativePrompt)
+                    val estimate = if (activeMode == preview.mode &&
+                        promptOverride == preview.settings.activePromptOverride(activeMode) &&
+                        negativeOverride == preview.settings.activeNegativeOverride(activeMode))
                         "约 ${preview.estimatedTokens} tokens · " else ""
                     Text("${estimate}下方保存按钮仅保存本镜设置。仅保存不会生图或修改剧本。",
                         color = HuangguoColors.TextMuted, fontSize = 12.sp)
                 }
                 val warning = when {
                     readOnly || onSave == null -> "当前分镜已锁定、已变化或正在处理，仅可查看"
-                    refs.size > limit -> "请移除超出上限的手选图片"
-                    prompt.isBlank() -> "最终提示词不能为空"
+                    refsOverLimit -> "请移除超出上限的手选图片"
+                    prompt.isBlank() -> "${activeMode.label}最终提示词不能为空"
+                    missingI2IRefs -> "图生图模式至少需要 1 张参考图，可仅保存草稿，或添加参考图/开启自动补图后再生成"
                     else -> error
                 }
                 if (warning != null) Text(warning, color = HuangguoColors.WarningInk, fontSize = 12.sp, maxLines = 3)
@@ -188,7 +235,12 @@ internal fun ShotImageEditorDialog(
                     ChipButton(if (readOnly) "关闭" else "取消", false, !saving, ::dismiss)
                     if (!readOnly && onSave != null) {
                         ChipButton("仅保存", false, canSave) { save(false) }
-                        ChipButton(if (saving) "保存中…" else if (hasKeyframe) "保存并重绘" else "保存并生成", true, canSave) { save(true) }
+                        val actionLabel = when {
+                            saving -> "保存中…"
+                            hasKeyframe -> "保存并${activeMode.label}重绘"
+                            else -> "保存并${activeMode.label}"
+                        }
+                        ChipButton(actionLabel, true, canSaveAndGenerate) { save(true) }
                     }
                 }
             }
@@ -196,16 +248,21 @@ internal fun ShotImageEditorDialog(
     }
     if (showChapterPrompt && onSetChapterPrompt != null) {
         ChapterImagePromptDialog(
-            title = "镜 #${shot.shotIndex} · 应用到整章", target = chapter,
+            title = "镜 #${shot.shotIndex} · 应用到整章${activeMode.label}", target = chapter,
+            targetMode = activeMode, loadChapterModes = loadChapterModes,
             initialPrompt = prompt, source = preview.copy(settings = saved),
-            enabled = enabled && chapterIdle, onApply = onSetChapterPrompt,
+            enabled = enabled && chapterIdle && !modeChanged, onApply = onSetChapterPrompt,
             onDismiss = { showChapterPrompt = false },
-            onSaved = { applied, message ->
+            onSaved = { appliedMode, applied, message ->
                 // Advance the save baseline without committing or discarding other local edits.
-                saved = saved.copy(prompt = applied)
-                draft = draft.copy(prompt = applied)
+                val updatedSaved = saved.withPromptOverride(appliedMode, applied)
+                val updatedDraft = draft.withPromptOverride(appliedMode, applied)
+                saved = updatedSaved
+                draft = updatedDraft
                 error = null
-                chapterMessage = if (draft == saved) message else "$message。本镜其他改动仍需单独保存。"
+                val stillDirty = updatedDraft.effectiveMode != updatedSaved.effectiveMode ||
+                    updatedDraft.copy(mode = updatedSaved.mode) != updatedSaved
+                chapterMessage = if (!stillDirty) message else "$message。本镜其他改动仍需单独保存。"
             }
         )
     }

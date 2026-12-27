@@ -141,10 +141,11 @@ data class CompiledPromptPreview(
     val estimatedTokens: Int,
     val modelName: String = ""
 ) {
+    val mode: ShotImageMode get() = settings.effectiveMode
     val separateNegative: Boolean get() = providerType == ImageProviderType.DASHSCOPE_WANX_IMG ||
         providerType == ImageProviderType.COMFYUI
-    val positivePrompt: String get() = settings.prompt ?: automaticPrompt
-    val negativePrompt: String get() = if (separateNegative) settings.negativePrompt ?: automaticNegativePrompt else ""
+    val positivePrompt: String get() = settings.activePromptOverride(mode) ?: automaticPrompt
+    val negativePrompt: String get() = if (separateNegative) settings.activeNegativeOverride(mode) ?: automaticNegativePrompt else ""
 }
 
 enum class BatchReplaceFieldScope(val label: String) {

@@ -64,6 +64,7 @@ fun ContinuityTrackerPanel(
     onAddStateWithEndEpisode: ((category: ContinuityCategoryUi, subject: String, description: String, endEpisodeIndex: Int?) -> Unit)? = null,
     onToggleStateActive: ((stateId: String, nextActive: Boolean) -> Unit)? = null,
     onCompactRedundant: (() -> Unit)? = null,
+    onClearAuto: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
@@ -87,15 +88,28 @@ fun ContinuityTrackerPanel(
     var showAll by remember(currentEpisodeIndex) { mutableStateOf(false) }
     val displayedStates = if (showAll) activeStates else scopedStates
     var visibleLimit by remember(currentEpisodeIndex, showAll) { mutableIntStateOf(30) }
+    val autoCount = remember(activeStates) { activeStates.count { it.isAuto } }
     var confirmCleanup by remember(currentEpisodeIndex, activeStates) { mutableStateOf(false) }
     if (confirmCleanup && onCompactRedundant != null) {
         DestructiveActionDialog(
             title = "清理整个项目的连续性记录？",
-            message = "将合并同章完全重复的自动或旧版记录，调整自动抽取的生效区间。手工记录、停用记录和不同描述会保留。",
+            message = "将合并同章完全重复的自动或旧版记录，并把自动抽取的道具、天气和场景状态收敛为仅当章生效。手工记录、停用记录和不同描述会保留。",
             onDismiss = { confirmCleanup = false },
             onConfirm = {
                 confirmCleanup = false
                 if (!isExtracting) onCompactRedundant()
+            }
+        )
+    }
+    var confirmClearAuto by remember(currentEpisodeIndex, activeStates) { mutableStateOf(false) }
+    if (confirmClearAuto && onClearAuto != null) {
+        DestructiveActionDialog(
+            title = "清空全部自动抽取记录？",
+            message = "将删除整个项目中全部 $autoCount 条自动抽取记录，手工新增和旧版记录会完整保留。",
+            onDismiss = { confirmClearAuto = false },
+            onConfirm = {
+                confirmClearAuto = false
+                if (!isExtracting) onClearAuto()
             }
         )
     }
@@ -216,7 +230,7 @@ fun ContinuityTrackerPanel(
                 )
             }
 
-            if (onCompactRedundant != null && (effectiveWarningCount > 0 || activeStates.size > 15)) {
+            if (onCompactRedundant != null && activeStates.isNotEmpty()) {
                 OutlinedButton(
                     onClick = { confirmCleanup = true },
                     enabled = !isExtracting,
@@ -236,6 +250,32 @@ fun ContinuityTrackerPanel(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "清理重复记录",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (onClearAuto != null && autoCount > 0) {
+                OutlinedButton(
+                    onClick = { confirmClearAuto = true },
+                    enabled = !isExtracting,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.ErrorInk.copy(alpha = 0.35f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = HuangguoColors.ErrorSoftBg,
+                        contentColor = HuangguoColors.ErrorInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "清空自动记录 ($autoCount)",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -497,6 +537,20 @@ private fun ContinuityStateRowCard(
                     fontSize = 11.sp,
                     maxLines = 1
                 )
+                if (item.isAuto) {
+                    Text(
+                        text = "自动",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
                 if (!item.isActive) {
                     Text(
                         text = "已停用",

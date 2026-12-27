@@ -342,6 +342,21 @@ class ContinuityStateStore(private val baseDir: File) {
         changes
     }
 
+    /** Remove all auto-extracted entries while preserving manual and legacy user records. */
+    fun clearAutoExtractedEntries(projectId: String): Int = synchronized(lock) {
+        val owner = projectId.trim()
+        if (owner.isEmpty()) return@synchronized 0
+        val file = storeFileFor(owner)
+        val existing = readEntriesLocked(file, owner)
+        val remaining = sortEntries(existing.filterNot { it.origin == ContinuityOrigin.AUTO })
+        val removed = existing.size - remaining.size
+        if (removed > 0) {
+            writeEntriesAtomicallyLocked(file, owner, remaining)
+            deleteLegacyFilesQuietly(owner)
+        }
+        removed
+    }
+
     fun setEntryActive(projectId: String, entryId: String, active: Boolean): Boolean = synchronized(lock) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
@@ -675,10 +690,12 @@ class ContinuityStateStore(private val baseDir: File) {
             .sortedByDescending { it.length }
             .toList()
 
-        val sentences = SENTENCE_SPLIT_REGEX.split(cleanedText)
+        // Strip balanced quoted dialogue so spoken lines are never misread as visual state.
+        val narrativeText = QUOTED_DIALOGUE_REGEX.replace(cleanedText, "\n")
+        val sentences = SENTENCE_SPLIT_REGEX.split(narrativeText)
             .asSequence()
             .map { it.trim() }
-            .filter { it.length >= 3 }
+            .filter { it.length >= 3 && !BROKEN_QUOTE_REGEX.containsMatchIn(it) }
             .toList()
 
         val now = System.currentTimeMillis()
@@ -686,77 +703,113 @@ class ContinuityStateStore(private val baseDir: File) {
         var lastMentionedCharacter: String? = null
 
         for (sentence in sentences) {
-            val directCharacter = normalizedCharacters.firstOrNull { sentence.contains(it) }
-            val resolvedCharacter = when {
-                directCharacter != null -> {
-                    lastMentionedCharacter = directCharacter
-                    directCharacter
+            val sentenceDirectChar = normalizedCharacters.firstOrNull { sentence.contains(it) }
+            val sentenceLeadingPronoun = LEADING_THIRD_PERSON_REGEX.containsMatchIn(sentence)
+            val sentenceCharacter = when {
+                sentenceDirectChar != null -> {
+                    lastMentionedCharacter = sentenceDirectChar
+                    sentenceDirectChar
                 }
-                PRONOUN_REGEX.containsMatchIn(sentence) && lastMentionedCharacter != null -> lastMentionedCharacter
+                sentenceLeadingPronoun && lastMentionedCharacter != null -> lastMentionedCharacter
                 else -> null
             }
 
-            val excerpt = sentence.take(MAX_EXTRACTED_DESCRIPTION_LEN)
+            val clauses = CLAUSE_SPLIT_REGEX.split(sentence)
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.length >= 2 }
+                .toList()
 
-            if (COSTUME_RULE_REGEX.containsMatchIn(sentence)) {
-                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
-                putCandidateForSlot(
-                    bySlot = bySlot,
-                    projectId = projectId,
-                    episodeIndex = episodeIndex,
-                    category = ContinuityCategory.COSTUME,
-                    subjectName = subject,
-                    description = excerpt,
-                    updatedAtMs = now
-                )
+            val injuryBySubject = LinkedHashMap<String, MutableList<String>>()
+            val locationClauses = mutableListOf<String>()
+            val weatherClauses = mutableListOf<String>()
+
+            for (clause in clauses) {
+                val clauseDirectChar = normalizedCharacters.firstOrNull { clause.contains(it) }
+                val isFirstPerson = clauseDirectChar == null && FIRST_PERSON_CLAUSE_REGEX.containsMatchIn(clause)
+                val resolvedCharacter = when {
+                    clauseDirectChar != null -> {
+                        lastMentionedCharacter = clauseDirectChar
+                        clauseDirectChar
+                    }
+                    isFirstPerson -> null
+                    else -> sentenceCharacter
+                }
+                val excerpt = clause.take(MAX_EXTRACTED_DESCRIPTION_LEN)
+
+                if (resolvedCharacter != null &&
+                    COSTUME_RULE_REGEX.containsMatchIn(clause) &&
+                    !COSTUME_IDIOM_EXCLUDE_REGEX.containsMatchIn(clause)
+                ) {
+                    putCandidateForSlot(
+                        bySlot = bySlot,
+                        projectId = projectId,
+                        episodeIndex = episodeIndex,
+                        category = ContinuityCategory.COSTUME,
+                        subjectName = resolvedCharacter,
+                        description = excerpt,
+                        updatedAtMs = now
+                    )
+                }
+
+                if (resolvedCharacter != null && INJURY_RULE_REGEX.containsMatchIn(clause)) {
+                    injuryBySubject.getOrPut(resolvedCharacter) { mutableListOf() }.add(excerpt)
+                }
+
+                val propMatch = if (resolvedCharacter != null) PROP_RULE_REGEX.find(clause) else null
+                if (resolvedCharacter != null && propMatch != null) {
+                    val propNoun = propMatch.groupValues.getOrNull(1)?.trim().orEmpty().lowercase()
+                    putCandidateForSlot(
+                        bySlot = bySlot,
+                        projectId = projectId,
+                        episodeIndex = episodeIndex,
+                        category = ContinuityCategory.PROP,
+                        subjectName = resolvedCharacter,
+                        description = excerpt,
+                        updatedAtMs = now,
+                        slotSuffix = propNoun.ifEmpty { excerpt.lowercase() }
+                    )
+                }
+
+                if (WEATHER_TIME_RULE_REGEX.containsMatchIn(clause)) {
+                    weatherClauses += excerpt
+                }
+
+                if (LOCATION_STATE_RULE_REGEX.containsMatchIn(clause)) {
+                    locationClauses += excerpt
+                }
             }
 
-            if (INJURY_RULE_REGEX.containsMatchIn(sentence)) {
-                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
+            for ((subject, parts) in injuryBySubject) {
                 putCandidateForSlot(
                     bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.INJURY_MAKEUP,
                     subjectName = subject,
-                    description = excerpt,
+                    description = parts.distinct().joinToString("，").take(MAX_EXTRACTED_DESCRIPTION_LEN),
                     updatedAtMs = now
                 )
             }
-
-            if (PROP_RULE_REGEX.containsMatchIn(sentence)) {
-                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
-                putCandidateForSlot(
-                    bySlot = bySlot,
-                    projectId = projectId,
-                    episodeIndex = episodeIndex,
-                    category = ContinuityCategory.PROP,
-                    subjectName = subject,
-                    description = excerpt,
-                    updatedAtMs = now
-                )
-            }
-
-            if (WEATHER_TIME_RULE_REGEX.containsMatchIn(sentence)) {
+            if (weatherClauses.isNotEmpty()) {
                 putCandidateForSlot(
                     bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.WEATHER_TIME,
                     subjectName = SUBJECT_GLOBAL,
-                    description = excerpt,
+                    description = weatherClauses.distinct().joinToString("，").take(MAX_EXTRACTED_DESCRIPTION_LEN),
                     updatedAtMs = now
                 )
             }
-
-            if (LOCATION_STATE_RULE_REGEX.containsMatchIn(sentence)) {
+            if (locationClauses.isNotEmpty()) {
                 putCandidateForSlot(
                     bySlot = bySlot,
                     projectId = projectId,
                     episodeIndex = episodeIndex,
                     category = ContinuityCategory.LOCATION_STATE,
                     subjectName = SUBJECT_SCENE,
-                    description = excerpt,
+                    description = locationClauses.distinct().joinToString("，").take(MAX_EXTRACTED_DESCRIPTION_LEN),
                     updatedAtMs = now
                 )
             }
@@ -766,7 +819,9 @@ class ContinuityStateStore(private val baseDir: File) {
     }
 
     private fun ContinuityCategory.isEphemeralAutoScope(): Boolean =
-        this == ContinuityCategory.WEATHER_TIME || this == ContinuityCategory.LOCATION_STATE
+        this == ContinuityCategory.WEATHER_TIME ||
+            this == ContinuityCategory.LOCATION_STATE ||
+            this == ContinuityCategory.PROP
 
     private fun putCandidateForSlot(
         bySlot: LinkedHashMap<String, ContinuityEntry>,
@@ -775,10 +830,11 @@ class ContinuityStateStore(private val baseDir: File) {
         category: ContinuityCategory,
         subjectName: String,
         description: String,
-        updatedAtMs: Long
+        updatedAtMs: Long,
+        slotSuffix: String = ""
     ) {
         val slotKey = "${category.name}|${subjectName.lowercase()}" +
-            if (category == ContinuityCategory.PROP) "|${description.trim().lowercase()}" else ""
+            if (category == ContinuityCategory.PROP) "|${slotSuffix.ifEmpty { description.trim().lowercase() }}" else ""
         val endEpisode = if (category.isEphemeralAutoScope()) episodeIndex else null
         bySlot[slotKey] = ContinuityEntry(
             id = UUID.randomUUID().toString(),
@@ -1036,20 +1092,32 @@ class ContinuityStateStore(private val baseDir: File) {
         private const val MAX_PROMPT_DIRECTIVE_ENTRIES = 20
 
         private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
+        private val QUOTED_DIALOGUE_REGEX = Regex("""[“「『"][^”」』"]*[”」』"]""")
+        private val BROKEN_QUOTE_REGEX = Regex("""[“”「」『』]""")
         private val SENTENCE_SPLIT_REGEX = Regex("[。！？!?\n；;]+")
-        private val PRONOUN_REGEX = Regex("(他|她|其|自己|本人)")
+        private val CLAUSE_SPLIT_REGEX = Regex("[，,]+")
+        private val FIRST_PERSON_CLAUSE_REGEX = Regex("""^我(?!们)""")
+        private val LEADING_THIRD_PERSON_REGEX = Regex("""^(?:他|她)(?!们)""")
+
+        private const val GARMENT_NOUNS =
+            "风衣|西装|西服|礼服|长袍|战甲|铠甲|校服|白裙|黑裙|红裙|长裙|短裙|裙子|雨衣|外套|斗篷|大衣|夹克|衬衫|卫衣|毛衣|制服|睡衣|道袍|汉服|旗袍|婚纱|婚服|工装"
+        private const val PROP_NOUNS =
+            "长剑|短刀|匕首|宝剑|佩剑|飞刀|长枪|手枪|步枪|弩箭|玉佩|戒指|婚戒|项链|手链|耳环|发簪|发钗|信封|密信|钥匙|U盘|文件袋|档案袋|黑伞|雨伞|手电筒|怀表|折扇|罗盘|令牌|印章|合同|证件|护照|手提箱|行李箱|背包|拐杖|轮椅|眼镜|墨镜|面具|护身符|平安符|锦囊|木匣|铁盒|药瓶|酒壶|古籍|相框|照片"
 
         private val COSTUME_RULE_REGEX = Regex(
-            "(换上|换了|穿上|披上|身穿|身着|一身|脱下|衣衫破损|衣服湿透|染血的衣|西装|风衣|礼服|长袍|战甲|铠甲|校服|白裙|黑衣|雨衣|外套|斗篷)"
+            "(?:换上|换了|穿上|披上|身穿|身着|穿着|脱下)[^。！？；，、]{0,10}(?:$GARMENT_NOUNS)|衣衫破损|衣服湿透|浑身湿透|染血的衣|带血的衣"
+        )
+        private val COSTUME_IDIOM_EXCLUDE_REGEX = Regex(
+            "鸡皮疙瘩|一身冷汗|一身汗|一身轻松|一身毛病"
         )
         private val INJURY_RULE_REGEX = Regex(
-            "(受伤|负伤|流血|鲜血|渗血|血迹|擦伤|割伤|划伤|刺伤|骨折|脱臼|包扎|绷带|纱布|创可贴|淤青|青紫|伤疤|疤痕|脸色苍白|中毒|泪痕|哭红)"
+            "(受伤|负伤|流血|鲜血|渗血|血迹|擦伤|割伤|划伤|刺伤|骨折|脱臼|包扎|绷带|纱布|创可贴|淤青|青紫|伤疤|疤痕|脸色苍白|中毒|泪痕|哭红|鼻青脸肿|嘴角出血)"
         )
         private val PROP_RULE_REGEX = Regex(
-            "(手持|握着|握紧|拿着|取出|掏出|拔出|戴上|佩戴|拎着|抱着|背着|揣着|长剑|短刀|匕首|手枪|玉佩|戒指|信封|钥匙|U盘|文件袋|黑伞|雨伞|手电筒|怀表)"
+            "(?:手持|紧握着|紧握|握着|握紧|拿着|取出(?!来)|掏出|拔出|戴上|戴着|佩戴|拎着|抱着|背着|揣着|藏着|带着|挂着|系着|撑着|打着|提着|拖着|推着|别着)[^。！？；，、]{0,10}($PROP_NOUNS)"
         )
         private val WEATHER_TIME_RULE_REGEX = Regex(
-            "(暴雨|大雨|倾盆大雨|细雨|小雨|雨夜|雷雨|电闪雷鸣|大雪|暴雪|风雪|浓雾|大雾|烈日|晴空|夕阳|黄昏|傍晚|黎明|清晨|深夜|午夜|黑夜|月光如水|阴沉)"
+            "(暴雨|大雨|倾盆大雨|细雨|小雨|雨夜|雷雨|电闪雷鸣|大雪|暴雪|风雪|浓雾|大雾|烈日|晴空|夕阳|黄昏|傍晚|黎明|清晨|深夜|午夜|黑夜|月光如水|天色阴沉)"
         )
         private val LOCATION_STATE_RULE_REGEX = Regex(
             "(起火|大火|燃烧|火光冲天|废墟|坍塌|倒塌|玻璃碎|碎裂|停电|断电|漆黑一片|积水|封锁|警戒线|一片狼藉|翻倒|爆炸)"
