@@ -130,10 +130,21 @@ data class UnusedProjectAssets(
 )
 
 data class CompiledPromptPreview(
-    val positivePrompt: String,
-    val negativePrompt: String,
+    val shot: StoryboardShot,
+    val settings: ShotImageSettings,
+    val automaticPrompt: String,
+    val automaticNegativePrompt: String,
+    val automaticReferenceCount: Int,
+    val referenceLimit: Int,
+    val directUpload: Boolean,
+    val providerType: ImageProviderType,
     val estimatedTokens: Int
-)
+) {
+    val separateNegative: Boolean get() = providerType == ImageProviderType.DASHSCOPE_WANX_IMG ||
+        providerType == ImageProviderType.COMFYUI
+    val positivePrompt: String get() = settings.prompt ?: automaticPrompt
+    val negativePrompt: String get() = if (separateNegative) settings.negativePrompt ?: automaticNegativePrompt else ""
+}
 
 enum class BatchReplaceFieldScope(val label: String) {
     VISUAL_PROMPT("画面提示词"),
@@ -239,6 +250,7 @@ class DramaRepository(
     val undoRedoManager = StoryboardUndoRedoManager()
     private val seedMutex = Mutex()
     internal val lockedShotsFile: File = File(exportsDir.parentFile ?: exportsDir, "locked_shots.json")
+    internal val activeShotImageActions = ConcurrentHashMap.newKeySet<String>()
     internal val lockedShotsMutex = Mutex()
     @Volatile
     private var cachedLockedShotIds: Set<String>? = null
@@ -662,6 +674,7 @@ class DramaRepository(
                 if (retained.none { it.startsWith(prefix) }) check(dir.delete() || !dir.exists())
             }
         }
+        deleteShotImageInputs(projectId, task.shots, task.wholeProject)
         removeShotMixes(task.shots)
         removeLockedShotIds(task.shots.toSet())
         cleanupEpisodeBgmAssets(task.episodes, retained)

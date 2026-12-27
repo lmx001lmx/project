@@ -12,6 +12,7 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
+import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.setChapterShotsLocked
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.remote.ShotRewriteContext
@@ -68,6 +69,7 @@ fun buildStudioWave8Actions(
             runCatchingCancellable { repo.batchSetShotsLocked(shotIds, locked) }
         }.onSuccess { onLocksChanged(repo.getLockedShotIds()) }
     },
+    onSaveShotImage = { preview, edited -> repo.saveShotImageSettings(preview, edited) },
     onSetChapterLocked = { episodeId, expectedIds, locked ->
         withContext(Dispatchers.IO) {
             runCatchingCancellable { repo.setChapterShotsLocked(episodeId, expectedIds, locked) }

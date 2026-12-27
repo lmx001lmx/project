@@ -154,6 +154,7 @@ internal fun storyboardWiringOnPreviewCompiledPrompt(
             if (previewer == null) {
                 session.statusBanner = "当前环境暂未接入提示词编译预览服务"
             } else {
+                session.compiledPromptsByShot = session.compiledPromptsByShot - shotId
                 val lockKey = "prompt_preview:$shotId"
                 if (lockKey !in session.busyShotActions) {
                     scope.launch {

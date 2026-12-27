@@ -1955,36 +1955,9 @@ internal suspend fun DramaRepository.previewCompiledShotPromptImpl(
 ): Result<CompiledPromptPreview> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     require(shotId.isNotBlank()) { "分镜 ID 不能为空" }
-    val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
-    val glossary = getProjectGlossary(projectId)
-
-    val turnaroundCharacterIds = getTurnaroundCharacterIds(projectId)
-    val styleControls = getProjectStyleControls(projectId)
-    val effectiveProject = applyStyleControlsToProject(project, styleControls)
-    val continuityDirectives = resolveContinuityDirectivesForShot(
-        projectId = projectId,
-        shot = shot,
-        characters = characters,
-        scene = scene
-    )
-    val compiled = PromptCompiler.compileShotPrompt(
-        project = effectiveProject,
-        shot = shot,
-        characters = characters,
-        scene = scene,
-        customNegativePrompt = glossary.customNegativePrompt,
-        turnaroundCharacterIds = turnaroundCharacterIds,
-        continuityDirectives = continuityDirectives
-    )
-    val estimatedTokens = estimatePromptTokens(compiled.prompt, compiled.negativePrompt)
-    CompiledPromptPreview(
-        positivePrompt = compiled.prompt,
-        negativePrompt = compiled.negativePrompt,
-        estimatedTokens = estimatedTokens
-    )
+    require(shot.projectId == projectId) { "分镜不属于当前项目" }
+    prepareShotImage(shot, resolveImageConfigForProject(projectId)).preview
 }
 
 private fun pendingCharacter(projectId: String, name: String) = CharacterAsset(

@@ -11,6 +11,7 @@ import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.ShotStatus
@@ -38,26 +39,23 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 
-internal suspend fun DramaRepository.generateShotKeyframeImpl(
-    shotId: String,
-    expected: StoryboardShot? = null
-): Result<StoryboardShot> = runSuspendCatching {
-    val svc = imageService ?: error("文生图服务未初始化")
-    val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
-    check(expected == null || expected == shot) { "分镜已变化，已取消关键帧生成" }
-    currentCoroutineContext()[MediaGenerationPlan]?.requireOriginal(shot)
-    requireShotEditable(shot)
+internal data class PreparedShotImage(
+    val project: DramaProject,
+    val preview: CompiledPromptPreview,
+    val automaticReferences: List<String>,
+    val seed: Long?
+)
+
+// Preview and paid generation must compile the same keyframe, including shot-specific outfits.
+internal suspend fun DramaRepository.prepareShotImage(
+    shot: StoryboardShot, imgCfg: ImageModelConfig
+): PreparedShotImage = withContext(Dispatchers.IO) {
     val project = dao.getProject(shot.projectId)?.toDomain() ?: error("项目不存在")
     val chars = dao.getCharacters(project.id).map { it.toDomain() }
     val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
-    val imgCfg = resolveImageConfigForProject(project.id)
-    verifyMediaPlanImage(imgCfg)
-    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
-        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
-    }
     val turnaroundCharacterIds = getTurnaroundCharacterIds(project.id)
     val styleControls = getProjectStyleControls(project.id)
-    val glossary = withContext(Dispatchers.IO) { getProjectGlossary(project.id) }
+    val glossary = getProjectGlossary(project.id)
     val effectiveProject = applyStyleControlsToProject(project, styleControls)
     val continuityDirectives = resolveContinuityDirectivesForShot(
         projectId = project.id,
@@ -66,7 +64,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         scene = scene
     )
     val episodeNumber = dao.getEpisode(shot.episodeId)?.episodeNumber ?: 1
-    val resolvedVariantsByCharId = withContext(Dispatchers.IO) {
+    val resolvedVariantsByCharId = run {
         val variantStore = CharacterVariantStore(sidecarRootDir)
         shot.characterIds.mapNotNull { charId ->
             variantStore.resolveForShot(
@@ -87,38 +85,59 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         resolvedCharacterVariants = resolvedVariantsByCharId,
         customNegativePrompt = glossary.customNegativePrompt
     )
-    val hostCfg = configStore.getImageHostConfig()
-    val activeUploader = if (imgCfg.usesLocalAssetUpload()) {
-        null
-    } else {
-        imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
+    val sources = linkedSetOf<String>()
+    fun include(raw: String?) {
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.let(sources::add)
     }
+    fun preferred(local: String?, remote: String?): String? {
+        val file = local?.let { resolveExistingLocalFile(it) }
+        return if (imgCfg.usesLocalAssetUpload() && file != null) file.absolutePath
+            else remote?.trim()?.takeIf(String::isNotEmpty) ?: file?.absolutePath ?: local?.trim()?.takeIf(String::isNotEmpty)
+    }
+    for (ch in chars.filter { it.id in shot.characterIds }) {
+        val variant = resolvedVariantsByCharId[ch.id]
+        include(preferred(variant?.preferredImagePath, variant?.preferredImageUrl)
+            ?: ch.referenceImageUrl.takeIf(String::isNotBlank)
+            ?: getCharacterTurnaroundFile(ch.id)?.takeIf { it.isFile && it.length() > 0L }?.absolutePath)
+    }
+    include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
+    include(styleControls.moodboardUrl)
+    val settings = readShotImageSettings(shot)
+    val preview = CompiledPromptPreview(
+        shot, settings, prompt, glossary.customNegativePrompt, sources.size,
+        imgCfg.effectiveReferenceLimit(), imgCfg.usesLocalAssetUpload(), imgCfg.providerType, 0
+    )
+    PreparedShotImage(
+        effectiveProject,
+        preview.copy(estimatedTokens = estimatePromptTokens(preview.positivePrompt, preview.negativePrompt)),
+        sources.toList(), styleControls.globalSeed
+    )
+}
+
+internal suspend fun DramaRepository.generateShotKeyframeImpl(
+    shotId: String,
+    expected: StoryboardShot? = null
+): Result<StoryboardShot> = withShotImageAction(shotId) {
+    val svc = imageService ?: error("文生图服务未初始化")
+    val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+    check(expected == null || expected == shot) { "分镜已变化，已取消关键帧生成" }
+    currentCoroutineContext()[MediaGenerationPlan]?.requireOriginal(shot)
+    requireShotEditable(shot)
+    val imgCfg = resolveImageConfigForProject(shot.projectId)
+    verifyMediaPlanImage(imgCfg)
+    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
+    }
+    val prepared = prepareShotImage(shot, imgCfg)
+    val project = prepared.project
+    val preview = prepared.preview
     val refUrls = withContext(Dispatchers.IO) {
-        val limit = imgCfg.effectiveReferenceLimit()
-        val sources = linkedSetOf<String>()
-        fun include(raw: String?) {
-            raw?.trim()?.takeIf { it.isNotEmpty() && sources.size < limit }?.let(sources::add)
-        }
-        fun preferred(local: String?, remote: String?): String? {
-            val file = local?.let { resolveExistingLocalFile(it) }
-            return if (imgCfg.usesLocalAssetUpload() && file != null) file.absolutePath
-                else remote?.trim()?.takeIf(String::isNotEmpty) ?: file?.absolutePath ?: local?.trim()?.takeIf(String::isNotEmpty)
-        }
-        for (ch in chars.filter { it.id in shot.characterIds }) {
-            if (sources.size >= limit) break
-            val variant = resolvedVariantsByCharId[ch.id]
-            include(preferred(variant?.preferredImagePath, variant?.preferredImageUrl)
-                ?: ch.referenceImageUrl.takeIf(String::isNotBlank)
-                ?: getCharacterTurnaroundFile(ch.id)?.takeIf { it.isFile && it.length() > 0L }?.absolutePath)
-        }
-        include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
-        include(styleControls.moodboardUrl)
+        val sources = preview.settings.selectReferences(prepared.automaticReferences, preview.referenceLimit)
         sources.map { path ->
             if (imgCfg.usesLocalAssetUpload() || path.startsWith("https://", true) || path.startsWith("http://", true)) path
             else {
                 val file = resolveExistingLocalFile(path) ?: error("分镜参考图缺失，请重新绑定")
-                val uploader = requireNotNull(activeUploader) { "分镜含本地参考图，请开启直传或配置图床" }
-                uploader.uploadImage(hostCfg, file).trim().also {
+                uploadLocalImageToHost(file).getOrThrow().trim().also {
                     require(it.startsWith("https://", true) || it.startsWith("http://", true)) { "分镜参考图上传失败，未提交生图" }
                 }
             }
@@ -139,15 +158,16 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         ) { charge ->
         val result = svc.generateKeyframe(
             config = imgCfg,
-            prompt = prompt,
+            prompt = preview.positivePrompt,
             shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
             outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
-            aspectRatio = effectiveProject.aspectRatio,
-            seed = styleControls.globalSeed,
-            negativePrompt = glossary.customNegativePrompt
+            aspectRatio = project.aspectRatio,
+            seed = prepared.seed,
+            negativePrompt = preview.negativePrompt,
+            strictReferences = preview.settings.references.isNotEmpty()
         )
         if (result.usedRemote && estImageCost > 0.0) {
             charge(

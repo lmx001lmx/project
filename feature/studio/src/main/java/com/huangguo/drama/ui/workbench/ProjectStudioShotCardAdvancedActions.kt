@@ -140,7 +140,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             isBusy = wave8Busy
         )
         ChipButton(
-            label = if (promptPreviewBusy) "编译中..." else "查看最终提示词",
+            label = if (promptPreviewBusy) "编译中..." else "图生图 · 编辑最终提示词",
             selected = expandedPromptShotId == shot.id,
             enabled = !promptPreviewBusy
         ) {
@@ -255,65 +255,22 @@ internal fun ShotAdvancedActionsAndDrawersSection(
 
     if (expandedPromptShotId == shot.id) {
         val compiled = compiledPromptsByShot[shot.id]
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(HuangguoColors.InsetSurface)
-                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (compiled == null) {
-                Text(
-                    text = "正在编译最终提示词...",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.sp
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "最终编译提示词 · 约 ${compiled.estimatedTokens} tokens",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    ChipButton(
-                        label = "一键复制",
-                        selected = true
-                    ) {
-                        val combined = buildString {
-                            append(compiled.positivePrompt)
-                            if (compiled.negativePrompt.isNotBlank()) {
-                                append("\n\nNegative: ")
-                                append(compiled.negativePrompt)
-                            }
-                        }
-                        onCopyCompiledPrompt(
-                            AnnotatedString(combined),
-                            "已复制镜 #${shot.shotIndex} 最终提示词到剪贴板"
-                        )
-                    }
+        if (!promptPreviewBusy && compiled != null) {
+            ShotImageEditorDialog(
+                preview = compiled,
+                readOnly = shot != compiled.shot || shot.id in lockedShotIds || isBusy || wave8Busy,
+                hasKeyframe = hasKeyframe,
+                onSave = wave8Actions.onSaveShotImage,
+                onCopy = { onCopyCompiledPrompt(AnnotatedString(it), "已复制镜 #${shot.shotIndex} 最终提示词") },
+                onDismiss = { onToggleExpandedPrompt(shot.id) },
+                onSaved = { generate ->
+                    onToggleExpandedPrompt(shot.id)
+                    if (generate) onGenerateKeyframe(shot.id)
+                    else onStatusMessage("已保存镜 #${shot.shotIndex} 的提示词和参考图")
                 }
-                Text(
-                    text = "正向：${compiled.positivePrompt}",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
-                if (compiled.negativePrompt.isNotBlank()) {
-                    Text(
-                        text = "负向：${compiled.negativePrompt}",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
-                    )
-                }
-            }
+            )
+        } else if (!promptPreviewBusy) {
+            Text("未能加载本镜设置，请收起后重试", color = HuangguoColors.WarningInk, fontSize = 12.sp)
         }
     }
 

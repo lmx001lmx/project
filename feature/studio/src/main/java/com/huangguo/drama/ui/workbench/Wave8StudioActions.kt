@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.domain.model.StoryboardShot
 
 data class StudioWave8Actions(
@@ -12,13 +14,14 @@ data class StudioWave8Actions(
     val onOpenSingleShotRewrite: (shotId: String) -> Unit = NOOP_OPEN_SINGLE_SHOT_REWRITE,
     val onOpenProjectModelRouting: (projectId: String) -> Unit = NOOP_OPEN_PROJECT_MODEL_ROUTING,
     val onSetChapterLocked: (suspend (episodeId: String, expectedIds: Set<String>, locked: Boolean) -> Result<Int>)? = null,
+    val onSaveShotImage: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onSetChapterLocked != null ||
+        onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

@@ -2,6 +2,8 @@ package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.readShotImageSettings
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.characterVariantStores
 import com.huangguo.drama.data.continuityCandidateDirs
@@ -1257,7 +1259,11 @@ class RepositoryNovelToolExecutor(
                 json.encodeToString(episodes.associate { it.id to it.episodeNumber }.toSortedMap().toMap()),
                 json.encodeToString(repository.getProjectGlossary(projectId)),
                 json.encodeToString(repository.getLockedShotIds().filter { it in shotIds }.sorted()))
-            return operationScope(shared, json.encodeToString(repository.observeScenes(projectId).first().sortedBy { it.id }),
+            // Preserve existing paid operation IDs when no per-shot override is present.
+            val overrides = shots.associate { it.id to repository.readShotImageSettings(it) }
+                .filterValues { it != ShotImageSettings() }
+            val imageInputs = if (overrides.isEmpty()) shared else operationScope(shared, json.encodeToString(overrides))
+            return operationScope(imageInputs, json.encodeToString(repository.observeScenes(projectId).first().sortedBy { it.id }),
                 json.encodeToString(repository.getProjectStyleControls(projectId)),
                 json.encodeToString(repository.getTurnaroundCharacterIds(projectId).sorted()),
                 json.encodeToString(repository.characterVariantStores().flatMap { it.variantsForMutation(projectId) }),

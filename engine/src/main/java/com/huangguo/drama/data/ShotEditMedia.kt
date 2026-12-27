@@ -49,6 +49,9 @@ internal suspend fun DramaRepository.applyRegenerationPrompt(expected: Storyboar
         runInRoomTransaction {
             check(dao.getShot(expected.id)?.toDomain() == expected) { "分镜已变化，未应用重绘提示词" }
             requireShotEditable(expected)
+            check(readShotImageSettings(expected).prompt == null) {
+                "本镜已自定义最终提示词，请在分镜卡片中修改或恢复自动后再用新画面描述重绘"
+            }
             checkNotNull(saveShotEditableFields(expected.copy(visualPrompt = prompt))) { "分镜已变化，未应用重绘提示词" }
         }
     }
