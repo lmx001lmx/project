@@ -21,7 +21,9 @@ data class ShotImageSettings(
     val prompt: String? = null,
     val negativePrompt: String? = null,
     val references: List<String> = emptyList(),
-    val includeAutomatic: Boolean = true
+    val includeAutomatic: Boolean = true,
+    // Empty follows the default image slot. Never persist a connection or credentials here.
+    val profileId: String = ""
 ) {
     internal fun validate(limit: Int) {
         require(prompt == null || prompt.isNotBlank()) { "最终提示词不能为空" }
@@ -105,18 +107,7 @@ internal suspend fun DramaRepository.saveShotImageInputs(
         }
         val saved = edited.copy(references = files.map { it.absolutePath })
         saved.selectReferences(emptyList(), limit)
-        lockedShotsMutex.withLock {
-            runInRoomTransaction {
-                check(dao.getShot(shot.id)?.toDomain() == shot) { "分镜已变化，请重新打开编辑器" }
-                requireShotEditable(shot)
-                check(readShotImageSettings(shot) == previous) { "本镜生图设置已更新，请重新打开编辑器" }
-                if (saved != previous) {
-                    val stored = saved.copy(references = files.map { it.name })
-                    atomicWriteText(File(dir, "settings.json"), Json.encodeToString(stored))
-                }
-                committed = true
-            }
-        }
+        commitShotImageSettings(shot, previous, saved) { committed = true }
         (previous.references - saved.references.toSet()).forEach { File(it).delete() }
     } finally {
         if (!committed) created.forEach { it.delete() }
@@ -128,8 +119,40 @@ suspend fun DramaRepository.saveShotImageSettings(
 ): Result<Unit> = withShotImageAction(preview.shot.id) {
     val shot = preview.shot
     requireShotEditable(shot)
-    val config = resolveImageConfigForProject(shot.projectId)
-    check(config.effectiveReferenceLimit() == preview.referenceLimit && config.usesLocalAssetUpload() == preview.directUpload &&
-        config.providerType == preview.providerType) { "绘图模型已变化，请重新打开编辑器" }
+    require(edited.profileId == preview.settings.profileId) { "请在分镜卡片中切换模型" }
+    val config = configStore.imageConfigForShot(edited.profileId)
+    check(config.modelName == preview.modelName && config.effectiveReferenceLimit() == preview.referenceLimit &&
+        config.usesLocalAssetUpload() == preview.directUpload && config.providerType == preview.providerType) { "绘图模型已变化，请重新打开编辑器" }
     saveShotImageInputs(shot, preview.settings, edited, preview.referenceLimit)
 }
+
+private suspend fun DramaRepository.commitShotImageSettings(
+    shot: StoryboardShot, previous: ShotImageSettings, saved: ShotImageSettings, onCommit: () -> Unit = {}
+) = lockedShotsMutex.withLock {
+    runInRoomTransaction {
+        check(dao.getShot(shot.id)?.toDomain() == shot) { "分镜已变化，请重新打开编辑器" }
+        requireShotEditable(shot)
+        check(readShotImageSettings(shot) == previous) { "本镜生图设置已更新，请重新打开编辑器" }
+        if (saved != previous) {
+            val stored = saved.copy(references = saved.references.map { File(it).name })
+            atomicWriteText(File(imageSettingsDir(shot), "settings.json"), Json.encodeToString(stored))
+        }
+        onCommit()
+    }
+}
+
+suspend fun DramaRepository.shotImageProfileId(shot: StoryboardShot): String =
+    withContext(Dispatchers.IO) { readShotImageSettings(shot).profileId }
+
+/** A route change never drops references, rewrites the prompt or submits a paid request. */
+suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profileId: String): Result<String> =
+    withShotImageAction(shot.id) {
+        withContext(Dispatchers.IO) {
+            val previous = readShotImageSettings(shot)
+            val config = configStore.imageConfigForShot(profileId)
+            commitShotImageSettings(shot, previous, previous.copy(profileId = profileId))
+            val limit = config.effectiveReferenceLimit()
+            if (previous.references.size > limit) "已切换，当前模型最多支持 $limit 张参考图，请在图生图中移除多余图片"
+            else "镜 #${shot.shotIndex} 已切换为 ${config.modelName.ifBlank { config.providerType.displayName }}"
+        }
+    }

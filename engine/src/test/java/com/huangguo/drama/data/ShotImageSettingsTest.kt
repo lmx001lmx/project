@@ -3,10 +3,14 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.IMAGE_TEST_PNG
 import com.huangguo.drama.data.remote.ImageGenerationService
+import com.huangguo.drama.domain.ProductionCostEstimator
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.StoryboardShot
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -25,6 +29,45 @@ class ShotImageSettingsTest {
     private fun preview(settings: ShotImageSettings) = CompiledPromptPreview(
         shot, settings, "自动画风与人物", "默认负向", 2, 2, true, ImageProviderType.OPENAI_COMPAT, 10
     )
+
+    @Test fun legacyInputKeepsItsSerializationUntilAModelIsPinned() {
+        val old = """{"prompt":"雨","includeAutomatic":false}"""
+        val input = Json.decodeFromString<ShotImageSettings>(old)
+        assertEquals("", input.profileId)
+        assertEquals(old, Json.encodeToString(input))
+        val pinned = input.copy(profileId = "profile-1")
+        assertEquals(pinned, Json.decodeFromString<ShotImageSettings>(Json.encodeToString(pinned)))
+    }
+
+    @Test fun committedAgentRewriteKeepsTheApprovedModelAndInputCheck() = runTest {
+        val default = ImageModelConfig()
+        val custom = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, modelName = "group/t", apiKey = "mock")
+        var checks = 0
+        val plan = MediaGenerationPlan(listOf(shot), default, shotImages = mapOf(shot.id to custom)) { checks++ }
+        assertEquals(default, plan.imageFor("other"))
+        val saved = shot.copy(visualPrompt = "改为远景")
+        withContext(plan) {
+            withCommittedShot(shot, saved) {
+                val updated = checkNotNull(currentCoroutineContext()[MediaGenerationPlan])
+                updated.requireOriginal(saved)
+                assertEquals(custom, updated.imageFor(saved.id))
+                updated.verifyInputs()
+            }
+        }
+        assertEquals(1, checks)
+    }
+
+    @Test fun estimateUsesEachPendingShotsProviderAndOmitsLockedShots() {
+        val local = ImageModelConfig(ImageProviderType.LOCAL_KEYFRAME)
+        val remote = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, apiKey = "mock")
+        val episode = Episode("ep", "p", 1, "标题", "梗概")
+        val shots = listOf(shot, shot.copy(id = "remote"), shot.copy(id = "locked"))
+        val estimate = ProductionCostEstimator.estimateBookRemainingCost(listOf(episode), mapOf("ep" to shots),
+            local, setOf("locked"), mapOf("remote" to remote, "locked" to remote))
+        assertEquals(2, estimate.estimatedImageCalls)
+        assertEquals(0.15, estimate.totalCostCny, 0.00001)
+        assertEquals(11, estimate.estimatedSeconds)
+    }
 
     @Test fun manualImagesComeFirstAndCanReplaceAllAutomaticReferences() {
         val first = reference()

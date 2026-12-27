@@ -74,7 +74,8 @@ object ProductionCostEstimator {
         episodes: List<Episode>,
         shotsByEpisode: Map<String, List<StoryboardShot>>,
         imageConfig: ImageModelConfig,
-        lockedShotIds: Set<String> = emptySet()
+        lockedShotIds: Set<String> = emptySet(),
+        shotImages: Map<String, ImageModelConfig> = emptyMap()
     ): ProductionCostEstimate {
         val remainingEps = episodes.count { ep ->
             val exported = ep.exportedComicPath.isNotBlank() && java.io.File(ep.exportedComicPath).let { it.isFile && it.length() > 0L }
@@ -87,8 +88,14 @@ object ProductionCostEstimator {
             imageProvider = effectiveProvider,
             lockedShotIds = lockedShotIds,
             remainingEpisodes = remainingEps,
-            imageConfig = imageConfig
+            imageConfig = imageConfig,
+            shotImages = shotImages
         )
+    }
+
+    fun needsImage(shot: StoryboardShot): Boolean {
+        val path = shot.keyframeLocalPath.trim()
+        return shot.status != ShotStatus.COMPLETED || path.isBlank() || !java.io.File(path).let { it.isFile && it.length() > 0L }
     }
 
     private fun estimateInternal(
@@ -96,16 +103,17 @@ object ProductionCostEstimator {
         imageProvider: ImageProviderType,
         lockedShotIds: Set<String>,
         remainingEpisodes: Int,
-        imageConfig: ImageModelConfig? = null
+        imageConfig: ImageModelConfig? = null,
+        shotImages: Map<String, ImageModelConfig> = emptyMap()
     ): ProductionCostEstimate {
-        val editable = shots.filterNot { it.id in lockedShotIds }
-        val pendingPanels = editable.filter { shot ->
-            val path = shot.keyframeLocalPath.trim()
-            shot.status != ShotStatus.COMPLETED || path.isBlank() || !java.io.File(path).let { it.isFile && it.length() > 0L }
-        }
+        val pendingPanels = shots.filter { it.id !in lockedShotIds && needsImage(it) }
         val imageCalls = pendingPanels.size
-        val imageCost = imageCalls * (imageConfig?.let(::imagePricePerCallCny) ?: imagePricePerCallCny(imageProvider))
-        val etaSec = imageCalls * (imageConfig?.let(::imageEtaSecondsPerCall) ?: imageEtaSecondsPerCall(imageProvider))
+        val defaultPrice = imageConfig?.let(::imagePricePerCallCny) ?: imagePricePerCallCny(imageProvider)
+        val defaultEta = imageConfig?.let(::imageEtaSecondsPerCall) ?: imageEtaSecondsPerCall(imageProvider)
+        val imageCost = if (shotImages.isEmpty()) imageCalls * defaultPrice else pendingPanels.sumOf {
+            shotImages[it.id]?.let(::imagePricePerCallCny) ?: defaultPrice
+        }
+        val etaSec = pendingPanels.sumOf { shotImages[it.id]?.let(::imageEtaSecondsPerCall) ?: defaultEta }
         val minutes = if (imageCalls == 0) 0 else ceil(etaSec / 60.0).toInt().coerceAtLeast(1)
         val summary = "待绘 $imageCalls 格 · 预估 ¥${"%.2f".format(imageCost)} · 约 $minutes 分钟"
         return ProductionCostEstimate(

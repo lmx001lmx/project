@@ -15,6 +15,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.huangguo.drama.agent.AgentExecutionConfig
 import com.huangguo.drama.agent.AgentConfigBackup
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentModelSlotStore
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -199,6 +202,7 @@ class SecureConfigStore(
     @Volatile
     private var agentSlots: AgentModelSlotStore? = null
     private val agentSlotsBinding = MutableStateFlow<AgentModelSlotStore?>(null)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val boundAgentRegistryFlow: Flow<Pair<AgentModelSlotStore, AgentModelRegistryState>?> =
         agentSlotsBinding.flatMapLatest { store ->
             if (store == null) {
@@ -266,53 +270,27 @@ class SecureConfigStore(
         if (execution != null) return@combine execution.selectedImage
         val (slots, registry) = slotBinding ?: return@combine fallback
         val imageProfile = registry.profileFor(AgentModelSlot.IMAGE) ?: return@combine fallback
-        val targetType = when (imageProfile.providerKind) {
-            AgentProviderKind.LOCAL_BUILTIN -> ImageProviderType.LOCAL_KEYFRAME
-            AgentProviderKind.DASHSCOPE_WANX -> ImageProviderType.DASHSCOPE_WANX_IMG
-            AgentProviderKind.COMFYUI -> ImageProviderType.COMFYUI
-            else -> ImageProviderType.OPENAI_COMPAT
-        }
-        val targetBaseUrl = imageProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
-        val resolvedKey = when {
-            targetType == ImageProviderType.LOCAL_KEYFRAME -> ""
-            imageProfile.requiresApiKey || imageProfile.providerKind == AgentProviderKind.COMFYUI ->
-                slots.getApiKey(imageProfile.apiKeyAlias)
-            else -> ""
-        }
-        val magpie = targetType == ImageProviderType.OPENAI_COMPAT && imageProfile.imageMagpieMode
-        val directUpload = magpie || (imageProfile.imageUseEditsDirectUpload ?: (fallback.useEditsDirectUpload && !fallback.magpieMode))
-        val imageArray = imageProfile.imageUseImageArray ?: fallback.useImageArray
-        val maxRefs = (imageProfile.imageMaxReferenceImages ?: fallback.maxReferenceImages)
-            .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
-        val mergedComfy = fallback.comfyUi.copy(
-            workflowJson = imageProfile.comfyUiWorkflowJson ?: fallback.comfyUi.workflowJson,
-            costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
-                ?: fallback.comfyUi.costPerCallCny
-        )
-        fallback.copy(
-            providerType = targetType,
-            baseUrl = targetBaseUrl,
-            modelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel },
-            apiKey = resolvedKey,
-            size = fallback.sizeForProfile(imageProfile.imageSize, magpie),
-            magpieMode = magpie,
-            useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
-            useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
-            maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
-            comfyUi = mergedComfy,
-            maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
-                ?: fallback.effectiveMaxRetries(),
-            maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
-            rpmBucketKey = imageProfile.id.trim(),
-            rpmLimit = imageProfile.rpmLimit,
-            timeoutSec = imageProfile.timeoutSec,
-            maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
-                ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
-                ?: fallback.effectiveMaxConsecutiveFailures()
-        )
+        slots.resolveShotProfile(imageProfile, fallback)
     }.flowOn(Dispatchers.IO)
 
+    val shotImageModels: Flow<List<ShotImageModel>> = combine(safeDataFlow, boundAgentRegistryFlow) { prefs, binding ->
+        val (slots, registry) = binding ?: return@combine emptyList()
+        val fallback = decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+        registry.profiles.filter { it.supportsSlot(AgentModelSlot.IMAGE) }.map { profile ->
+            val config = slots.resolveShotProfile(profile, fallback)
+            ShotImageModel(profile.id, profile.name, config.modelName, profile.providerKind.label,
+                config.isReadyForRemote(), config.usesMagpie(), config.effectiveReferenceLimit(), config.usesLocalAssetUpload())
+        }
+    }.flowOn(Dispatchers.IO)
 
+    internal suspend fun imageConfigForShot(profileId: String): ImageModelConfig {
+        if (profileId.isEmpty()) return getImageConfig()
+        val slots = checkNotNull(agentSlots) { "绘图模型库未就绪" }
+        slots.awaitBootstrap()
+        return withContext(Dispatchers.IO) {
+            slots.resolveShotProfile(profileId, getLegacyImageConfig())
+        }
+    }
 
     val imageHostConfigFlow: Flow<ImageHostConfig> = safeDataFlow.map { prefs ->
         decodeOrDefault(prefs[imageHostConfigKey], ImageHostConfig())
@@ -967,4 +945,67 @@ class SecureConfigStore(
             pattern = """(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|Signature|X-Cos-Signature|key|token|api_key|apikey|access_token|secret|password|sig)=)([^&\s"']+)"""
         )
     }
+}
+
+/** UI-safe projection: never include the connection URL, key or key alias in a shot. */
+data class ShotImageModel(
+    val id: String, val name: String, val model: String, val provider: String,
+    val configured: Boolean, val magpie: Boolean, val referenceLimit: Int, val directUpload: Boolean
+)
+
+internal fun AgentModelSlotStore.resolveShotProfile(profileId: String, fallback: ImageModelConfig): ImageModelConfig {
+    val profile = registryState.value.profiles.singleOrNull { it.id == profileId }
+    check(profile != null && profile.supportsSlot(AgentModelSlot.IMAGE)) {
+        "本镜指定的绘图模型已删除或不兼容，请重新选择"
+    }
+    return resolveShotProfile(profile, fallback).also {
+        check(it.isReadyForRemote()) { "本镜指定模型未配置完成，请检查连接或密钥" }
+    }
+}
+
+private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfile, fallback: ImageModelConfig): ImageModelConfig {
+    val targetType = when (imageProfile.providerKind) {
+        AgentProviderKind.LOCAL_BUILTIN -> ImageProviderType.LOCAL_KEYFRAME
+        AgentProviderKind.DASHSCOPE_WANX -> ImageProviderType.DASHSCOPE_WANX_IMG
+        AgentProviderKind.COMFYUI -> ImageProviderType.COMFYUI
+        else -> ImageProviderType.OPENAI_COMPAT
+    }
+    val targetBaseUrl = imageProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
+    val resolvedKey = when {
+        targetType == ImageProviderType.LOCAL_KEYFRAME -> ""
+        imageProfile.requiresApiKey || imageProfile.providerKind == AgentProviderKind.COMFYUI ->
+            getApiKey(imageProfile.apiKeyAlias)
+        else -> ""
+    }
+    val magpie = targetType == ImageProviderType.OPENAI_COMPAT && imageProfile.imageMagpieMode
+    val directUpload = magpie || (imageProfile.imageUseEditsDirectUpload ?: (fallback.useEditsDirectUpload && !fallback.magpieMode))
+    val imageArray = imageProfile.imageUseImageArray ?: fallback.useImageArray
+    val maxRefs = (imageProfile.imageMaxReferenceImages ?: fallback.maxReferenceImages)
+        .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+    val mergedComfy = fallback.comfyUi.copy(
+        workflowJson = imageProfile.comfyUiWorkflowJson ?: fallback.comfyUi.workflowJson,
+        costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: fallback.comfyUi.costPerCallCny
+    )
+    return fallback.copy(
+        providerType = targetType,
+        baseUrl = targetBaseUrl,
+        modelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel },
+        apiKey = resolvedKey,
+        size = fallback.sizeForProfile(imageProfile.imageSize, magpie),
+        magpieMode = magpie,
+        useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
+        useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
+        maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
+        comfyUi = mergedComfy,
+        maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
+            ?: fallback.effectiveMaxRetries(),
+        maxConcurrency = imageProfile.maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
+        rpmBucketKey = imageProfile.id.trim(),
+        rpmLimit = imageProfile.rpmLimit,
+        timeoutSec = imageProfile.timeoutSec,
+        maxConsecutiveFailures = imageProfile.maxConsecutiveFailures
+            ?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
+            ?: fallback.effectiveMaxConsecutiveFailures()
+    )
 }

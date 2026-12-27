@@ -19,9 +19,12 @@ class MediaGenerationPlan(
     val shots: List<StoryboardShot> = emptyList(),
     val image: ImageModelConfig? = null,
     val routing: ProjectModelRoutingConfig? = null,
+    val shotImages: Map<String, ImageModelConfig> = emptyMap(),
     val verifyInputs: suspend () -> Unit
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<MediaGenerationPlan>
+
+    fun imageFor(shotId: String): ImageModelConfig = checkNotNull(shotImages[shotId] ?: image)
 
     fun requireOriginal(shot: StoryboardShot) = check(shot in shots) { "分镜已变化，请重新核对生成任务" }
 }
@@ -32,14 +35,15 @@ internal suspend fun <T> withCommittedShot(original: StoryboardShot, saved: Stor
     plan.requireOriginal(original)
     check(original.id == saved.id && original.episodeId == saved.episodeId && original.projectId == saved.projectId)
     if (original == saved) return block()
-    return withContext(MediaGenerationPlan(listOf(saved), plan.image, plan.routing, plan.verifyInputs)) {
+    return withContext(MediaGenerationPlan(listOf(saved), plan.image, plan.routing, plan.shotImages, plan.verifyInputs)) {
         block()
     }
 }
 
-internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConfig) {
+internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConfig, shotId: String? = null) {
     currentCoroutineContext()[MediaGenerationPlan]?.let { plan ->
-        check(plan.image == config) { "生图模型已变化，请重新核对生成任务" }
+        val expected = if (shotId == null) plan.image else plan.imageFor(shotId)
+        check(expected == config) { "生图模型已变化，请重新核对生成任务" }
         plan.verifyInputs()
     }
 }

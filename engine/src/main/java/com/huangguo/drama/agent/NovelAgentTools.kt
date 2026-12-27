@@ -1011,8 +1011,9 @@ class RepositoryNovelToolExecutor(
         val pendingShots = shots.filter { !hasMedia(it.keyframeLocalPath) && !repository.isShotLocked(it.id) }
         val pendingShotsCount = pendingShots.size
         val image = repository.resolveImageConfigForProject(episode.projectId)
-        val estimatedCost = roundToCents(pendingShotsCount * repository.estimateImageCallCostCny(image))
         val (scope, plan) = mediaPlan(episode.projectId, pendingShots, image = image, approval = context)
+        val configs = pendingShots.map { plan.imageFor(it.id) }
+        val estimatedCost = roundToCents(configs.sumOf { repository.estimateImageCallCostCny(it) })
         return runBudgeted(
             projectId = episode.projectId,
             targetScopeId = operationScope(episode.id, scope),
@@ -1027,8 +1028,9 @@ class RepositoryNovelToolExecutor(
                     episode = episode,
                     shots = shots,
                     context = context,
-                    maxConcurrency = maxConcurrency,
-                    maxConsecutiveFailures = image.effectiveMaxConsecutiveFailures()
+                    maxConcurrency = minOf(maxConcurrency, configs.minOfOrNull { it.effectiveMaxConcurrency() } ?: maxConcurrency),
+                    maxConsecutiveFailures = configs.minOfOrNull { it.effectiveMaxConsecutiveFailures() }
+                        ?: image.effectiveMaxConsecutiveFailures()
                 )
             }
         }
@@ -1247,6 +1249,14 @@ class RepositoryNovelToolExecutor(
         val routing: com.huangguo.drama.data.ProjectModelRoutingConfig? = null
         val episodeIds = shots.mapTo(hashSetOf()) { it.episodeId }
         val shotIds = shots.mapTo(hashSetOf()) { it.id }
+        fun shotOverrides() = shots.associate { it.id to repository.readShotImageSettings(it) }
+            .filterValues { it != ShotImageSettings() }
+        val overrides = shotOverrides()
+        val profiles = overrides.filterValues { it.profileId.isNotEmpty() }
+        val configs = profiles.values.map { it.profileId }.distinct().associateWith {
+            repository.configStore.imageConfigForShot(it)
+        }
+        val shotImages = profiles.mapValues { configs.getValue(it.value.profileId) }
         suspend fun inputs(): String {
             check(!repository.isProjectTrashed(projectId)) { "项目已移入回收站，已取消生成" }
             val project = checkNotNull(repository.observeProject(projectId).first()) { "项目已删除" }
@@ -1260,8 +1270,6 @@ class RepositoryNovelToolExecutor(
                 json.encodeToString(repository.getProjectGlossary(projectId)),
                 json.encodeToString(repository.getLockedShotIds().filter { it in shotIds }.sorted()))
             // Preserve existing paid operation IDs when no per-shot override is present.
-            val overrides = shots.associate { it.id to repository.readShotImageSettings(it) }
-                .filterValues { it != ShotImageSettings() }
             val imageInputs = if (overrides.isEmpty()) shared else operationScope(shared, json.encodeToString(overrides))
             return operationScope(imageInputs, json.encodeToString(repository.observeScenes(projectId).first().sortedBy { it.id }),
                 json.encodeToString(repository.getProjectStyleControls(projectId)),
@@ -1271,13 +1279,18 @@ class RepositoryNovelToolExecutor(
                     .map { it.copy(id = "", updatedAtMs = 0L) }.toString())
         }
         val original = inputs()
-        val scope = operationScope(projectId, json.encodeToString(shots), original, routing.toString(),
-            json.encodeToString(image?.copy(apiKey = "")))
-        scope to MediaGenerationPlan(shots, image, routing) {
+        val defaultImage = image.takeIf { shots.isEmpty() || shotImages.size < shots.size }
+        val baseScope = operationScope(projectId, json.encodeToString(shots), original, routing.toString(),
+            json.encodeToString(defaultImage?.copy(apiKey = "")))
+        val scope = if (configs.isEmpty()) baseScope else operationScope(baseScope,
+            json.encodeToString(configs.mapValues { it.value.copy(apiKey = "") }))
+        scope to MediaGenerationPlan(shots, defaultImage, routing, shotImages) {
             withContext(Dispatchers.IO) {
                 verifyAssets()
-                check((image == null || repository.resolveImageConfigForProject(projectId).sameBillingRoute(image)) &&
-                    inputs() == original) {
+                check((defaultImage == null || repository.resolveImageConfigForProject(projectId).sameBillingRoute(defaultImage)) &&
+                    shotOverrides() == overrides && configs.all { (id, config) ->
+                        repository.configStore.imageConfigForShot(id).sameBillingRoute(config)
+                    } && inputs() == original) {
                     "生成输入、锁定状态或绘图模型已变化，请重新核对生成任务"
                 }
             }
@@ -1302,7 +1315,7 @@ class RepositoryNovelToolExecutor(
         if (repository.isShotLocked(shotId)) return errorResult("分镜已锁定：$shotId")
         val image = repository.resolveImageConfigForProject(projectId)
         val (scope, plan) = mediaPlan(projectId, listOf(shot), image = image, approval = context)
-        val estimate = repository.estimateImageCallCostCny(image)
+        val estimate = repository.estimateImageCallCostCny(plan.imageFor(shot.id))
         val toolName = NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA
         return runBudgeted(
             projectId = projectId,

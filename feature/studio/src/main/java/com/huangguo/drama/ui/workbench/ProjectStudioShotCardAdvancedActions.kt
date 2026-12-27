@@ -51,7 +51,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     shotReviewNotes: List<ShotReviewNote>,
     unresolvedShotNotes: List<ShotReviewNote>,
     compiledPromptsByShot: Map<String, CompiledPromptPreview>,
-    providerBadge: String,
+    modelLabel: String?,
     isBusy: Boolean,
     hasKeyframe: Boolean = false,
     wave8MultiSelectMode: Boolean,
@@ -301,7 +301,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (isBusy) HuangguoColors.SurfaceElevated else HuangguoColors.AccentSoftBg)
                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                .clickable(enabled = !isBusy && shot.id !in lockedShotIds) { onGenerateKeyframe(shot.id) }
+                .clickable(enabled = !isBusy && modelLabel != null && shot.id !in lockedShotIds) { onGenerateKeyframe(shot.id) }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
@@ -316,8 +316,9 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 Text(
                     text = when {
                         shot.id in lockedShotIds -> "解锁后生成"
-                        hasKeyframe -> "用 $providerBadge 重绘"
-                        else -> "用 $providerBadge 生成"
+                        modelLabel == null -> "请检查绘图模型"
+                        hasKeyframe -> "用 $modelLabel 重绘"
+                        else -> "用 $modelLabel 生成"
                     },
                     color = HuangguoColors.MangoGold,
                     fontSize = 12.sp,

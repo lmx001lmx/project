@@ -555,10 +555,23 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
     shotIds: List<String>
 ): BatchShotGenerationResult {
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
-    val maxConcurrency = resolveImageGenerationConcurrency()
-    val maxConsecutiveFailures = resolveImageGenerationFailureThreshold()
+    // Freeze the selected routes while queued. A broken binding fails only its own shot.
+    val routes = withContext(Dispatchers.IO) {
+        val configs = mutableMapOf<String, ImageModelConfig>()
+        shotIds.associateWith { id ->
+            runSuspendCatching {
+                val shot = dao.getShot(id)?.toDomain() ?: error("未找到分镜")
+                val profile = readShotImageSettings(shot).profileId
+                configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+            }
+        }
+    }
+    val configs = routes.values.mapNotNull { it.getOrNull() }
+    val maxConcurrency = configs.minOfOrNull { it.effectiveMaxConcurrency() } ?: 1
+    val maxConsecutiveFailures = configs.minOfOrNull { it.effectiveMaxConsecutiveFailures() }
+        ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
     return runBoundedShotKeyframes(shotIds, maxConcurrency, maxConsecutiveFailures) { shotId ->
-        generateShotKeyframe(shotId)
+        generateShotKeyframeImpl(shotId, expectedConfig = routes.getValue(shotId).getOrThrow())
     }
 }
 

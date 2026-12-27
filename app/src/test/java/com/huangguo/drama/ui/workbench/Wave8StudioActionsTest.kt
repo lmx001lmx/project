@@ -45,6 +45,8 @@ class Wave8StudioActionsTest {
             StudioWave8Actions(onSplitShot = { Result.success(shot to shot.copy(id = "shot_2")) }),
             StudioWave8Actions(onMergeWithNextShot = { _, _ -> Result.success(shot) }),
             StudioWave8Actions(onMoveShot = { _, _, _ -> Result.success(Unit) }),
+            StudioWave8Actions(shotModels = ShotModelActions(emptyList(), { Result.success("") },
+                { _, id -> Result.success(id) }, {})),
             StudioWave8Actions(onSaveShotImage = { _, _ -> Result.success(Unit) }),
             StudioWave8Actions(onSetChapterLocked = { _, ids, _ -> Result.success(ids.size) }),
             StudioWave8Actions(onBatchLockShots = { ids, _ -> Result.success(ids.size) }),
@@ -54,7 +56,7 @@ class Wave8StudioActionsTest {
             StudioWave8Actions(onOpenProjectModelRouting = { _ -> }),
         )
 
-        assertEquals(10, singleOverrides.size)
+        assertEquals(11, singleOverrides.size)
         singleOverrides.forEachIndexed { index, actions ->
             assertTrue("Expected custom handler at index $index to be detected", actions.hasAnyCustomHandler())
         }

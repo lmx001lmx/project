@@ -97,6 +97,10 @@ internal fun ShotImageEditorDialog(
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("绘图模型 · ${preview.modelName.ifBlank { preview.providerType.displayName }}",
+                        color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    if (refs.size > limit) Text("超出本镜上限，请移除 ${refs.size - limit} 张参考图或切换模型。",
+                        color = HuangguoColors.ErrorInk, fontSize = 12.sp)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (limit > 0) {

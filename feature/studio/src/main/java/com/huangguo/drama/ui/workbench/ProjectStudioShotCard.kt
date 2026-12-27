@@ -87,9 +87,28 @@ internal fun StoryboardShotCard(
     projectImageOverride: String = "",
     projectModelOverride: String = ""
 ) {
-    val providerBadge = projectImageOverride.ifBlank { "默认" }
-    val model = projectModelOverride.ifBlank { "默认模型" }
-    val isBusy = shot.status == ShotStatus.SUBMITTING || "keyframe:${shot.id}" in busyShotActions
+    val modelActions = wave8Actions.shotModels
+    var profileId by remember(shot.id) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
+    var modelReadFailed by remember(shot.id) { mutableStateOf(false) }
+    LaunchedEffect(shot.id, modelActions != null) {
+        modelActions?.load(shot)?.fold(
+            onSuccess = { profileId = it },
+            onFailure = { modelReadFailed = true }
+        )
+    }
+    val selected = modelActions?.models?.firstOrNull { it.id == profileId }
+    val defaultModel = projectModelOverride.ifBlank { projectImageOverride.ifBlank { "默认模型" } }
+    val modelLabel = when {
+        modelReadFailed -> null
+        profileId == null -> null
+        profileId == "" -> defaultModel
+        selected?.configured == true -> selected.model.ifBlank { selected.name }
+        else -> null
+    }
+    val isBusy = when (shot.status) {
+        ShotStatus.QUEUED, ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING -> true
+        else -> "keyframe:${shot.id}" in busyShotActions
+    }
     val canMoveUp = fullIndex > 0
     val canMoveDown = fullIndex in 0 until shots.lastIndex
     val isShotLocked = shot.id in lockedShotIds
@@ -276,12 +295,12 @@ internal fun StoryboardShotCard(
             )
         }
 
-        val routeLabel = if (projectImageOverride.isNotBlank() || projectModelOverride.isNotBlank()) {
-            "当前绘图模型"
-        } else {
-            "默认绘图模型"
-        }
-        Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+        ShotImageModelRow(
+            shot = shot, actions = modelActions, profileId = profileId, readFailed = modelReadFailed,
+            defaultModel = defaultModel, defaultProvider = projectImageOverride,
+            enabled = !isBusy && !isShotLocked && !shotHasBusyAction && !wave8Busy && !isReorderingShots,
+            onSelected = { profileId = it }, onStatusMessage = onStatusMessage
+        )
 
         if (shot.errorMessage.isNotBlank()) {
             Text(
@@ -301,7 +320,7 @@ internal fun StoryboardShotCard(
             shotReviewNotes = shotReviewNotes,
             unresolvedShotNotes = unresolvedShotNotes,
             compiledPromptsByShot = compiledPromptsByShot,
-            providerBadge = providerBadge,
+            modelLabel = modelLabel,
             isBusy = isBusy,
             hasKeyframe = hasKeyframe,
             wave8MultiSelectMode = wave8MultiSelectMode,

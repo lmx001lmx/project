@@ -466,7 +466,7 @@ internal fun StoryboardPipelineTab(
                     wave8MultiSelectMode = wave8MultiSelectMode,
                     wave8Selection = wave8Selection,
                     onToggleWave8SelectShot = { id -> wave8Selection = wave8Selection.toggle(id) },
-                    wave8Busy = wave8Busy,
+                    wave8Busy = wave8Busy || isBatchGenerating || isRestoringSnapshot || isBatchReplacing,
                     onWave8BusyChange = { wave8Busy = it },
                     wave8Actions = wave8Actions,
                     onDeleteShot = onDeleteShot,

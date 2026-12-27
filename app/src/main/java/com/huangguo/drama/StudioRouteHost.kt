@@ -126,6 +126,7 @@ internal fun StudioRouteContent(
         mutableStateOf<Map<String, List<ShotReviewNote>>>(emptyMap())
     }
     val studioLlmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
+    val shotModels by repository.configStore.shotImageModels.collectAsState(initial = emptyList())
     val studioImageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
     var initialEpisodeId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
 
@@ -484,6 +485,8 @@ internal fun StudioRouteContent(
                 repo = repository,
                 allShotsProvider = { shots },
                 onLocksChanged = { status.lockedShotIds = it },
+                shotModels = shotModels,
+                onOpenModelHub = onGoToModelHub,
                 onOpenGlobalSearch = { showWave8GlobalSearch = true },
                 onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
             ),

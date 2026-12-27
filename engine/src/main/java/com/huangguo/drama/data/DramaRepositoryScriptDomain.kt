@@ -1957,7 +1957,7 @@ internal suspend fun DramaRepository.previewCompiledShotPromptImpl(
     require(shotId.isNotBlank()) { "分镜 ID 不能为空" }
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
     require(shot.projectId == projectId) { "分镜不属于当前项目" }
-    prepareShotImage(shot, resolveImageConfigForProject(projectId)).preview
+    prepareShotImage(shot).preview
 }
 
 private fun pendingCharacter(projectId: String, name: String) = CharacterAsset(

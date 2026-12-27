@@ -138,7 +138,8 @@ data class CompiledPromptPreview(
     val referenceLimit: Int,
     val directUpload: Boolean,
     val providerType: ImageProviderType,
-    val estimatedTokens: Int
+    val estimatedTokens: Int,
+    val modelName: String = ""
 ) {
     val separateNegative: Boolean get() = providerType == ImageProviderType.DASHSCOPE_WANX_IMG ||
         providerType == ImageProviderType.COMFYUI

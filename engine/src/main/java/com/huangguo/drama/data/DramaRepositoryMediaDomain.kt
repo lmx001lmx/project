@@ -41,6 +41,7 @@ import kotlin.math.ceil
 
 internal data class PreparedShotImage(
     val project: DramaProject,
+    val config: ImageModelConfig,
     val preview: CompiledPromptPreview,
     val automaticReferences: List<String>,
     val seed: Long?
@@ -48,8 +49,10 @@ internal data class PreparedShotImage(
 
 // Preview and paid generation must compile the same keyframe, including shot-specific outfits.
 internal suspend fun DramaRepository.prepareShotImage(
-    shot: StoryboardShot, imgCfg: ImageModelConfig
+    shot: StoryboardShot
 ): PreparedShotImage = withContext(Dispatchers.IO) {
+    val settings = readShotImageSettings(shot)
+    val imgCfg = configStore.imageConfigForShot(settings.profileId)
     val project = dao.getProject(shot.projectId)?.toDomain() ?: error("项目不存在")
     val chars = dao.getCharacters(project.id).map { it.toDomain() }
     val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
@@ -102,13 +105,12 @@ internal suspend fun DramaRepository.prepareShotImage(
     }
     include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
     include(styleControls.moodboardUrl)
-    val settings = readShotImageSettings(shot)
     val preview = CompiledPromptPreview(
         shot, settings, prompt, glossary.customNegativePrompt, sources.size,
-        imgCfg.effectiveReferenceLimit(), imgCfg.usesLocalAssetUpload(), imgCfg.providerType, 0
+        imgCfg.effectiveReferenceLimit(), imgCfg.usesLocalAssetUpload(), imgCfg.providerType, 0, imgCfg.modelName
     )
     PreparedShotImage(
-        effectiveProject,
+        effectiveProject, imgCfg,
         preview.copy(estimatedTokens = estimatePromptTokens(preview.positivePrompt, preview.negativePrompt)),
         sources.toList(), styleControls.globalSeed
     )
@@ -116,19 +118,21 @@ internal suspend fun DramaRepository.prepareShotImage(
 
 internal suspend fun DramaRepository.generateShotKeyframeImpl(
     shotId: String,
-    expected: StoryboardShot? = null
+    expected: StoryboardShot? = null,
+    expectedConfig: ImageModelConfig? = null
 ): Result<StoryboardShot> = withShotImageAction(shotId) {
     val svc = imageService ?: error("文生图服务未初始化")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
     check(expected == null || expected == shot) { "分镜已变化，已取消关键帧生成" }
     currentCoroutineContext()[MediaGenerationPlan]?.requireOriginal(shot)
     requireShotEditable(shot)
-    val imgCfg = resolveImageConfigForProject(shot.projectId)
-    verifyMediaPlanImage(imgCfg)
+    val prepared = prepareShotImage(shot)
+    val imgCfg = prepared.config
+    check(expectedConfig == null || expectedConfig == imgCfg) { "本镜绘图模型已变化，请重新确认后生成" }
+    verifyMediaPlanImage(imgCfg, shotId)
     if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
         error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key），请前往「模型与密钥 → 导演与模型分工」补全绘图槽位配置")
     }
-    val prepared = prepareShotImage(shot, imgCfg)
     val project = prepared.project
     val preview = prepared.preview
     val refUrls = withContext(Dispatchers.IO) {
@@ -150,7 +154,10 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             estimatedCostCny = estImageCost,
             stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
             beforeDispatch = {
-                verifyMediaPlanImage(imgCfg)
+                verifyMediaPlanImage(imgCfg, shotId)
+                check(configStore.imageConfigForShot(preview.settings.profileId).sameBillingRoute(imgCfg)) {
+                    "绘图模型已变化，请重新确认后生成"
+                }
                 check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
                     "分镜已变化或锁定，已取消关键帧生成"
                 }

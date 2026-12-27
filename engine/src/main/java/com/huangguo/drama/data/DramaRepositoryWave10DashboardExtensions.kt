@@ -9,6 +9,8 @@ import com.huangguo.drama.comic.isProductionReady
 import com.huangguo.drama.domain.ComicProductionStats
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.StoryboardShot
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,6 +64,21 @@ private suspend fun DramaRepository.comicStats(
         ready, failed, candidates, exported, remaining, calls, cost)
 }
 
+private suspend fun DramaRepository.estimateStoryboardCost(
+    episodes: List<Episode>, shots: List<StoryboardShot>, default: ImageModelConfig
+) = withContext(Dispatchers.IO) {
+    val locked = getLockedShotIds()
+    val ids = episodes.mapTo(hashSetOf()) { it.id }
+    val configs = mutableMapOf<String, ImageModelConfig>()
+    val overrides = mutableMapOf<String, ImageModelConfig>()
+    for (shot in shots) {
+        if (shot.episodeId !in ids || shot.id in locked || !ProductionCostEstimator.needsImage(shot)) continue
+        val profile = readShotImageSettings(shot).profileId
+        if (profile.isNotEmpty()) overrides[shot.id] = configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+    }
+    ProductionCostEstimator.estimateBookRemainingCost(episodes, shots.groupBy { it.episodeId }, default, locked, overrides)
+}
+
 suspend fun DramaRepository.estimateRemainingProduction(projectId: String, episodeId: String? = null): ProductionCostEstimate =
     withContext(Dispatchers.IO) {
         val config = resolveImageConfigForProject(projectId)
@@ -69,8 +86,7 @@ suspend fun DramaRepository.estimateRemainingProduction(projectId: String, episo
             return@withContext ProductionCostEstimator.estimateComic(it, config)
         }
         val episodes = observeEpisodes(projectId).first().filter { episodeId == null || it.id == episodeId }
-        ProductionCostEstimator.estimateBookRemainingCost(episodes, observeProjectShots(projectId).first().groupBy { it.episodeId },
-            config, getLockedShotIds())
+        estimateStoryboardCost(episodes, observeProjectShots(projectId).first(), config)
     }
 
 suspend fun DramaRepository.buildProjectProducerDashboard(
@@ -96,12 +112,7 @@ suspend fun DramaRepository.buildProjectProducerDashboard(
     val comics = comicStats(cleanProjectId, config)
     val bookCostEstimate = try {
         if (comics != null) ProductionCostEstimator.estimateComic(comics, config)
-        else ProductionCostEstimator.estimateBookRemainingCost(
-            episodes = episodes,
-            shotsByEpisode = shots.groupBy { it.episodeId },
-            imageConfig = config,
-            lockedShotIds = getLockedShotIds()
-        )
+        else estimateStoryboardCost(episodes, shots, config)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
