@@ -123,7 +123,8 @@ data class AgentModelProfile(
     /** Optional custom ComfyUI API workflow JSON; null inherits global default. */
     val comfyUiWorkflowJson: String? = null,
     /** Optional estimated cost per image call in CNY (>= 0); null inherits global default. */
-    val imageCostPerCallCny: Double? = null
+    val imageCostPerCallCny: Double? = null,
+    val imageMagpieMode: Boolean = false
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN && providerKind != AgentProviderKind.COMFYUI

@@ -23,7 +23,7 @@ import java.util.Base64
 class ImageGenerationRetryTest {
 
     private val validPngBytes = Base64.getDecoder().decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII="
     )
 
     @Test
@@ -181,7 +181,7 @@ class ImageGenerationRetryTest {
                 val beforeOk = server.requestCount
                 server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("busy"))
                 server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("limit"))
-                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 val ok = service.generateKeyframe(
                     config = baseConfig.copy(maxRetries = 2),
                     prompt = "test",

@@ -3,45 +3,82 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.sqrt
 
-/**
- * Seedream 5.5 accepts explicit sizes from 1280*720 to 2880*2880 total pixels.
- * https://docs.volcengine.com/docs/ark/seedream-5-5?lang=zh
- * Raise legacy sub-minimum sizes without changing their aspect ratio. Already valid
- * custom sizes and resolution tiers are passed through. Other models keep their sizing.
- */
-internal fun modelCompatibleImageSize(config: ImageModelConfig, requestedSize: String): String {
-    if (config.providerType != ImageProviderType.OPENAI_COMPAT ||
-        !Regex("(?:^|[/:])(?:doubao-)?seedream-5[.-]5(?:[-/:]|$)", RegexOption.IGNORE_CASE)
-            .containsMatchIn(config.modelName.trim())
-    ) return requestedSize
+private val dimensions = Regex("""(\d{1,5})\s*[xX×*]\s*(\d{1,5})""")
+private val seedream = Regex("""(?:^|[/:])(?:doubao-)?seedream-(4-0|4-5|5-0-pro|5-0-flash|5-(?:0-)?lite|5-5)(?:[-/:]|$)""")
 
-    val parts = requestedSize.trim().lowercase().split('x', '*')
-    if (parts.size != 2) return requestedSize
-    val width = parts[0].trim().toIntOrNull()?.takeIf { it > 0 } ?: return requestedSize
-    val height = parts[1].trim().toIntOrNull()?.takeIf { it > 0 } ?: return requestedSize
-    if (width.toLong() * height >= 1280L * 720L) return requestedSize
+private fun pixels(text: String): Pair<Int, Int>? {
+    val (w, h) = dimensions.matchEntire(text.trim())?.destructured ?: return null
+    return (w.toInt() to h.toInt()).takeIf { it.first > 0 && it.second > 0 }
+}
 
-    var a = width
-    var b = height
-    while (b != 0) {
-        val remainder = a % b
-        a = b
-        b = remainder
+/** Keep exact comic ratios on the model grid. Coprime custom sizes may need rounding. */
+private fun fitSize(w: Int, h: Int, target: Double, grid: Int, min: Long, max: Long, edge: Int, limit: Int): String {
+    val ratio = w.toDouble() / h
+    val cap = minOf(max.toDouble(), edge.toDouble() * edge * minOf(ratio, 1 / ratio))
+    val area = target.coerceIn(min.toDouble(), cap)
+    var a = w
+    var b = h
+    while (b != 0) { val r = a % b; a = b; b = r }
+    val x = w / a * grid
+    val y = h / a * grid
+    val unit = x.toDouble() * y
+    val step = minOf(ceil(sqrt(area / unit)), floor(sqrt(cap / unit))).toInt()
+    if (step > 0 && step * step.toDouble() * unit >= min && unit <= area / 16) {
+        return "${x * step}x${y * step}"
     }
-    val ratioWidth = width / a
-    val ratioHeight = height / a
-    // 960x1280 is a valid 3:4 baseline; align both axes to 8 pixels.
-    val scale = (ceil(sqrt(960.0 * 1280.0 / (ratioWidth.toDouble() * ratioHeight)) / 8.0) * 8).toInt()
-    val scaledWidth = ratioWidth.toLong() * scale
-    val scaledHeight = ratioHeight.toLong() * scale
-    if (scaledWidth * scaledHeight <= 2880L * 2880L) return "${scaledWidth}x${scaledHeight}"
+    val width = sqrt(area * ratio) / grid
+    val height = sqrt(area / ratio) / grid
+    val up = floor(width) * floor(height) * grid * grid < min
+    fun align(v: Double) = (if (up) ceil(v) else floor(v)).toInt() * grid
+    val outW = align(width)
+    val outH = align(height)
+    return "${minOf(outW, outH * limit)}x${minOf(outH, outW * limit)}"
+}
 
-    // Coprime custom dimensions can require an excessive exact-ratio multiple.
-    // In that case preserve the ratio to the nearest 8-pixel grid instead.
-    val factor = sqrt(960.0 * 1280.0 / (width.toDouble() * height))
-    val roundedWidth = (ceil(width * factor / 8.0) * 8).toInt()
-    val roundedHeight = (ceil(height * factor / 8.0) * 8).toInt()
-    return "${roundedWidth}x${roundedHeight}"
+internal fun modelCompatibleImageSize(config: ImageModelConfig, requestedSize: String): String =
+    sizedForAspect(config, requestedSize, null)
+
+internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, panelSize: String?): String {
+    if (config.providerType != ImageProviderType.OPENAI_COMPAT) return panelSize ?: requestedSize
+    val model = config.modelName.trim().lowercase().replace('.', '-')
+    val version = seedream.find(model)?.groupValues?.get(1)
+    val generation = config.gptImageGeneration()
+    val tier = if (config.usesMagpie()) when (requestedSize.trim().uppercase()) {
+        "1K" -> 1024
+        "2K" -> 2048
+        "4K" -> 4096
+        else -> null
+    } else null
+    val requested = pixels(requestedSize) ?: tier?.let { it to it }
+    require(!config.usesMagpie() || requested != null) { "Magpie 分辨率请填写 1K、2K、4K 或有效的宽x高" }
+    val (w, h) = panelSize?.let(::pixels) ?: requested ?: return requestedSize
+    if (generation == "1") return when {
+        w == h -> "1024x1024"
+        w > h -> "1536x1024"
+        else -> "1024x1536"
+    }
+    if (generation == null && version == null && !config.usesMagpie()) return "${w}x$h"
+    val grid = if (generation != null) 16 else 8
+    val edge = if (generation != null) 3840 else 65535
+    val min = when {
+        generation != null -> 655360L
+        version == "4-5" || version == "5-0-lite" || version == "5-lite" -> 3686400L
+        else -> 921600L
+    }
+    val max = when (version) {
+        "4-0", "4-5", "5-0-lite", "5-lite" -> 16777216L
+        "5-0-pro", "5-0-flash" -> 4624220L
+        else -> 8294400L
+    }
+    val limit = if (generation != null) 3 else 16
+    require(maxOf(w, h) <= minOf(w, h) * limit) { "当前模型不支持该宽高比，请选择 1:$limit 到 $limit:1 的尺寸" }
+    val area = w.toLong() * h
+    val target = requested?.let { it.first.toLong() * it.second }?.takeIf { panelSize == null || it >= min } ?: area
+    if (target == area && area in min..max && maxOf(w, h) <= edge &&
+        (generation == null || (w % grid == 0 && h % grid == 0))) return "${w}x$h"
+    val desired = if (target < min && min == 921600L) 960L * 1280 else target
+    return fitSize(w, h, desired.toDouble(), grid, min, max, edge, limit)
 }

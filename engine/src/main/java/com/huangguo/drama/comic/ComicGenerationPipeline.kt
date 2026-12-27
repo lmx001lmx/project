@@ -17,6 +17,7 @@ import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.ImageGenerationFailureGate
 import com.huangguo.drama.data.remote.isDeterministicImageRejection
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
+import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.ModelSubmission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -163,7 +164,7 @@ private fun referenceRequestKey(digests: List<String>, bindings: List<ComicImage
     if (bindings.isEmpty() && comfyWire.isEmpty()) return content
     val wire = when {
         config?.providerType == ImageProviderType.COMFYUI -> "comfy:$comfyWire"
-        config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useEditsDirectUpload -> "edits-direct"
+        config?.usesLocalAssetUpload() == true -> "edits-direct"
         config?.providerType == ImageProviderType.OPENAI_COMPAT && config.useImageArray &&
             bindings.size > 1 -> "image-array"
         else -> "default"
@@ -179,10 +180,11 @@ private class ComicReferenceOrder(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComicReferenceOrder>
     val distinct = slots.distinct()
-    fun directions(uploaded: List<String>): List<String> {
+    fun directions(uploaded: List<String>, separateMask: String? = null): List<String> {
         require(uploaded.size == distinct.size) { "参考图上传数量不符" }
         val finalUrls = distinct.zip(uploaded).toMap()
-        return bindings.numberedInstructions(slots.map(finalUrls::getValue))
+        val keep = slots.indices.filterNot { finalUrls[slots[it]] == separateMask }
+        return keep.map { bindings[it] }.numberedInstructions(keep.map { finalUrls.getValue(slots[it]) })
     }
     fun annotated(uploaded: List<String>): ComicPanel = panel.copy(
         visualPrompt = (directions(uploaded) + panel.visualPrompt).joinToString(". ")
@@ -311,7 +313,8 @@ class ComicGenerationPipeline(
             val response = try { request() } catch (error: Throwable) {
                 error.rethrowComicStop()
                 if (charge != null && submission?.unresolved == true) {
-                    throw BudgetExceededException("漫画请求结果待核实，已保留费用预留并停止重试")
+                    val reason = (error as? AdapterException)?.message?.take(240)?.let { "$it。" }.orEmpty()
+                    throw BudgetExceededException("${reason}漫画请求结果待核实，已保留费用预留并停止重试")
                 }
                 requestError = error
                 throw error
@@ -322,7 +325,7 @@ class ComicGenerationPipeline(
                 id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(), projectId = projectId,
                 episodeId = chapterId, shotId = panelId, providerId = config?.providerType?.id ?: stage.lowercase(),
                 providerName = config?.providerType?.displayName ?: stage, modelName = model, stage = stage,
-                action = action, durationSeconds = 0, amountCny = amount, quantity = 1.0,
+                action = action, durationSeconds = 0, amountCny = amount, quantity = 1.0, imageRequest = submission?.imageRequest,
                 unit = "request", attempt = attempt, operationId = operation?.id.orEmpty(),
                 costBasis = if (stage == "IMAGE") "provider_rate_estimate" else "payload_size_estimate")
             withContext(NonCancellable) {
@@ -1088,7 +1091,7 @@ class ComicGenerationPipeline(
             } ?: 0f
             val useLocalAssets = config?.usesLocalAssetUpload() == true
             val nativeMaskPotential = (
-                (config?.providerType == ImageProviderType.OPENAI_COMPAT && config.apiKey.isNotBlank()) ||
+                (config?.providerType == ImageProviderType.OPENAI_COMPAT && !config.usesReferenceMask() && config.apiKey.isNotBlank()) ||
                     (config?.providerType == ImageProviderType.COMFYUI && config.isReadyForRemote())
                 ) && selectedRatio > 0f
             val referenceMask = localMaskFile?.takeIf { selectedRatio > 0f }?.let { mask ->
@@ -1110,7 +1113,15 @@ class ComicGenerationPipeline(
                 maskImagePath?.let { add(ComicImageBinding.mandatory(it, "蒙版，白色区域允许修改")) }
                 addAll(contextRefs)
             }
-            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
+            // A native mask is a separate form field. Keep it for recovery, without displacing an input image.
+            val separateMask = nativeMaskPotential && useLocalAssets &&
+                config?.providerType == ImageProviderType.OPENAI_COMPAT && maskImagePath != null
+            val limit = pipelineReferenceLimit(bible, config)
+            if (config?.providerType == ImageProviderType.OPENAI_COMPAT) {
+                val required = if (selectedRatio > 0f && !nativeMaskPotential) 2 else 1
+                require(limit >= required) { "局部重绘至少需要 $required 张输入图，请提高模型和漫画参考图上限" }
+            }
+            val bindings = rawBindings.applyReferenceBudget(if (separateMask) limit + 1 else limit).bindings
             val combinedRefs = bindings.map { it.path }
             val uploadedRefs = if (useLocalAssets || referenceUploadFailed) combinedRefs else if (nativeMaskPotential) {
                 try {
@@ -1488,7 +1499,10 @@ class ComicGenerationPipeline(
                 reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
                 return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
             }
-            val attempts = retries.coerceIn(0, 10) + 1
+            // The configured image service owns POST retries. A fresh call here would also replay
+            // successful submissions whose download or local validation failed.
+            val attempts = if (config?.providerType == ImageProviderType.OPENAI_COMPAT) 1
+                else retries.coerceIn(0, 10) + 1
             var paidImageSaved = false
             for (attempt in 1..attempts) {
                 currentCoroutineContext().ensureActive()
@@ -2670,7 +2684,9 @@ class ComicGenerationPipeline(
                         maskImageFile = maskFile,
                         referenceImageUrls = resolvedRefs,
                         referenceInstructions = if (!isComfyUi && resolvedRefs.size == referenceImagePaths.size)
-                            order?.directions(resolvedRefs).orEmpty() else emptyList(),
+                            order?.directions(resolvedRefs, maskRefUrl.takeIf {
+                                useLocalAssets && !effective.usesReferenceMask() && maskFile != null
+                            }).orEmpty() else emptyList(),
                         referenceFallbackBlockedReason = if (!useLocalAssets && (regionEdit.referenceUploadFailed ||
                             resolvedRefs.size != referenceImagePaths.size ||
                             (regionEdit.referenceMaskFile != null && (maskRefUrl == null || maskRefUrl == originalRefUrl)))) {

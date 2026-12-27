@@ -68,8 +68,22 @@ data class ImageModelConfig(
     // Supplied by the active slot. Never persist its identity in legacy settings or backups.
     @kotlinx.serialization.Transient val rpmBucketKey: String = "",
     @kotlinx.serialization.Transient val rpmLimit: Int = 0,
-    @kotlinx.serialization.Transient val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS
+    @kotlinx.serialization.Transient val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS,
+    /** Explicit gateway selection: a LAN IP or route alias cannot identify Magpie reliably. */
+    val magpieMode: Boolean = false
 ) {
+    fun usesMagpie(): Boolean = providerType == ImageProviderType.OPENAI_COMPAT && magpieMode
+
+    fun gptImageGeneration(): String? = GPT_IMAGE.find(modelName.trim())?.groupValues?.get(1)
+
+    fun usesReferenceMask(): Boolean = usesMagpie() && gptImageGeneration() == null
+
+    fun sizeForProfile(profileSize: String?, magpie: Boolean): String {
+        profileSize?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        // Avoid leaking gateway tier names to an unrelated profile that only accepts pixels.
+        return if (!magpie && usesMagpie() && size.trim().endsWith("K", true)) "960x1280" else size
+    }
+
     fun isReadyForRemote(): Boolean = when (providerType) {
         ImageProviderType.LOCAL_KEYFRAME -> true
         ImageProviderType.COMFYUI -> baseUrl.trim().let {
@@ -80,13 +94,13 @@ data class ImageModelConfig(
 
     fun usesLocalAssetUpload(): Boolean =
         providerType == ImageProviderType.COMFYUI ||
-            (providerType == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload)
+            (providerType == ImageProviderType.OPENAI_COMPAT && (useEditsDirectUpload || magpieMode))
 
     fun effectiveReferenceLimit(): Int = when (providerType) {
         ImageProviderType.COMFYUI -> comfyUi.effectiveReferenceBudget()
         ImageProviderType.LOCAL_KEYFRAME -> 0
         ImageProviderType.OPENAI_COMPAT ->
-            if (useEditsDirectUpload) maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+            if (usesLocalAssetUpload()) maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
             else maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
         ImageProviderType.DASHSCOPE_WANX_IMG -> maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
     }
@@ -108,9 +122,11 @@ data class ImageModelConfig(
             useImageArray == other.useImageArray &&
             comfyUi == other.comfyUi &&
             useEditsDirectUpload == other.useEditsDirectUpload &&
+            magpieMode == other.magpieMode &&
             maxReferenceImages == other.maxReferenceImages
 
     companion object {
+        private val GPT_IMAGE = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
         const val DEFAULT_MAX_RETRIES: Int = 3
@@ -166,6 +182,15 @@ data class TaskLogEntry(
 )
 
 @Serializable
+data class ImageRequestInfo(
+    val size: String,
+    val referenceCount: Int,
+    val submittedSeed: Long?,
+    val endpoint: String,
+    val nativeMask: Boolean
+)
+
+@Serializable
 data class ActualCostLedgerEntry(
     val id: String,
     val timestamp: Long,
@@ -192,5 +217,6 @@ data class ActualCostLedgerEntry(
     // Batch ledger identity, independent from the per-step operation that produced the entry.
     val batchOperationId: String = "",
     // A project copy retains its own remapped history, but shares the original payment.
-    val historicalCopy: Boolean = false
+    val historicalCopy: Boolean = false,
+    val imageRequest: ImageRequestInfo? = null
 )

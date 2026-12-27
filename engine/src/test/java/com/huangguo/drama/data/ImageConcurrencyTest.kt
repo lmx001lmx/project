@@ -292,6 +292,27 @@ class ImageConcurrencyTest {
     }
 
     @Test
+    fun magpieSettingsFollowOnlyTheMatchingSlotAndSurviveReload() = runBlocking {
+        val dir = Files.createTempDirectory("magpie_slot").toFile()
+        try {
+            val store = AgentModelSlotStore(dir, cipher = fakeCipher)
+            val profile = AgentModelProfile(id = "image", name = "绘图", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = "http://localhost:3425/v1", modelName = "ark/seedream-5.0-pro", apiKeyAlias = "image-key")
+            store.upsertProfile(profile)
+            store.assignSlot(AgentModelSlot.IMAGE, profile.id)
+            val config = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, profile.baseUrl, profile.modelName,
+                size = "2K", magpieMode = true, maxReferenceImages = 6, maxRetries = 0)
+            store.syncImageSlotGenerationSettings(2, image = config)
+            store.syncImageSlotGenerationSettings(2, image = config.copy(modelName = "other", magpieMode = false))
+            val saved = AgentModelSlotStore(dir, cipher = fakeCipher).resolveProfile(AgentModelSlot.IMAGE)!!
+            assertTrue(saved.imageMagpieMode)
+            assertEquals("2K", saved.imageSize)
+            assertEquals(6, saved.imageMaxReferenceImages)
+            assertEquals(0, saved.maxRetries)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
     fun comfyUiUploadPrefixesFilenameWithContentHash() = runBlocking {
         val tempDir = Files.createTempDirectory("comfy_upload_hash").toFile()
         val server = MockWebServer()

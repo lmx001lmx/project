@@ -35,10 +35,18 @@ class ImageRequestSizingTest {
     }
 
     @Test fun otherSeedreamVersionsAndProvidersKeepTheirSizes() {
-        for (model in listOf("doubao-seedream-3-0-t2i-250415", "doubao-seedream-4-0-260415", "doubao-seedream-5-0-pro-260628", "flux-edit", "my-seedream-5-5-lookalike")) {
+        for (model in listOf("doubao-seedream-3-0-t2i-250415", "flux-edit", "my-seedream-5-5-lookalike")) {
             assertEquals("768x1024", modelCompatibleImageSize(config.copy(modelName = model), "768x1024"))
         }
         assertEquals("768x1024", modelCompatibleImageSize(config.copy(providerType = ImageProviderType.DASHSCOPE_WANX_IMG), "768x1024"))
+    }
+
+    @Test fun seedream4And5RaiseSmallPresetsAndRespectPixelCaps() {
+        for (model in listOf("doubao-seedream-4-0-260415", "ark/doubao-seedream-5-0-pro-260628", "Seedream-5.0-flash")) {
+            assertEquals("960x1280", modelCompatibleImageSize(config.copy(modelName = model), "768x1024"))
+        }
+        assertEquals("2880x2880", modelCompatibleImageSize(config, "4096x4096"))
+        assertEquals("1280x960", modelCompatibleImageSize(config, "1280×960"))
     }
 
     @Test fun providerPrefixedAndCaseInsensitiveModelIdsMatch() {

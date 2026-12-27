@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
+import com.huangguo.drama.domain.model.ImageRequestInfo
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -137,7 +138,9 @@ class ActualCostLedgerAnalyzerTest {
         val csv = ActualCostLedgerAnalyzer.toCsv(rows, chapters = chapters)
         assertTrue(csv.contains(",原作,初遇,panel,"))
         assertTrue(csv.contains(",新版,重逢,,"))
-        assertTrue(csv.contains(",candidate\n"))
+        val stageIndex = csv.lineSequence().first().split(',').indexOf("stage")
+        assertEquals(16, stageIndex)
+        assertEquals("candidate", csv.lineSequence().drop(1).first().split(',')[stageIndex])
     }
 
     @Test
@@ -147,6 +150,18 @@ class ActualCostLedgerAnalyzerTest {
         assertEquals(0.0, summary.totalAmountCny, 0.0)
         assertTrue(summary.byProject.isEmpty())
         assertTrue(summary.recentEntries.isEmpty())
+    }
+
+    @Test
+    fun imageDetailsSurviveLedgerRoundTripAlongsideOlderEntries() {
+        val old = entry("old", "shot_1", 1_000L, 0.1)
+        val details = ImageRequestInfo("1536x1024", 2, null, "edits", true)
+        val current = old.copy(id = "new", imageRequest = details)
+        val parsed = ActualCostLedgerAnalyzer.parseLines(listOf(Json.encodeToString(old), json.encodeToString(current)))
+        assertEquals(listOf(old, current), parsed)
+        val csv = ActualCostLedgerAnalyzer.toCsv(parsed)
+        assertTrue(csv.contains("image_size,input_image_count,submitted_seed,image_endpoint,native_mask"))
+        assertTrue(csv.contains(",1536x1024,2,,edits,true"))
     }
 
     @Test

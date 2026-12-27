@@ -279,7 +279,8 @@ class SecureConfigStore(
                 slots.getApiKey(imageProfile.apiKeyAlias)
             else -> ""
         }
-        val directUpload = imageProfile.imageUseEditsDirectUpload ?: fallback.useEditsDirectUpload
+        val magpie = targetType == ImageProviderType.OPENAI_COMPAT && imageProfile.imageMagpieMode
+        val directUpload = magpie || (imageProfile.imageUseEditsDirectUpload ?: (fallback.useEditsDirectUpload && !fallback.magpieMode))
         val imageArray = imageProfile.imageUseImageArray ?: fallback.useImageArray
         val maxRefs = (imageProfile.imageMaxReferenceImages ?: fallback.maxReferenceImages)
             .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
@@ -293,7 +294,8 @@ class SecureConfigStore(
             baseUrl = targetBaseUrl,
             modelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel },
             apiKey = resolvedKey,
-            size = imageProfile.imageSize?.trim()?.takeIf { it.isNotBlank() } ?: fallback.size,
+            size = fallback.sizeForProfile(imageProfile.imageSize, magpie),
+            magpieMode = magpie,
             useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
             useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
             maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
@@ -512,7 +514,8 @@ class SecureConfigStore(
         if (syncToAgentSlots) {
             agentSlots?.syncImageSlotGenerationSettings(
                 maxConcurrency = normalized.effectiveMaxConcurrency(),
-                maxConsecutiveFailures = normalized.effectiveMaxConsecutiveFailures()
+                maxConsecutiveFailures = normalized.effectiveMaxConsecutiveFailures(),
+                image = normalized
             )
         }
     }

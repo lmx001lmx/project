@@ -438,7 +438,8 @@ class AgentModelSlotStore(
 
     suspend fun syncImageSlotGenerationSettings(
         maxConcurrency: Int,
-        maxConsecutiveFailures: Int? = null
+        maxConsecutiveFailures: Int? = null,
+        image: ImageModelConfig? = null
     ) {
         val targetConcurrency = maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
         val targetFailureLimit = maxConsecutiveFailures?.coerceIn(1, ImageModelConfig.MAX_CONSECUTIVE_FAILURES_LIMIT)
@@ -452,7 +453,18 @@ class AgentModelSlotStore(
                 val idx = current.registry.profiles.indexOfFirst { it.id == assignedId }
                 if (idx < 0) return@withContext
                 val existing = current.registry.profiles[idx]
+                // Never copy a gateway choice to a different provider or model when the active slot changes.
+                val route = image?.takeIf {
+                    it.providerType == ImageProviderType.OPENAI_COMPAT && existing.providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
+                        existing.sameConnection(existing.providerKind, it.baseUrl) && existing.modelName.trim() == it.modelName.trim()
+                }
                 val updated = existing.copy(
+                    imageMagpieMode = route?.magpieMode ?: existing.imageMagpieMode,
+                    imageUseEditsDirectUpload = route?.useEditsDirectUpload ?: existing.imageUseEditsDirectUpload,
+                    imageUseImageArray = route?.useImageArray ?: existing.imageUseImageArray,
+                    imageMaxReferenceImages = route?.effectiveReferenceLimit() ?: existing.imageMaxReferenceImages,
+                    imageSize = route?.size ?: existing.imageSize,
+                    maxRetries = route?.effectiveMaxRetries() ?: existing.maxRetries,
                     maxConcurrency = targetConcurrency,
                     maxConsecutiveFailures = targetFailureLimit ?: existing.maxConsecutiveFailures
                 )
@@ -623,6 +635,12 @@ class AgentModelSlotStore(
                     baseUrl = imageCfg.baseUrl.ifBlank { imageCfg.providerType.defaultBaseUrl },
                     modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
                     apiKeyAlias = ALIAS_IMAGE_KEY,
+                    imageMagpieMode = imageCfg.usesMagpie(),
+                    imageUseEditsDirectUpload = imageCfg.useEditsDirectUpload,
+                    imageUseImageArray = imageCfg.useImageArray,
+                    imageMaxReferenceImages = imageCfg.maxReferenceImages,
+                    imageSize = imageCfg.size,
+                    maxRetries = imageCfg.effectiveMaxRetries(),
                     maxConcurrency = imageCfg.effectiveMaxConcurrency(),
                     maxConsecutiveFailures = imageCfg.effectiveMaxConsecutiveFailures(),
                     rpmLimit = 20,
@@ -846,7 +864,8 @@ class AgentModelSlotStore(
                     existingApiKey = if (inheritMatchingKeys) existingImg.apiKey else ""
                 )
             }
-            val directUpload = imageProfile.imageUseEditsDirectUpload ?: existingImg.useEditsDirectUpload
+            val magpie = targetType == ImageProviderType.OPENAI_COMPAT && imageProfile.imageMagpieMode
+            val directUpload = magpie || (imageProfile.imageUseEditsDirectUpload ?: (existingImg.useEditsDirectUpload && !existingImg.magpieMode))
             val imageArray = imageProfile.imageUseImageArray ?: existingImg.useImageArray
             val maxRefs = (imageProfile.imageMaxReferenceImages ?: existingImg.maxReferenceImages)
                 .coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
@@ -860,7 +879,8 @@ class AgentModelSlotStore(
                 baseUrl = targetBaseUrl,
                 modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
                 apiKey = resolvedKey,
-                size = imageProfile.imageSize?.trim()?.takeIf { it.isNotBlank() } ?: existingImg.size,
+                size = existingImg.sizeForProfile(imageProfile.imageSize, magpie),
+                magpieMode = magpie,
                 useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
                 useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
                 maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),

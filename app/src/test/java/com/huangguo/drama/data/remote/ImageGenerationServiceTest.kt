@@ -27,6 +27,7 @@ import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 class ImageGenerationServiceTest {
+    private val png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")
 
     private lateinit var server: MockWebServer
     private lateinit var httpClient: OkHttpClient
@@ -50,10 +51,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `openai compat generates image url and downloads png to local file`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x01, 0x02, 0x03, 0x04
-        )
+        val fakePngBytes = png
         val imageDownloadUrl = server.url("/cdn/keyframe_01.png").toString()
 
         server.enqueue(
@@ -108,7 +106,7 @@ class ImageGenerationServiceTest {
     fun `generated image can be downloaded from another local http endpoint without model credentials`() = runTest {
         MockWebServer().use { media ->
             val imageUrl = media.url("/image.png").toString()
-            val bytes = byteArrayOf(1, 2, 3, 4)
+            val bytes = png
             server.enqueue(MockResponse().setBody("""{"data":[{"url":"$imageUrl"}]}"""))
             media.enqueue(MockResponse().setBody(Buffer().write(bytes)))
             val service = ImageGenerationService(support, tempDir)
@@ -131,10 +129,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `openai compat includes image and image_urls when referenceImageUrls provided`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x05, 0x06, 0x07, 0x08
-        )
+        val fakePngBytes = png
         val imageDownloadUrl = server.url("/cdn/keyframe_ref.png").toString()
         val ref1 = "https://img.cdn.example.com/char_lead_01.png"
         val ref2 = "https://img.cdn.example.com/scene_rooftop_02.png"
@@ -181,10 +176,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `dashscope wanx submits async task polls until succeeded and downloads png`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x10, 0x20, 0x30, 0x40
-        )
+        val fakePngBytes = png
         val ossImageUrl = server.url("/oss/wanx_result.png").toString()
 
         server.enqueue(
@@ -256,10 +248,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `dashscope wanx includes ref_img in input when referenceImageUrls provided`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x11, 0x22, 0x33, 0x44
-        )
+        val fakePngBytes = png
         val ossImageUrl = server.url("/oss/wanx_ref_result.png").toString()
         val refUrl = "https://img.cdn.example.com/wanx_ref_char.png"
 
@@ -478,10 +467,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `generateCharacterPortrait compiles turnaround prompt and passes referenceImageUrl`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x21, 0x22, 0x23, 0x24
-        )
+        val fakePngBytes = png
         val portraitDownloadUrl = server.url("/cdn/char_sheet_ly.png").toString()
         val refUrl = "https://img.cdn.example.com/base_face_ly.png"
 
@@ -549,10 +535,7 @@ class ImageGenerationServiceTest {
 
     @Test
     fun `generateSceneConceptArt compiles empty 9_16 scene prompt and passes referenceImageUrl`() = runTest {
-        val fakePngBytes = byteArrayOf(
-            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x31, 0x32, 0x33, 0x34
-        )
+        val fakePngBytes = png
         val conceptDownloadUrl = server.url("/cdn/scene_rooftop.png").toString()
         val refUrl = "https://img.cdn.example.com/scene_ref_rooftop.png"
 
@@ -657,19 +640,8 @@ class ImageGenerationServiceTest {
     }
 
     @Test
-    fun `generateKeyframe filters local file paths so valid remote reference URLs are preserved`() = runTest {
-        val fakePngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
-        val downloadUrl = server.url("/cdn/kf_filtered.png").toString()
+    fun `generateKeyframe blocks missing local references instead of changing the user input`() = runTest {
         val remoteRef = "https://img.cdn.example.com/char_valid.png"
-
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"url":"$downloadUrl"}]}"""))
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "image/png")
-                .setBody(Buffer().write(fakePngBytes))
-        )
-
         val service = ImageGenerationService(support, tempDir)
         val config = ImageModelConfig(
             providerType = ImageProviderType.OPENAI_COMPAT,
@@ -678,23 +650,17 @@ class ImageGenerationServiceTest {
             apiKey = "sk-ref-key",
             size = "1280x720"
         )
-        val result = service.generateKeyframe(
-            config = config,
-            prompt = "测试首帧",
-            shotLabel = "S01",
-            outputName = "kf_filtered",
-            referenceImageUrls = listOf("/data/user/0/app/files/local_only.png", remoteRef)
-        )
-        assertTrue(result.usedRemote)
-        val genReq = server.takeRequest()
-        val genBody = genReq.body.readUtf8()
-        assertTrue(genBody.contains(remoteRef))
-        assertFalse(genBody.contains("local_only.png"))
+        val result = runCatching {
+            service.generateKeyframe(config, "测试首帧", "S01", "kf_filtered",
+                referenceImageUrls = listOf("/data/user/0/app/files/local_only.png", remoteRef))
+        }
+        assertTrue(result.isFailure)
+        assertEquals(0, server.requestCount)
     }
 
     @Test
     fun `CDN retries do not repeat the paid generation request`() = runTest {
-        val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
+        val bytes = png
         val downloadUrl = server.url("/cdn/retry.png").toString()
         server.enqueue(MockResponse().setBody("""{"data":[{"url":"$downloadUrl"}]}"""))
         server.enqueue(MockResponse().setResponseCode(503))

@@ -42,6 +42,8 @@ data class ComicRegionCompositeResult(
 object ComicRegionMaskCompositor {
     private const val MAX_SIDE = 8192
     private const val MAX_PIXELS = 12_000_000L
+    // A single 4K input can be converted in strips without lifting the multi-image edit limit.
+    private const val MAX_CONVERSION_PIXELS = 4096L * 4096
     private const val FULL_BITMAP_PIXELS = 2_000_000L
 
     private interface PixelSource : AutoCloseable {
@@ -276,6 +278,25 @@ object ComicRegionMaskCompositor {
         }
     }
 
+    /** Staging and comic checkpoint files are PNG by contract. Decode other formats a stripe at a time. */
+    fun convertToPng(input: File, output: File): Boolean {
+        val source = openPixelSource(input, maxPixels = MAX_CONVERSION_PIXELS) ?: return false
+        return source.use {
+            val row = IntArray(it.width)
+            writePngStreamAtomically(output, it.width, it.height) { y, bytes ->
+                it.readRow(y, row)
+                bytes[0] = 0
+                var cursor = 1
+                for (pixel in row) {
+                    bytes[cursor++] = (pixel ushr 16).toByte()
+                    bytes[cursor++] = (pixel ushr 8).toByte()
+                    bytes[cursor++] = pixel.toByte()
+                    bytes[cursor++] = (pixel ushr 24).toByte()
+                }
+            }
+        }
+    }
+
     /**
      * Builds an OpenAI `/images/edits` compatible mask: transparent pixels mark editable regions,
      * opaque pixels preserve the original image, sized to match the original image exactly.
@@ -381,8 +402,8 @@ object ComicRegionMaskCompositor {
         return (((coord + 0.5f) * srcSize) / dstSize).toInt().coerceIn(0, srcSize - 1)
     }
 
-    private fun isValidDimensions(width: Int, height: Int): Boolean =
-        width in 1..MAX_SIDE && height in 1..MAX_SIDE && width.toLong() * height <= MAX_PIXELS
+    private fun isValidDimensions(width: Int, height: Int, maxPixels: Long = MAX_PIXELS): Boolean =
+        width in 1..MAX_SIDE && height in 1..MAX_SIDE && width.toLong() * height <= maxPixels
 
     private fun readImageDimensions(file: File): Pair<Int, Int>? {
         if (!file.isFile || file.length() <= 0L) return null
@@ -399,17 +420,17 @@ object ComicRegionMaskCompositor {
         return openImageIoSource(file)?.use { it.width to it.height }
     }
 
-    private fun openPixelSource(file: File, mutableAndroid: Boolean = false): PixelSource? {
+    private fun openPixelSource(file: File, mutableAndroid: Boolean = false, maxPixels: Long = MAX_PIXELS): PixelSource? {
         if (!file.isFile || file.length() <= 0L) return null
-        openAndroidBitmapSource(file, mutableAndroid)?.let { return it }
-        return openImageIoSource(file)
+        openAndroidBitmapSource(file, mutableAndroid, maxPixels)?.let { return it }
+        return openImageIoSource(file, maxPixels)
     }
 
-    private fun openAndroidBitmapSource(file: File, mutable: Boolean): PixelSource? {
+    private fun openAndroidBitmapSource(file: File, mutable: Boolean, maxPixels: Long): PixelSource? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             file.inputStream().use { input -> BitmapFactory.decodeStream(input, null, bounds) }
-            if (!isValidDimensions(bounds.outWidth, bounds.outHeight)) return null
+            if (!isValidDimensions(bounds.outWidth, bounds.outHeight, maxPixels)) return null
             if (bounds.outWidth.toLong() * bounds.outHeight > FULL_BITMAP_PIXELS) {
                 @Suppress("DEPRECATION")
                 val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false) ?: return null
@@ -425,7 +446,7 @@ object ComicRegionMaskCompositor {
             } ?: return null
             val width = bitmap.width
             val height = bitmap.height
-            if (!isValidDimensions(width, height)) {
+            if (!isValidDimensions(width, height, maxPixels)) {
                 if (!bitmap.isRecycled) bitmap.recycle()
                 return null
             }
@@ -436,13 +457,13 @@ object ComicRegionMaskCompositor {
     }
 
     // Avoid compile-time java.desktop references in Android production code.
-    private fun openImageIoSource(file: File): ImageIoSource? {
+    private fun openImageIoSource(file: File, maxPixels: Long = MAX_PIXELS): ImageIoSource? {
         return try {
             val imageIo = Class.forName("javax.imageio.ImageIO")
             val image = imageIo.getMethod("read", File::class.java).invoke(null, file) ?: return null
             val width = image.javaClass.getMethod("getWidth").invoke(image) as? Int ?: return null
             val height = image.javaClass.getMethod("getHeight").invoke(image) as? Int ?: return null
-            if (!isValidDimensions(width, height)) return null
+            if (!isValidDimensions(width, height, maxPixels)) return null
             val getRgb = image.javaClass.getMethod(
                 "getRGB",
                 Int::class.javaPrimitiveType,

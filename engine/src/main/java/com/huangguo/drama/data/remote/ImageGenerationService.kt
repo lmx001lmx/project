@@ -48,7 +48,9 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -91,8 +93,7 @@ private fun imageUploadMime(imageFile: File): String =
 
 /**
  * 一次逻辑生图操作内可用的额外付费提交次数。
- * 同一操作的兼容回退（多参考图 → 单参考图 → 纯文生图）共享该预算，
- * 避免限流重试在多条回退分支上叠加，放大成倍付费请求。
+ * 模型层统一控制重试；绝不靠删除用户参考图后再提交来尝试兼容。
  */
 internal class PaidRetryBudget(private var remaining: Int) {
     fun tryConsume(): Boolean {
@@ -103,6 +104,15 @@ internal class PaidRetryBudget(private var remaining: Int) {
 }
 
 internal fun isRetryableProviderStatus(code: Int): Boolean = code == 429 || code == 503
+
+private val missingEditEndpoint = Regex(
+    "unknown (endpoint|route)|(?:endpoint|route) (?:not found|unsupported)|cannot post .*/images/edits|404 page not found|接口不存在",
+    RegexOption.IGNORE_CASE
+)
+private val imageRefusal = Regex(
+    "content[_ -]?(policy|filter)|sensitivecontent|safety[_ -]?(violation|block)|moderation[_ -]?blocked|审核未通过|内容违规|安全策略",
+    RegexOption.IGNORE_CASE
+)
 
 /** 轮询是免费的 GET：只有限流与网关/服务端错误值得再试，其余状态码必须立刻暴露。 */
 private fun isTransientPollStatus(code: Int): Boolean = code == 429 || code in 500..599
@@ -159,7 +169,8 @@ internal suspend fun postImageSubmissionWithRetry(
             }
             throw ioe
         }
-        if (isRetryableProviderStatus(resp.code) && submission?.unresolved != true && retryBudget.tryConsume()) {
+        if (isRetryableProviderStatus(resp.code) && !imageRefusal.containsMatchIn(resp.body) &&
+            submission?.unresolved != true && retryBudget.tryConsume()) {
             submission?.prepareRetry()
             delay(providerRetryBackoffMs(resp.retryAfterMs, attempt, baseBackoffMs))
             attempt++
@@ -192,20 +203,22 @@ class ImageGenerationService(
     private fun assetReferences(
         subject: ComicImageBinding,
         styleImages: List<String>,
-        allowLocal: Boolean = false
+        config: ImageModelConfig
     ): List<ComicImageBinding> {
-        fun usable(path: String): Boolean = path.isNotBlank() && (
-            path.startsWith("https://", ignoreCase = true) ||
-                path.startsWith("http://", ignoreCase = true) ||
-                (allowLocal && File(path.removePrefix("file://")).let { it.isFile && it.length() > 0L })
-            )
-        val cleanStyles = styleImages.map(String::trim).distinct().filter(::usable)
-        if (!allowLocal) {
-            require(cleanStyles.size == styleImages.map(String::trim).distinct().size) { "画风图尚未上传" }
+        if (!config.isReadyForRemote()) return emptyList()
+        val candidates = buildList {
+            if (subject.path.isNotBlank()) add(subject.copy(path = subject.path.trim()))
+            styleImages.map(String::trim).filter(String::isNotEmpty).distinct().forEachIndexed { idx, path ->
+                add(ComicImageBinding.style(path, isPrimary = idx == 0))
+            }
         }
-        return buildList {
-            if (usable(subject.path.trim())) add(subject.copy(path = subject.path.trim()))
-            cleanStyles.forEachIndexed { idx, path -> add(ComicImageBinding.style(path, isPrimary = idx == 0)) }
+        val allowed = candidates.map { it.path }.distinct().take(config.effectiveReferenceLimit()).toSet()
+        return candidates.filter { it.path in allowed }.onEach {
+            val path = it.path
+            require(isValidHttpUrl(path) || (config.usesLocalAssetUpload() &&
+                File(path.removePrefix("file://")).let { file -> file.isFile && file.length() > 0 })) {
+                "素材参考图不存在或尚未上传，请重新绑定或开启直传"
+            }
         }
     }
 
@@ -225,7 +238,7 @@ class ImageGenerationService(
         val refs = assetReferences(
             subject = ComicImageBinding.character(character.referenceImageUrl, character.name),
             styleImages = styleImageUrls,
-            allowLocal = config.usesLocalAssetUpload()
+            config = config
         )
         val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
         val request: suspend () -> ImageGenerationResult = {
@@ -286,13 +299,13 @@ class ImageGenerationService(
             val refs = assetReferences(
                 subject = ComicImageBinding.character(character.referenceImageUrl, character.name),
                 styleImages = styleImageUrls,
-                allowLocal = config.usesLocalAssetUpload()
+                config = config
             )
             val prompt = assetPrompt(description, refs)
             val refUrls = refs.map { it.path }.distinct()
             val resolvedSize = resolveEffectiveSize(config, ComicAspectRatio.LANDSCAPE_16_9.ratio)
             val effectiveSize = if (isSquareOrPortraitSize(resolvedSize)) {
-                ComicAspectRatio.LANDSCAPE_16_9.imageSize
+                sizedForAspect(config, resolvedSize, ComicAspectRatio.LANDSCAPE_16_9.imageSize)
             } else {
                 resolvedSize
             }
@@ -304,7 +317,6 @@ class ImageGenerationService(
                         prompt = prompt,
                         outputFile = outputFile,
                         referenceImageUrls = refUrls,
-                        strictReferences = refs.isNotEmpty(),
                         seed = seed
                     )
                     ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -408,7 +420,7 @@ class ImageGenerationService(
         val refs = assetReferences(
             subject = ComicImageBinding.scene(scene.referenceImageUrl, scene.name),
             styleImages = styleImageUrls,
-            allowLocal = config.usesLocalAssetUpload()
+            config = config
         )
         val displayName = scene.name.trim().ifBlank { "未命名场景" }
         val request: suspend () -> ImageGenerationResult = {
@@ -544,10 +556,15 @@ class ImageGenerationService(
             rawSize.equals("960*1280", ignoreCase = true) ||
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
+        val panelPreset = comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
+        if (config.providerType == ImageProviderType.OPENAI_COMPAT && !isDefaultOrBlank &&
+            (comicStaging || (config.usesMagpie() && rawSize.endsWith("K", true) && ratioTrimmed.isNotBlank()))) {
+            return sizedForAspect(config, rawSize, panelPreset)
+        }
         val requestedSize = when {
-            comicStaging -> comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
+            comicStaging -> panelPreset
             ratioTrimmed.isEmpty() -> rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
-            isDefaultOrBlank -> comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
+            isDefaultOrBlank -> panelPreset
             else -> rawSize
         }
         return modelCompatibleImageSize(config, requestedSize)
@@ -607,18 +624,7 @@ class ImageGenerationService(
             )
         }
 
-        val cappedRemoteRefs = remoteRefUrls.take(effectiveConfig.effectiveReferenceLimit().coerceAtLeast(1))
-        val openAiRefs = if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT && effectiveConfig.useEditsDirectUpload) {
-            referenceImageUrls
-                .asSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(effectiveConfig.effectiveReferenceLimit())
-                .toList()
-        } else {
-            cappedRemoteRefs
-        }
+        val cappedRemoteRefs = remoteRefUrls.take(effectiveConfig.effectiveReferenceLimit())
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
@@ -627,8 +633,7 @@ class ImageGenerationService(
                         "$prompt. Avoid: ${negativePrompt.trim()}"
                     } else prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = openAiRefs,
-                    strictReferences = strictReferences,
+                    referenceImageUrls = referenceImageUrls,
                     seed = seed
                 )
                 ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -689,11 +694,15 @@ class ImageGenerationService(
         val outputFile = keyframeOutputFile(outputName)
         val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
+        if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) {
+            require(effectiveConfig.effectiveReferenceLimit() > 0) { "局部重绘至少需要原图，请提高参考图上限" }
+        }
         val localOriginal = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
         val localMask = maskImageFile?.takeIf { it.isFile && it.length() > 0L }
         val maskRatio = localMask?.let { ComicRegionMaskCompositor.maskSelectionRatio(it) }
         val fullFrame = maskRatio != null && maskRatio <= 0f
-        val maskNativeCapable = (
+        val budget = PaidRetryBudget(effectiveConfig.effectiveMaxRetries())
+        val maskNativeCapable = !effectiveConfig.usesReferenceMask() && (
             (
                 (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT ||
                     effectiveConfig.providerType == ImageProviderType.DASHSCOPE_WANX_IMG) &&
@@ -747,7 +756,12 @@ class ImageGenerationService(
                             outputFile = outputFile,
                             originalImageFile = localOriginal!!,
                             maskImageFile = localMask!!,
-                            seed = seed
+                            seed = seed,
+                            budget = budget,
+                            extraReferences = if (effectiveConfig.usesLocalAssetUpload()) referenceImageUrls.filterNot {
+                                it == originalReferenceUrl || it == maskReferenceUrl || it == localOriginal.absolutePath || it == localMask.absolutePath
+                            }.distinct() else emptyList(),
+                            referenceInstructions = referenceInstructions
                         )
                     }
                 } catch (_: MaskEditUnsupportedException) {
@@ -769,6 +783,7 @@ class ImageGenerationService(
         } else {
             maskNativeFallbackReason = when {
                 fullFrame -> "未检测到有效涂抹选区，按整图重绘处理"
+                effectiveConfig.usesReferenceMask() -> "Magpie 使用参考蒙版引导重绘"
                 effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT &&
                     effectiveConfig.providerType != ImageProviderType.DASHSCOPE_WANX_IMG &&
                     effectiveConfig.providerType != ImageProviderType.COMFYUI -> "当前模型仅支持参考图引导重绘"
@@ -794,16 +809,24 @@ class ImageGenerationService(
         val referencePrompt = if (!maskReferenceUrl.isNullOrBlank() && maskReferenceUrl.trim() != originalRef) {
             "$combinedPrompt Use the first image as the original. Edit only the white area of the second image's mask and preserve the black area."
         } else combinedPrompt
-        val referenceResult = generateKeyframe(
+        val redrawPrompt = (listOf(referencePrompt) + referenceInstructions).joinToString(". ")
+        val referenceResult = if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) {
+            require(refs.size <= effectiveConfig.effectiveReferenceLimit()) { "局部重绘需要 ${refs.size} 张参考图，请提高参考图上限" }
+            require(maskRatio == null || maskRatio <= 0f || (!maskReferenceUrl.isNullOrBlank() && maskReferenceUrl.trim() != originalRef)) {
+                "缺少有效的参考蒙版，未提交局部重绘"
+            }
+            withRedactedErrors(effectiveConfig.apiKey) {
+                generateViaOpenAiCompat(effectiveConfig, redrawPrompt, outputFile, refs, seed, budget)
+            }
+        } else generateKeyframe(
             config = effectiveConfig,
-            prompt = (listOf(referencePrompt) + referenceInstructions).joinToString(". "),
+            prompt = redrawPrompt,
             shotLabel = "局部重绘",
             outputName = outputName,
             referenceImageUrls = refs,
             aspectRatio = aspectRatio,
             seed = seed,
-            // combinedPrompt already includes the exclusions for OpenAI-compatible edits.
-            negativePrompt = if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) "" else negativePrompt
+            negativePrompt = negativePrompt
         )
         return finishRegionEdit(
             result = referenceResult,
@@ -1058,400 +1081,130 @@ class ImageGenerationService(
         return "$root/images/$leaf"
     }
 
-    private suspend fun postMultipartForResult(
-        url: String,
-        headers: Map<String, String>,
-        body: MultipartBody,
-        timeoutSec: Int
-    ): HttpCallResult = withContext(Dispatchers.IO) {
-        val request = try {
-            Request.Builder()
-                .url(url)
-                .post(body)
-                .apply {
-                    headers.forEach { (key, value) ->
-                        if (key.isNotBlank()) header(key.trim(), value.trim())
-                    }
-                }
-                .build()
-        } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "OpenAI 兼容 multipart 接口地址或鉴权头无效")
-        }
-        support.executeCancellable(request, timeoutSec = timeoutSec) { resp ->
-            val raw = resp.body?.boundedText().orEmpty()
-            val bodyText = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *SecretRedactor.credentials(headers))
-            HttpCallResult(
-                code = resp.code,
-                isSuccessful = resp.isSuccessful,
-                body = bodyText,
-                parsedJson = JsonPathExtractor.parseOrNull(bodyText),
-                retryAfterMs = HttpAdapterSupport.parseRetryAfterMs(resp.header("Retry-After"))
+    /** JSON, edits and mask edits use the same bounded reader, retry budget and validation. */
+    private suspend fun submitImage(
+        config: ImageModelConfig, leaf: String, body: RequestBody, outputFile: File,
+        budget: PaidRetryBudget, referenceCount: Int, submittedSeed: Long?, nativeMask: Boolean = false
+    ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
+        val base = support.normalizeBaseUrl(config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl })
+        val request = support.sameOriginRequestBuilder(openAiImagesEndpoint(base, leaf))
+            .header("Authorization", "Bearer ${config.apiKey.trim()}").post(body).build()
+        val parent = outputFile.parentFile ?: keyframesDir
+        parent.mkdirs()
+        val staged = File.createTempFile(".image_", ".tmp", parent)
+        try {
+            val reader = ImageResponseReader(staged)
+            coroutineContext[ModelSubmission]?.imageRequest = com.huangguo.drama.domain.model.ImageRequestInfo(
+                config.size, referenceCount, submittedSeed, leaf, nativeMask
             )
+            val resp = postImageSubmissionWithRetry(config, support, circuitBreaker, budget, DASH_POLL_INTERVAL_MS) {
+                support.executeCancellable(request, timeoutSec = config.timeoutSec) { response ->
+                    val raw = response.body?.let {
+                        if (response.isSuccessful) reader.read(it) else SecretRedactor.redactKnown(it.boundedText(), config.apiKey.trim())
+                    }.orEmpty()
+                    HttpCallResult(response.code, response.isSuccessful, raw, JsonPathExtractor.parseOrNull(raw),
+                        HttpAdapterSupport.parseRetryAfterMs(response.header("Retry-After")))
+                }
+            }
+            if (!resp.isSuccessful) {
+                val reason = support.extractErrorMessage(resp)
+                // Only a confirmed missing endpoint can switch protocols. Direct upload would use edits again.
+                val unsupported = resp.code == 405 || (resp.code == 404 && missingEditEndpoint.containsMatchIn(resp.body))
+                if (nativeMask && !config.usesLocalAssetUpload() && unsupported &&
+                    !imageRefusal.containsMatchIn(resp.body) && budget.tryConsume()) {
+                    coroutineContext[ModelSubmission]?.prepareRetry()
+                    throw MaskEditUnsupportedException(reason)
+                }
+                val detail = if (leaf == "edits" && !nativeMask) "参考图直传 /images/edits 被拒绝：$reason" else reason
+                throw AdapterException(resp.code, detail, resp.body, retryAfterMs = resp.retryAfterMs)
+            }
+            coroutineContext.ensureActive()
+            val url = reader.resolve(resp, outputFile)
+            if (url.isNotBlank()) downloadImageToFile(url, outputFile, config.effectiveMaxRetries())
+            GeneratedKeyframeResult(localFile = outputFile, remoteUrl = url, usedRemote = true)
+        } finally {
+            staged.delete()
         }
-    }
-
-    /**
-     * 蒙版原生编辑同样按 429/503 或建连前失败退避重试，但必须先确认上次提交已被明确拒绝，
-     * 否则可能出现「已接单却再次付费提交」。
-     */
-    private suspend fun postMultipartForResultWithRetry(
-        url: String,
-        headers: Map<String, String>,
-        body: MultipartBody,
-        config: ImageModelConfig,
-        retryBudget: PaidRetryBudget
-    ): HttpCallResult = postImageSubmissionWithRetry(
-        config = config,
-        support = support,
-        circuitBreaker = circuitBreaker,
-        retryBudget = retryBudget,
-        baseBackoffMs = DASH_POLL_INTERVAL_MS
-    ) {
-        postMultipartForResult(url, headers, body, config.timeoutSec)
     }
 
     private suspend fun generateViaOpenAiCompatEdit(
-        config: ImageModelConfig,
-        prompt: String,
-        outputFile: File,
-        originalImageFile: File,
-        maskImageFile: File,
-        seed: Long? = null
+        config: ImageModelConfig, prompt: String, outputFile: File, originalImageFile: File, maskImageFile: File,
+        seed: Long?, budget: PaidRetryBudget, extraReferences: List<String>, referenceInstructions: List<String>
     ): GeneratedKeyframeResult {
-        val normalizedBase = support.normalizeBaseUrl(
-            config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
-        )
-        val endpoint = openAiImagesEndpoint(normalizedBase, "edits")
-        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
-        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
-        val parent = outputFile.parentFile ?: keyframesDir
-        parent.mkdirs()
-        val maxRetries = config.effectiveMaxRetries()
-        val retryBudget = PaidRetryBudget(maxRetries)
-        var preparedMask: File? = null
+        val mask = File.createTempFile(".mask_native_", ".png", outputFile.parentFile ?: keyframesDir)
         try {
-            val prepared = runCatching {
-                val temp = File.createTempFile(".mask_native_", ".png", parent)
-                val created = ComicRegionMaskCompositor.prepareOpenAiMask(originalImageFile, maskImageFile, temp)
-                if (created == null) {
-                    runCatching { temp.delete() }
-                }
-                created
-            }.getOrNull() ?: throw MaskEditUnsupportedException("无法生成符合尺寸的蒙版原生编辑文件")
-            preparedMask = prepared
-            val maskToSend = prepared
-            val multipart = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("model", model)
-                .addFormDataPart("prompt", prompt)
-                .addFormDataPart("size", size)
-                .addFormDataPart("n", "1")
-                .apply {
-                    if (seed != null && !config.useEditsDirectUpload) addFormDataPart("seed", seed.toString())
-                }
-                .addFormDataPart(
-                    "image",
-                    originalImageFile.name,
-                    originalImageFile.asRequestBody(imageUploadMime(originalImageFile).toMediaType())
-                )
-                .addFormDataPart(
-                    "mask",
-                    maskToSend.name,
-                    maskToSend.asRequestBody("image/png".toMediaType())
-                )
-                .build()
-            val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            val resp = try {
-                postMultipartForResultWithRetry(
-                    url = endpoint,
-                    headers = headers,
-                    body = multipart,
-                    config = config,
-                    retryBudget = retryBudget
-                )
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容局部重绘接口地址或鉴权头无效")
+            ComicRegionMaskCompositor.prepareOpenAiMask(originalImageFile, maskImageFile, mask)
+                ?: throw MaskEditUnsupportedException("无法生成符合尺寸的蒙版原生编辑文件")
+            require(extraReferences.size + 1 <= config.effectiveReferenceLimit()) {
+                "局部重绘的附加参考图超过配置上限"
             }
-            if (resp.code in listOf(400, 404, 405, 422, 501)) {
-                throw MaskEditUnsupportedException(support.extractErrorMessage(resp))
-            }
-            if (!resp.isSuccessful) {
-                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-            }
-            return decodeOpenAiImageResponse(resp, outputFile, "局部重绘", ".image_edit_", maxRetries)
+            val directions = if (extraReferences.isEmpty()) emptyList() else referenceInstructions
+            return uploadImageEdit(config, (listOf(prompt) + directions).joinToString(". "), outputFile,
+                listOf(originalImageFile.absolutePath) + extraReferences, budget, mask, seed)
         } finally {
-            runCatching { preparedMask?.delete() }
+            mask.delete()
         }
     }
 
-    private suspend fun decodeOpenAiImageResponse(
-        resp: HttpCallResult,
-        outputFile: File,
-        label: String,
-        tempPrefix: String,
-        maxDownloadRetries: Int = ImageModelConfig.DEFAULT_MAX_RETRIES
-    ): GeneratedKeyframeResult {
-        val respJson = resp.parsedJson as? JsonObject
-            ?: throw AdapterException(
-                resp.code,
-                "OpenAI 兼容${label}返回非 JSON 对象响应",
-                resp.body
-            )
-        val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
-        val inlineDataUri = imageUrl.takeIf {
-            it.startsWith("data:", ignoreCase = true) && it.contains("base64,", ignoreCase = true)
-        }
-        if (imageUrl.isNotBlank() && inlineDataUri == null) {
-            downloadImageToFile(imageUrl, outputFile, maxDownloadRetries)
-            return GeneratedKeyframeResult(
-                localFile = outputFile,
-                remoteUrl = imageUrl,
-                usedRemote = true
-            )
-        }
-        val b64Json = inlineDataUri ?: JsonPathExtractor.extractString(respJson, "data[0].b64_json")
-        if (b64Json.isNotBlank()) {
-            val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
-            val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
-                .getOrElse { e ->
-                    throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
-                }
-            if (decodedBytes.isEmpty()) {
-                throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
-            }
-            withContext(Dispatchers.IO) {
-                outputFile.parentFile?.mkdirs()
-                val tmpFile = File.createTempFile(tempPrefix, ".tmp", outputFile.parentFile ?: keyframesDir)
-                try {
-                    tmpFile.writeBytes(decodedBytes)
-                    moveFileAtomically(tmpFile, outputFile)
-                } catch (ce: CancellationException) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    throw ce
-                } catch (t: Throwable) {
-                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                    throw t
-                }
-            }
-            return GeneratedKeyframeResult(
-                localFile = outputFile,
-                remoteUrl = "",
-                usedRemote = true
-            )
-        }
-        throw AdapterException(
-            resp.code,
-            "OpenAI 兼容${label}响应缺少 data[0].url 或 data[0].b64_json",
-            resp.body
-        )
-    }
-
-    private suspend fun generateViaOpenAiCompatEditsUpload(
-        config: ImageModelConfig,
-        normalizedBase: String,
-        prompt: String,
-        outputFile: File,
-        referencePaths: List<String>
-    ): GeneratedKeyframeResult {
-        val endpoint = openAiImagesEndpoint(normalizedBase, "edits")
-        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
-        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
-        val tempDownloads = mutableListOf<File>()
+    private suspend fun uploadImageEdit(
+        config: ImageModelConfig, prompt: String, outputFile: File, paths: List<String>,
+        budget: PaidRetryBudget, mask: File? = null, seed: Long? = null
+    ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
+        val downloads = mutableListOf<File>()
         try {
-            val filesToUpload = withContext(Dispatchers.IO) {
-                referencePaths.mapIndexed { idx, rawPath ->
-                    val trimmed = rawPath.trim()
-                    val file = if (
-                        trimmed.startsWith("http://", ignoreCase = true) ||
-                        trimmed.startsWith("https://", ignoreCase = true)
-                    ) {
-                        downloadComfyTempReference(trimmed, ".openai_ref_").also { tempDownloads += it }
-                    } else {
-                        val local = File(trimmed.removePrefix("file://"))
-                        if (!local.isFile || local.length() <= 0L) {
-                            throw AdapterException(0, "第 ${idx + 1} 张参考图文件不存在或为空，无法直传 /images/edits")
-                        }
-                        local
-                    }
-                    if (file.length() > IMAGE_LIMIT) {
-                        throw AdapterException(0, "第 ${idx + 1} 张参考图超过 32 MB 上限，无法直传 /images/edits")
-                    }
-                    file
-                }
-            }
-            val fieldName = if (filesToUpload.size > 1) "image[]" else "image"
-            val multipart = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("model", model)
+            val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
                 .addFormDataPart("prompt", prompt)
-                .addFormDataPart("size", size)
+                .addFormDataPart("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
                 .addFormDataPart("n", "1")
-                .apply {
-                    filesToUpload.forEachIndexed { idx, file ->
-                        val ext = com.huangguo.drama.comic.ComicExporter.imageExtension(file)
-                            ?: file.extension.lowercase(Locale.ROOT)
-                        val safeExt = ext.takeIf { it in setOf("png", "jpg", "jpeg", "webp") } ?: "png"
-                        addFormDataPart(
-                            fieldName,
-                            "ref_${idx + 1}.$safeExt",
-                            file.asRequestBody(imageUploadMime(file).toMediaType())
-                        )
-                    }
+            if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
+            val field = if (paths.size > 1) "image[]" else "image"
+            paths.forEachIndexed { index, path ->
+                val file = if (isValidHttpUrl(path)) {
+                    downloadComfyTempReference(path, ".openai_ref_").also { downloads += it }
+                } else File(path.removePrefix("file://"))
+                if (!file.isFile || file.length() == 0L) {
+                    throw AdapterException(0, "第 ${index + 1} 张参考图文件不存在或为空，无法直传 /images/edits")
                 }
-                .build()
-            val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            val maxRetries = config.effectiveMaxRetries()
-            val retryBudget = PaidRetryBudget(maxRetries)
-            val resp = try {
-                postMultipartForResultWithRetry(
-                    url = endpoint,
-                    headers = headers,
-                    body = multipart,
-                    config = config,
-                    retryBudget = retryBudget
-                )
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容参考图直传接口地址或鉴权头无效")
+                if (file.length() > IMAGE_LIMIT) throw AdapterException(0, "第 ${index + 1} 张参考图超过 32 MB 上限")
+                val ext = com.huangguo.drama.comic.ComicExporter.imageExtension(file)
+                    ?: throw AdapterException(0, "第 ${index + 1} 张参考图格式无效")
+                form.addFormDataPart(field, "ref_${index + 1}.$ext", file.asRequestBody(imageUploadMime(file).toMediaType()))
             }
-            if (!resp.isSuccessful) {
-                val errMsg = support.extractErrorMessage(resp)
-                val detail = if (resp.code in listOf(400, 422)) "参考图直传 /images/edits 被拒绝：$errMsg" else errMsg
-                throw AdapterException(resp.code, detail, resp.body, retryAfterMs = resp.retryAfterMs)
-            }
-            return decodeOpenAiImageResponse(resp, outputFile, "参考图直传", ".image_edit_", maxRetries)
+            if (mask != null) form.addFormDataPart("mask", "mask.png", mask.asRequestBody("image/png".toMediaType()))
+            submitImage(config, "edits", form.build(), outputFile, budget, paths.size,
+                seed.takeUnless { config.usesLocalAssetUpload() }, nativeMask = mask != null)
         } finally {
-            tempDownloads.forEach { runCatching { it.delete() } }
+            downloads.forEach { it.delete() }
         }
     }
 
     private suspend fun generateViaOpenAiCompat(
-        config: ImageModelConfig,
-        prompt: String,
-        outputFile: File,
-        referenceImageUrls: List<String> = emptyList(),
-        seed: Long? = null,
-        strictReferences: Boolean = false
+        config: ImageModelConfig, prompt: String, outputFile: File,
+        referenceImageUrls: List<String> = emptyList(), seed: Long? = null,
+        budget: PaidRetryBudget = PaidRetryBudget(config.effectiveMaxRetries())
     ): GeneratedKeyframeResult {
-        val normalizedBase = support.normalizeBaseUrl(
-            config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
-        )
-        if (config.useEditsDirectUpload) {
-            val cleanRefs = referenceImageUrls
-                .asSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(config.effectiveReferenceLimit())
-                .toList()
-            if (cleanRefs.isNotEmpty()) {
-                return generateViaOpenAiCompatEditsUpload(
-                    config = config,
-                    normalizedBase = normalizedBase,
-                    prompt = prompt,
-                    outputFile = outputFile,
-                    referencePaths = cleanRefs
-                )
-            }
+        val refs = referenceImageUrls.map(String::trim).filter(String::isNotEmpty).distinct().take(config.effectiveReferenceLimit())
+        if (refs.isNotEmpty() && config.usesLocalAssetUpload()) {
+            return uploadImageEdit(config, prompt, outputFile, refs, budget)
         }
-        val endpoint = openAiImagesEndpoint(normalizedBase, "generations")
-
-        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
-        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
-        val remoteRefUrls = if (config.useEditsDirectUpload) emptyList() else filterRemoteReferenceUrls(referenceImageUrls)
-        fun buildOpenAiImgBody(
-            includeRefs: Boolean,
-            includeMultiRefArray: Boolean = true,
-            includeSeed: Boolean = true
-        ): String = buildJsonObject {
-            put("model", model)
+        require(refs.all(::isValidHttpUrl)) { "参考图尚未上传，请检查图床或启用直传；未改为纯文生图" }
+        val json = buildJsonObject {
+            put("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
             put("prompt", prompt)
-            put("size", size)
+            put("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
             put("n", 1)
-            if (includeSeed && seed != null && !config.useEditsDirectUpload) {
-                put("seed", seed)
-            }
-            if (includeRefs && remoteRefUrls.isNotEmpty()) {
-                if (config.useImageArray && remoteRefUrls.size > 1) {
-                    put("image", buildJsonArray { remoteRefUrls.forEach { add(it) } })
-                } else {
-                    put("image", remoteRefUrls.first())
-                    if (includeMultiRefArray) {
-                        put("image_urls", buildJsonArray { remoteRefUrls.forEach { add(it) } })
-                    }
+            if (seed != null && !config.usesLocalAssetUpload()) put("seed", seed)
+            if (refs.isNotEmpty()) {
+                val images = buildJsonArray { refs.forEach { add(it) } }
+                if (config.useImageArray && refs.size > 1) put("image", images) else {
+                    put("image", refs.first())
+                    if (!config.useImageArray) put("image_urls", images)
                 }
             }
         }.toString()
-
-        val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-        val maxRetries = config.effectiveMaxRetries()
-        // 多参考图 → 单参考图 → 纯文生图三条兼容回退共享同一份额外付费提交预算。
-        val retryBudget = PaidRetryBudget(maxRetries)
-        var resp = try {
-            postOpenAiImageWithRetry(
-                endpoint,
-                buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true),
-                headers,
-                retryBudget = retryBudget,
-                config = config
-            )
-        } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
-        }
-        if ((comicStaging || strictReferences || (config.useImageArray && remoteRefUrls.size > 1)) &&
-            remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
-            val detail = support.extractErrorMessage(resp).takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-            throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸$detail", resp.body)
-        }
-        var multiRefDropped = false
-        if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
-            multiRefDropped = true
-            resp = try {
-                postOpenAiImageWithRetry(
-                    endpoint,
-                    buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false),
-                    headers,
-                    retryBudget = retryBudget,
-                    config = config
-                )
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
-            }
-        }
-        if (!resp.isSuccessful && seed != null && !config.useEditsDirectUpload && resp.code in listOf(400, 422)) {
-            resp = try {
-                postOpenAiImageWithRetry(
-                    endpoint,
-                    buildOpenAiImgBody(
-                        includeRefs = remoteRefUrls.isNotEmpty(),
-                        includeMultiRefArray = remoteRefUrls.size > 1 && !multiRefDropped,
-                        includeSeed = false
-                    ),
-                    headers,
-                    retryBudget = retryBudget,
-                    config = config
-                )
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
-            }
-        }
-        if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
-            resp = try {
-                postOpenAiImageWithRetry(
-                    endpoint,
-                    buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false, includeSeed = false),
-                    headers,
-                    retryBudget = retryBudget,
-                    config = config
-                )
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
-            }
-        }
-        if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
-        }
-
-        return decodeOpenAiImageResponse(resp, outputFile, "文生图", ".image_", maxRetries)
+        return submitImage(config, "generations", json.toRequestBody("application/json; charset=utf-8".toMediaType()),
+            outputFile, budget, refs.size, seed.takeUnless { config.usesLocalAssetUpload() })
     }
 
     private suspend fun generateViaDashScopeWanx(
@@ -1775,22 +1528,6 @@ class ImageGenerationService(
         throw AdapterException(408, "${taskLabel}轮询超时 (taskId=$taskId)")
     }
 
-    private suspend fun postOpenAiImageWithRetry(
-        endpoint: String,
-        bodyJson: String,
-        headers: Map<String, String>,
-        retryBudget: PaidRetryBudget,
-        config: ImageModelConfig
-    ): HttpCallResult = postImageSubmissionWithRetry(
-        config = config,
-        support = support,
-        circuitBreaker = circuitBreaker,
-        retryBudget = retryBudget,
-        baseBackoffMs = DASH_POLL_INTERVAL_MS
-    ) {
-        support.postJson(endpoint, bodyJson, headers, timeoutSec = config.timeoutSec)
-    }
-
     private suspend fun getDashScopePollWithRateLimitRetry(
         pollUrl: String,
         pollHeaders: Map<String, String>
@@ -1848,7 +1585,7 @@ class ImageGenerationService(
                         throw AdapterException(resp.code, "下载关键帧图片字节流为空")
                     }
                 }
-                moveFileAtomically(tmpFile, outputFile)
+                publishImage(tmpFile, outputFile)
                 return@withContext
             } catch (ce: CancellationException) {
                 throw ce

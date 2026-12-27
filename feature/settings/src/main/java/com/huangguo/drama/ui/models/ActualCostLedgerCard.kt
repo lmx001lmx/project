@@ -213,6 +213,14 @@ internal fun ActualCostLedgerCard(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    entry.imageRequest?.let { request ->
+                        val seed = request.submittedSeed?.let { "提交种子 $it" } ?: "未提交种子"
+                        val mask = if (request.nativeMask) " + 蒙版" else ""
+                        Text(
+                            text = "${entry.modelName} · ${request.size} · 输入 ${request.referenceCount} 张$mask · $seed",
+                            color = HuangguoColors.TextSecondary, fontSize = 10.5.sp
+                        )
+                    }
                 }
             }
         }

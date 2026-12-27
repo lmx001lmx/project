@@ -340,8 +340,11 @@ private suspend fun DramaRepository.assetDrawingInputs(
         uploads[key] = url
         return url
     }
-    val subjectUrl = resolve(subject)
-    val images = if (remote) pack?.images.orEmpty().filter(String::isNotBlank).map { resolve(it) }.distinct() else emptyList()
+    val styles = pack?.images.orEmpty().map(String::trim).filter(String::isNotEmpty).distinct()
+    val selected = (listOf(subject.trim()) + styles).filter(String::isNotEmpty).distinct()
+        .take(config.effectiveReferenceLimit()).toSet()
+    val subjectUrl = if (subject.trim() in selected) resolve(subject) else ""
+    val images = if (remote) styles.filter { it in selected }.map { resolve(it) }.distinct() else emptyList()
     AssetDrawingInputs(buildEffectiveVisualStyle(style, controls), subjectUrl, images)
 }
 
@@ -387,15 +390,8 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(
                 customNegativePrompt = combineNegativePrompts(glossary.customNegativePrompt, pack?.negativePrompt)
             )
         }
-        var publicUrl = res.remoteUrl
-        if (publicUrl.isBlank() && !imgCfg.usesLocalAssetUpload()) {
-            val hostCfg = configStore.getImageHostConfig()
-            val uploader = imageHostUploader
-            if (isImageHostReady(hostCfg) && uploader != null) {
-                publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
-            }
-        }
-        val resolvedRefUrl = publicUrl.ifBlank { res.localFile.absolutePath }
+        // Generated CDN URLs can expire. Bind the durable file, upload only when the next route needs a URL.
+        val resolvedRefUrl = res.localFile.absolutePath
         saveProducedMedia(res.localFile, "角色或画风已更改，已放弃写入参考图结果") {
             val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == project.id }?.toDomain()
                 ?: return@saveProducedMedia null
@@ -429,7 +425,8 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
                 verifyAssetInputs(project, pack)
             }
         ) {
-            val inputs = assetDrawingInputs(project, imgCfg, scene.referenceImageUrl.ifBlank { scene.localImagePath }, styleControls, pack)
+            val sceneRef = resolveExistingLocalFile(scene.localImagePath)?.absolutePath ?: scene.referenceImageUrl
+            val inputs = assetDrawingInputs(project, imgCfg, sceneRef, styleControls, pack)
             verifyAssetInputs(project, pack)
             svc.generateSceneConceptArt(
                 config = imgCfg,
@@ -441,7 +438,7 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(
                 customNegativePrompt = combineNegativePrompts(glossary.customNegativePrompt, pack?.negativePrompt)
             )
         }
-        var publicUrl = res.remoteUrl
+        var publicUrl = if (imgCfg.usesLocalAssetUpload()) "" else res.remoteUrl
         if (publicUrl.isBlank() && !imgCfg.usesLocalAssetUpload()) {
             val hostCfg = configStore.getImageHostConfig()
             val uploader = imageHostUploader

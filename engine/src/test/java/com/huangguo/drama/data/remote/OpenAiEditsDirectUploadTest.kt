@@ -23,7 +23,7 @@ import java.util.Base64
 
 class OpenAiEditsDirectUploadTest {
     private val pngBytes: ByteArray = Base64.getDecoder().decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP8z8AARAwMDAwACwMB/0y8L60AAAAASUVORK5CYII="
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII="
     )
 
     private fun writePng(dir: File, name: String): File =
@@ -87,7 +87,7 @@ class OpenAiEditsDirectUploadTest {
         val dir = Files.createTempDirectory("openai-direct-t2i").toFile()
         try {
             MockWebServer().use { server ->
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir).forComicStaging(dir)
                 val cfg = directConfig(server.url("/v1/images/edits").toString())
 
@@ -109,7 +109,7 @@ class OpenAiEditsDirectUploadTest {
                 assertFalse(body.containsKey("image"))
                 assertFalse(body.containsKey("image_urls"))
                 assertTrue(result.usedRemote)
-                assertArrayEquals(byteArrayOf(1, 2, 3), result.localFile.readBytes())
+                assertArrayEquals(java.util.Base64.getDecoder().decode(IMAGE_TEST_PNG), result.localFile.readBytes())
             }
         } finally {
             dir.deleteRecursively()
@@ -122,7 +122,7 @@ class OpenAiEditsDirectUploadTest {
         try {
             val styleRef = writePng(dir, "style.png")
             MockWebServer().use { server ->
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"BAUG"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir).forComicStaging(dir)
                 val cfg = directConfig(server.url("/v1").toString())
 
@@ -148,7 +148,7 @@ class OpenAiEditsDirectUploadTest {
                 assertTrue(rawBody.contains("Avoid: watermark"))
                 assertTrue(rawBody.contains("Content-Type: image/png"))
                 assertTrue(result.usedRemote)
-                assertArrayEquals(byteArrayOf(4, 5, 6), result.localFile.readBytes())
+                assertArrayEquals(pngBytes, result.localFile.readBytes())
             }
         } finally {
             dir.deleteRecursively()
@@ -169,7 +169,7 @@ class OpenAiEditsDirectUploadTest {
                         .setHeader("Content-Type", "image/png")
                         .setBody(okio.Buffer().write(pngBytes))
                 )
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir).forComicStaging(dir)
 
                 service.generateKeyframe(
@@ -192,7 +192,7 @@ class OpenAiEditsDirectUploadTest {
                 assertTrue(dir.listFiles().orEmpty().none { it.name.startsWith(".openai_ref_") })
 
                 // 2) cap 10 sends all 10 local files
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 service.generateKeyframe(
                     config = directConfig(server.url("/v1").toString(), maxRefs = 10),
                     prompt = "十图直传",
@@ -206,7 +206,7 @@ class OpenAiEditsDirectUploadTest {
                 assertEquals(10, Regex("""name="image\[\]"""").findAll(req10.body.readUtf8()).count())
 
                 // 3) cap 0 sends pure text-to-image to /images/generations
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 service.generateKeyframe(
                     config = directConfig(server.url("/v1").toString(), maxRefs = 0),
                     prompt = "禁用参考图",
@@ -270,7 +270,7 @@ class OpenAiEditsDirectUploadTest {
                 val project = DramaProject("p", "测试", DramaGenre.NOVEL_GENERAL, "", visualStyle = "柔和灰阶")
                 val actor = CharacterAsset("c", "p", "林墨", "", "", "黑衣", charRef.absolutePath)
 
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 service.generateCharacterPortrait(
                     config = cfg,
                     character = actor,

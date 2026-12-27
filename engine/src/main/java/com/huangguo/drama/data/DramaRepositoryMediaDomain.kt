@@ -93,71 +93,37 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
     } else {
         imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
     }
-    val refUrls = buildList {
+    val refUrls = withContext(Dispatchers.IO) {
+        val limit = imgCfg.effectiveReferenceLimit()
+        val sources = linkedSetOf<String>()
+        fun include(raw: String?) {
+            raw?.trim()?.takeIf { it.isNotEmpty() && sources.size < limit }?.let(sources::add)
+        }
+        fun preferred(local: String?, remote: String?): String? {
+            val file = local?.let { resolveExistingLocalFile(it) }
+            return if (imgCfg.usesLocalAssetUpload() && file != null) file.absolutePath
+                else remote?.trim()?.takeIf(String::isNotEmpty) ?: file?.absolutePath ?: local?.trim()?.takeIf(String::isNotEmpty)
+        }
         for (ch in chars.filter { it.id in shot.characterIds }) {
+            if (sources.size >= limit) break
             val variant = resolvedVariantsByCharId[ch.id]
-            val variantRemoteUrl = variant?.preferredImageUrl?.trim().orEmpty()
-            val variantLocalFile = variant?.preferredImagePath?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let(::File)
-                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-            val resolvedRef = when {
-                variantRemoteUrl.isNotBlank() -> variantRemoteUrl
-                variantLocalFile != null -> {
-                    if (activeUploader != null) {
-                        runSuspendCatching { activeUploader.uploadImage(hostCfg, variantLocalFile) }
-                            .getOrDefault("")
-                            .ifBlank { variantLocalFile.absolutePath }
-                    } else {
-                        variantLocalFile.absolutePath
-                    }
-                }
-                ch.referenceImageUrl.isNotBlank() -> ch.referenceImageUrl
-                else -> {
-                    val turnaroundFile = withContext(Dispatchers.IO) {
-                        getCharacterTurnaroundFile(ch.id)
-                            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-                    }
-                    when {
-                        turnaroundFile == null -> ""
-                        activeUploader != null -> {
-                            runSuspendCatching { activeUploader.uploadImage(hostCfg, turnaroundFile) }
-                                .getOrDefault("")
-                                .ifBlank { turnaroundFile.absolutePath }
-                        }
-                        else -> turnaroundFile.absolutePath
-                    }
-                }
-            }
-            if (resolvedRef.isNotBlank()) {
-                add(resolvedRef)
-            }
+            include(preferred(variant?.preferredImagePath, variant?.preferredImageUrl)
+                ?: ch.referenceImageUrl.takeIf(String::isNotBlank)
+                ?: getCharacterTurnaroundFile(ch.id)?.takeIf { it.isFile && it.length() > 0L }?.absolutePath)
         }
-        val sceneRemoteRef = scene?.referenceImageUrl?.trim().orEmpty()
-        if (sceneRemoteRef.isNotBlank()) {
-            add(sceneRemoteRef)
-        } else {
-            val sceneLocalFile = scene?.localImagePath?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let(::File)
-                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-            if (sceneLocalFile != null) {
-                val resolvedSceneRef = if (activeUploader != null) {
-                    runSuspendCatching { activeUploader.uploadImage(hostCfg, sceneLocalFile) }
-                        .getOrDefault("")
-                        .ifBlank { sceneLocalFile.absolutePath }
-                } else {
-                    sceneLocalFile.absolutePath
-                }
-                if (resolvedSceneRef.isNotBlank()) {
-                    add(resolvedSceneRef)
+        include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
+        include(styleControls.moodboardUrl)
+        sources.map { path ->
+            if (imgCfg.usesLocalAssetUpload() || path.startsWith("https://", true) || path.startsWith("http://", true)) path
+            else {
+                val file = resolveExistingLocalFile(path) ?: error("分镜参考图缺失，请重新绑定")
+                val uploader = requireNotNull(activeUploader) { "分镜含本地参考图，请开启直传或配置图床" }
+                uploader.uploadImage(hostCfg, file).trim().also {
+                    require(it.startsWith("https://", true) || it.startsWith("http://", true)) { "分镜参考图上传失败，未提交生图" }
                 }
             }
-        }
-        styleControls.moodboardUrl.trim().takeIf {
-            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-        }?.let { add(it) }
-    }.distinct()
+        }.distinct()
+    }
     val estImageCost = estimateImageCallCostCny(imgCfg)
     val generated = try {
         withMediaBudgetReservation(
@@ -429,6 +395,7 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
         chargeAttempted = true
         withContext(NonCancellable) {
             val linkedEntry = entry.copy(
+                imageRequest = currentCoroutineContext()[ModelSubmission]?.imageRequest ?: entry.imageRequest,
                 reservationId = reservation?.id.orEmpty(),
                 operationId = currentCoroutineContext()[OperationCosts]?.id ?: entry.operationId,
                 batchOperationId = currentCoroutineContext()[BatchCostContext]?.operationId

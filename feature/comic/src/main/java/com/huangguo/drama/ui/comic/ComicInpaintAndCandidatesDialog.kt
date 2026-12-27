@@ -557,7 +557,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                         )
                                         val seed = cand.seed
                                         if (seed != null) {
-                                            Text("Seed: $seed", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                                            Text("本地种子: $seed", fontSize = 11.sp, color = HuangguoColors.TextMuted)
                                         }
                                         if (cand.summary.isNotBlank()) {
                                             Text(

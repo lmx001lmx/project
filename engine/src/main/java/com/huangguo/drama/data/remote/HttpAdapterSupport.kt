@@ -255,6 +255,7 @@ class ModelSubmission(
     private val rejected: Boolean get() = responseCode?.let { (it in 400..499 && it != 408) || it == 503 } == true
     val unresolved: Boolean get() = started && !rejected
 
+    internal var imageRequest: com.huangguo.drama.domain.model.ImageRequestInfo? = null
     var requestFingerprint: String = ""
         private set
     var attemptFingerprint: String = ""

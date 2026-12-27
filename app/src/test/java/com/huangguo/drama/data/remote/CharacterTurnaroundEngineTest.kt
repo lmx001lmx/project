@@ -161,7 +161,7 @@ class CharacterTurnaroundEngineTest {
 
     @Test
     fun `online openai compat mode sends turnaround keywords referenceImageUrl 16_9 size and downloads atomically`() = runTest {
-        val fakePngBytes = PNG_MAGIC_HEADER + byteArrayOf(0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F)
+        val fakePngBytes = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")
         val downloadUrl = server.url("/cdn/turnaround_shenyan.png").toString()
 
         server.enqueue(

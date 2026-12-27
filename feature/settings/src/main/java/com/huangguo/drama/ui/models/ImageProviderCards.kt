@@ -96,8 +96,9 @@ internal fun ImageModelConfigCard(
     val credential = draftMemory.state("image.credential", imageConfig) {
         ConnectionCredential(imageConfig.baseUrl, imageConfig.apiKey, imageConfig.providerType)
     }.value
+    var magpie by draftMemory.state("image.magpie", imageConfig) { imageConfig.usesMagpie() }
     var useImageArray by draftMemory.state("image.useImageArray", imageConfig) { imageConfig.useImageArray }
-    var useEditsDirectUpload by draftMemory.state("image.useEditsDirectUpload", imageConfig) { imageConfig.useEditsDirectUpload }
+    var useEditsDirectUpload by draftMemory.state("image.useEditsDirectUpload", imageConfig) { imageConfig.useEditsDirectUpload || imageConfig.usesMagpie() }
     var maxReferenceImages by draftMemory.state("image.maxReferenceImages", imageConfig) {
         imageConfig.maxReferenceImages.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT)
     }
@@ -130,6 +131,7 @@ internal fun ImageModelConfigCard(
         modelName = imgModel.trim(),
         apiKey = credential.forConnection(imgBaseUrl, imgProvider).trim(),
         size = imgSize.trim().ifBlank { "720x1280" },
+        magpieMode = imgProvider == ImageProviderType.OPENAI_COMPAT && magpie,
         useImageArray = imgProvider == ImageProviderType.OPENAI_COMPAT && !useEditsDirectUpload && useImageArray,
         comfyUi = comfyUi,
         useEditsDirectUpload = imgProvider == ImageProviderType.OPENAI_COMPAT && useEditsDirectUpload,
@@ -220,6 +222,7 @@ internal fun ImageModelConfigCard(
                             credential.moveTo(p.defaultBaseUrl, p)
                             if (p != imgProvider) {
                                 useImageArray = false
+                                magpie = false
                                 useEditsDirectUpload = false
                                 maxReferenceImages = ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT
                             }
@@ -371,9 +374,22 @@ internal fun ImageModelConfigCard(
                 )
                 if (imgProvider == ImageProviderType.OPENAI_COMPAT) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Magpie 生图网关", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
+                        Switch(checked = magpie, onCheckedChange = { enabled ->
+                            magpie = enabled
+                            if (enabled) {
+                                useEditsDirectUpload = true
+                                useImageArray = false
+                            }
+                        })
+                    }
+                    if (magpie) Text("支持 1K / 2K / 4K 或宽x高。GPT Image 使用原生蒙版，Seedream 和路由别名使用参考重绘。种子仅作本地记录。",
+                        fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("参考图走 /images/edits 直传（免图床）", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
                         Switch(
                             checked = useEditsDirectUpload,
+                            enabled = !magpie,
                             onCheckedChange = { enabled ->
                                 useEditsDirectUpload = enabled
                                 if (enabled) useImageArray = false

@@ -35,7 +35,7 @@ class SeedreamImageRequestTest {
                 val project = DramaProject("p", "晨", DramaGenre.NOVEL_GENERAL, "", visualStyle = "柔和灰阶")
                 val actor = CharacterAsset("c", "p", "青", "", "", "白衣", original, outfitState = "束发")
                 val scene = SceneAsset("s", "p", "山门", "石阶", referenceImageUrl = original)
-                repeat(4) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}""")) }
+                repeat(4) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}""")) }
                 val styles = listOf(style, style)
                 service.generateCharacterPortrait(cfg, actor, project, "portrait", styleImageUrls = styles)
                 service.generateCharacterTurnaroundSheet(cfg, actor, project.visualStyle, directory.resolve("sheet.png"),
@@ -76,7 +76,7 @@ class SeedreamImageRequestTest {
                 val cfg = config.copy(baseUrl = server.url("/v1").toString())
                 val original = "https://example.invalid/original.png"
                 val style = "https://example.invalid/style.png"
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 service.editPanelRegion(cfg, original, null, "修整衣领", "edit", referenceImageUrls = listOf(original, style),
                     referenceInstructions = listOf("第2张图用于画风参考"))
                 val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
@@ -84,7 +84,7 @@ class SeedreamImageRequestTest {
                 assertEquals(listOf(original, style), body.getValue("image_urls").jsonArray.map { it.jsonPrimitive.content })
                 assertTrue(body.getValue("prompt").jsonPrimitive.content.contains("第2张图用于画风参考"))
                 server.enqueue(MockResponse().setResponseCode(422))
-                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                 val rejected = runCatching {
                     service.generateKeyframe(cfg.copy(useImageArray = true), "画面", "第1格", "test",
                         referenceImageUrls = listOf(original, style))
@@ -101,7 +101,7 @@ class SeedreamImageRequestTest {
             MockWebServer().use { server ->
                 val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), directory)
                 for ((index, current) in listOf(service, service.forComicStaging(directory)).withIndex()) {
-                    server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                    server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                     val result = current.generateKeyframe(
                         config = config.copy(baseUrl = server.url("/v1").toString()),
                         prompt = "漫画分格", negativePrompt = "heavy screen tone", shotLabel = "第一格", outputName = "panel_$index", aspectRatio = "3:4"
@@ -113,7 +113,7 @@ class SeedreamImageRequestTest {
                         body["prompt"]!!.jsonPrimitive.content)
                     assertEquals(config.modelName, body["model"]!!.jsonPrimitive.content)
                     assertTrue(result.usedRemote)
-                    assertArrayEquals(byteArrayOf(1, 2, 3), result.localFile.readBytes())
+                    assertArrayEquals(java.util.Base64.getDecoder().decode(IMAGE_TEST_PNG), result.localFile.readBytes())
                 }
                 assertEquals(2, server.requestCount)
             }
@@ -126,7 +126,7 @@ class SeedreamImageRequestTest {
             MockWebServer().use { server ->
                 val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), directory)
                 for ((index, current) in listOf(service, service.forComicStaging(directory)).withIndex()) {
-                    server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+                    server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
                     val result = current.editPanelRegion(
                         config = config.copy(baseUrl = server.url("/v1").toString()),
                         originalReferenceUrl = "https://images.example.invalid/original.png",
@@ -149,7 +149,7 @@ class SeedreamImageRequestTest {
         val directory = Files.createTempDirectory("seedream-aspects").toFile()
         try {
             val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), directory).forComicStaging(directory)
-            assertEquals("960x1280", service.resolveEffectiveSize(config.copy(size = "2048x2048"), "3:4"))
+            assertEquals("1776x2368", service.resolveEffectiveSize(config.copy(size = "2048x2048"), "3:4"))
             assertEquals("1024x1536", service.forComicStaging(directory).resolveEffectiveSize(config, "2:3"))
             assertEquals("1280x960", service.resolveEffectiveSize(config, "4:3"))
             assertEquals("1736x744", service.resolveEffectiveSize(config, "21:9"))

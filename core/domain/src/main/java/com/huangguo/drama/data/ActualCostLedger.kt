@@ -267,7 +267,12 @@ object ActualCostLedgerAnalyzer {
                 "cost_basis",
                 "task_id",
                 "error_message",
-                "stage"
+                "stage",
+                "image_size",
+                "input_image_count",
+                "submitted_seed",
+                "image_endpoint",
+                "native_mask"
             ).joinToString(",")
         )
         sb.append('\n')
@@ -292,7 +297,12 @@ object ActualCostLedgerAnalyzer {
                 entry.costBasis,
                 entry.taskId,
                 entry.errorMessage,
-                resolveStage(entry)
+                resolveStage(entry),
+                entry.imageRequest?.size.orEmpty(),
+                entry.imageRequest?.referenceCount?.toString().orEmpty(),
+                entry.imageRequest?.submittedSeed?.toString().orEmpty(),
+                entry.imageRequest?.endpoint.orEmpty(),
+                entry.imageRequest?.nativeMask?.toString().orEmpty()
             )
             sb.append(row.joinToString(",") { escapeCsv(it) })
             sb.append('\n')

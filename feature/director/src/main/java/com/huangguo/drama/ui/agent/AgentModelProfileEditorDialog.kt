@@ -132,8 +132,9 @@ internal fun AgentModelProfileEditorDialog(
     var imageSizeText by rememberSaveable(editorId) {
         mutableStateOf(seed?.imageSize.orEmpty())
     }
+    var imageMagpieMode by rememberSaveable(editorId) { mutableStateOf(seed?.imageMagpieMode == true) }
     var imageUseEditsDirectUpload by rememberSaveable(editorId) {
-        mutableStateOf(seed?.imageUseEditsDirectUpload ?: false)
+        mutableStateOf(imageMagpieMode || seed?.imageUseEditsDirectUpload == true)
     }
     var imageUseImageArray by rememberSaveable(editorId) {
         mutableStateOf(seed?.imageUseImageArray ?: false)
@@ -212,6 +213,7 @@ internal fun AgentModelProfileEditorDialog(
     val isImageCostOutOfRange = showImageRetryField && imageCostPerCallCnyText.isNotBlank() &&
         (parsedImageCostPerCall == null || !parsedImageCostPerCall.isFinite() || parsedImageCostPerCall < 0.0)
     val isImageSizeInvalid = showImageRetryField && imageSizeText.isNotBlank() &&
+        !(imageMagpieMode && providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageSizeText.trim().uppercase() in setOf("1K", "2K", "4K")) &&
         !Regex("""^\d{2,5}[xX×*]\d{2,5}$""").matches(imageSizeText.trim())
     val isComfyWorkflowInvalid = showImageRetryField && providerKind == AgentProviderKind.COMFYUI &&
         comfyUiWorkflowJsonText.isNotBlank() &&
@@ -754,7 +756,7 @@ internal fun AgentModelProfileEditorDialog(
                                 OutlinedTextField(
                                     value = imageSizeText,
                                     onValueChange = { imageSizeText = it },
-                                    label = { Text("默认出图分辨率（如 960x1280，留空沿用默认）") },
+                                    label = { Text(if (imageMagpieMode) "分辨率（1K / 2K / 4K 或宽x高）" else "默认出图分辨率（如 960x1280，留空沿用默认）") },
                                     singleLine = true,
                                     isError = isImageSizeInvalid,
                                     supportingText = if (isImageSizeInvalid) {
@@ -777,6 +779,20 @@ internal fun AgentModelProfileEditorDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 if (providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Magpie 生图网关", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
+                                        Switch(checked = imageMagpieMode, onCheckedChange = { enabled ->
+                                            imageMagpieMode = enabled
+                                            if (enabled) {
+                                                imageUseEditsDirectUpload = true
+                                                imageUseImageArray = false
+                                            }
+                                        })
+                                    }
+                                    if (imageMagpieMode) Text(
+                                        "参考图免图床直传。GPT Image 使用原生蒙版，Seedream 和路由别名使用参考重绘。种子仅作本地记录，分辨率按型号限制适配。",
+                                        color = HuangguoColors.TextMuted, fontSize = 11.sp
+                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -788,6 +804,7 @@ internal fun AgentModelProfileEditorDialog(
                                         }
                                         Switch(
                                             checked = imageUseEditsDirectUpload,
+                                            enabled = !imageMagpieMode,
                                             onCheckedChange = {
                                                 imageUseEditsDirectUpload = it
                                                 if (it) imageUseImageArray = false
@@ -892,6 +909,9 @@ internal fun AgentModelProfileEditorDialog(
                                 } else {
                                     seed?.imageSize
                                 },
+                                imageMagpieMode = if (showImageRetryField) {
+                                    providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageMagpieMode
+                                } else seed?.imageMagpieMode == true,
                                 imageUseImageArray = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
                                     !imageUseEditsDirectUpload && imageUseImageArray
                                 } else {

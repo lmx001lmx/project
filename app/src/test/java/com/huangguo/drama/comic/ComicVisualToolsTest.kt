@@ -9,6 +9,9 @@ import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentToolSpec
 import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import com.huangguo.drama.data.remote.ModelSubmission
+import com.huangguo.drama.data.remote.ProviderCircuitBreaker
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +36,28 @@ class ComicVisualToolsTest {
     @get:Rule val tmp = TemporaryFolder()
     private val panels = List(3) { ComicPanel("p$it", it, visualPrompt = "行走", characterNames = listOf("甲")) }
     private val chapter = ComicChapter("ch", "project", 201, "上篇", panels = panels, parentChapterNumber = 2)
+
+    @Test fun magpiePanelRetriesAreBoundedByOneModelBudget() = runTest {
+        for (limit in listOf(0, 3)) {
+            val dir = tmp.newFolder("retry_$limit")
+            val store = ComicBookStore(dir)
+            store.saveChapter(ComicChapter("c", "p", 1, "开篇",
+                panels = listOf(ComicPanel("pan", 0, visualPrompt = "渡口")), mixedAspectRequested = true))
+            MockWebServer().use { server ->
+                val config = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, server.url("/v1").toString(),
+                    "remote/openai/gpt-image-2", "mock", magpieMode = true, maxRetries = limit)
+                val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir, ProviderCircuitBreaker())
+                val pipe = ComicGenerationPipeline(store, panelImageGenerator =
+                    ComicGenerationPipeline.createImageServicePanelGenerator(service, config))
+                repeat(8) { server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("busy")) }
+                var posts = 0
+                val chapter = withContext(ModelSubmission { posts++ }) { pipe.renderChapterPanels("p", "c") }
+                assertEquals(server.requestCount, posts)
+                assertEquals(ComicPanelStatus.FAILED, chapter.panels.single().status)
+                assertEquals(limit + 1, server.requestCount)
+            }
+        }
+    }
 
     @Test fun styleAndComparisonUseVisionBudgetAndExplicitRecheckOnly() = runTest {
         val store = ComicBookStore(tmp.root)
