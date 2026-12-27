@@ -69,10 +69,25 @@ class ShotImageSettingsTest {
         assertEquals(11, estimate.estimatedSeconds)
     }
 
+    @Test fun automaticReferencesRequireAnExplicitOptInAndRememberIt() {
+        val automatic = listOf("character", "scene", "style")
+        val manual = reference()
+        val legacy = Json.decodeFromString<ShotImageSettings>("""{"prompt":"雨夜"}""")
+        for (settings in listOf(ShotImageSettings(), legacy)) {
+            assertFalse(settings.includeAutomatic)
+            assertTrue(settings.selectReferences(automatic, 4).isEmpty())
+            assertEquals(listOf(manual), settings.copy(references = listOf(manual)).selectReferences(automatic, 4))
+        }
+        val enabled = legacy.copy(includeAutomatic = true)
+        val reopened = Json.decodeFromString<ShotImageSettings>(Json.encodeToString(enabled))
+        assertTrue(reopened.includeAutomatic)
+        assertEquals(automatic, reopened.selectReferences(automatic, 4))
+    }
+
     @Test fun manualImagesComeFirstAndCanReplaceAllAutomaticReferences() {
         val first = reference()
         val second = reference()
-        val draft = ShotImageSettings(references = listOf(first))
+        val draft = ShotImageSettings(references = listOf(first), includeAutomatic = true)
         val automatic = listOf(first, second, "style")
         assertEquals(listOf(first, second), draft.selectReferences(automatic, 2))
         assertEquals(listOf(first), draft.copy(includeAutomatic = false).selectReferences(automatic, 2))

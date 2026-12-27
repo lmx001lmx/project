@@ -88,9 +88,9 @@ internal fun StoryboardShotCard(
     projectModelOverride: String = ""
 ) {
     val modelActions = wave8Actions.shotModels
-    var profileId by remember(shot.id) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
-    var modelReadFailed by remember(shot.id) { mutableStateOf(false) }
-    LaunchedEffect(shot.id, modelActions != null) {
+    var profileId by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
+    var modelReadFailed by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf(false) }
+    LaunchedEffect(shot.id, modelActions?.chapterRevision) {
         modelActions?.load(shot)?.fold(
             onSuccess = { profileId = it },
             onFailure = { modelReadFailed = true }

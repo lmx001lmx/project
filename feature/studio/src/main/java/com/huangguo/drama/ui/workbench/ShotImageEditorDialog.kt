@@ -38,12 +38,18 @@ internal fun ShotImageEditorDialog(
     readOnly: Boolean,
     hasKeyframe: Boolean,
     onSave: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)?,
+    chapter: ChapterPromptTarget,
+    chapterIdle: Boolean,
+    onSetChapterPrompt: SetChapterImagePrompt?,
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
     onSaved: (generate: Boolean) -> Unit
 ) {
     val shot = preview.shot
     val scope = rememberCoroutineScope()
+    var saved by remember(preview) { mutableStateOf(preview.settings) }
+    var showChapterPrompt by remember(preview) { mutableStateOf(false) }
+    var chapterMessage by remember(preview) { mutableStateOf<String?>(null) }
     var draft by remember(preview) { mutableStateOf(preview.settings) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -67,7 +73,7 @@ internal fun ShotImageEditorDialog(
     }
     fun dismiss() {
         if (saving) return
-        if (draft == preview.settings) onDismiss() else discard = true
+        if (draft == saved) onDismiss() else discard = true
     }
     fun save(generate: Boolean) {
         if (!canSave || saving) return
@@ -75,7 +81,7 @@ internal fun ShotImageEditorDialog(
         error = null
         scope.launch {
             try {
-                onSave(preview, draft).fold(
+                onSave(preview.copy(settings = saved), draft).fold(
                     onSuccess = { onSaved(generate) },
                     onFailure = { error = it.message ?: "本镜设置保存失败" }
                 )
@@ -160,9 +166,15 @@ internal fun ShotImageEditorDialog(
                             draft = draft.copy(prompt = null, negativePrompt = null)
                         }
                     }
+                    if (!readOnly && onSetChapterPrompt != null) {
+                        ChipButton("应用到整章", false, enabled && chapterIdle) { showChapterPrompt = true }
+                        chapterMessage?.let {
+                            Text(it, color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
                     val estimate = if (draft.prompt == preview.settings.prompt && draft.negativePrompt == preview.settings.negativePrompt)
                         "约 ${preview.estimatedTokens} tokens · " else ""
-                    Text("${estimate}仅对本镜生效，后续重绘沿用。仅保存不会生图或修改剧本。",
+                    Text("${estimate}下方保存按钮仅保存本镜设置。仅保存不会生图或修改剧本。",
                         color = HuangguoColors.TextMuted, fontSize = 12.sp)
                 }
                 val warning = when {
@@ -181,6 +193,21 @@ internal fun ShotImageEditorDialog(
                 }
             }
         }
+    }
+    if (showChapterPrompt && onSetChapterPrompt != null) {
+        ChapterImagePromptDialog(
+            title = "镜 #${shot.shotIndex} · 应用到整章", target = chapter,
+            initialPrompt = prompt, source = preview.copy(settings = saved),
+            enabled = enabled && chapterIdle, onApply = onSetChapterPrompt,
+            onDismiss = { showChapterPrompt = false },
+            onSaved = { applied, message ->
+                // Advance the save baseline without committing or discarding other local edits.
+                saved = saved.copy(prompt = applied)
+                draft = draft.copy(prompt = applied)
+                error = null
+                chapterMessage = if (draft == saved) message else "$message。本镜其他改动仍需单独保存。"
+            }
+        )
     }
     if (discard) AlertDialog(
         onDismissRequest = { discard = false }, title = { Text("放弃本镜未保存的修改？") },

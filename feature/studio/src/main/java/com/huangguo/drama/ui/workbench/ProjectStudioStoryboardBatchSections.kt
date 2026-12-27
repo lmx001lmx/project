@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,6 +54,9 @@ internal fun StoryboardBatchAndDirectorSection(
     isEstimatingCost: Boolean,
     onEstimateEpisodeCost: (String) -> Unit,
     onOpenQueue: () -> Unit,
+    chapterSettingsEnabled: Boolean,
+    onEditChapterPrompt: (() -> Unit)?,
+    onSelectChapterModel: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -102,11 +106,17 @@ internal fun StoryboardBatchAndDirectorSection(
         }
     }
     Spacer(modifier = Modifier.height(8.dp))
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (onSelectChapterModel != null && shots.isNotEmpty()) {
+            ChipButton("整章切换生图模型", selected = false, enabled = chapterSettingsEnabled, onClick = onSelectChapterModel)
+        }
+        if (onEditChapterPrompt != null && shots.isNotEmpty()) {
+            ChipButton("整章图生图提示词", selected = false, enabled = chapterSettingsEnabled, onClick = onEditChapterPrompt)
+        }
         val failedShotCountInline = episodeProgressById[selectedEpisodeId]?.failedShots
             ?: shots.count { it.status == ShotStatus.FAILED }
         if (failedShotCountInline > 0) {

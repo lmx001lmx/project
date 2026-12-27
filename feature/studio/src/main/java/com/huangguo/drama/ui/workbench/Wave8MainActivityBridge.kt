@@ -13,9 +13,11 @@ import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.saveShotImageSettings
+import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotImageProfile
 import com.huangguo.drama.data.shotImageProfileId
 import com.huangguo.drama.data.local.ShotImageModel
+import com.huangguo.drama.data.setChapterImagePrompt
 import com.huangguo.drama.data.setChapterShotsLocked
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.remote.ShotRewriteContext
@@ -78,8 +80,10 @@ fun buildStudioWave8Actions(
         models = shotModels,
         load = { shot -> runCatchingCancellable { repo.shotImageProfileId(shot) } },
         select = { shot, id -> repo.selectShotImageProfile(shot, id) },
-        openModelHub = onOpenModelHub
+        openModelHub = onOpenModelHub,
+        selectChapter = repo::selectChapterImageProfile
     ),
+    onSetChapterImagePrompt = repo::setChapterImagePrompt,
     onSaveShotImage = { preview, edited -> repo.saveShotImageSettings(preview, edited) },
     onSetChapterLocked = { episodeId, expectedIds, locked ->
         withContext(Dispatchers.IO) {

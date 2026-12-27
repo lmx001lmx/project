@@ -61,7 +61,9 @@ internal fun ProjectStudioStoryboardTabHost(
     val episodeShots = remember(allShots, selectedEpisodeId) {
         allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex }
     }
-    val estimateInputs = Triple(selectedEpisodeId, episodeShots.size, estimateConfigKey to wave8Actions.shotModels?.models)
+    var modelRevision by remember(selectedEpisodeId) { mutableStateOf(0) }
+    val estimateInputs = Triple(selectedEpisodeId, episodeShots.size,
+        Triple(estimateConfigKey, wave8Actions.shotModels?.models, modelRevision))
     var estimate by remember(estimateInputs) { mutableStateOf<ProductionCostEstimate?>(null) }
     var estimating by remember(estimateInputs) { mutableStateOf(false) }
     LaunchedEffect(estimateInputs, estimating) {
@@ -325,12 +327,23 @@ internal fun ProjectStudioStoryboardTabHost(
             selectedEpisodeId,
         ),
         wave8Actions = wave8Actions.copy(shotModels = wave8Actions.shotModels?.let { models ->
-            models.copy(select = { shot, id ->
-                models.select(shot, id).onSuccess {
-                    estimate = null
-                    estimating = false
+            models.copy(
+                chapterRevision = modelRevision,
+                selectChapter = { episodeId, ids, locked, profileId ->
+                    try {
+                        models.selectChapter(episodeId, ids, locked, profileId)
+                    } finally {
+                        // Shot settings live outside Room. Refresh visible cards and invalidate the estimate.
+                        modelRevision++
+                    }
+                },
+                select = { shot, id ->
+                    models.select(shot, id).onSuccess {
+                        estimate = null
+                        estimating = false
+                    }
                 }
-            })
+            )
         }),
         highlightShotId = highlightShotId,
         onConsumedHighlightShot = onConsumedHighlightShot,

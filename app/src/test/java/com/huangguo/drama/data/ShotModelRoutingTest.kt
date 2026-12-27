@@ -14,10 +14,14 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -42,7 +46,7 @@ class ShotModelRoutingTest {
     private val dao = Proxy.newProxyInstance(DramaDao::class.java.classLoader, arrayOf(DramaDao::class.java)) { _, method, args ->
         when (method.name) {
             "getShot" -> shots[args[0]]?.toEntity()
-            "getEpisodeShots" -> shots.values.map { it.toEntity() }
+            "getEpisodeShots" -> shots.values.filter { it.episodeId == args[0] }.sortedBy { it.shotIndex }.map { it.toEntity() }
             "getProject" -> project.toEntity()
             "getCharacters" -> emptyList<CharacterAssetEntity>()
             "getEpisode" -> null
@@ -141,6 +145,8 @@ class ShotModelRoutingTest {
             var checked = false
             val approved = MediaGenerationPlan(listOf(first), default, shotImages = mapOf("a" to selected)) {
                 assertTrue(repo.selectShotImageProfile(first, "").isFailure)
+                assertTrue(repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "").isFailure)
+                assertTrue(repo.setChapterImagePrompt("ep", shots.keys, emptySet(), "不可覆盖").isFailure)
                 checked = true
             }
             server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}"""))
@@ -173,6 +179,218 @@ class ShotModelRoutingTest {
             assertTrue(repo.generateShotKeyframe("a").exceptionOrNull()?.message.orEmpty().contains("上限"))
             repo.selectShotImageProfile(shot, "").getOrThrow()
             assertEquals(before.settings, repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun studioChapterPromptOnlyReplacesPositiveTextAndRestoresEachShotsOwnPrompt() = runBlocking {
+        MockWebServer().use { server ->
+            val repo = repository(profiles(server))
+            val base = temp.newFile("existing.png").apply { writeBytes(Base64.getDecoder().decode(png)) }
+            shots["a"] = first.copy(keyframeLocalPath = base.absolutePath, status = ShotStatus.COMPLETED)
+            shots["b"] = shots.getValue("b").copy(visualPrompt = "清晨的港口")
+            shots["locked"] = first.copy(id = "locked", shotIndex = 3)
+            shots["other"] = first.copy(id = "other", episodeId = "next")
+            val originals = shots.toMap()
+            val ids = setOf("a", "b", "locked")
+            val locked = setOf("locked")
+            repo.selectShotImageProfile(shots.getValue("a"), "ark").getOrThrow()
+            val a = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.saveShotImageSettings(a, a.settings.copy(prompt = "旧文本", negativePrompt = "旧负向",
+                references = listOf(base.absolutePath), includeAutomatic = true)).getOrThrow()
+            for (id in listOf("b", "locked", "other")) {
+                val preview = repo.previewCompiledShotPrompt("p", id).getOrThrow()
+                repo.saveShotImageSettings(preview, preview.settings.copy(prompt = "原文 $id", negativePrompt = "")).getOrThrow()
+            }
+            repo.batchSetShotsLocked(locked, true)
+            val before = originals.keys.associateWith { repo.previewCompiledShotPrompt("p", it).getOrThrow() }
+            val apply = checkNotNull(buildStudioWave8Actions(repo, { shots.values.toList() }, {}, {}).onSetChapterImagePrompt)
+            val text = "  请保持构图\n  水彩上色  "
+            assertEquals(2, apply("ep", ids, locked, text, before.getValue("a")).getOrThrow())
+            val reopened = repository(AgentModelSlotStore(temp.root, cipher))
+            for ((id, previous) in before) {
+                val saved = reopened.previewCompiledShotPrompt("p", id).getOrThrow()
+                val expected = if (id == "a" || id == "b") previous.settings.copy(prompt = text) else previous.settings
+                assertEquals(expected, saved.settings)
+                assertEquals(expected.prompt, saved.positivePrompt)
+            }
+            assertEquals(2, apply("ep", ids, locked, null, null).getOrThrow())
+            assertNotEquals(before.getValue("a").automaticPrompt, before.getValue("b").automaticPrompt)
+            for ((id, previous) in before) {
+                val current = repo.previewCompiledShotPrompt("p", id).getOrThrow()
+                if (id == "a" || id == "b") {
+                    assertEquals(previous.settings.copy(prompt = null), current.settings)
+                    assertEquals(previous.automaticPrompt, current.positivePrompt)
+                } else assertEquals(previous.settings, current.settings)
+            }
+            assertEquals(originals, shots)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun chapterPromptAndSubsequentShotSaveReachBothMagpieRequestFormatsVerbatim() = runBlocking {
+        MockWebServer().use { server ->
+            val repo = repository(profiles(server))
+            repo.updateProjectStyleControls("p", moodboardUrl = server.url("/style.png").toString())
+            val base = temp.newFile("base.png").apply { writeBytes(Base64.getDecoder().decode(png)) }
+            shots["a"] = first.copy(keyframeLocalPath = base.absolutePath)
+            repo.selectShotImageProfile(shots.getValue("a"), "ark").getOrThrow()
+            val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            val draft = preview.settings.copy(references = listOf(base.absolutePath), negativePrompt = "本镜负向")
+            val text = "  雨夜\n  原样保留空格  "
+            repo.setChapterImagePrompt("ep", shots.keys, emptySet(), text, preview).getOrThrow()
+            val saved = preview.copy(settings = preview.settings.copy(prompt = text))
+            repo.saveShotImageSettings(saved, draft.copy(prompt = text)).getOrThrow()
+            val b = repo.previewCompiledShotPrompt("p", "b").getOrThrow()
+            assertEquals(1, b.automaticReferenceCount)
+            assertEquals(ShotImageSettings(prompt = text), b.settings)
+            assertEquals(0, server.requestCount)
+            repeat(2) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}""")) }
+            val batch = repo.batchGenerateShotKeyframes(listOf("a", "b"))
+            assertEquals(batch.lastError?.stackTraceToString(), 2, batch.successCount)
+            assertEquals(2, server.requestCount)
+            val requests = List(2) { server.takeRequest() }.associateBy { it.path }
+            val multipart = requests.getValue("/ark/v1/images/edits").body.readUtf8()
+            assertEquals(text, multipart.substringAfter("name=\"prompt\"").substringAfter("\r\n\r\n").substringBefore("\r\n--"))
+            assertTrue(multipart.contains("name=\"image\""))
+            assertFalse(multipart.contains("name=\"image[]\""))
+            val json = Json.parseToJsonElement(requests.getValue("/gpt/v1/images/generations").body.readUtf8()).jsonObject
+            assertEquals(text, json.getValue("prompt").jsonPrimitive.content)
+            assertFalse(json.containsKey("image"))
+        }
+    }
+
+    @Test fun chapterPromptRejectsBlankStaleLockedAndBusyEditsWithoutPartialChanges() = runBlocking {
+        MockWebServer().use { server ->
+            val repo = repository(profiles(server))
+            val ids = setOf("a", "b")
+            val source = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.saveShotImageSettings(source, source.settings.copy(prompt = "刚保存")).getOrThrow()
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), "覆盖", source).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), " \n").isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", setOf("a"), emptySet(), null).isFailure)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, setOf("b"), null).isFailure)
+            repo.setChapterShotsLocked("ep", ids, true)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, ids, null).isFailure)
+            repo.setChapterShotsLocked("ep", ids, false)
+            shots["b"] = shots.getValue("b").copy(status = ShotStatus.POLLING)
+            assertTrue(repo.setChapterImagePrompt("ep", ids, emptySet(), null).isFailure)
+            assertEquals("刚保存", repo.previewCompiledShotPrompt("p", "a").getOrThrow().positivePrompt)
+            assertNull(repo.previewCompiledShotPrompt("p", "b").getOrThrow().settings.prompt)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun chapterSelectionThroughStudioPreservesLockedAndOtherChaptersAndSupportsReset() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val repo = repository(slots)
+            val ids = setOf("a", "b", "locked")
+            val locked = setOf("locked")
+            shots["locked"] = first.copy(id = "locked", shotIndex = 3)
+            shots["other"] = first.copy(id = "other", episodeId = "next")
+            repo.selectShotImageProfile(shots.getValue("locked"), "gpt").getOrThrow()
+            repo.batchSetShotsLocked(locked, true)
+            val base = temp.newFile("existing.png").apply { writeBytes(Base64.getDecoder().decode(png)) }
+            val rendered = first.copy(keyframeLocalPath = base.absolutePath, status = ShotStatus.COMPLETED)
+            shots["a"] = rendered
+            shots["b"] = shots.getValue("b").copy(status = ShotStatus.FAILED)
+            val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.saveShotImageSettings(preview, ShotImageSettings("图1 雨夜", "旧负向", listOf(base.absolutePath), false)).getOrThrow()
+            val before = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.selectShotImageProfile(shots.getValue("b"), "gpt").getOrThrow()
+            val actions = checkNotNull(buildStudioWave8Actions(repo, { shots.values.toList() }, {}, {}).shotModels)
+            val message = actions.selectChapter("ep", ids, locked, "ark").getOrThrow()
+            assertTrue(message.contains("2 镜") && message.contains("跳过 1"))
+            val reopened = repository(AgentModelSlotStore(temp.root, cipher))
+            assertEquals(before.settings.copy(profileId = "ark"), reopened.previewCompiledShotPrompt("p", "a").getOrThrow().settings)
+            assertEquals(rendered, shots["a"])
+            assertEquals("ark", reopened.shotImageProfileId(shots.getValue("b")))
+            assertEquals("gpt", reopened.shotImageProfileId(shots.getValue("locked")))
+            assertEquals("", reopened.shotImageProfileId(shots.getValue("other")))
+            assertEquals("gpt", slots.resolveProfile(AgentModelSlot.IMAGE)?.id)
+            assertTrue(repo.saveShotImageSettings(before, before.settings).isFailure)
+            actions.select(shots.getValue("b"), "gpt").getOrThrow()
+            assertEquals("ark", actions.load(rendered).getOrThrow())
+            actions.selectChapter("ep", ids, locked, "").getOrThrow()
+            assertEquals(before.settings, repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings)
+            assertEquals("", actions.load(shots.getValue("b")).getOrThrow())
+            assertEquals("gpt", actions.load(shots.getValue("locked")).getOrThrow())
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun chapterSelectionRejectsStaleFilteredBusyAndUnavailableTargetsBeforeChangingAnyShot() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val repo = repository(slots)
+            val ids = setOf("a", "b")
+            assertTrue(repo.selectChapterImageProfile("ep", setOf("a"), emptySet(), "ark").isFailure)
+            assertTrue(repo.selectChapterImageProfile("ep", ids, setOf("a"), "ark").isFailure)
+            repo.setChapterShotsLocked("ep", ids, true)
+            assertTrue(repo.selectChapterImageProfile("ep", ids, ids, "ark").isFailure)
+            repo.setChapterShotsLocked("ep", ids, false)
+            val b = shots.getValue("b")
+            shots["b"] = b.copy(status = ShotStatus.POLLING)
+            assertTrue(repo.selectChapterImageProfile("ep", ids, emptySet(), "ark").isFailure)
+            shots["b"] = b
+            slots.deleteApiKey("ark-key")
+            assertTrue(repo.selectChapterImageProfile("ep", ids, emptySet(), "ark").isFailure)
+            assertEquals("", repo.shotImageProfileId(first))
+            assertEquals("", repo.shotImageProfileId(b))
+            repo.selectChapterImageProfile("ep", ids, emptySet(), "gpt").getOrThrow()
+            assertEquals("gpt", repo.shotImageProfileId(first))
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun chapterModelIsUsedByBatchAndRetryWithoutDroppingExcessReferences() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val ark = slots.registryState.value.profiles.single { it.id == "ark" }
+            slots.upsertProfile(ark.copy(imageMaxReferenceImages = 0))
+            val repo = repository(slots)
+            val base = temp.newFile("frame.png").apply { writeBytes(Base64.getDecoder().decode(png)) }
+            shots["a"] = first.copy(keyframeLocalPath = base.absolutePath)
+            val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.saveShotImageSettings(preview, ShotImageSettings(references = listOf(base.absolutePath))).getOrThrow()
+            val message = repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").getOrThrow()
+            assertTrue(message.contains("1 镜的手选图超过 0 张"))
+            assertEquals(0, server.requestCount)
+            repeat(2) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}""")) }
+            val batch = repo.batchGenerateShotKeyframes(listOf("a", "b"))
+            assertEquals(1, batch.successCount)
+            assertEquals(1, batch.failureCount)
+            assertEquals(1, server.requestCount)
+            val blocked = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            assertEquals(1, blocked.settings.references.size)
+            assertEquals(0, blocked.referenceLimit)
+            repo.saveShotImageSettings(blocked, blocked.settings.copy(references = emptyList())).getOrThrow()
+            assertEquals(1, repo.batchGenerateShotKeyframes(listOf("a")).successCount)
+            assertEquals(2, server.requestCount)
+            repeat(2) {
+                val request = server.takeRequest()
+                assertEquals("/ark/v1/images/generations", request.path)
+                assertTrue(request.body.readUtf8().contains(ark.modelName))
+            }
+        }
+    }
+
+    @Test fun chapterWriteFailureRestoresPreviouslyChangedShot() = runBlocking {
+        MockWebServer().use { server ->
+            val repo = repository(profiles(server))
+            repo.selectShotImageProfile(first, "gpt").getOrThrow()
+            val projectDir = temp.root.walk().single { it.name == "settings.json" }.parentFile!!.parentFile!!
+            // A regular file in place of the second directory forces its atomic write to fail.
+            val blocker = projectDir.resolve(java.util.UUID.nameUUIDFromBytes("b".toByteArray()).toString())
+            assertTrue(blocker.createNewFile())
+            assertTrue(repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").isFailure)
+            assertEquals("gpt", repo.shotImageProfileId(first))
+            assertTrue(repo.setChapterImagePrompt("ep", shots.keys, emptySet(), "整章").isFailure)
+            assertNull(repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings.prompt)
+            assertTrue(blocker.delete())
+            repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").getOrThrow()
+            assertEquals("ark", repo.shotImageProfileId(first))
             assertEquals(0, server.requestCount)
         }
     }

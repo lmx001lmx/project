@@ -142,9 +142,42 @@ internal fun StoryboardPipelineTab(
         shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
     }
     val chapterLocked = chapterIds.isNotEmpty() && lockedShotIds.containsAll(chapterIds)
-    val chapterLockEnabled = currentEp != null && chapterIds.isNotEmpty() && wave8Actions.onSetChapterLocked != null &&
+    val chapterIdle = currentEp != null && chapterIds.isNotEmpty() &&
         !wave8Busy && !isBatchGenerating && !isReorderingShots && !isRestoringSnapshot && !isBatchReplacing &&
         busyShotActions.none { it.substringAfter(':') in chapterIds }
+    val chapterLockEnabled = chapterIdle && wave8Actions.onSetChapterLocked != null
+    val modelActions = wave8Actions.shotModels
+    val lockedInChapter = chapterIds.intersect(lockedShotIds)
+    val editableCount = chapterIds.size - lockedInChapter.size
+    val chapterSettingsEnabled = chapterIdle && !creatingShot && editableCount > 0 && !isEstimatingCost
+    var showChapterModels by remember(selectedEpisodeId, chapterIds, lockedInChapter) { mutableStateOf(false) }
+    if (showChapterModels && currentEp != null && modelActions != null) {
+        ImageModelPickerDialog(
+            title = "第${currentEp.episodeNumber}章 · 切换生图模型",
+            description = buildString {
+                append("选择后立即应用到本章 $editableCount 个未锁定分镜，包括筛选隐藏的分镜。")
+                if (lockedInChapter.isNotEmpty()) append("跳过 ${lockedInChapter.size} 个已锁定分镜。")
+                append("将覆盖单镜模型设置，保留提示词、参考图和成图，不会自动生图。")
+            },
+            actions = modelActions, enabled = chapterSettingsEnabled,
+            defaultLabel = listOf(projectImageOverride, projectModelOverride).filter { it.isNotBlank() }
+                .distinct().joinToString(" · ").ifBlank { "默认绘图模型" },
+            onDismiss = { showChapterModels = false },
+            onSelect = { modelActions.selectChapter(selectedEpisodeId, chapterIds, lockedInChapter, it) },
+            onSaved = { _, message -> onStatusMessage(message) }
+        )
+    }
+    val setChapterPrompt = wave8Actions.onSetChapterImagePrompt
+    var showChapterPrompt by remember(selectedEpisodeId) { mutableStateOf(false) }
+    if (showChapterPrompt && currentEp != null && setChapterPrompt != null) {
+        ChapterImagePromptDialog(
+            title = "第${currentEp.episodeNumber}章 · 图生图提示词",
+            target = ChapterPromptTarget(selectedEpisodeId, chapterIds, lockedInChapter),
+            enabled = chapterSettingsEnabled, onApply = setChapterPrompt,
+            onDismiss = { showChapterPrompt = false },
+            onSaved = { _, message -> onStatusMessage(message) }
+        )
+    }
     var confirmUnlock by remember(selectedEpisodeId, chapterIds, chapterLocked) { mutableStateOf(false) }
     fun setChapterLocked(locked: Boolean) {
         val update = wave8Actions.onSetChapterLocked ?: return
@@ -338,6 +371,9 @@ internal fun StoryboardPipelineTab(
                         },
                         isInsertingShot = creatingShot,
                         onRetryFailed = onRetryFailed,
+                        chapterSettingsEnabled = chapterSettingsEnabled,
+                        onEditChapterPrompt = if (setChapterPrompt == null) null else ({ showChapterPrompt = true }),
+                        onSelectChapterModel = if (modelActions == null) null else ({ showChapterModels = true }),
                         productionCostEstimate = productionCostEstimate,
                         isEstimatingCost = isEstimatingCost,
                         onEstimateEpisodeCost = onEstimateEpisodeCost,

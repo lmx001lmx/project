@@ -39,9 +39,6 @@ internal fun ShotImageModelRow(
     onSelected: (String) -> Unit, onStatusMessage: (String) -> Unit
 ) {
     var open by remember(shot.id) { mutableStateOf(false) }
-    var saving by remember(shot.id) { mutableStateOf(false) }
-    var error by remember(shot.id) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val current = actions?.models?.firstOrNull { it.id == profileId }
     val default = listOf(defaultProvider, defaultModel).filter { it.isNotBlank() }.distinct().joinToString(" · ")
     val unavailable = readFailed || !profileId.isNullOrEmpty() && current?.configured != true
@@ -53,9 +50,8 @@ internal fun ShotImageModelRow(
         !current.configured -> "${current.name} · 配置不可用"
         else -> "本镜指定 · ${current.description()}"
     }
-    val canSelect = enabled && actions != null && profileId != null && !saving
+    val canSelect = enabled && actions != null && profileId != null
     Row(Modifier.fillMaxWidth().clickable(enabled = canSelect, role = Role.Button) {
-        error = null
         open = true
     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("绘图模型 · $label", Modifier.weight(1f), fontSize = 12.sp,
@@ -65,21 +61,40 @@ internal fun ShotImageModelRow(
     }
     if (!open || actions == null) return
 
+    ImageModelPickerDialog(
+        title = "镜 #${shot.shotIndex} · 切换绘图模型",
+        description = "仅本镜生效，保留提示词、参考图和当前成图。请选择支持生图的配置。",
+        actions = actions, defaultLabel = default, enabled = canSelect, profileId = profileId,
+        warning = label.takeIf { unavailable }, onDismiss = { open = false },
+        onSelect = { actions.select(shot, it) },
+        onSaved = { id, message -> onSelected(id); onStatusMessage(message) }
+    )
+}
+
+@Composable
+internal fun ImageModelPickerDialog(
+    title: String, description: String, actions: ShotModelActions, defaultLabel: String, enabled: Boolean,
+    profileId: String? = null, warning: String? = null, onDismiss: () -> Unit,
+    onSelect: suspend (String) -> Result<String>, onSaved: (String, String) -> Unit
+) {
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val canSelect = enabled && !saving
     fun select(id: String) {
-        if (!canSelect || saving) return
+        if (!enabled || saving) return
         if (id == profileId) {
-            open = false
+            onDismiss()
             return
         }
         saving = true
         error = null
         scope.launch {
             try {
-                actions.select(shot, id).fold(
+                onSelect(id).fold(
                     onSuccess = {
-                        onSelected(id)
-                        open = false
-                        onStatusMessage(it)
+                        onSaved(id, it)
+                        onDismiss()
                     },
                     onFailure = { error = it.message ?: "切换失败，请重试" }
                 )
@@ -88,14 +103,14 @@ internal fun ShotImageModelRow(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!saving) open = false },
-        title = { Text("镜 #${shot.shotIndex} · 切换绘图模型") },
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("仅本镜生效，保留提示词、参考图和当前成图。请选择支持生图的配置。", fontSize = 13.sp)
-                if (unavailable) Text(label, color = HuangguoColors.ErrorInk)
+                Text(description, fontSize = 13.sp)
+                warning?.let { Text(it, color = HuangguoColors.ErrorInk) }
                 error?.let { Text(it, color = HuangguoColors.ErrorInk) }
-                ModelChoice("跟随默认", default, profileId == "", canSelect) { select("") }
+                ModelChoice("跟随默认", defaultLabel, profileId == "", canSelect) { select("") }
                 actions.models.forEach { model ->
                     val details = when {
                         !model.configured -> "请补全配置"
@@ -110,9 +125,9 @@ internal fun ShotImageModelRow(
                 if (actions.models.isEmpty()) Text("请先在模型中心添加绘图模型。", fontSize = 13.sp)
             }
         },
-        confirmButton = { TextButton(enabled = !saving, onClick = { open = false }) { Text("取消") } },
+        confirmButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(if (saving) "保存中…" else "取消") } },
         dismissButton = { TextButton(enabled = !saving, onClick = {
-            open = false
+            onDismiss()
             actions.openModelHub()
         }) { Text("模型中心") } }
     )

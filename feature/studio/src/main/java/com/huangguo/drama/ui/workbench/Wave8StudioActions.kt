@@ -9,8 +9,14 @@ data class ShotModelActions(
     val models: List<ShotImageModel>,
     val load: suspend (StoryboardShot) -> Result<String>,
     val select: suspend (StoryboardShot, String) -> Result<String>,
-    val openModelHub: () -> Unit
+    val openModelHub: () -> Unit,
+    val selectChapter: suspend (episodeId: String, ids: Set<String>, locked: Set<String>, profileId: String) -> Result<String>,
+    val chapterRevision: Int = 0
 )
+
+typealias SetChapterImagePrompt = suspend (
+    episodeId: String, ids: Set<String>, locked: Set<String>, prompt: String?, source: CompiledPromptPreview?
+) -> Result<Int>
 
 data class StudioWave8Actions(
     val onSplitShot: suspend (shotId: String) -> Result<Pair<StoryboardShot, StoryboardShot>> = NOOP_SPLIT_SHOT,
@@ -24,13 +30,14 @@ data class StudioWave8Actions(
     val onSetChapterLocked: (suspend (episodeId: String, expectedIds: Set<String>, locked: Boolean) -> Result<Int>)? = null,
     val onSaveShotImage: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)? = null,
     val shotModels: ShotModelActions? = null,
+    val onSetChapterImagePrompt: SetChapterImagePrompt? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

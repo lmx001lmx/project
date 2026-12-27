@@ -256,11 +256,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     if (expandedPromptShotId == shot.id) {
         val compiled = compiledPromptsByShot[shot.id]
         if (!promptPreviewBusy && compiled != null) {
+            val ids = shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
             ShotImageEditorDialog(
                 preview = compiled,
                 readOnly = shot != compiled.shot || shot.id in lockedShotIds || isBusy || wave8Busy,
                 hasKeyframe = hasKeyframe,
                 onSave = wave8Actions.onSaveShotImage,
+                chapter = ChapterPromptTarget(selectedEpisodeId, ids, ids.intersect(lockedShotIds)),
+                chapterIdle = shot.id in ids && busyShotActions.none { it.substringAfter(':') in ids },
+                onSetChapterPrompt = wave8Actions.onSetChapterImagePrompt,
                 onCopy = { onCopyCompiledPrompt(AnnotatedString(it), "已复制镜 #${shot.shotIndex} 最终提示词") },
                 onDismiss = { onToggleExpandedPrompt(shot.id) },
                 onSaved = { generate ->
