@@ -191,15 +191,24 @@ class MagpieImageTest {
     }
 
     @Test fun jpegFromCdnIsTranscodedBeforePublishingPng() = runTest {
-        val jpeg = File(dir, "cdn.jpg")
-        val input = java.awt.image.BufferedImage(12, 8, java.awt.image.BufferedImage.TYPE_INT_RGB)
-        assertTrue(javax.imageio.ImageIO.write(input, "jpg", jpeg))
+        // A real 12 × 8 JPEG, without a compile-time dependency on java.desktop.
+        val jpeg = Base64.getDecoder().decode(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/" +
+                "2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAwDASIAAhEBAxEB/" +
+                "8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCOALiMf//Z"
+        )
         server.enqueue(MockResponse().setBody("""{"data":[{"url":"${server.url("/cdn.jpg")}"}]}"""))
-        server.enqueue(MockResponse().setBody(Buffer().write(jpeg.readBytes())))
+        server.enqueue(MockResponse().setBody(Buffer().write(jpeg)))
         val output = draw(ark).localFile
         assertEquals("result.png", output.name)
         assertEquals("png", ComicExporter.imageExtension(output))
-        assertEquals(12, javax.imageio.ImageIO.read(output).width)
+        assertTrue(ComicExporter.isDecodableImage(output))
+        // PNG IHDR contains big-endian width and height immediately after the type.
+        java.io.RandomAccessFile(output, "r").use { png ->
+            png.seek(16)
+            assertEquals(12, png.readInt())
+            assertEquals(8, png.readInt())
+        }
         assertEquals(2, server.requestCount)
     }
 
