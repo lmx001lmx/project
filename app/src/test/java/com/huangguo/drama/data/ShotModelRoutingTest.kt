@@ -372,7 +372,7 @@ class ShotModelRoutingTest {
             val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
             repo.saveShotImageSettings(preview, ShotImageSettings(references = listOf(base.absolutePath))).getOrThrow()
             val message = repo.selectChapterImageProfile("ep", shots.keys, emptySet(), "ark").getOrThrow()
-            assertTrue(message.contains("1 镜的手选图超过 0 张"))
+            assertTrue(message.contains("1 个图生图分镜的手选图超过 0 张"))
             assertEquals(0, server.requestCount)
             repeat(2) { server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}""")) }
             val batch = repo.batchGenerateShotKeyframes(listOf("a", "b"))
