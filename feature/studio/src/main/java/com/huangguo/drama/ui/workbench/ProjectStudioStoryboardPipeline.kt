@@ -295,7 +295,7 @@ internal fun StoryboardPipelineTab(
     val sceneGroups = remember(filteredShots, scenes, lockedShotIds) {
         groupShotsByConsecutiveScene(filteredShots, scenes, lockedShotIds)
     }
-    val useSceneGrouping = sceneGroups.size > 1
+    val useSceneGrouping = sceneGroups.size > 1 || filteredShots.size > 12
     var collapsedGroupKeys by remember(selectedEpisodeId) { mutableStateOf<Set<String>>(emptySet()) }
     var lastExpandedGroupKey by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     val activeGroupKey = remember(sceneGroups, lastExpandedGroupKey, highlightedShotId, collapsedGroupKeys) {
@@ -349,7 +349,7 @@ internal fun StoryboardPipelineTab(
             if (selectedEpisodeId.isNotBlank()) headerCount += 1
             if (currentEp != null || selectedEpisodeId.isNotBlank()) headerCount += 1
 
-            val offsetInList = if (effectiveGroups.size > 1) {
+            val offsetInList = if (effectiveGroups.size > 1 || effectiveShots.size > 12) {
                 var offset = 1 // SceneGroupToolbar
                 for (i in 0 until groupIndex) {
                     val g = effectiveGroups[i]

@@ -65,25 +65,29 @@ internal fun groupShotsByConsecutiveScene(
         while (runEnd < shots.size && shots[runEnd].sceneId.trim() == currentSceneId) {
             runEnd++
         }
-        val slice = shots.subList(runStart, runEnd)
+        val runSlice = shots.subList(runStart, runEnd)
         val sceneName = when {
             currentSceneId.isEmpty() -> "未指定场景"
             else -> sceneNamesById[currentSceneId]?.takeIf { it.isNotEmpty() } ?: "未知场景"
         }
-        val runIndex = groups.size
-        groups.add(
-            ShotSceneGroup(
-                key = "scene_group_${runIndex}_${currentSceneId.ifEmpty { "none" }}_${slice.first().id}",
-                sceneId = currentSceneId,
-                sceneName = sceneName,
-                shots = slice,
-                startShotIndex = slice.first().shotIndex,
-                endShotIndex = slice.last().shotIndex,
-                completedCount = slice.count { it.status == ShotStatus.COMPLETED },
-                failedCount = slice.count { it.status == ShotStatus.FAILED },
-                lockedCount = slice.count { it.id in lockedShotIds }
+        val segments = if (runSlice.size > 20) runSlice.chunked(15) else listOf(runSlice)
+        segments.forEachIndexed { segIdx, slice ->
+            val runIndex = groups.size
+            val segmentLabel = if (segments.size > 1) "$sceneName · 第${segIdx + 1}段" else sceneName
+            groups.add(
+                ShotSceneGroup(
+                    key = "scene_group_${runIndex}_${currentSceneId.ifEmpty { "none" }}_${slice.first().id}",
+                    sceneId = currentSceneId,
+                    sceneName = segmentLabel,
+                    shots = slice,
+                    startShotIndex = slice.first().shotIndex,
+                    endShotIndex = slice.last().shotIndex,
+                    completedCount = slice.count { it.status == ShotStatus.COMPLETED },
+                    failedCount = slice.count { it.status == ShotStatus.FAILED },
+                    lockedCount = slice.count { it.id in lockedShotIds }
+                )
             )
-        )
+        }
         runStart = runEnd
     }
     return groups
