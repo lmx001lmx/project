@@ -77,6 +77,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     onPreviewShot: (shotId: String, shotNumber: Int, imagePath: String) -> Unit,
     onGenerateKeyframe: (String) -> Unit,
     onEditShot: (StoryboardShot) -> Unit,
+    onPickLocalImage: ((StoryboardShot) -> Unit)? = null,
     onDeleteShot: (String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
     onStatusMessage: (String) -> Unit,
@@ -96,6 +97,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 selected = wave8Selection.isSelected(shot.id)
             ) {
                 onToggleWave8SelectShot(shot.id)
+            }
+        }
+        if (onPickLocalImage != null) {
+            ChipButton(
+                label = if (hasKeyframe) "换本地图" else "加本地图",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && shot.id !in lockedShotIds
+            ) {
+                onPickLocalImage(shot)
             }
         }
         ChipButton(

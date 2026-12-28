@@ -1,5 +1,8 @@
 package com.huangguo.drama.ui.workbench
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.BatchReplaceFieldScope
@@ -42,6 +46,7 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -279,6 +284,39 @@ internal fun StoryboardPipelineTab(
     var reviewNoteTagDraft by remember(selectedEpisodeId) { mutableStateOf(ReviewIssueTag.entries.first()) }
     var reviewNoteCommentDraft by remember(selectedEpisodeId) { mutableStateOf("") }
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    var pendingLocalImageShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
+    val shotLocalImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val target = pendingLocalImageShot
+        pendingLocalImageShot = null
+        if (uri != null && target != null) {
+            scope.launch {
+                try {
+                    val copied = persistStudioMedia(context, uri, "picked_frame_", ".jpg", StudioMediaLimit.IMAGE)
+                    val updated = target.copy(
+                        keyframeLocalPath = copied.absolutePath,
+                        status = ShotStatus.COMPLETED,
+                        progressPercent = 100,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    if (onSaveEditedShot != null) {
+                        onSaveEditedShot(target, updated).fold(
+                            onSuccess = { onStatusMessage("镜 #${target.shotIndex} 已添加本地图片") },
+                            onFailure = { onStatusMessage("镜 #${target.shotIndex} 保存本地图片失败：${it.message ?: "未知错误"}") }
+                        )
+                    } else {
+                        onSaveShot(updated)
+                        onStatusMessage("镜 #${target.shotIndex} 已添加本地图片")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatusMessage("读取本地图片失败：${e.message ?: "未知错误"}")
+                }
+            }
+        }
+    }
 
     val unresolvedReviewShotIds = remember(episodeReviewNotes) {
         episodeReviewNotes.filter { !it.resolved }.map { it.shotId }.toSet()
@@ -705,6 +743,12 @@ internal fun StoryboardPipelineTab(
                     wave8Actions = wave8Actions,
                     onDeleteShot = onDeleteShot,
                     onEditShot = { newShotId = null; editingShot = it },
+                    onPickLocalImage = { targetShot ->
+                        pendingLocalImageShot = targetShot
+                        shotLocalImagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     onGenerateKeyframe = onGenerateKeyframe,
                     onReorderShot = onReorderShot,
                     onToggleShotLocked = onToggleShotLocked,

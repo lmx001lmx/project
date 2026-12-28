@@ -57,6 +57,7 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -182,7 +183,7 @@ internal fun EditShotDialog(
                 OutlinedTextField(value = narration, onValueChange = { narration = it }, label = { Text("旁白 (Narration)") }, minLines = 2, maxLines = 4, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChipButton(
-                        label = if (isUploadingImage) "上传中..." else "从相册选首帧图并上传",
+                        label = if (isUploadingImage) "处理中..." else if (keyframeLocalPath.isNotBlank()) "更换本地图片" else "添加本地图片",
                         selected = false,
                         enabled = !isUploadingImage
                     ) {
@@ -241,12 +242,16 @@ internal fun EditShotDialog(
                         return@TextButton
                     }
                     localError = null
+                    val hasNewLocalImage = keyframeLocalPath.isNotBlank() && keyframeLocalPath != shot.keyframeLocalPath
                     onSave(
                         shot.copy(
                             visualPrompt = visualPrompt,
                             dialogue = dialogue,
                             narration = narration,
                             keyframeLocalPath = keyframeLocalPath,
+                            status = if (hasNewLocalImage) ShotStatus.COMPLETED else shot.status,
+                            progressPercent = if (hasNewLocalImage) 100 else shot.progressPercent,
+                            errorMessage = if (hasNewLocalImage) "" else shot.errorMessage,
                             sceneId = selectedSceneId,
                             scale = scale,
                             characterIds = selectedCharIds.toList()
