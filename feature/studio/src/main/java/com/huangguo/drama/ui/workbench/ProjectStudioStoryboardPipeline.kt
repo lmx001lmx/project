@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.BatchReplaceFieldScope
 import com.huangguo.drama.data.BatchReplacePreview
+import com.huangguo.drama.data.ChapterOpeningContinuityChoice
 import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.EpisodeContinuityV2Bundle
 import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
@@ -140,6 +142,16 @@ internal fun StoryboardPipelineTab(
     var wave8Selection by remember(selectedEpisodeId) { mutableStateOf(Wave8StoryboardSelectionState()) }
     var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val continuityV2 = wave8Actions.continuityV2
+    var continuityV2Revision by remember(project.id, selectedEpisodeId) { mutableStateOf(0) }
+    var episodeContinuityV2 by remember(project.id, selectedEpisodeId) { mutableStateOf<EpisodeContinuityV2Bundle?>(null) }
+    LaunchedEffect(project.id, selectedEpisodeId, continuityV2?.revision, continuityV2Revision, shots.size) {
+        val loader = continuityV2?.loadEpisodeBundle ?: return@LaunchedEffect
+        if (project.id.isBlank() || selectedEpisodeId.isBlank()) return@LaunchedEffect
+        loader(project.id, selectedEpisodeId).onSuccess { bundle ->
+            episodeContinuityV2 = bundle
+        }
+    }
     val chapterIds = remember(shots, selectedEpisodeId) {
         shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
     }
@@ -421,6 +433,37 @@ internal fun StoryboardPipelineTab(
                         onAddContinuityState = onAddContinuityState,
                         onAddContinuityStateWithEndEpisode = onAddContinuityStateWithEndEpisode,
                         onToggleContinuityStateActive = onToggleContinuityStateActive,
+                        previousEpisodeEndStates = episodeContinuityV2?.previousEpisodeEndStates.orEmpty(),
+                        onApplyOpeningChoice = continuityV2?.takeIf { currentEp != null }?.let { actions ->
+                            { choice: ChapterOpeningContinuityChoice ->
+                                scope.launch {
+                                    actions.onApplyOpeningChoice(project.id, selectedEpisodeId, choice).fold(
+                                        onSuccess = { msg ->
+                                            continuityV2Revision++
+                                            onStatusMessage(msg)
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage(err.message ?: "应用章首承接策略失败")
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onSolidifyArcBaseline = continuityV2?.takeIf { currentEp != null && episodeContinuityV2?.hasV2Snapshot == true }?.let { actions ->
+                            { label: String ->
+                                scope.launch {
+                                    actions.onSolidifyBaseline(project.id, selectedEpisodeId, label).fold(
+                                        onSuccess = { cp ->
+                                            continuityV2Revision++
+                                            onStatusMessage("已固化基线「${cp.label}」，自第 ${cp.effectiveFromEpisode} 话起生效")
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage(err.message ?: "固化阶段基线失败")
+                                        }
+                                    )
+                                }
+                            }
+                        },
                         onDeleteContinuityState = onDeleteContinuityState,
                         onAutoExtractContinuity = onAutoExtractContinuity,
                         onCompactContinuity = onCompactContinuity,
@@ -527,7 +570,23 @@ internal fun StoryboardPipelineTab(
                         onStatusMessage(msg)
                     },
                     onStatusMessage = onStatusMessage,
-                    scope = scope
+                    scope = scope,
+                    resolvedContinuity = episodeContinuityV2?.resolvedByShotIndex?.get(shot.shotIndex),
+                    onApplyContinuityOverride = continuityV2?.let { actions ->
+                        { override ->
+                            scope.launch {
+                                actions.onApplyOverride(override).fold(
+                                    onSuccess = {
+                                        continuityV2Revision++
+                                        onStatusMessage("已更新镜 #${override.shotIndex} 连续性覆盖")
+                                    },
+                                    onFailure = { err ->
+                                        onStatusMessage(err.message ?: "更新连续性覆盖失败")
+                                    }
+                                )
+                            }
+                        }
+                    }
                 )
             }
         }

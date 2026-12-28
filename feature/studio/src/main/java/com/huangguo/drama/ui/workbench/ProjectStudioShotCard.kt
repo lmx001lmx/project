@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +42,14 @@ import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.domain.model.PersistenceScope
+import com.huangguo.drama.domain.model.ResolvedShotContinuity
+import com.huangguo.drama.domain.model.ReviewStatus
+import com.huangguo.drama.domain.model.ShotContinuityOverride
+import com.huangguo.drama.domain.model.ShotOverrideAction
+import com.huangguo.drama.domain.model.ShotPriorityTier
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StateProvenanceKind
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -46,6 +57,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,7 +100,9 @@ internal fun StoryboardShotCard(
     onStatusMessage: (String) -> Unit,
     scope: CoroutineScope,
     projectImageOverride: String = "",
-    projectModelOverride: String = ""
+    projectModelOverride: String = "",
+    resolvedContinuity: ResolvedShotContinuity? = null,
+    onApplyContinuityOverride: ((ShotContinuityOverride) -> Unit)? = null
 ) {
     val modelActions = wave8Actions.shotModels
     var profileId by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
@@ -205,6 +219,18 @@ internal fun StoryboardShotCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (resolvedContinuity?.shotPriorityTier == ShotPriorityTier.KEY_SHOT) {
+                    Text(
+                        text = "核心镜",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HuangguoColors.AccentSoftBg)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
             }
             Row(
                 modifier = Modifier.testTag("shot_order_${shot.id}"),
@@ -248,6 +274,119 @@ internal fun StoryboardShotCard(
                     color = HuangguoColors.MangoGold,
                     fontSize = 10.sp
                 )
+            }
+        }
+
+        // Continuity V2 State Chips with Provenance Badge & Per-Shot Override Menu
+        val v2States = resolvedContinuity?.activeStates.orEmpty()
+        if (v2States.isNotEmpty() && resolvedContinuity != null) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                v2States.forEach { state ->
+                    var menuExpanded by remember(shot.id, state.slotKey) { mutableStateOf(false) }
+                    val isPinned = state.provenance.kind == StateProvenanceKind.SHOT_OVERRIDE_PIN ||
+                        state.provenance.kind == StateProvenanceKind.LEGACY_MANUAL_ENTRY
+                    val isPending = state.reviewStatus == ReviewStatus.PENDING_REVIEW
+                    val badge = state.provenance.badgeLabel.ifBlank {
+                        when (state.provenance.kind) {
+                            StateProvenanceKind.SHOT_OVERRIDE_PIN,
+                            StateProvenanceKind.LEGACY_MANUAL_ENTRY -> "手动锁"
+                            StateProvenanceKind.CURRENT_EPISODE_EVENT ->
+                                state.provenance.sourceShotIndex?.let { "第${it}镜触发" } ?: "本话触发"
+                            StateProvenanceKind.INHERITED_PREV_EPISODE ->
+                                "承接第${state.provenance.sourceEpisodeNumber}话"
+                            StateProvenanceKind.ARC_BASELINE ->
+                                "第${state.provenance.sourceEpisodeNumber}话基线"
+                        }
+                    }
+                    val chipText = buildString {
+                        if (state.subjectName.isNotBlank() && state.subjectId != "GLOBAL") {
+                            append(state.subjectName)
+                            append("·")
+                        }
+                        append(state.visualTag.ifBlank { state.category.name })
+                        append(" [")
+                        append(badge)
+                        if (isPending) append("·待确认")
+                        append("]")
+                    }
+                    Box {
+                        ChipButton(
+                            label = chipText,
+                            selected = isPinned,
+                            enabled = onApplyContinuityOverride != null && !isBusy && !isShotLocked
+                        ) {
+                            menuExpanded = true
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("仅本镜忽略") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onApplyContinuityOverride?.invoke(
+                                        ShotContinuityOverride(
+                                            id = "ov_${shot.id}_${state.slotKey.hashCode().toUInt().toString(16)}_sup",
+                                            projectId = shot.projectId,
+                                            episodeId = shot.episodeId,
+                                            episodeNumber = resolvedContinuity.episodeNumber,
+                                            shotIndex = shot.shotIndex,
+                                            slotKey = state.slotKey,
+                                            action = ShotOverrideAction.SUPPRESS_THIS_SHOT
+                                        )
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("从此镜解除") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onApplyContinuityOverride?.invoke(
+                                        ShotContinuityOverride(
+                                            id = "ov_${shot.id}_${state.slotKey.hashCode().toUInt().toString(16)}_clr",
+                                            projectId = shot.projectId,
+                                            episodeId = shot.episodeId,
+                                            episodeNumber = resolvedContinuity.episodeNumber,
+                                            shotIndex = shot.shotIndex,
+                                            slotKey = state.slotKey,
+                                            action = ShotOverrideAction.CLEAR_FROM_THIS_SHOT
+                                        )
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("锁定此状态") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onApplyContinuityOverride?.invoke(
+                                        ShotContinuityOverride(
+                                            id = "ov_${shot.id}_${state.slotKey.hashCode().toUInt().toString(16)}_pin_${UUID.randomUUID().toString().take(4)}",
+                                            projectId = shot.projectId,
+                                            episodeId = shot.episodeId,
+                                            episodeNumber = resolvedContinuity.episodeNumber,
+                                            shotIndex = shot.shotIndex,
+                                            slotKey = state.slotKey,
+                                            action = ShotOverrideAction.PIN_FROM_THIS_SHOT,
+                                            pinnedCategory = state.category,
+                                            pinnedSubjectId = state.subjectId,
+                                            pinnedSubjectName = state.subjectName,
+                                            pinnedSlotSuffix = state.slotSuffix,
+                                            pinnedVisualTag = state.visualTag,
+                                            pinnedNumericTier = state.numericTier,
+                                            pinnedVariantId = state.variantId,
+                                            pinnedScope = PersistenceScope.ARC
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -38,6 +38,34 @@ object ComicRepair {
         return parts.filter(String::isNotBlank).distinct().joinToString("。")
     }
 
+    private val GLOBAL_FAILURE_KEYWORDS = Regex(
+        "图片路径为空|图片文件不存在|无法解码|占位图|大面积死黑|过曝泛白|亮度跳变|反差跳变"
+    )
+
+    /** 仅当失败属于 1~3 项局部穿帮（文字/服化道/手部/肢体/背景细节）时路由至局部重绘，保留构图与 180° 轴线。 */
+    fun isLocalizedDefect(report: ComicPanelQualityReport): Boolean {
+        if (report.passed || report.status == ComicQualityStatus.VISION_ERROR || report.status == ComicQualityStatus.NOT_CHECKED) {
+            return false
+        }
+        if (report.issues.size > 3) return false
+        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase()
+        if (diagnosis.isBlank() || GLOBAL_FAILURE_KEYWORDS.containsMatchIn(diagnosis)) return false
+        if (Rule.STYLE.keywords.containsMatchIn(diagnosis)) return false
+        return Rule.TEXT.keywords.containsMatchIn(diagnosis) ||
+            Rule.IDENTITY.keywords.containsMatchIn(diagnosis) ||
+            Rule.ARMS.keywords.containsMatchIn(diagnosis) ||
+            Rule.HANDS.keywords.containsMatchIn(diagnosis) ||
+            Rule.BODY.keywords.containsMatchIn(diagnosis) ||
+            Rule.SCENE.keywords.containsMatchIn(diagnosis)
+    }
+
+    /** 生成用于 `ComicRegionEditElement` 的局部修补指令，明确要求保持构图、表情与 180° 轴线。 */
+    fun localizedRegionEditInstruction(panel: ComicPanel, report: ComicPanelQualityReport): String {
+        val base = prompt(panel, report)
+        val preserveClause = "保持原有构图、人物表情、动作姿态与180°轴线不变，仅局部修正上述穿帮细节"
+        return if (preserveClause in base) base else "$base。$preserveClause"
+    }
+
     // 固定的画面约束随分格保存，恢复任务和重算请求摘要时能得到相同的负向词。
     internal fun negatives(panel: ComicPanel): List<String> = Rule.entries
         .filter { it.positive in panel.visualPrompt }.map { it.negative }

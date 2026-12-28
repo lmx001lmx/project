@@ -1,11 +1,24 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.ChapterOpeningContinuityChoice
 import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.EpisodeContinuityV2Bundle
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.local.ShotImageModel
+import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
+import com.huangguo.drama.domain.model.ShotContinuityOverride
 import com.huangguo.drama.domain.model.StoryboardShot
+
+data class ContinuityV2UiActions(
+    val revision: Int = 0,
+    val loadEpisodeBundle: suspend (projectId: String, episodeId: String) -> Result<EpisodeContinuityV2Bundle>,
+    val onApplyOverride: suspend (ShotContinuityOverride) -> Result<Unit>,
+    val onRemoveOverride: suspend (projectId: String, overrideId: String) -> Result<Unit>,
+    val onApplyOpeningChoice: suspend (projectId: String, episodeId: String, ChapterOpeningContinuityChoice) -> Result<String>,
+    val onSolidifyBaseline: suspend (projectId: String, episodeId: String, String) -> Result<ArcBaselineCheckpoint>
+)
 
 data class ShotModelActions(
     val models: List<ShotImageModel>,
@@ -37,13 +50,14 @@ data class StudioWave8Actions(
     val onSaveShotImage: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)? = null,
     val shotModels: ShotModelActions? = null,
     val onSetChapterImagePrompt: SetChapterImagePrompt? = null,
+    val continuityV2: ContinuityV2UiActions? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

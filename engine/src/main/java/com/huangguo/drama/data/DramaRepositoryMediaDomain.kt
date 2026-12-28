@@ -67,6 +67,23 @@ internal suspend fun DramaRepository.prepareShotImage(
         scene = scene
     )
     val episodeNumber = dao.getEpisode(shot.episodeId)?.episodeNumber ?: 1
+    val v2Pair = runCatching {
+        val summariesById = dao.getEpisodeSummaries(project.id).associateBy({ it.id }, { it.episodeNumber })
+        val shotsByEp = dao.getProjectShots(project.id)
+            .map { it.toDomain() }
+            .groupBy { summariesById[it.episodeId] ?: 0 }
+            .filterKeys { it in 1..episodeNumber }
+            .mapValues { (epNo, list) ->
+                list.sortedBy { it.shotIndex }.map { s ->
+                    FoldShotMeta(s.episodeId, epNo, s.shotIndex, s.characterIds, s.sceneId)
+                }
+            }
+        foldContinuityV2ForProject(project.id, effectiveProject.genre, episodeNumber, shotsByEp, chars)
+    }.getOrNull()
+    val v2Snapshot = v2Pair?.first
+    val resolvedContinuity = v2Pair?.second?.get(episodeNumber, shot.shotIndex)
+    val v2ColorScript = v2Snapshot?.colorScripts?.firstOrNull { it.id == resolvedContinuity?.colorScriptId }
+    val v2CharProfiles = v2Snapshot?.characterProfiles?.associateBy { it.characterId }.orEmpty()
     val resolvedVariantsByCharId = run {
         val variantStore = CharacterVariantStore(sidecarRootDir)
         shot.characterIds.mapNotNull { charId ->
@@ -86,7 +103,12 @@ internal suspend fun DramaRepository.prepareShotImage(
         turnaroundCharacterIds = turnaroundCharacterIds,
         continuityDirectives = continuityDirectives,
         resolvedCharacterVariants = resolvedVariantsByCharId,
-        customNegativePrompt = glossary.customNegativePrompt
+        customNegativePrompt = glossary.customNegativePrompt,
+        resolvedContinuity = resolvedContinuity,
+        characterProfiles = v2CharProfiles,
+        visualStandards = v2Snapshot?.visualStandards,
+        colorScript = v2ColorScript,
+        isImageToImage = settings.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -96,6 +118,14 @@ internal suspend fun DramaRepository.prepareShotImage(
         val file = local?.let { resolveExistingLocalFile(it) }
         return if (imgCfg.usesLocalAssetUpload() && file != null) file.absolutePath
             else remote?.trim()?.takeIf(String::isNotEmpty) ?: file?.absolutePath ?: local?.trim()?.takeIf(String::isNotEmpty)
+    }
+    // 优先挂接银行空镜 / 高频场景多机位预设 / 无缝衔接上章尾锚点图
+    resolvedContinuity?.recommendedAnchorImagePath?.trim()?.takeIf { it.isNotEmpty() }?.let { anchor ->
+        if (anchor.startsWith("https://", true) || anchor.startsWith("http://", true)) {
+            include(anchor)
+        } else {
+            resolveExistingLocalFile(anchor)?.absolutePath?.let { include(it) }
+        }
     }
     for (ch in chars.filter { it.id in shot.characterIds }) {
         val variant = resolvedVariantsByCharId[ch.id]

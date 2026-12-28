@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ChapterOpeningContinuityChoice
+import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -88,7 +90,10 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     onStatusMessage: (String) -> Unit,
     scope: CoroutineScope,
     onAddContinuityStateWithEndEpisode: ((ContinuityCategoryUi, String, String, Int?) -> Unit)? = null,
-    onToggleContinuityStateActive: ((String, Boolean) -> Unit)? = null
+    onToggleContinuityStateActive: ((String, Boolean) -> Unit)? = null,
+    previousEpisodeEndStates: List<ActiveContinuityState> = emptyList(),
+    onApplyOpeningChoice: ((ChapterOpeningContinuityChoice) -> Unit)? = null,
+    onSolidifyArcBaseline: ((label: String) -> Unit)? = null
 ) {
     val hiddenToolsCount = remember(currentEp, shots.isNotEmpty()) {
         var count = 0
@@ -277,7 +282,10 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                     onDeleteState = onDeleteContinuityState,
                     onAutoExtractFromChapter = onAutoExtractContinuity,
                     onCompactRedundant = onCompactContinuity,
-                    onClearAuto = onClearAutoContinuity
+                    onClearAuto = onClearAutoContinuity,
+                    previousEpisodeEndStates = previousEpisodeEndStates,
+                    onApplyOpeningChoice = onApplyOpeningChoice,
+                    onSolidifyArcBaseline = onSolidifyArcBaseline
                 )
 
                 PromptPresetLibraryPanel(

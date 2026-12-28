@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ChapterOpeningContinuityChoice
+import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -65,6 +67,9 @@ fun ContinuityTrackerPanel(
     onToggleStateActive: ((stateId: String, nextActive: Boolean) -> Unit)? = null,
     onCompactRedundant: (() -> Unit)? = null,
     onClearAuto: (() -> Unit)? = null,
+    previousEpisodeEndStates: List<ActiveContinuityState> = emptyList(),
+    onApplyOpeningChoice: ((ChapterOpeningContinuityChoice) -> Unit)? = null,
+    onSolidifyArcBaseline: ((label: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
@@ -140,6 +145,73 @@ fun ContinuityTrackerPanel(
         contentTestTag = Wave3TestTags.CONTINUITY_CONTENT,
         modifier = modifier
     ) {
+        if (onApplyOpeningChoice != null && previousEpisodeEndStates.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.AccentSoftBg)
+                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "章首承接上一章（待承接 ${previousEpisodeEndStates.size} 项）",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChapterOpeningContinuityChoice.entries.forEach { choice ->
+                        OutlinedButton(
+                            onClick = { onApplyOpeningChoice(choice) },
+                            enabled = !isExtracting,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = HuangguoColors.SurfaceCard,
+                                contentColor = HuangguoColors.TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(text = choice.label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (onSolidifyArcBaseline != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(
+                    onClick = { onSolidifyArcBaseline("第${safeEpisodeIndex}话末固化基线") },
+                    enabled = !isExtracting,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = HuangguoColors.SurfaceCard,
+                        contentColor = HuangguoColors.TextPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "固化为新阶段基线（Season Rebase）",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         if (effectiveWarningCount > 0 && warningSummary.isNotBlank()) {
             Row(
                 modifier = Modifier

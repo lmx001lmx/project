@@ -107,8 +107,10 @@ class ComicQualityGate(
     private val effectivePassThreshold: Int = passThreshold.coerceIn(0, 100)
 
     fun reviewDigest(panel: ComicPanel, style: ComicArtStyle, vision: AgentModelProfile?, key: String,
-                     references: List<ComicImageBinding> = emptyList()): String {
-        val digest = comicRequestDigest(effectivePassThreshold.toString(), buildExpectedDescription(panel, style),
+                     references: List<ComicImageBinding> = emptyList(),
+                     hardAnchors: List<String> = emptyList()): String {
+        val cleanedAnchors = normalizeHardAnchors(hardAnchors)
+        val digest = comicRequestDigest(effectivePassThreshold.toString(), buildExpectedDescription(panel, style, hardAnchors = cleanedAnchors),
             vision?.providerKind?.name, vision?.baseUrl, vision?.modelName, vision?.maxTokens?.toString(),
             (llmBackend != null && vision != null && (!vision.requiresApiKey || key.isNotBlank())).toString())
         // Keep previous review checkpoints valid when no thinking parameter is sent.
@@ -141,7 +143,8 @@ class ComicQualityGate(
         references: List<ComicImageBinding> = emptyList(),
         chapterPostProcess: ComicTonePostProcess? = null,
         fullPage: Boolean = false,
-        previousMetrics: ComicLocalStyleMetrics? = null
+        previousMetrics: ComicLocalStyleMetrics? = null,
+        hardAnchors: List<String> = emptyList()
     ): ComicPanelQualityReport {
         currentCoroutineContext().ensureActive()
         val localFailure = runLocalHardCheck(panel)
@@ -178,7 +181,7 @@ class ComicQualityGate(
 
         val comparison = references.reviewReferences(cleanPath)
         val expectedDescription = buildString {
-            append(buildExpectedDescription(panel, artStyle, comparison.any { it.kind == ComicReferenceKind.STYLE }))
+            append(buildExpectedDescription(panel, artStyle, comparison.any { it.kind == ComicReferenceKind.STYLE }, hardAnchors = hardAnchors))
             if (comparison.isNotEmpty()) {
                 appendLine()
                 appendLine("只给第1张待检底图打分。后面的图仅用于对照，忽略参考图自身的文字、水印和排版。")
@@ -309,10 +312,14 @@ class ComicQualityGate(
         return null
     }
 
+    private fun normalizeHardAnchors(raw: List<String>): List<String> =
+        raw.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_PD_HARD_ANCHORS)
+
     private fun buildExpectedDescription(
         panel: ComicPanel,
         artStyle: ComicArtStyle,
-        hasStyleImage: Boolean = false
+        hasStyleImage: Boolean = false,
+        hardAnchors: List<String> = emptyList()
     ): String {
         val characters = panel.characterNames
             .map { it.trim() }
@@ -343,6 +350,11 @@ class ComicQualityGate(
             }
             if (camera.isNotEmpty()) {
                 append("；镜头：$camera")
+            }
+            val cleanedAnchors = normalizeHardAnchors(hardAnchors)
+            if (cleanedAnchors.isNotEmpty()) {
+                append("；PD速扫硬锚点（仅重点核验这${cleanedAnchors.size}项高显著状态）：")
+                append(cleanedAnchors.joinToString("、"))
             }
             append("；预期画面描述：$visual。")
             append("重点核查：严禁出现乱码文字/AI手绘气泡/多余肢体/水印，确保角色外貌与服饰一致、画风统一且构图干净。")
@@ -440,6 +452,7 @@ class ComicQualityGate(
     companion object {
         const val DEFAULT_PASS_THRESHOLD: Int = 72
         const val LOCAL_FALLBACK_SCORE: Int = 80
+        const val MAX_PD_HARD_ANCHORS: Int = 3
 
         fun measureLocalStyleMetrics(
             file: File,

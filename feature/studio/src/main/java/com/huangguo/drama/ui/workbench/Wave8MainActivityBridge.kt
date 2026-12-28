@@ -9,16 +9,21 @@ import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.applyChapterOpeningContinuityChoice
+import com.huangguo.drama.data.applyShotContinuityOverride
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.chapterImageModes
+import com.huangguo.drama.data.loadEpisodeContinuityV2
+import com.huangguo.drama.data.removeShotContinuityOverride
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotImageMode
 import com.huangguo.drama.data.selectShotImageProfile
 import com.huangguo.drama.data.shotImageProfileId
 import com.huangguo.drama.data.shotImageSummary
+import com.huangguo.drama.data.solidifyArcBaselineFromEpisode
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.data.setChapterImagePrompt
 import com.huangguo.drama.data.setChapterShotsLocked
@@ -104,6 +109,19 @@ fun buildStudioWave8Actions(
     onOpenGlobalSearch = onOpenGlobalSearch,
     onOpenSingleShotRewrite = onOpenSingleShotRewrite,
     onOpenProjectModelRouting = onOpenProjectModelRouting,
+    continuityV2 = ContinuityV2UiActions(
+        loadEpisodeBundle = { projectId, episodeId ->
+            runCatchingCancellable { repo.loadEpisodeContinuityV2(projectId, episodeId) }
+        },
+        onApplyOverride = { override -> repo.applyShotContinuityOverride(override) },
+        onRemoveOverride = { projectId, overrideId -> repo.removeShotContinuityOverride(projectId, overrideId) },
+        onApplyOpeningChoice = { projectId, episodeId, choice ->
+            repo.applyChapterOpeningContinuityChoice(projectId, episodeId, choice)
+        },
+        onSolidifyBaseline = { projectId, episodeId, label ->
+            repo.solidifyArcBaselineFromEpisode(projectId, episodeId, label)
+        }
+    ),
 )
 
 /**

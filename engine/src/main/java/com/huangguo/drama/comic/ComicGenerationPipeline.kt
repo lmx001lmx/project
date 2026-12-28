@@ -1464,7 +1464,12 @@ class ComicGenerationPipeline(
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
         val reviewFiles = mutableMapOf<String, File>()
-        suspend fun draw(panel: ComicPanel, redraw: Boolean): ComicPanel {
+        suspend fun draw(
+            panel: ComicPanel,
+            redraw: Boolean,
+            regionEditOverride: ComicRegionEditElement? = null
+        ): ComicPanel {
+            val activeRegionEdit = regionEditOverride ?: regionEdit
             val input = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
             val requestDigest = withContext(Dispatchers.IO) {
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
@@ -1477,8 +1482,8 @@ class ComicGenerationPipeline(
                     input.drawnStyle?.styleWeight?.toString().orEmpty(),
                     panel.revision.toString(), panel.seed?.toString(), referenceRequestKey(referenceDigests, bindings, config),
                     config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
-                    regionEdit?.instruction, regionEdit?.regionSummary,
-                    regionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
+                    activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
+                    activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
             }
             val manifest = withComicCheckpoint("漫画重绘") {
                 File(comicStore.candidateResumeDir(projectId, chapter.id, panel.id), "draws/$requestDigest/manifest.json")
@@ -1492,9 +1497,9 @@ class ComicGenerationPipeline(
                 withContext(Dispatchers.IO) {
                     withComicCheckpoint("漫画重绘") { cached.file.copyTo(target) }
                 }
-                if (regionEdit != null) {
-                    regionEdit.report = cached.regionReport
-                    finishPipelineRegionComposite(target, regionEdit)
+                if (activeRegionEdit != null) {
+                    activeRegionEdit.report = cached.regionReport
+                    finishPipelineRegionComposite(target, activeRegionEdit)
                 }
                 reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
                 return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
@@ -1510,7 +1515,7 @@ class ComicGenerationPipeline(
                 val prefix = listOf(projectId, chapter.id, panel.id).joinToString("_") { sanitizeFileToken(it).take(24) }
                 val target = File(dir, "${prefix}_${task.id}_${UUID.randomUUID()}.png")
                 try {
-                    regionEdit?.report = null
+                    activeRegionEdit?.report = null
                     val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
                         ?: when (config.providerType) {
                             ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
@@ -1523,7 +1528,7 @@ class ComicGenerationPipeline(
                                 comicStore.withCheckpointOwner(task) {
                                     if (generated.canonicalFile != target.canonicalFile) generated.copyTo(target)
                                     check(ComicExporter.isDecodableImage(target)) { "漫画分格图片无法解码" }
-                                    manifest.savePaidPanelImage(requestDigest, target, regionEdit?.report)
+                                    manifest.savePaidPanelImage(requestDigest, target, activeRegionEdit?.report)
                                     paidImageSaved = true
                                 }
                             }
@@ -1532,12 +1537,12 @@ class ComicGenerationPipeline(
                     remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
                         amount, panel.id, attempt, config,
                         action = when {
-                            regionEdit != null -> "COMIC_INPAINT"
+                            activeRegionEdit != null -> "COMIC_INPAINT"
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
                         suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, bindings, target, panel.seed,
-                            regionEdit, onGenerated = { preserve(it) })
+                            activeRegionEdit, onGenerated = { preserve(it) })
                         try {
                             if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
                         } catch (error: Exception) {
@@ -1549,7 +1554,7 @@ class ComicGenerationPipeline(
                             throw error
                         }
                     }
-                    if (regionEdit != null) finishPipelineRegionComposite(target, regionEdit)
+                    if (activeRegionEdit != null) finishPipelineRegionComposite(target, activeRegionEdit)
                     reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
                     return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
                 } catch (error: Exception) {
@@ -1622,7 +1627,28 @@ class ComicGenerationPipeline(
         if (report.passed) return evaluated
         if (!heal || report.status == ComicQualityStatus.VISION_ERROR) return evaluated.failed(report.summary)
         val repair = ComicRepair.prompt(first, report)
-        val repaired = draw(evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1), redraw = true)
+        val firstFile = File(first.imagePath)
+        val autoRegionEdit = if (regionEdit == null &&
+            first.imagePath.isNotBlank() &&
+            ComicRepair.isLocalizedDefect(report) &&
+            ComicExporter.isDecodableImage(firstFile) &&
+            (config == null || (config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.effectiveReferenceLimit() > 0))
+        ) {
+            ComicRegionEditElement(
+                originalImageFile = firstFile,
+                maskFile = null,
+                referenceMaskFile = null,
+                instruction = ComicRepair.localizedRegionEditInstruction(first, report),
+                regionSummary = "PD质检局部修补（保留构图与轴线）"
+            )
+        } else {
+            null
+        }
+        val repaired = draw(
+            evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1),
+            redraw = true,
+            regionEditOverride = autoRegionEdit
+        )
         if (repaired.status != ComicPanelStatus.READY) {
             return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
         }
