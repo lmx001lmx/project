@@ -4,6 +4,8 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.EpisodeSummaryRow
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.ArcChapterDigest
+import com.huangguo.drama.data.remote.ArcTreatmentPlanner
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.ContinuityDeltaParser
 import com.huangguo.drama.data.remote.PromptCompiler
@@ -977,13 +979,26 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             } else {
                 emptyList()
             }
-            ContinuityDeltaParser.buildSpoilerSafeContext(
+            val spoilerSafeBlock = ContinuityDeltaParser.buildSpoilerSafeContext(
                 episodeNumber = episode.episodeNumber,
                 previousEndStates = prevEndStates,
                 openForeshadowings = v2Snapshot.foreshadowings,
                 characterProfiles = v2Snapshot.characterProfiles,
                 charactersById = existingChars.associateBy { it.id }
             )
+            val arcTreatmentHint = runCatching {
+                val windowSummaries = dao.getEpisodeSummaries(project.id)
+                    .sortedBy { it.episodeNumber }
+                    .filter { it.episodeNumber in (episode.episodeNumber - 2)..(episode.episodeNumber + 5) }
+                    .take(20)
+                val plan = ArcTreatmentPlanner.buildLocalBaselinePlan(
+                    projectId = project.id,
+                    chapters = windowSummaries.map { ArcChapterDigest(it.episodeNumber, it.title, it.synopsis) },
+                    defaultTargetShotCount = targetShotCount
+                )
+                ArcTreatmentPlanner.formatChapterHint(plan, episode.episodeNumber)
+            }.getOrDefault("")
+            listOf(arcTreatmentHint, spoilerSafeBlock).filter { it.isNotBlank() }.joinToString("\n")
         } else {
             ""
         }

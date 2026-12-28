@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
+import com.huangguo.drama.domain.model.SceneTransitionType
 import com.huangguo.drama.domain.model.ImageProviderType
 import kotlinx.coroutines.NonCancellable
 import java.util.UUID
@@ -222,10 +223,16 @@ data class ComicRenderOptions(
     val maxStripHeightPx: Int = 8192,
     val compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
     val compressionQuality: Int = 100,
-    val exportWidthPx: Int? = null
+    val exportWidthPx: Int? = null,
+    val panelTransitions: Map<Int, SceneTransitionType> = emptyMap(),
+    val forceSrgb: Boolean = false
 ) {
     internal fun cacheKey(): String {
-        val key = "v3|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
+        val base = "v3|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
+        val key = if (panelTransitions.isEmpty() && !forceSrgb) base else {
+            val trans = panelTransitions.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }
+            "$base|srgb=$forceSrgb|tr=$trans"
+        }
         return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
     }
 }
@@ -1708,7 +1715,8 @@ class ComicGenerationPipeline(
                         stripWidth = (renderOptions.exportWidthPx ?: 1080).coerceIn(480, 2160),
                         includeCoverPage = cover, authorWatermark = renderOptions.authorWatermark,
                         maxStripHeightPx = renderOptions.maxStripHeightPx, compressionFormat = renderOptions.compressionFormat,
-                        compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft)
+                        compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft,
+                        panelTransitions = renderOptions.panelTransitions, forceSrgb = renderOptions.forceSrgb)
                     ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> {
                         val defaultWidth = if (source.format == ComicFormat.ILLUSTRATION_PAGE) 1448 else 1440
                         val pageW = (renderOptions.exportWidthPx ?: defaultWidth).coerceIn(720, 4096)

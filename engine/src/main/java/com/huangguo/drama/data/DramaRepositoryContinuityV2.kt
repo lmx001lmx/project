@@ -8,6 +8,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.ContinuityV2ProjectSnapshot
 import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.ForeshadowingEntry
 import com.huangguo.drama.domain.model.PersistenceScope
 import com.huangguo.drama.domain.model.ResolvedShotContinuity
 import com.huangguo.drama.domain.model.ReviewStatus
@@ -269,4 +270,42 @@ suspend fun DramaRepository.solidifyArcBaselineFromEpisode(
         continuityV2Store.saveArcBaseline(projectId, checkpoint)
         checkpoint
     }
+}
+
+suspend fun DramaRepository.loadForeshadowings(projectId: String): List<ForeshadowingEntry> =
+    withContext(Dispatchers.IO) {
+        if (projectId.isBlank() || !continuityV2Store.hasSnapshot(projectId)) emptyList()
+        else continuityV2Store.loadSnapshot(projectId).foreshadowings
+    }
+
+suspend fun DramaRepository.saveForeshadowing(
+    projectId: String,
+    entry: ForeshadowingEntry
+): Result<List<ForeshadowingEntry>> = withContext(Dispatchers.IO) {
+    runCatching {
+        continuityV2Store.upsertForeshadowing(projectId, entry)
+        continuityV2Store.loadSnapshot(projectId).foreshadowings
+    }
+}
+
+suspend fun DramaRepository.proofreadEpisodeDialogue(
+    projectId: String,
+    episodeId: String
+): List<ProofreadDialogueLine> = withContext(Dispatchers.IO) {
+    val episode = dao.getEpisode(episodeId)?.toDomain() ?: return@withContext emptyList()
+    val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
+    val chars = dao.getCharacters(projectId).map { it.toDomain() }
+    val bundle = loadEpisodeContinuityV2(projectId, episodeId)
+    val profiles = if (continuityV2Store.hasSnapshot(projectId)) {
+        continuityV2Store.loadSnapshot(projectId).characterProfiles.associateBy { it.characterId }
+    } else {
+        emptyMap()
+    }
+    DialogueProofreader.proofreadChapter(
+        episode = episode,
+        shots = shots,
+        characters = chars,
+        characterProfiles = profiles,
+        resolvedByShotIndex = bundle.resolvedByShotIndex
+    )
 }

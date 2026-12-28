@@ -16,7 +16,10 @@ import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.chapterImageModes
 import com.huangguo.drama.data.loadEpisodeContinuityV2
+import com.huangguo.drama.data.loadForeshadowings
+import com.huangguo.drama.data.proofreadEpisodeDialogue
 import com.huangguo.drama.data.removeShotContinuityOverride
+import com.huangguo.drama.data.saveForeshadowing
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotImageMode
@@ -120,6 +123,15 @@ fun buildStudioWave8Actions(
         },
         onSolidifyBaseline = { projectId, episodeId, label ->
             repo.solidifyArcBaselineFromEpisode(projectId, episodeId, label)
+        },
+        loadForeshadowings = { projectId ->
+            runCatchingCancellable { repo.loadForeshadowings(projectId) }
+        },
+        onSaveForeshadowing = { projectId, entry ->
+            repo.saveForeshadowing(projectId, entry)
+        },
+        onProofreadDialogue = { projectId, episodeId ->
+            runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) }
         }
     ),
 )

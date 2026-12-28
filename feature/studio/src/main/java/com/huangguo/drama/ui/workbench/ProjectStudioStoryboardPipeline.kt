@@ -28,6 +28,7 @@ import com.huangguo.drama.data.ChapterOpeningContinuityChoice
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeContinuityV2Bundle
 import com.huangguo.drama.data.EpisodeSnapshot
+import com.huangguo.drama.data.ProofreadDialogueLine
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotReviewNote
@@ -36,6 +37,7 @@ import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ForeshadowingEntry
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -145,12 +147,25 @@ internal fun StoryboardPipelineTab(
     val continuityV2 = wave8Actions.continuityV2
     var continuityV2Revision by remember(project.id, selectedEpisodeId) { mutableStateOf(0) }
     var episodeContinuityV2 by remember(project.id, selectedEpisodeId) { mutableStateOf<EpisodeContinuityV2Bundle?>(null) }
+    var foreshadowings by remember(project.id) { mutableStateOf<List<ForeshadowingEntry>>(emptyList()) }
+    var proofreadLines by remember(project.id, selectedEpisodeId) { mutableStateOf<List<ProofreadDialogueLine>?>(null) }
     LaunchedEffect(project.id, selectedEpisodeId, continuityV2?.revision, continuityV2Revision, shots.size) {
         val loader = continuityV2?.loadEpisodeBundle ?: return@LaunchedEffect
         if (project.id.isBlank() || selectedEpisodeId.isBlank()) return@LaunchedEffect
         loader(project.id, selectedEpisodeId).onSuccess { bundle ->
             episodeContinuityV2 = bundle
         }
+        continuityV2.loadForeshadowings?.invoke(project.id)?.onSuccess { items ->
+            foreshadowings = items
+        }
+    }
+    val activeProofreadLines = proofreadLines
+    if (activeProofreadLines != null && currentEp != null) {
+        DialogueProofreadDialog(
+            episodeNumber = currentEp.episodeNumber,
+            lines = activeProofreadLines,
+            onDismiss = { proofreadLines = null }
+        )
     }
     val chapterIds = remember(shots, selectedEpisodeId) {
         shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
@@ -460,6 +475,32 @@ internal fun StoryboardPipelineTab(
                                         onFailure = { err ->
                                             onStatusMessage(err.message ?: "固化阶段基线失败")
                                         }
+                                    )
+                                }
+                            }
+                        },
+                        foreshadowings = foreshadowings,
+                        onSaveForeshadowing = continuityV2?.onSaveForeshadowing?.let { saver ->
+                            { entry: ForeshadowingEntry ->
+                                scope.launch {
+                                    saver(project.id, entry).fold(
+                                        onSuccess = { updated ->
+                                            foreshadowings = updated
+                                            onStatusMessage("已保存伏笔：${entry.visualCue}")
+                                        },
+                                        onFailure = { err ->
+                                            onStatusMessage(err.message ?: "保存伏笔失败")
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onOpenDialogueProofread = continuityV2?.onProofreadDialogue?.takeIf { currentEp != null }?.let { check ->
+                            {
+                                scope.launch {
+                                    check(project.id, selectedEpisodeId).fold(
+                                        onSuccess = { lines -> proofreadLines = lines },
+                                        onFailure = { err -> onStatusMessage(err.message ?: "纯台词校对失败") }
                                     )
                                 }
                             }

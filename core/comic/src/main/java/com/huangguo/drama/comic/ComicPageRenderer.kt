@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ColorSpace
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Matrix
@@ -14,6 +15,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import com.huangguo.drama.domain.model.SceneTransitionType
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
@@ -413,6 +415,76 @@ object ComicLayoutEngine {
         }
         chunks += chunkStart..panelHeights.lastIndex
         return chunks
+    }
+
+    /** 按转场类型计算韩漫比例留白高度（0.6W~3.75W）及留白底色（回忆杀切 0xFF0E0E12 黑底）。 */
+    fun resolveTransitionGutterPx(
+        stripWidthPx: Int,
+        transition: SceneTransitionType?,
+        fallbackGutterPx: Int = 28
+    ): Pair<Int, Long> {
+        if (transition == null) return fallbackGutterPx.coerceAtLeast(0) to 0xFFFFFFFFL
+        val safeW = stripWidthPx.coerceAtLeast(1)
+        val ratio = transition.defaultGutterWidthRatio.coerceIn(0.6f, 3.75f)
+        val px = (safeW * ratio).roundToInt().coerceAtLeast(fallbackGutterPx.coerceAtLeast(0))
+        val colorHex = if (transition == SceneTransitionType.FLASHBACK) 0xFF0E0E12L else 0xFFFFFFFFL
+        return px to colorHex
+    }
+
+    /** 支持可变转场留白高度的条漫切片，保证切割线严格落在画格间留白处。 */
+    fun sliceStripChunksWithVariableGutters(
+        panelHeights: List<Int>,
+        gutterHeightsAfterPanel: List<Int>,
+        maxChunkHeightPx: Int = 8192
+    ): List<IntRange> {
+        if (panelHeights.isEmpty()) return emptyList()
+        require(maxChunkHeightPx > 0) { "maxChunkHeightPx 必须大于 0" }
+        val chunks = mutableListOf<IntRange>()
+        var chunkStart = 0
+        var chunkHeight = panelHeights[0].coerceIn(1, maxChunkHeightPx).toLong()
+        for (i in 1 until panelHeights.size) {
+            val gap = (gutterHeightsAfterPanel.getOrNull(i - 1) ?: 0).coerceAtLeast(0)
+            val h = panelHeights[i].coerceIn(1, maxChunkHeightPx).toLong()
+            if (chunkHeight + gap + h <= maxChunkHeightPx) {
+                chunkHeight += gap + h
+            } else {
+                chunks += chunkStart until i
+                chunkStart = i
+                chunkHeight = h
+            }
+        }
+        chunks += chunkStart..panelHeights.lastIndex
+        return chunks
+    }
+
+    /**
+     * 在 `[preferredY - searchAbovePx, preferredY + searchBelowPx]` 范围内查找最靠近
+     * `preferredY` 的纯色留白行，避免平台限高切片腰斩画格或对白气泡。
+     */
+    fun findSmartWhitespaceCutY(
+        preferredY: Int,
+        searchAbovePx: Int,
+        searchBelowPx: Int,
+        minY: Int,
+        maxY: Int,
+        isUniformWhitespaceRow: (y: Int) -> Boolean
+    ): Int {
+        val clampedMin = minY.coerceAtLeast(0)
+        val clampedMax = maxY.coerceAtLeast(clampedMin)
+        val target = preferredY.coerceIn(clampedMin, clampedMax)
+        if (isUniformWhitespaceRow(target)) return target
+        val maxOffset = maxOf(searchAbovePx.coerceAtLeast(0), searchBelowPx.coerceAtLeast(0))
+        for (offset in 1..maxOffset) {
+            if (offset <= searchAbovePx) {
+                val up = target - offset
+                if (up in clampedMin..clampedMax && isUniformWhitespaceRow(up)) return up
+            }
+            if (offset <= searchBelowPx) {
+                val down = target + offset
+                if (down in clampedMin..clampedMax && isUniformWhitespaceRow(down)) return down
+            }
+        }
+        return target
     }
 
     /**
@@ -1165,7 +1237,9 @@ class ComicPageRenderer {
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
         verticalText: Boolean = chapter.rightToLeft,
-        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
+        panelTransitions: Map<Int, SceneTransitionType> = emptyMap(),
+        forceSrgb: Boolean = false
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -1186,11 +1260,27 @@ class ComicPageRenderer {
             val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
             (panelTargetW / aspect).roundToInt().coerceIn(120, min(4096, maxContentHeight))
         }
-        val chunks = ComicLayoutEngine.sliceStripChunks(
-            panelHeights = panelHeights,
-            gutterPx = gutterPx,
-            maxChunkHeightPx = maxContentHeight
-        )
+        val gutterPairs = orderedPanels.mapIndexed { idx, _ ->
+            val nextTransition = orderedPanels.getOrNull(idx + 1)?.let { next -> panelTransitions[next.panelIndex] }
+            if (panelTransitions.isEmpty() || nextTransition == null) {
+                gutterPx to (if (chapter.artStyle.isMonochrome) style.bubbleFill.toLong() else style.stripBg.toLong())
+            } else {
+                ComicLayoutEngine.resolveTransitionGutterPx(safeWidth, nextTransition, gutterPx)
+            }
+        }
+        val chunks = if (panelTransitions.isEmpty()) {
+            ComicLayoutEngine.sliceStripChunks(
+                panelHeights = panelHeights,
+                gutterPx = gutterPx,
+                maxChunkHeightPx = maxContentHeight
+            )
+        } else {
+            ComicLayoutEngine.sliceStripChunksWithVariableGutters(
+                panelHeights = panelHeights,
+                gutterHeightsAfterPanel = gutterPairs.map { it.first },
+                maxChunkHeightPx = maxContentHeight
+            )
+        }
 
         val outputFiles = mutableListOf<File>()
         val monochrome = chapter.artStyle.isMonochrome
@@ -1222,8 +1312,10 @@ class ComicPageRenderer {
         for (chunkIdx in chunks.indices) {
             checkRenderActive()
             val range = chunks[chunkIdx]
-            val panelsInChunkHeight = range.sumOf { panelHeights[it] } +
-                (range.last - range.first).coerceAtLeast(0) * gutterPx
+            val internalGuttersH = if (range.last > range.first) {
+                (range.first until range.last).sumOf { gutterPairs[it].first }
+            } else 0
+            val panelsInChunkHeight = range.sumOf { panelHeights[it] } + internalGuttersH
             val topSectionH = if (chunkIdx == 0) headerHeightPx + gutterPx else gutterPx
             val totalHeight = topSectionH + panelsInChunkHeight + bottomPaddingPx
             check(totalHeight in 1..safeMaxStripH)
@@ -1244,12 +1336,23 @@ class ComicPageRenderer {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
                     val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
-                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
+                    val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
+                    val panelBitmap = if (forceSrgb) normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
                         canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
-                        cursorY += panelBitmap.height + gutterPx
+                        val (gapAfter, gapColorHex) = gutterPairs[panelIdx]
+                        if (panelIdx < range.last && panelTransitions.isNotEmpty() && gapColorHex != 0xFFFFFFFFL && gapAfter > 0) {
+                            val gapPaint = Paint().apply {
+                                color = gapColorHex.toInt()
+                                style = Paint.Style.FILL
+                            }
+                            val top = (cursorY + panelBitmap.height).toFloat()
+                            canvas.drawRect(0f, top, safeWidth.toFloat(), top + gapAfter.toFloat(), gapPaint)
+                        }
+                        cursorY += panelBitmap.height + gapAfter
                     } finally {
-                        if (!panelBitmap.isRecycled) panelBitmap.recycle()
+                        if (panelBitmap !== rawPanelBitmap && !panelBitmap.isRecycled) panelBitmap.recycle()
+                        if (!rawPanelBitmap.isRecycled) rawPanelBitmap.recycle()
                     }
                 }
 
@@ -3576,6 +3679,18 @@ body.mode-page .pager{display:flex}
             )
         }
         return outputHtml
+    }
+
+    private fun normalizeBitmapToSrgb(bitmap: Bitmap): Bitmap {
+        val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+        if (bitmap.colorSpace == null || bitmap.colorSpace == srgb) return bitmap
+        return try {
+            val converted = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888, true, srgb)
+            Canvas(converted).drawBitmap(bitmap, 0f, 0f, null)
+            converted
+        } catch (_: Throwable) {
+            bitmap
+        }
     }
 
     internal fun decodeBitmapSafely(file: File, reqWidth: Int, reqHeight: Int): Bitmap? = try {

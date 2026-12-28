@@ -3,11 +3,13 @@ package com.huangguo.drama.ui.workbench
 import com.huangguo.drama.data.ChapterOpeningContinuityChoice
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.EpisodeContinuityV2Bundle
+import com.huangguo.drama.data.ProofreadDialogueLine
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
+import com.huangguo.drama.domain.model.ForeshadowingEntry
 import com.huangguo.drama.domain.model.ShotContinuityOverride
 import com.huangguo.drama.domain.model.StoryboardShot
 
@@ -17,7 +19,10 @@ data class ContinuityV2UiActions(
     val onApplyOverride: suspend (ShotContinuityOverride) -> Result<Unit>,
     val onRemoveOverride: suspend (projectId: String, overrideId: String) -> Result<Unit>,
     val onApplyOpeningChoice: suspend (projectId: String, episodeId: String, ChapterOpeningContinuityChoice) -> Result<String>,
-    val onSolidifyBaseline: suspend (projectId: String, episodeId: String, String) -> Result<ArcBaselineCheckpoint>
+    val onSolidifyBaseline: suspend (projectId: String, episodeId: String, String) -> Result<ArcBaselineCheckpoint>,
+    val loadForeshadowings: (suspend (projectId: String) -> Result<List<ForeshadowingEntry>>)? = null,
+    val onSaveForeshadowing: (suspend (projectId: String, ForeshadowingEntry) -> Result<List<ForeshadowingEntry>>)? = null,
+    val onProofreadDialogue: (suspend (projectId: String, episodeId: String) -> Result<List<ProofreadDialogueLine>>)? = null
 )
 
 data class ShotModelActions(

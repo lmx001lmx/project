@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ChapterOpeningContinuityChoice
 import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ForeshadowingEntry
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -93,7 +94,10 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     onToggleContinuityStateActive: ((String, Boolean) -> Unit)? = null,
     previousEpisodeEndStates: List<ActiveContinuityState> = emptyList(),
     onApplyOpeningChoice: ((ChapterOpeningContinuityChoice) -> Unit)? = null,
-    onSolidifyArcBaseline: ((label: String) -> Unit)? = null
+    onSolidifyArcBaseline: ((label: String) -> Unit)? = null,
+    foreshadowings: List<ForeshadowingEntry> = emptyList(),
+    onSaveForeshadowing: ((ForeshadowingEntry) -> Unit)? = null,
+    onOpenDialogueProofread: (() -> Unit)? = null
 ) {
     val hiddenToolsCount = remember(currentEp, shots.isNotEmpty()) {
         var count = 0
@@ -287,6 +291,17 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                     onApplyOpeningChoice = onApplyOpeningChoice,
                     onSolidifyArcBaseline = onSolidifyArcBaseline
                 )
+
+                if (onSaveForeshadowing != null) {
+                    ForeshadowingLedgerCard(
+                        projectId = currentEp.projectId,
+                        currentEpisodeNumber = currentEp.episodeNumber,
+                        entries = foreshadowings,
+                        onSaveEntry = onSaveForeshadowing,
+                        onOpenDialogueProofread = onOpenDialogueProofread,
+                        initiallyExpanded = false
+                    )
+                }
 
                 PromptPresetLibraryPanel(
                     presets = promptPresets,

@@ -1,5 +1,8 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.domain.model.ActiveContinuityState
+import com.huangguo.drama.domain.model.ContinuityV2Category
+import com.huangguo.drama.domain.model.ReviewStatus
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Locale
@@ -390,6 +393,74 @@ object ComicContinuity {
                 (clean.length >= 2 && afterDrop.contains(clean.takeLast(2), ignoreCase = true)) ||
                 (clean.length >= 2 && tailChar in itemClassChars && afterDrop.take(6).contains(tailChar))
         }
+    }
+
+    /** 将 ContinuityFoldEngine 的章末状态列表投影为 ComicChapterEndSnapshot（绝不覆写手工快照）。 */
+    fun projectFromV2EndStates(
+        endStates: List<ActiveContinuityState>,
+        existing: ComicChapterEndSnapshot? = null,
+        anchorPanelId: String = "",
+        anchorImagePath: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): ComicChapterEndSnapshot {
+        if (existing?.manuallyEdited == true) {
+            return existing
+        }
+        val accepted = endStates.filter {
+            it.reviewStatus != ReviewStatus.PENDING_REVIEW &&
+                it.reviewStatus != ReviewStatus.DISMISSED
+        }
+        val weather = accepted.firstOrNull { it.category == ContinuityV2Category.WEATHER_TIME }?.visualTag.orEmpty()
+        val locationState = accepted.firstOrNull {
+            it.category == ContinuityV2Category.LOCATION_STATE || it.category == ContinuityV2Category.ARENA_DESTRUCTION
+        }
+        val byChar = LinkedHashMap<String, MutableList<ActiveContinuityState>>()
+        for (st in accepted) {
+            if (st.category == ContinuityV2Category.WEATHER_TIME ||
+                st.category == ContinuityV2Category.LOCATION_STATE ||
+                st.category == ContinuityV2Category.ARENA_DESTRUCTION ||
+                st.category == ContinuityV2Category.RELATIONSHIP_ADDRESS
+            ) {
+                continue
+            }
+            if (st.subjectId.equals("GLOBAL", ignoreCase = true)) continue
+            val name = st.subjectName.trim().ifBlank { st.subjectId.trim() }
+            if (name.isEmpty()) continue
+            byChar.getOrPut(name) { mutableListOf() }.add(st)
+        }
+        val charSnapshots = byChar.entries.map { (name, states) ->
+            val costume = states.firstOrNull { it.category == ContinuityV2Category.COSTUME }
+            val injuries = states.filter { it.category == ContinuityV2Category.INJURY_MAKEUP || it.category == ContinuityV2Category.DAMAGE_TIER }
+                .map { st ->
+                    val tier = st.numericTier?.let { "Lv.$it " }.orEmpty()
+                    "$tier${st.visualTag}".trim()
+                }.filter { it.isNotEmpty() }.distinct().joinToString("、")
+            val props = states.filter { it.category == ContinuityV2Category.PROP }
+                .map { it.visualTag.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val age = states.firstOrNull { it.category == ContinuityV2Category.AGE_STAGE }?.visualTag.orEmpty()
+            ComicCharacterStateSnapshot(
+                characterName = name,
+                outfitName = costume?.visualTag.orEmpty(),
+                outfitId = costume?.variantId.orEmpty(),
+                wardrobeState = costume?.visualTag.orEmpty(),
+                injuryState = injuries,
+                heldItems = props,
+                notes = if (age.isNotEmpty()) "年龄阶段:$age" else ""
+            )
+        }
+        return ComicChapterEndSnapshot(
+            sceneName = locationState?.subjectName?.takeIf { !it.equals("GLOBAL", true) }.orEmpty()
+                .ifBlank { existing?.sceneName.orEmpty() },
+            lightingOrWeather = weather.ifBlank { existing?.lightingOrWeather.orEmpty() },
+            locationNotes = locationState?.visualTag.orEmpty(),
+            characterStates = charSnapshots,
+            anchorPanelId = anchorPanelId.ifBlank { existing?.anchorPanelId.orEmpty() },
+            anchorImagePath = anchorImagePath.ifBlank { existing?.anchorImagePath.orEmpty() },
+            updatedAtMs = nowMs,
+            manuallyEdited = false
+        ).normalized()
     }
 
     internal fun isUsableRefPath(path: String): Boolean {
