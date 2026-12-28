@@ -292,7 +292,7 @@ class EpisodeSnapshotStore(
                     val decoded = runCatching { decodeSnapshotsStrictLocked(file) }
                     if (decoded.isFailure) {
                         val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
-                        if (raw.isBlank() || raw.contains(""projectId":"$normalizedProjectId"") || raw.contains(""projectId": "$normalizedProjectId"")) {
+                        if (raw.isBlank() || raw.contains("\"projectId\":\"$normalizedProjectId\"") || raw.contains("\"projectId\": \"$normalizedProjectId\"")) {
                             deleteFileQuietlyLocked(file)
                         }
                         return@withCanonicalPathLock
