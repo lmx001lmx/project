@@ -1337,14 +1337,14 @@ class ComicPageRenderer {
                     val height = panelHeights[panelIdx]
                     val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
                     val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
-                    val panelBitmap = if (forceSrgb) normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
+                    val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
                         canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
                         val (gapAfter, gapColorHex) = gutterPairs[panelIdx]
                         if (panelIdx < range.last && panelTransitions.isNotEmpty() && gapColorHex != 0xFFFFFFFFL && gapAfter > 0) {
                             val gapPaint = Paint().apply {
                                 color = gapColorHex.toInt()
-                                style = Paint.Style.FILL
+                                this.style = Paint.Style.FILL
                             }
                             val top = (cursorY + panelBitmap.height).toFloat()
                             canvas.drawRect(0f, top, safeWidth.toFloat(), top + gapAfter.toFloat(), gapPaint)
@@ -3681,7 +3681,7 @@ body.mode-page .pager{display:flex}
         return outputHtml
     }
 
-    private fun normalizeBitmapToSrgb(bitmap: Bitmap): Bitmap {
+    internal fun normalizeBitmapToSrgb(bitmap: Bitmap): Bitmap {
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
         if (bitmap.colorSpace == null || bitmap.colorSpace == srgb) return bitmap
         return try {
