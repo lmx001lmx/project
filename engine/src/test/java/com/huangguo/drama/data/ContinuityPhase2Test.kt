@@ -491,7 +491,7 @@ class ContinuityPhase2Test {
             }
         """.trimIndent()
         val parsed = requireNotNull(
-            ContinuityDeltaParser.parse(raw, "p1", "e1", "e1", 1, sampleChars, sampleScenes)
+            ContinuityDeltaParser.parse(raw, "p1", "e1", "e1", 1, listOf(lin, su, extra), listOf(inn))
         )
         val ev = parsed.chapterEvents.events.single()
         assertEquals(ReviewStatus.PENDING_REVIEW, ev.reviewStatus)

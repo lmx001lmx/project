@@ -2328,7 +2328,14 @@ class DramaRepository(
     internal suspend fun <T> requireRoomTransaction(block: suspend () -> T): T =
         checkNotNull(resolveRoomDatabase()) { "无法获取工程数据库事务" }.withTransaction { block() }
 
-    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T = requireRoomTransaction(block)
+    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T {
+        val db = resolveRoomDatabase()
+        return if (db != null) {
+            db.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
 
     internal suspend fun <T : Any> saveProducedMedia(
         file: File,

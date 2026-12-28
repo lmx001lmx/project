@@ -146,6 +146,8 @@ class Wave8ModelHubPanelsTest {
         composeRule.onNodeWithText("输入 .hgcfg 解密口令").performTextInput("restoreKey88")
         composeRule.onNodeWithText("选择并导入 .hgcfg").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("确认恢复").performClick()
+        composeRule.waitForIdle()
         assertArrayEquals("restoreKey88".toCharArray(), importedChars)
         importedChars = null
         composeRule.onNodeWithText("选择并导入 .hgcfg").performClick()

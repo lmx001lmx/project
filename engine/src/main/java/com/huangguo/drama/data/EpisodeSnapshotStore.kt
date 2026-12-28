@@ -253,7 +253,9 @@ class EpisodeSnapshotStore(
         val file = snapshotFileFor(episodeId.trim())
         ProjectSidecarRegistry.withCanonicalPathLock(file) {
             if (!file.exists() || !file.isFile) return@withCanonicalPathLock false
-            val existing = decodeSnapshotsStrictLocked(file)
+            val existing = runCatching { decodeSnapshotsStrictLocked(file) }.getOrElse {
+                return@withCanonicalPathLock false
+            }
             val remaining = existing.filterNot { it.id == snapshotId }
             if (remaining.size == existing.size) return@withCanonicalPathLock false
 
