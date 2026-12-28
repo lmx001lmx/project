@@ -292,6 +292,24 @@ internal fun StoryboardPipelineTab(
             else -> shots
         }
     }
+    val sceneGroups = remember(filteredShots, scenes, lockedShotIds) {
+        groupShotsByConsecutiveScene(filteredShots, scenes, lockedShotIds)
+    }
+    val useSceneGrouping = sceneGroups.size > 1
+    var collapsedGroupKeys by remember(selectedEpisodeId) { mutableStateOf<Set<String>>(emptySet()) }
+    var lastExpandedGroupKey by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    val activeGroupKey = remember(sceneGroups, lastExpandedGroupKey, highlightedShotId, collapsedGroupKeys) {
+        val highlightedGroup = highlightedShotId?.let { target ->
+            sceneGroups.firstOrNull { g -> g.shots.any { it.id == target } }?.key
+        }
+        when {
+            highlightedGroup != null -> highlightedGroup
+            lastExpandedGroupKey != null && sceneGroups.any { it.key == lastExpandedGroupKey } -> lastExpandedGroupKey
+            else -> sceneGroups.firstOrNull { it.key !in collapsedGroupKeys }?.key
+                ?: sceneGroups.firstOrNull { it.completedCount < it.shots.size }?.key
+                ?: sceneGroups.firstOrNull()?.key
+        }
+    }
 
     LaunchedEffect(highlightedShotId) {
         val activeId = highlightedShotId ?: return@LaunchedEffect
@@ -312,8 +330,15 @@ internal fun StoryboardPipelineTab(
         } else {
             filteredShots
         }
-        val shotPos = effectiveShots.indexOfFirst { it.id == targetId }
-        if (shotPos >= 0) {
+        val effectiveGroups = groupShotsByConsecutiveScene(effectiveShots, scenes, lockedShotIds)
+        val groupIndex = effectiveGroups.indexOfFirst { g -> g.shots.any { it.id == targetId } }
+        if (groupIndex >= 0) {
+            val targetGroup = effectiveGroups[groupIndex]
+            val wasCollapsed = targetGroup.key in collapsedGroupKeys
+            if (wasCollapsed) {
+                collapsedGroupKeys = collapsedGroupKeys - targetGroup.key
+                lastExpandedGroupKey = targetGroup.key
+            }
             var headerCount = 0
             if (episodes.isNotEmpty()) {
                 headerCount += 2
@@ -324,12 +349,27 @@ internal fun StoryboardPipelineTab(
             if (selectedEpisodeId.isNotBlank()) headerCount += 1
             if (currentEp != null || selectedEpisodeId.isNotBlank()) headerCount += 1
 
+            val offsetInList = if (effectiveGroups.size > 1) {
+                var offset = 1 // SceneGroupToolbar
+                for (i in 0 until groupIndex) {
+                    val g = effectiveGroups[i]
+                    offset += 1 // SceneGroupHeaderCard
+                    if (g.key !in collapsedGroupKeys) {
+                        offset += g.shots.size
+                    }
+                }
+                offset += 1 // Target group header
+                offset + targetGroup.shots.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+            } else {
+                effectiveShots.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+            }
+
             highlightedShotId = targetId
-            if (wasFilteredOut) {
+            if (wasFilteredOut || wasCollapsed) {
                 delay(50L)
             }
             runCatching {
-                listState.animateScrollToItem(headerCount + shotPos)
+                listState.animateScrollToItem(headerCount + offsetInList)
             }
             onConsumedHighlightShot()
         }
@@ -579,8 +619,54 @@ internal fun StoryboardPipelineTab(
                 }
             }
 
-            itemsIndexed(filteredShots, key = { _, it -> it.id }) { _, shot ->
-                val fullIndex = shots.indexOfFirst { it.id == shot.id }
+            if (useSceneGrouping) {
+                item(key = "scene_group_toolbar_${selectedEpisodeId}") {
+                    val allCollapsed = sceneGroups.all { it.key in collapsedGroupKeys }
+                    SceneGroupToolbar(
+                        groupCount = sceneGroups.size,
+                        shotCount = filteredShots.size,
+                        allCollapsed = allCollapsed,
+                        hasActiveGroup = activeGroupKey != null,
+                        onCollapseAll = {
+                            collapsedGroupKeys = sceneGroups.map { it.key }.toSet()
+                        },
+                        onExpandAll = {
+                            collapsedGroupKeys = emptySet()
+                        },
+                        onFocusActiveGroup = {
+                            val targetKey = activeGroupKey ?: return@SceneGroupToolbar
+                            collapsedGroupKeys = sceneGroups
+                                .map { it.key }
+                                .filterNot { it == targetKey }
+                                .toSet()
+                            lastExpandedGroupKey = targetKey
+                        }
+                    )
+                }
+            }
+
+            val visibleGroups = if (useSceneGrouping) sceneGroups else listOfNotNull(sceneGroups.firstOrNull())
+            visibleGroups.forEach { group ->
+                val isGroupExpanded = !useSceneGrouping || group.key !in collapsedGroupKeys
+                if (useSceneGrouping) {
+                    item(key = group.key) {
+                        SceneGroupHeaderCard(
+                            group = group,
+                            isExpanded = isGroupExpanded,
+                            onToggle = {
+                                if (isGroupExpanded) {
+                                    collapsedGroupKeys = collapsedGroupKeys + group.key
+                                } else {
+                                    collapsedGroupKeys = collapsedGroupKeys - group.key
+                                    lastExpandedGroupKey = group.key
+                                }
+                            }
+                        )
+                    }
+                }
+                if (isGroupExpanded) {
+                    itemsIndexed(group.shots, key = { _, it -> it.id }) { _, shot ->
+                        val fullIndex = shots.indexOfFirst { it.id == shot.id }
                 StoryboardShotCard(
                     projectImageOverride = projectImageOverride,
                     projectModelOverride = projectModelOverride,
@@ -665,6 +751,8 @@ internal fun StoryboardPipelineTab(
                         }
                     }
                 )
+                    }
+                }
             }
         }
 
