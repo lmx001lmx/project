@@ -275,6 +275,9 @@ class DramaRepository(
     val continuityStateStore = ContinuityStateStore.shared(
         File(appContext?.filesDir ?: sidecarRootDir, ContinuityStateStore.DEFAULT_SUBDIR)
     )
+    val continuityV2Store = ContinuityV2Store.shared(
+        File(appContext?.filesDir ?: sidecarRootDir, ContinuityV2Store.DEFAULT_SUBDIR)
+    )
     internal val projectStyleControlsFile: File = File(sidecarRootDir, "project_style_controls.json")
     internal val projectStyleControlsMutex = Mutex()
     internal val characterVoiceSpeedsFile: File = File(sidecarRootDir, "character_voice_speeds.json")

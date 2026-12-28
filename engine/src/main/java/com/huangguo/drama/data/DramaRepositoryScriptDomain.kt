@@ -5,6 +5,7 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.EpisodeSummaryRow
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.ContinuityDeltaParser
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.NovelHandoff
 import com.huangguo.drama.data.remote.ChapterScriptMode
@@ -952,7 +953,41 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             projectId = project.id,
             episodeIndex = episode.episodeNumber
         )
-        continuityStateStore.formatPromptDirectives(activeEntries)
+        val legacyBlock = continuityStateStore.formatPromptDirectives(activeEntries)
+        val v2SpoilerSafeBlock = if (continuityV2Store.hasSnapshot(project.id)) {
+            val v2Snapshot = continuityV2Store.loadSnapshot(project.id)
+            val prevEndStates = if (episode.episodeNumber > 1) {
+                val priorChapters = v2Snapshot.chapters.filter { it.episodeNumber < episode.episodeNumber }
+                val foldResult = ContinuityFoldEngine.foldProject(
+                    ContinuityFoldInput(
+                        projectId = project.id,
+                        genre = project.genre,
+                        chapters = priorChapters,
+                        shotsByEpisode = emptyMap(),
+                        baselines = v2Snapshot.baselines,
+                        shotOverrides = v2Snapshot.shotOverrides.filter { it.episodeNumber < episode.episodeNumber },
+                        legacyManualEntries = continuityStateStore.listEntries(project.id)
+                            .filter { it.origin == ContinuityOrigin.MANUAL && it.isActive },
+                        sceneCameraPresets = v2Snapshot.sceneCameraPresets,
+                        characterNameToId = existingChars.associate { it.name to it.id },
+                        upToEpisodeNumber = episode.episodeNumber - 1
+                    )
+                )
+                foldResult.episodeEndStates.entries.maxByOrNull { it.key }?.value.orEmpty()
+            } else {
+                emptyList()
+            }
+            ContinuityDeltaParser.buildSpoilerSafeContext(
+                episodeNumber = episode.episodeNumber,
+                previousEndStates = prevEndStates,
+                openForeshadowings = v2Snapshot.foreshadowings,
+                characterProfiles = v2Snapshot.characterProfiles,
+                charactersById = existingChars.associateBy { it.id }
+            )
+        } else {
+            ""
+        }
+        listOf(legacyBlock, v2SpoilerSafeBlock).filter { it.isNotBlank() }.joinToString("\n")
     }.getOrDefault("")
 
     val mode = expectedInput?.mode ?: ChapterScriptMode.LOCKED
@@ -1067,6 +1102,9 @@ private suspend fun DramaRepository.adaptClaimedChapter(
 
     var committedShots = normalizedShots
     var committedCharacters = allCharactersAfterAdapt
+    var committedScenes = existingScenes
+    var committedCharRemap = charIdRemap
+    var committedSceneRemap = sceneIdRemap
     val committed = episodeShotMutationLock(episode.id).withLock {
         withScriptEditTransaction {
             val latestShots = dao.getEpisodeShots(episode.id)
@@ -1146,6 +1184,9 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             dao.upsertProject(latestProject.copy(updatedAt = System.currentTimeMillis()))
             committedShots = txShots
             committedCharacters = txAllChars
+            committedScenes = txAllScenes
+            committedCharRemap = txCharRemap
+            committedSceneRemap = txSceneRemap
             true
         }
     }
@@ -1170,6 +1211,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         chapterFidelityReportCache.putBounded(episode.id, fidelityReport)
         scriptDomainLogger.info(
             "Chapter ${episode.episodeNumber} fidelity: overall=${fidelityReport.overallFidelityPercent}%, " +
+                "dualTrack=${fidelityReport.dualTrackFidelityPercent}%, " +
+                "visual=${fidelityReport.visualTranslationPercent}%, " +
                 "dialogue=${fidelityReport.dialogueCoveragePercent}%, " +
                 "narration=${fidelityReport.narrationCoveragePercent}%, " +
                 "missingDialogues=${fidelityReport.missingDialogues.size}, " +
@@ -1180,13 +1223,13 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     } catch (_: Exception) {
     }
 
-    // Auto-extract and record continuity states from chapter text only (avoid duplicating shot prompts)
+    // Auto-extract and record continuity states (legacy rule-based + V2 delta / fallback)
     try {
         val candidates = continuityStateStore.extractRuleBasedCandidates(
             projectId = project.id,
             episodeIndex = episode.episodeNumber,
             chapterText = chapterText,
-            characterNames = allCharactersAfterAdapt.map { it.name }
+            characterNames = committedCharacters.map { it.name }
         )
         if (candidates.isNotEmpty()) {
             continuityStateStore.upsertAutoExtractedEntries(
@@ -1194,6 +1237,42 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 episodeIndex = episode.episodeNumber,
                 candidates = candidates
             )
+        }
+        val parsedDelta = ContinuityDeltaParser.parse(
+            rawJson = bundle.continuityDeltaJson,
+            projectId = project.id,
+            episodeId = episode.id,
+            sourceChapterId = episode.id,
+            episodeNumber = episode.episodeNumber,
+            characters = committedCharacters,
+            scenes = committedScenes,
+            generatedByLlm = bundle.usedRemoteLlm,
+            charIdRemap = committedCharRemap,
+            sceneIdRemap = committedSceneRemap
+        )
+        if (parsedDelta != null) {
+            continuityV2Store.upsertChapterEvents(project.id, parsedDelta.chapterEvents)
+            if (parsedDelta.foreshadowingUpdates.isNotEmpty()) {
+                val existingFs = continuityV2Store.loadSnapshot(project.id).foreshadowings
+                ContinuityDeltaParser.resolveForeshadowingUpserts(
+                    projectId = project.id,
+                    episodeNumber = episode.episodeNumber,
+                    existing = existingFs,
+                    updates = parsedDelta.foreshadowingUpdates
+                ).forEach { entry ->
+                    continuityV2Store.upsertForeshadowing(project.id, entry)
+                }
+            }
+        } else if (continuityV2Store.hasSnapshot(project.id) && candidates.isNotEmpty()) {
+            val fallbackEvents = ContinuityDeltaParser.buildFallbackChapterEvents(
+                projectId = project.id,
+                episodeId = episode.id,
+                sourceChapterId = episode.id,
+                episodeNumber = episode.episodeNumber,
+                candidates = candidates,
+                characters = committedCharacters
+            )
+            continuityV2Store.upsertChapterEvents(project.id, fallbackEvents)
         }
     } catch (ce: CancellationException) {
         throw ce

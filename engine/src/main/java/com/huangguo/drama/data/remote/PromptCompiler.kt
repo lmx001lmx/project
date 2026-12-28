@@ -3,10 +3,18 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.CharacterRoleTier
+import com.huangguo.drama.domain.model.ColorScriptPreset
+import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.LightDirection
+import com.huangguo.drama.domain.model.ProjectVisualStandards
+import com.huangguo.drama.domain.model.ResolvedShotContinuity
+import com.huangguo.drama.domain.model.ReviewStatus
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -37,10 +45,17 @@ object PromptCompiler {
 
     fun compileNegativePrompt(
         project: DramaProject,
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        characterNegativeAnchors: List<String> = emptyList(),
+        worldForbiddenTokens: String = ""
     ): String {
         val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
-        return mergeNegativePrompts(base, customNegativePrompt)
+        val extras = buildList {
+            if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
+            if (worldForbiddenTokens.isNotBlank()) add(worldForbiddenTokens)
+            characterNegativeAnchors.filter { it.isNotBlank() }.forEach { add(it) }
+        }.joinToString(", ")
+        return mergeNegativePrompts(base, extras)
     }
 
     fun compileShotPrompt(
@@ -51,20 +66,34 @@ object PromptCompiler {
         customNegativePrompt: String = "",
         turnaroundCharacterIds: Set<String> = emptySet(),
         continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
+        resolvedContinuity: ResolvedShotContinuity? = null,
+        characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
+        visualStandards: ProjectVisualStandards? = null,
+        colorScript: ColorScriptPreset? = null,
+        isImageToImage: Boolean = false
     ): CompiledShotPrompt {
+        val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
             project = project,
             shot = shot,
-            characters = resolveActiveCharacters(shot, characters),
+            characters = activeCharacters,
             scene = scene,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
-            resolvedCharacterVariants = resolvedCharacterVariants
+            resolvedCharacterVariants = resolvedCharacterVariants,
+            resolvedContinuity = resolvedContinuity,
+            characterProfiles = characterProfiles,
+            visualStandards = visualStandards,
+            colorScript = colorScript,
+            isImageToImage = isImageToImage
         )
+        val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
             project = project,
-            customNegativePrompt = customNegativePrompt
+            customNegativePrompt = customNegativePrompt,
+            characterNegativeAnchors = charNegatives,
+            worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty()
         )
         return CompiledShotPrompt(
             prompt = prompt,
@@ -179,12 +208,132 @@ object PromptCompiler {
     internal fun shouldSuppressWardrobe(
         char: CharacterAsset,
         continuityDirectives: String,
-        resolvedVariant: ResolvedCharacterVariant? = null
+        resolvedVariant: ResolvedCharacterVariant? = null,
+        resolvedContinuity: ResolvedShotContinuity? = null
     ): Boolean {
         if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
             return true
         }
+        if (resolvedContinuity != null) {
+            if (resolvedContinuity.activeCostumeVariantByChar.containsKey(char.id) ||
+                resolvedContinuity.activeCostumeVariantByChar.containsKey(char.id.trim())
+            ) {
+                return true
+            }
+            val hasConfirmedCostume = resolvedContinuity.activeStates.any { state ->
+                state.category == ContinuityV2Category.COSTUME &&
+                    state.subjectId == char.id &&
+                    state.reviewStatus != ReviewStatus.PENDING_REVIEW &&
+                    state.reviewStatus != ReviewStatus.DISMISSED
+            }
+            if (hasConfirmedCostume) return true
+        }
         return shouldSuppressOutfitState(char, continuityDirectives)
+    }
+
+    private fun lookupProfile(
+        char: CharacterAsset,
+        characterProfiles: Map<String, CharacterContinuityProfile>
+    ): CharacterContinuityProfile? {
+        if (characterProfiles.isEmpty()) return null
+        return characterProfiles[char.id] ?: characterProfiles[char.id.trim()]
+    }
+
+    private fun collectCharacterNegativeAnchors(
+        characters: List<CharacterAsset>,
+        characterProfiles: Map<String, CharacterContinuityProfile>
+    ): List<String> {
+        if (characterProfiles.isEmpty()) return emptyList()
+        return characters
+            .filter { it.roleTier != CharacterRoleTier.MINOR }
+            .mapNotNull { char -> lookupProfile(char, characterProfiles)?.negativeAnchor?.trim()?.takeIf { it.isNotEmpty() } }
+    }
+
+    private fun buildMinorSilhouetteAnchor(char: CharacterAsset): String {
+        val label = char.name.trim().ifBlank { "背景路人" }
+        return "$label（背景虚化剪影，弱化五官细节）"
+    }
+
+    private fun buildStructuredContinuityHint(
+        resolvedContinuity: ResolvedShotContinuity?,
+        activeCharacters: List<CharacterAsset>,
+        scene: SceneAsset?,
+        isImageToImage: Boolean
+    ): String {
+        if (resolvedContinuity == null) return ""
+        val sourceStates = if (isImageToImage) {
+            resolvedContinuity.deltaOnlyForI2I
+        } else {
+            resolvedContinuity.activeStates
+        }
+        if (sourceStates.isEmpty()) return ""
+        val activeCharIds = activeCharacters.map { it.id }.toSet()
+        val sceneId = scene?.id.orEmpty()
+        val filtered = sourceStates.filter { st ->
+            if (st.reviewStatus == ReviewStatus.PENDING_REVIEW || st.reviewStatus == ReviewStatus.DISMISSED) {
+                return@filter false
+            }
+            if (st.category == ContinuityV2Category.RELATIONSHIP_ADDRESS) {
+                return@filter false
+            }
+            when (st.category) {
+                ContinuityV2Category.WEATHER_TIME -> true
+                ContinuityV2Category.LOCATION_STATE,
+                ContinuityV2Category.ARENA_DESTRUCTION ->
+                    st.subjectId == "GLOBAL" || sceneId.isBlank() || st.subjectId == sceneId
+                else ->
+                    st.subjectId == "GLOBAL" || activeCharIds.isEmpty() || st.subjectId in activeCharIds
+            }
+        }
+        if (filtered.isEmpty()) return ""
+        val prefix = if (isImageToImage) "图生图增量状态变化" else "跨集连续性状态锁定"
+        val items = filtered.joinToString("；") { st ->
+            val tier = st.numericTier?.let { "Lv.$it " }.orEmpty()
+            val subject = if (st.subjectId == "GLOBAL") "" else "${st.subjectName}："
+            "$subject$tier${st.visualTag}".trim()
+        }.take(MAX_CONTINUITY_DIRECTIVES_CHARS)
+        return if (items.isBlank()) "" else "$prefix：$items"
+    }
+
+    private fun buildSpatialAndLightingHint(
+        resolvedContinuity: ResolvedShotContinuity?,
+        primaryCharacters: List<CharacterAsset>,
+        colorScript: ColorScriptPreset?
+    ): String {
+        if (resolvedContinuity == null && colorScript == null) return ""
+        val hints = mutableListOf<String>()
+        if (resolvedContinuity != null && resolvedContinuity.lightDirection != LightDirection.AUTO) {
+            val label = when (resolvedContinuity.lightDirection) {
+                LightDirection.FRONT_SOFT -> "正面柔光"
+                LightDirection.LEFT_TOP -> "左上主光"
+                LightDirection.RIGHT_TOP -> "右上主光"
+                LightDirection.BACK_RIM -> "逆光轮廓光"
+                LightDirection.OVERHEAD -> "顶光"
+                LightDirection.LOW_DRAMATIC -> "低角度戏剧光"
+                LightDirection.AUTO -> ""
+            }
+            if (label.isNotEmpty()) hints += "主光方向：$label"
+        }
+        if (colorScript != null && colorScript.lightingTokens.isNotBlank()) {
+            val label = colorScript.label.trim().ifBlank { colorScript.id }
+            hints += "色彩脚本（$label）：${colorScript.lightingTokens.trim()}"
+        }
+        if (resolvedContinuity != null && primaryCharacters.isNotEmpty()) {
+            val byId = primaryCharacters.associateBy { it.id }
+            val leftNames = resolvedContinuity.stageLeftCharacterIds.mapNotNull { byId[it]?.name?.trim()?.takeIf(String::isNotEmpty) }
+            val rightNames = resolvedContinuity.stageRightCharacterIds.mapNotNull { byId[it]?.name?.trim()?.takeIf(String::isNotEmpty) }
+            if (leftNames.isNotEmpty() || rightNames.isNotEmpty()) {
+                val staging = buildList {
+                    if (leftNames.isNotEmpty()) add("画面左侧朝右=${leftNames.joinToString("、")}")
+                    if (rightNames.isNotEmpty()) add("画面右侧朝左=${rightNames.joinToString("、")}")
+                }.joinToString("，")
+                hints += "180°轴线站位：$staging"
+            }
+        }
+        if (resolvedContinuity?.isFlashback == true) {
+            hints += "回忆/梦境沙箱：低饱和度柔焦与暗边氛围"
+        }
+        return hints.joinToString("；")
     }
 
     private fun lookupVariant(
@@ -203,13 +352,17 @@ object PromptCompiler {
         turnaroundCharacterIds: Set<String> = emptySet(),
         continuityDirectives: String = "",
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        resolvedContinuity: ResolvedShotContinuity? = null,
+        characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
+        visualStandards: ProjectVisualStandards? = null,
+        colorScript: ColorScriptPreset? = null,
+        isImageToImage: Boolean = false
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
+        val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
+        val minorCharacters = activeCharacters.filter { it.roleTier == CharacterRoleTier.MINOR }
         val aspect = resolveAspectRatio(project)
-        val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
-        val ratio = aspect.ratio
-        val isLandscape = !isSquare && aspect.isLandscape
         val parts = mutableListOf<String>()
 
         parts += "漫画单格，${aspect.displayName}，${shot.scale.label}构图，主体清晰，画面层次分明"
@@ -233,27 +386,34 @@ object PromptCompiler {
         parts += subject
 
         if (activeCharacters.isNotEmpty()) {
-            val charDesc = activeCharacters.joinToString("；") { char ->
+            val charEntries = mutableListOf<String>()
+            for (char in primaryCharacters) {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
-                buildCharacterChineseAnchor(
+                val profile = lookupProfile(char, characterProfiles)
+                val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity)
+                charEntries += buildCharacterChineseAnchor(
                     char = char,
-                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant),
-                    resolvedVariant = variant
+                    suppressWardrobe = suppressWardrobe,
+                    resolvedVariant = variant,
+                    profile = profile
                 )
             }
-            parts += "角色外貌与服饰：$charDesc"
+            for (minor in minorCharacters) {
+                charEntries += buildMinorSilhouetteAnchor(minor)
+            }
+            parts += "角色外貌与服饰：${charEntries.joinToString("；")}"
         }
 
-        if (activeCharacters.size >= 2) {
-            parts += buildMultiCharacterIdentityLockChinese(activeCharacters)
+        if (primaryCharacters.size >= 2) {
+            parts += buildMultiCharacterIdentityLockChinese(primaryCharacters)
         }
 
-        if (isShotReverseShot(shot, activeCharacters)) {
+        if (isShotReverseShot(shot, primaryCharacters)) {
             parts += buildShotReverseShotChineseHint()
         }
 
         val turnaroundHint = buildTurnaroundConsistencyHint(
-            characters = activeCharacters,
+            characters = primaryCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
             resolvedCharacterVariants = resolvedCharacterVariants,
@@ -263,9 +423,28 @@ object PromptCompiler {
             parts += turnaroundHint
         }
 
-        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
-        if (continuityHint.isNotEmpty()) {
-            parts += continuityHint
+        val structuredContinuityHint = buildStructuredContinuityHint(
+            resolvedContinuity = resolvedContinuity,
+            activeCharacters = primaryCharacters,
+            scene = scene,
+            isImageToImage = isImageToImage
+        )
+        if (structuredContinuityHint.isNotEmpty()) {
+            parts += structuredContinuityHint
+        } else if (resolvedContinuity == null) {
+            val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+            if (continuityHint.isNotEmpty()) {
+                parts += continuityHint
+            }
+        }
+
+        val spatialLightingHint = buildSpatialAndLightingHint(
+            resolvedContinuity = resolvedContinuity,
+            primaryCharacters = primaryCharacters,
+            colorScript = colorScript
+        )
+        if (spatialLightingHint.isNotEmpty()) {
+            parts += spatialLightingHint
         }
 
         if (scene != null) {
@@ -283,12 +462,23 @@ object PromptCompiler {
             parts += "视觉画风：${project.visualStyle.trim()}"
         }
 
+        val worldLock = visualStandards?.worldStyleLock?.trim().orEmpty()
+        if (worldLock.isNotEmpty()) {
+            parts += "世界观考据锁：$worldLock"
+        }
+
         val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
         if (storyBibleAnchor.isNotEmpty()) {
             parts += "全书美术与时代设定锚点（Story Bible）：$storyBibleAnchor"
         }
 
-        val cleanedNegative = mergeNegativePrompts("", customNegativePrompt)
+        val charNegatives = collectCharacterNegativeAnchors(primaryCharacters, characterProfiles)
+        val combinedNegativeExtras = buildList {
+            if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
+            visualStandards?.worldForbiddenTokens?.takeIf { it.isNotBlank() }?.let { add(it) }
+            charNegatives.forEach { add(it) }
+        }.joinToString(", ")
+        val cleanedNegative = mergeNegativePrompts("", combinedNegativeExtras)
         val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
         val quality = "细节清晰，造型与画风统一"
         parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
@@ -333,13 +523,18 @@ object PromptCompiler {
         scene: SceneAsset?,
         turnaroundCharacterIds: Set<String> = emptySet(),
         continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
+        resolvedContinuity: ResolvedShotContinuity? = null,
+        characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
+        visualStandards: ProjectVisualStandards? = null,
+        colorScript: ColorScriptPreset? = null,
+        isImageToImage: Boolean = false
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
-        val isSquare = aspect == ComicAspectRatio.SQUARE_1_1
         val ratio = aspect.ratio
-        val isLandscape = !isSquare && aspect.isLandscape
+        val primaryCharacters = characters.filter { it.roleTier != CharacterRoleTier.MINOR }
+        val minorCharacters = characters.filter { it.roleTier == CharacterRoleTier.MINOR }
 
         val subjectContent = buildString {
             append(
@@ -360,29 +555,36 @@ object PromptCompiler {
         sections += "【主体画面】$subjectContent"
 
         val characterContent = if (characters.isNotEmpty()) {
-            characters.joinToString("；") { char ->
+            val entries = mutableListOf<String>()
+            for (char in primaryCharacters) {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
-                buildCharacterChineseAnchor(
+                val profile = lookupProfile(char, characterProfiles)
+                entries += buildCharacterChineseAnchor(
                     char = char,
-                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant),
-                    resolvedVariant = variant
+                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity),
+                    resolvedVariant = variant,
+                    profile = profile
                 )
             }
+            for (minor in minorCharacters) {
+                entries += buildMinorSilhouetteAnchor(minor)
+            }
+            entries.joinToString("；")
         } else {
             "保持画面主体形象与前后镜头连贯一致"
         }
         sections += "【角色一致性锁定】$characterContent"
 
-        if (characters.size >= 2) {
-            sections += buildMultiCharacterIdentityLockChinese(characters)
+        if (primaryCharacters.size >= 2) {
+            sections += buildMultiCharacterIdentityLockChinese(primaryCharacters)
         }
 
-        if (isShotReverseShot(shot, characters)) {
+        if (isShotReverseShot(shot, primaryCharacters)) {
             sections += "【正反打机位轴线】${buildShotReverseShotChineseHint()}"
         }
 
         val turnaroundHint = buildTurnaroundConsistencyHint(
-            characters = characters,
+            characters = primaryCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
             continuityDirectives = continuityDirectives,
             resolvedCharacterVariants = resolvedCharacterVariants,
@@ -392,9 +594,28 @@ object PromptCompiler {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
         }
 
-        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
-        if (continuityHint.isNotEmpty()) {
-            sections += "【跨集连续性约束】$continuityHint"
+        val structuredContinuityHint = buildStructuredContinuityHint(
+            resolvedContinuity = resolvedContinuity,
+            activeCharacters = primaryCharacters,
+            scene = scene,
+            isImageToImage = isImageToImage
+        )
+        if (structuredContinuityHint.isNotEmpty()) {
+            sections += "【跨集连续性约束】$structuredContinuityHint"
+        } else if (resolvedContinuity == null) {
+            val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+            if (continuityHint.isNotEmpty()) {
+                sections += "【跨集连续性约束】$continuityHint"
+            }
+        }
+
+        val spatialLightingHint = buildSpatialAndLightingHint(
+            resolvedContinuity = resolvedContinuity,
+            primaryCharacters = primaryCharacters,
+            colorScript = colorScript
+        )
+        if (spatialLightingHint.isNotEmpty()) {
+            sections += "【光源与轴线约束】$spatialLightingHint"
         }
 
         val sceneContent = if (scene != null) {
@@ -413,6 +634,11 @@ object PromptCompiler {
 
         val styleContent = project.visualStyle.trim().ifBlank { "漫画单格，造型统一，层次清晰" }
         sections += "【风格】$styleContent"
+
+        val worldLock = visualStandards?.worldStyleLock?.trim().orEmpty()
+        if (worldLock.isNotEmpty()) {
+            sections += "【世界观考据锁】$worldLock"
+        }
 
         val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
         if (storyBibleAnchor.isNotEmpty()) {
@@ -444,7 +670,8 @@ object PromptCompiler {
     private fun buildCharacterChineseAnchor(
         char: CharacterAsset,
         suppressWardrobe: Boolean = false,
-        resolvedVariant: ResolvedCharacterVariant? = null
+        resolvedVariant: ResolvedCharacterVariant? = null,
+        profile: CharacterContinuityProfile? = null
     ): String = buildString {
         append(char.name.trim().ifBlank { "未命名角色" })
         if (char.roleTag.isNotBlank()) {
@@ -452,7 +679,15 @@ object PromptCompiler {
             append(char.roleTag.trim())
             append("）")
         }
-        if (char.appearancePrompt.isNotBlank()) {
+        val immutableAnchor = profile?.immutableIdentityAnchor?.trim().orEmpty()
+        if (immutableAnchor.isNotEmpty()) {
+            // Zero paraphrasing: inject immutable identity anchor verbatim.
+            append("，身份不变量：")
+            append(immutableAnchor)
+        }
+        if (char.appearancePrompt.isNotBlank() &&
+            char.appearancePrompt.trim() != immutableAnchor
+        ) {
             append("，外貌：")
             append(char.appearancePrompt.trim())
         }
@@ -473,6 +708,16 @@ object PromptCompiler {
             if (char.outfitState.isNotBlank()) {
                 append("，当前着装/连续性状态：")
                 append(char.outfitState.trim())
+            }
+        }
+        if (profile != null) {
+            if (profile.dominantHand.equals("LEFT", ignoreCase = true)) {
+                append("，惯用手：左手")
+            }
+            val vfxColor = profile.signatureVfxColor.trim()
+            if (vfxColor.isNotEmpty()) {
+                append("，招牌特效色：")
+                append(vfxColor)
             }
         }
     }

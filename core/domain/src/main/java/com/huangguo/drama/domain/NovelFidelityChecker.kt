@@ -28,7 +28,12 @@ data class NovelFidelityReport(
     val narrationCoveragePercent: Int = 100,
     val missingNarrationSentences: List<String> = emptyList(),
     val overallFidelityPercent: Int = dialogueCoveragePercent,
-    val dialogueChecks: List<DialogueCheck> = emptyList()
+    val dialogueChecks: List<DialogueCheck> = emptyList(),
+    // Dual-track Korean webtoon adaptation metrics: inner psychology/environment translated to visualPrompt
+    val visualTranslationPercent: Int = 100,
+    val translatedVisualSentences: List<String> = emptyList(),
+    val untranslatedPsychologicalSentences: List<String> = emptyList(),
+    val dualTrackFidelityPercent: Int = overallFidelityPercent
 )
 
 object NovelFidelityChecker {
@@ -47,6 +52,25 @@ object NovelFidelityChecker {
     private const val MAX_LCS_TEXT_LEN = 800
     private const val FAITHFUL_MATCH_THRESHOLD = 0.50
     private const val MIN_FUZZY_NARRATION_LEN = 6
+
+    private val PSYCH_OR_ENV_REGEX = Regex(
+        """心中|心里|心底|内心|暗想|暗自|思忖|觉得|感到|意识到|心头一沉|眸光|眼神|瞳孔|神色|表情|脸色|指节|颤抖|心跳|呼吸|微风|夜色|月光|雨幕|阴沉|昏暗|空气|氛围|寂静|沉默|压抑|冷意|寒意|紧张|焦虑|不安|害怕|恐惧|愤怒|怒火|恼怒|悲伤|绝望|委屈|心碎|犹豫|动摇|心虚|震惊|惊讶|骇然"""
+    )
+
+    private val EMOTION_TO_VISUAL_CUES: List<Pair<Regex, Regex>> = listOf(
+        Regex("""紧张|焦虑|不安|害怕|恐惧|发冷|颤栗""") to
+            Regex("""颤抖|冷汗|攥紧|紧握|瞳孔|缩紧|僵住|苍白|咬唇|移开视线|发抖|发白"""),
+        Regex("""愤怒|怒火|恼怒|暴怒|杀意""") to
+            Regex("""握拳|青筋|咬牙|皱眉|怒视|拍桌|压暗|冷光|攥紧|紧绷"""),
+        Regex("""悲伤|绝望|委屈|心碎|失落|痛苦""") to
+            Regex("""泪|红眶|低头|垂眸|颤抖|攥紧|蜷缩|破碎|压暗|高光消失|空镜"""),
+        Regex("""犹豫|动摇|心虚|迟疑|闪躲""") to
+            Regex("""移开视线|停顿|低头|攥|抿唇|躲闪|垂眸|握杯"""),
+        Regex("""震惊|惊讶|骇然|愣住""") to
+            Regex("""瞳孔|瞪大|僵住|倒吸|后退|定格|特写|震颤"""),
+        Regex("""压抑|沉重|寂静|沉默|冷意|寒意|昏暗|阴沉|夜色|雨幕|月光""") to
+            Regex("""压暗|阴影|冷青|逆光|沉默|特写|留白|空镜|雨|夜|月|昏暗|暗调|剪影|俯拍""")
+    )
 
     fun analyze(
         episode: Episode,
@@ -68,6 +92,29 @@ object NovelFidelityChecker {
             shotCoreTexts = shotCoreTexts,
             storyboardCorpus = storyboardCorpus
         )
+
+        val visualCoreTexts = shots.map { shot -> normalizeCoreText(shot.visualPrompt) }.filter { it.isNotEmpty() }
+        val visualCorpus = visualCoreTexts.joinToString("")
+        val visualRawCorpus = shots.joinToString("\n") { it.visualPrompt }
+        val psychOrEnvSegments = extractedNarrations.filter { PSYCH_OR_ENV_REGEX.containsMatchIn(it.raw) }
+        val translatedVisualSentences = mutableListOf<String>()
+        val untranslatedPsychologicalSentences = mutableListOf<String>()
+        for (segment in psychOrEnvSegments) {
+            val visualMatched = isVisuallyTranslated(segment, visualCoreTexts, visualCorpus, visualRawCorpus)
+            val narrationMatched = segment.raw !in missingNarrationSentences
+            if (visualMatched) {
+                translatedVisualSentences.add(segment.raw)
+            } else if (!narrationMatched) {
+                untranslatedPsychologicalSentences.add(segment.raw)
+            }
+        }
+        val visualTranslationPercent = if (psychOrEnvSegments.isEmpty()) {
+            100
+        } else {
+            ((translatedVisualSentences.size.toDouble() / psychOrEnvSegments.size.toDouble()) * 100.0)
+                .roundToInt()
+                .coerceIn(0, 100)
+        }
 
         val (dialogueCoveragePercent, missingDialogues) = if (extractedQuotes.isNotEmpty()) {
             val missing = extractedQuotes.filter { it.status != DialogueStatus.MATCHED }
@@ -145,18 +192,49 @@ object NovelFidelityChecker {
         }
         val summary = "共 ${shotCount} 个分镜，${coverageSummary}，${characterSummary}。"
 
+        val dualTrackFidelityPercent = when {
+            extractedQuotes.isEmpty() && extractedNarrations.isEmpty() -> overallFidelityPercent
+            else -> {
+                val plotSegments = extractedNarrations.filterNot { PSYCH_OR_ENV_REGEX.containsMatchIn(it.raw) }
+                val missingSet = missingNarrationSentences.toSet()
+                val coveredPlot = plotSegments.count { it.raw !in missingSet }
+                val coveredPsych = psychOrEnvSegments.count {
+                    it.raw in translatedVisualSentences || it.raw !in missingSet
+                }
+                val matchedDialogues = extractedQuotes.count { it.status == DialogueStatus.MATCHED }
+                val totalUnits = extractedQuotes.size + plotSegments.size + psychOrEnvSegments.size
+                if (totalUnits == 0) overallFidelityPercent
+                else (((matchedDialogues + coveredPlot + coveredPsych).toDouble() / totalUnits.toDouble()) * 100.0)
+                    .roundToInt()
+                    .coerceIn(0, 100)
+            }
+        }
+
+        val visualTrackNotes = buildList {
+            if (translatedVisualSentences.isNotEmpty()) {
+                add("已将 ${translatedVisualSentences.size} 句心理/环境描写视觉化转译至分镜画面（90/10法则）。")
+            }
+            if (untranslatedPsychologicalSentences.isNotEmpty()) {
+                add("有 ${untranslatedPsychologicalSentences.size} 句心理/环境描写尚未在画面或旁白中体现，建议转为具体动作、微表情或光影指令。")
+            }
+        }
+
         return NovelFidelityReport(
             dialogueCoveragePercent = dialogueCoveragePercent,
             missingCharacterNames = missingCharacterNames,
             shotCount = shotCount,
-            suggestions = if (differences.isEmpty()) suggestions else differences + suggestions.filterNot { "可直接进入" in it },
+            suggestions = (if (differences.isEmpty()) suggestions else differences + suggestions.filterNot { "可直接进入" in it }) + visualTrackNotes,
             summary = summary,
             missingDialogues = missingDialogues,
             missingCharacterIds = missingCharacterIds,
             narrationCoveragePercent = narrationCoveragePercent,
             missingNarrationSentences = missingNarrationSentences,
             overallFidelityPercent = overallFidelityPercent.coerceAtMost(if (differences.isEmpty()) 100 else 99),
-            dialogueChecks = extractedQuotes
+            dialogueChecks = extractedQuotes,
+            visualTranslationPercent = visualTranslationPercent,
+            translatedVisualSentences = translatedVisualSentences.distinct(),
+            untranslatedPsychologicalSentences = untranslatedPsychologicalSentences.distinct(),
+            dualTrackFidelityPercent = dualTrackFidelityPercent.coerceAtMost(if (differences.isEmpty()) 100 else 99)
         )
     }
 
@@ -435,6 +513,27 @@ object NovelFidelityChecker {
             list.add("分镜对白、叙事旁白与角色绑定整体忠实于原著，可直接进入下一步生成。")
         }
         return list
+    }
+
+    private fun isVisuallyTranslated(
+        segment: ExtractedSegment,
+        visualCoreTexts: List<String>,
+        visualCorpus: String,
+        visualRawCorpus: String
+    ): Boolean {
+        if (visualCorpus.isEmpty()) return false
+        val needle = segment.core
+        if (needle.length >= 2 && visualCorpus.contains(needle)) return true
+        if (needle.length >= MIN_FUZZY_NARRATION_LEN) {
+            val bestRatio = maxOf(
+                visualCoreTexts.maxOfOrNull { computeValidatedMatchRatio(needle, it) } ?: 0.0,
+                computeCorpusLcsRatio(needle, visualCorpus)
+            )
+            if (bestRatio >= FAITHFUL_MATCH_THRESHOLD) return true
+        }
+        return EMOTION_TO_VISUAL_CUES.any { (sourcePattern, visualPattern) ->
+            sourcePattern.containsMatchIn(segment.raw) && visualPattern.containsMatchIn(visualRawCorpus)
+        }
     }
 
     private fun normalizeCoreText(raw: String): String =

@@ -27,7 +27,9 @@ data class ChapterResponse(
     val bundle: GeneratedStoryboardBundle,
     val truncated: Boolean,
     // A short novel split also has per-episode characters, scenes and title aliases.
-    val split: SplitNovelBundle? = null
+    val split: SplitNovelBundle? = null,
+    // Optional raw JSON of the `continuityDelta` object so malformed deltas never fail script parsing.
+    val continuityDeltaJson: String? = null
 )
 
 private class ConfirmedRequest(val digest: String) : AbstractCoroutineContextElement(Key) {
