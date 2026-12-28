@@ -42,12 +42,9 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 @Composable
 internal fun ImageAndHostTab(
     draftMemory: ModelHubDraftMemory,
-    imageConfig: ImageModelConfig,
     imageHostConfig: ImageHostConfig,
-    onSaveImage: (ImageModelConfig) -> Unit,
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onProbeImageConnectivity: (suspend (ImageModelConfig) -> Result<String>)? = null,
     onProbeImageHostConnectivity: (suspend (ImageHostConfig) -> Result<String>)? = null,
     onOpenModelRoles: (() -> Unit)? = null
 ) {
@@ -480,12 +477,12 @@ internal fun ImageModelConfigCard(
             OutlinedTextField(
                 value = maxConcurrencyText,
                 onValueChange = { raw ->
-                    val digits = raw.filter { it.isDigit() }.take(2)
+                    val digits = raw.filter { it.isDigit() }.take(6)
                     if (digits.isEmpty()) {
                         maxConcurrencyText = ""
                     } else {
-                        val clamped = (digits.toIntOrNull() ?: maxConcurrency)
-                            .coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
+                        val parsed = digits.toIntOrNull() ?: ImageModelConfig.MAX_CONCURRENCY_LIMIT
+                        val clamped = parsed.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT)
                         maxConcurrency = clamped
                         maxConcurrencyText = clamped.toString()
                     }
@@ -579,6 +576,8 @@ internal fun ImageModelConfigCard(
                         onNotice("工作流模板校验失败：${workflowErr.message ?: "请检查 API 格式 JSON"}")
                     imgProvider != ImageProviderType.LOCAL_KEYFRAME && imgProvider != ImageProviderType.COMFYUI && trimmedModel.isBlank() ->
                         onNotice("绘图 Model ID 不能为空")
+                    imgProvider != ImageProviderType.LOCAL_KEYFRAME && maxConcurrencyText.isBlank() ->
+                        onNotice("最大并发数不能为空")
                     else -> onSaveImage(draft)
                 }
             },
@@ -729,7 +728,9 @@ internal fun ImageHostConfigCard(
                         }
                     }
                     ImageHostMode.CUSTOM_MULTIPART -> {
-                        if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
+                        if (hostKey.isNotBlank() && trimmedHostUrl.isBlank()) {
+                            onNotice("已填写图床 API Key 时，上传 URL 不能为空")
+                        } else if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
                             onNotice("图床上传 URL 必须以 http:// 或 https:// 开头")
                         } else {
                             onSaveImageHost(draft)

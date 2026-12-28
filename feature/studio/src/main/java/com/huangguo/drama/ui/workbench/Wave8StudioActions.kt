@@ -34,6 +34,7 @@ data class ShotModelActions(
     val chapterRevision: Int = 0,
     val loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)? = null,
     val selectMode: (suspend (StoryboardShot, ShotImageMode) -> Result<String>)? = null,
+    val selectChapterMode: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, mode: ShotImageMode) -> Result<String>)? = null,
     val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null
 )
 

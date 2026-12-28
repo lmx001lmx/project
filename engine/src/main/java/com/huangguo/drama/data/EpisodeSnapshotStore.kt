@@ -162,7 +162,7 @@ class EpisodeSnapshotStore(
 
             val retained = (existing + snapshot)
                 .sortedByDescending { it.createdAt }
-                .let { if (deferRetention) it else it.take(maxSnapshotsPerEpisode) }
+                .let { if (deferRetention || preserveHistory) it else it.take(maxSnapshotsPerEpisode) }
 
             writeSnapshotsAtomicallyLocked(file, retained)
             snapshot
@@ -252,7 +252,8 @@ class EpisodeSnapshotStore(
     suspend fun deleteSnapshot(episodeId: String, snapshotId: String): Boolean = withContext(Dispatchers.IO) {
         val file = snapshotFileFor(episodeId.trim())
         ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val existing = readSnapshotsLocked(file)
+            if (!file.exists() || !file.isFile) return@withCanonicalPathLock false
+            val existing = decodeSnapshotsStrictLocked(file)
             val remaining = existing.filterNot { it.id == snapshotId }
             if (remaining.size == existing.size) return@withCanonicalPathLock false
 
@@ -287,8 +288,20 @@ class EpisodeSnapshotStore(
 
             for (file in files) {
                 ProjectSidecarRegistry.withCanonicalPathLock(file) {
-                    val existing = readSnapshotsLocked(file)
-                    if (existing.isEmpty()) return@withCanonicalPathLock
+                    if (!file.exists() || !file.isFile) return@withCanonicalPathLock
+                    val decoded = runCatching { decodeSnapshotsStrictLocked(file) }
+                    if (decoded.isFailure) {
+                        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+                        if (raw.isBlank() || raw.contains(""projectId":"$normalizedProjectId"") || raw.contains(""projectId": "$normalizedProjectId"")) {
+                            deleteFileQuietlyLocked(file)
+                        }
+                        return@withCanonicalPathLock
+                    }
+                    val existing = decoded.getOrThrow()
+                    if (existing.isEmpty()) {
+                        deleteFileQuietlyLocked(file)
+                        return@withCanonicalPathLock
+                    }
                     val remaining = existing.filterNot { it.projectId == normalizedProjectId }
                     if (remaining.size != existing.size) {
                         if (remaining.isEmpty()) {
@@ -305,11 +318,17 @@ class EpisodeSnapshotStore(
     private fun snapshotFileFor(episodeId: String): File =
         File(storageDir, "$FILE_PREFIX${toSafeEpisodeId(episodeId)}$FILE_SUFFIX")
 
+    private fun decodeSnapshotsStrictLocked(file: File): List<EpisodeSnapshot> {
+        if (!file.exists() || !file.isFile) return emptyList()
+        val raw = file.readText(Charsets.UTF_8).trim()
+        if (raw.isEmpty()) return emptyList()
+        return snapshotJson.decodeFromString(snapshotListSerializer, raw)
+    }
+
     private fun readSnapshotsLocked(file: File): List<EpisodeSnapshot> {
         if (!file.exists() || !file.isFile) return emptyList()
         return try {
-            val raw = file.readText(Charsets.UTF_8)
-            parseSnapshotsJson(raw)
+            decodeSnapshotsStrictLocked(file)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             emptyList()
@@ -366,10 +385,13 @@ class EpisodeSnapshotStore(
             if (targetFile.exists()) {
                 targetFile.delete()
             }
-            val tmpFile = File(targetFile.parentFile ?: File("."), "${targetFile.name}.tmp")
-            if (tmpFile.exists()) {
-                tmpFile.delete()
-            }
+            val parent = targetFile.parentFile ?: File(".")
+            val tmpPrefix = "${targetFile.name}."
+            parent.listFiles { candidate ->
+                candidate.isFile &&
+                    candidate.name.startsWith(tmpPrefix) &&
+                    candidate.name.endsWith(".tmp")
+            }?.forEach { it.delete() }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         }

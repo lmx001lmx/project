@@ -155,48 +155,31 @@ suspend fun DramaRepository.applyChapterOpeningContinuityChoice(
     runCatching {
         val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
-        val snapshot = continuityV2Store.loadSnapshot(projectId)
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
         val firstShotIndex = shots.minOfOrNull { it.shotIndex } ?: 1
         val idPrefix = "opening_choice_${episodeId}_"
 
-        // 先清除本话此前由章首三键操作写入的自动覆盖项
-        snapshot.shotOverrides
-            .filter { it.id.startsWith(idPrefix) }
-            .forEach { old -> continuityV2Store.removeShotOverride(projectId, old.id) }
+        val newClearOverrides = if (choice != ChapterOpeningContinuityChoice.KEEP_ALL && episode.episodeNumber > 1) {
+            val chars = dao.getCharacters(projectId).map { it.toDomain() }
+            val summariesById = dao.getEpisodeSummaries(projectId).associateBy({ it.id }, { it.episodeNumber })
+            val priorShotsByEp = dao.getProjectShots(projectId)
+                .map { it.toDomain() }
+                .groupBy { summariesById[it.episodeId] ?: 0 }
+                .filterKeys { it in 1 until episode.episodeNumber }
+                .mapValues { (epNo, list) ->
+                    list.sortedBy { it.shotIndex }.map { s ->
+                        FoldShotMeta(s.episodeId, epNo, s.shotIndex, s.characterIds, s.sceneId)
+                    }
+                }
+            val prevStates = foldContinuityV2ForProject(
+                projectId = projectId,
+                genre = project.genre,
+                upToEpisodeNumber = episode.episodeNumber - 1,
+                shotsByEpisode = priorShotsByEp,
+                characters = chars
+            )?.second?.episodeEndStates?.maxByOrNull { it.key }?.value.orEmpty()
 
-        val existingChapter = snapshot.chapters.firstOrNull {
-            it.episodeId == episodeId || it.episodeNumber == episode.episodeNumber
-        }
-        val targetChapter = (existingChapter ?: ChapterContinuityEvents(
-            projectId = projectId,
-            episodeId = episodeId,
-            sourceChapterId = episodeId,
-            episodeNumber = episode.episodeNumber,
-            generatedByLlm = false
-        )).let { ch ->
-            if (choice == ChapterOpeningContinuityChoice.KEEP_ALL) {
-                ch.copy(openingTransition = SceneTransitionType.SEAMLESS, updatedAtMs = System.currentTimeMillis())
-            } else {
-                ch
-            }
-        }
-        continuityV2Store.upsertChapterEvents(projectId, targetChapter)
-
-        if (choice != ChapterOpeningContinuityChoice.KEEP_ALL) {
-            val prevStates = if (episode.episodeNumber > 1) {
-                val chars = dao.getCharacters(projectId).map { it.toDomain() }
-                foldContinuityV2ForProject(
-                    projectId = projectId,
-                    genre = project.genre,
-                    upToEpisodeNumber = episode.episodeNumber - 1,
-                    shotsByEpisode = emptyMap(),
-                    characters = chars
-                )?.second?.episodeEndStates?.maxByOrNull { it.key }?.value.orEmpty()
-            } else {
-                emptyList()
-            }
-            val toClear = prevStates.filter { state ->
+            prevStates.filter { state ->
                 when (choice) {
                     ChapterOpeningContinuityChoice.KEEP_ALL -> false
                     ChapterOpeningContinuityChoice.KEEP_CHARACTER_APPEARANCE_ONLY ->
@@ -210,21 +193,57 @@ suspend fun DramaRepository.applyChapterOpeningContinuityChoice(
                             state.category != ContinuityV2Category.AGE_STAGE &&
                             state.category != ContinuityV2Category.RELATIONSHIP_ADDRESS
                 }
-            }
-            toClear.forEachIndexed { idx, state ->
-                continuityV2Store.upsertShotOverride(
-                    projectId,
-                    ShotContinuityOverride(
-                        id = "$idPrefix$idx",
-                        projectId = projectId,
-                        episodeId = episodeId,
-                        episodeNumber = episode.episodeNumber,
-                        shotIndex = firstShotIndex,
-                        slotKey = state.slotKey,
-                        action = ShotOverrideAction.CLEAR_FROM_THIS_SHOT
-                    )
+            }.mapIndexed { idx, state ->
+                ShotContinuityOverride(
+                    id = "$idPrefix$idx",
+                    projectId = projectId,
+                    episodeId = episodeId,
+                    episodeNumber = episode.episodeNumber,
+                    shotIndex = firstShotIndex,
+                    slotKey = state.slotKey,
+                    action = ShotOverrideAction.CLEAR_FROM_THIS_SHOT
                 )
             }
+        } else {
+            emptyList()
+        }
+
+        // 单次原子化落盘：清除旧章首覆盖 + 更新章首转场 + 写入新覆盖
+        continuityV2Store.mutateSnapshot(projectId) { current ->
+            val existingChapter = current.chapters.firstOrNull {
+                it.episodeId == episodeId || it.episodeNumber == episode.episodeNumber
+            }
+            val targetChapter = (existingChapter ?: ChapterContinuityEvents(
+                projectId = projectId,
+                episodeId = episodeId,
+                sourceChapterId = episodeId,
+                episodeNumber = episode.episodeNumber,
+                generatedByLlm = false
+            )).let { ch ->
+                if (choice == ChapterOpeningContinuityChoice.KEEP_ALL) {
+                    ch.copy(openingTransition = SceneTransitionType.SEAMLESS, updatedAtMs = System.currentTimeMillis())
+                } else {
+                    ch
+                }
+            }
+            val remainingChapters = current.chapters.filterNot { existing ->
+                if (episodeId.isNotBlank() && existing.episodeId.isNotBlank()) {
+                    existing.episodeId == episodeId
+                } else {
+                    existing.episodeNumber == episode.episodeNumber
+                }
+            }
+            val sortedChapters = (remainingChapters + targetChapter).sortedWith(
+                compareBy({ it.episodeNumber }, { it.sourceChapterId }, { it.episodeId })
+            )
+            val remainingOverrides = current.shotOverrides.filterNot { it.id.startsWith(idPrefix) }
+            val sortedOverrides = (remainingOverrides + newClearOverrides).sortedWith(
+                compareBy({ it.episodeNumber }, { it.shotIndex }, { it.updatedAtMs }, { it.id })
+            )
+            current.copy(
+                chapters = sortedChapters,
+                shotOverrides = sortedOverrides
+            )
         }
         "已应用章首承接策略：${choice.label}"
     }

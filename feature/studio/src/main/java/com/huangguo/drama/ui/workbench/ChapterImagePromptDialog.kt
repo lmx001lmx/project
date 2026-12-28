@@ -17,6 +17,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal data class ChapterPromptTarget(val episodeId: String, val ids: Set<String>, val locked: Set<String>)
@@ -41,20 +42,26 @@ internal fun ChapterImagePromptDialog(
     var modeLoadError by remember(original, targetMode) { mutableStateOf<String?>(null) }
     LaunchedEffect(original, targetMode, loadChapterModes) {
         if (loadChapterModes == null) return@LaunchedEffect
-        loadChapterModes(original.episodeId).fold(
-            onSuccess = { modes ->
-                val matching = editableIds.count { (modes[it] ?: ShotImageMode.TEXT_TO_IMAGE) == targetMode }
-                modeCounts = matching to (editableIds.size - matching)
-                modeLoadError = null
-            },
-            onFailure = { modeLoadError = it.message ?: "读取分镜模式失败" }
-        )
+        try {
+            loadChapterModes(original.episodeId).fold(
+                onSuccess = { modes ->
+                    val matching = editableIds.count { (modes[it] ?: ShotImageMode.TEXT_TO_IMAGE) == targetMode }
+                    modeCounts = matching to (editableIds.size - matching)
+                    modeLoadError = null
+                },
+                onFailure = { modeLoadError = it.message ?: "读取分镜模式失败" }
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            modeLoadError = e.message ?: "读取分镜模式失败"
+        }
     }
     val matchingCount = modeCounts?.first ?: editableIds.size
     val otherModeCount = modeCounts?.second ?: 0
     val otherMode = if (targetMode == ShotImageMode.IMAGE_TO_IMAGE) ShotImageMode.TEXT_TO_IMAGE else ShotImageMode.IMAGE_TO_IMAGE
-    var prompt by remember { mutableStateOf(initialPrompt) }
-    var reset by remember { mutableStateOf(false) }
+    var prompt by remember(original, targetMode) { mutableStateOf(initialPrompt) }
+    var reset by remember(original, targetMode) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val canApply = enabled && original == target && matchingCount > 0 &&
@@ -65,16 +72,24 @@ internal fun ChapterImagePromptDialog(
         saving = true
         error = null
         scope.launch {
+            var succeeded = false
             try {
                 onApply(original.episodeId, original.ids, original.locked, value, source, targetMode).fold(
                     onSuccess = { affected ->
+                        succeeded = true
                         val action = if (value == null) "已恢复各自的自动${targetMode.label}提示词" else "已应用统一${targetMode.label}提示词"
                         onSaved(targetMode, value, "本章 $affected 个${targetMode.label}分镜$action")
                         onDismiss()
                     },
                     onFailure = { error = it.message ?: "整章${targetMode.label}提示词保存失败" }
                 )
-            } finally { saving = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "整章${targetMode.label}提示词保存失败"
+            } finally {
+                if (!succeeded) saving = false
+            }
         }
     }
     Dialog(onDismissRequest = { if (!saving) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -85,6 +100,7 @@ internal fun ChapterImagePromptDialog(
             Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(title, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 val summary = when {
+                    modeLoadError != null -> "未能统计本章${targetMode.label}分镜，请稍后重试。"
                     modeCounts == null && loadChapterModes != null -> "正在统计本章${targetMode.label}分镜…"
                     else -> buildString {
                         append("将作用于本章 $matchingCount 个未锁定的${targetMode.label}分镜（含筛选隐藏的分镜）")

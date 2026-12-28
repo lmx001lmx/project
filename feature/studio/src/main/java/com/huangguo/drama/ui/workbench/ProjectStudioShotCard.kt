@@ -57,7 +57,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,7 +101,8 @@ internal fun StoryboardShotCard(
     projectImageOverride: String = "",
     projectModelOverride: String = "",
     resolvedContinuity: ResolvedShotContinuity? = null,
-    onApplyContinuityOverride: ((ShotContinuityOverride) -> Unit)? = null
+    onApplyContinuityOverride: ((ShotContinuityOverride) -> Unit)? = null,
+    onRemoveContinuityOverride: ((String) -> Unit)? = null
 ) {
     val modelActions = wave8Actions.shotModels
     var profileId by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf<String?>(if (modelActions == null) "" else null) }
@@ -365,7 +365,7 @@ internal fun StoryboardShotCard(
                                     menuExpanded = false
                                     onApplyContinuityOverride?.invoke(
                                         ShotContinuityOverride(
-                                            id = "ov_${shot.id}_${state.slotKey.hashCode().toUInt().toString(16)}_pin_${UUID.randomUUID().toString().take(4)}",
+                                            id = "ov_${shot.id}_${state.slotKey.hashCode().toUInt().toString(16)}_pin",
                                             projectId = shot.projectId,
                                             episodeId = shot.episodeId,
                                             episodeNumber = resolvedContinuity.episodeNumber,
@@ -384,6 +384,15 @@ internal fun StoryboardShotCard(
                                     )
                                 }
                             )
+                            if (isPinned && state.provenance.sourceEventId.isNotBlank() && onRemoveContinuityOverride != null) {
+                                DropdownMenuItem(
+                                    text = { Text("移除本镜锁定") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRemoveContinuityOverride.invoke(state.provenance.sourceEventId)
+                                    }
+                                )
+                            }
                         }
                     }
                 }

@@ -1335,7 +1335,7 @@ class ComicPageRenderer {
                 for (panelIdx in range) {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
-                    val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
+                    val width = min(panelTargetW, (height * ComicLayoutEngine.parseAspectRatio(panel.aspect)).roundToInt())
                     val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
                     val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
@@ -3684,11 +3684,17 @@ body.mode-page .pager{display:flex}
     internal fun normalizeBitmapToSrgb(bitmap: Bitmap): Bitmap {
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
         if (bitmap.colorSpace == null || bitmap.colorSpace == srgb) return bitmap
+        var converted: Bitmap? = null
         return try {
-            val converted = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888, true, srgb)
-            Canvas(converted).drawBitmap(bitmap, 0f, 0f, null)
-            converted
-        } catch (_: Throwable) {
+            val allocated = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888, true, srgb)
+            converted = allocated
+            Canvas(allocated).drawBitmap(bitmap, 0f, 0f, null)
+            allocated
+        } catch (_: RuntimeException) {
+            converted?.takeIf { !it.isRecycled }?.recycle()
+            bitmap
+        } catch (_: OutOfMemoryError) {
+            converted?.takeIf { !it.isRecycled }?.recycle()
             bitmap
         }
     }

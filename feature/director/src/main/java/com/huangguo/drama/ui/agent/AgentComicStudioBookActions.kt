@@ -13,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun AgentComicRuntime.loadAllProjectChapters(): List<ComicChapter> = comicBookStore?.archiveChapters(pid).orEmpty()
+internal suspend fun AgentComicRuntime.loadAllProjectChapters(): List<ComicChapter> = withContext(Dispatchers.IO) {
+    comicBookStore?.archiveChapters(pid).orEmpty()
+}
 
 internal suspend fun AgentComicRuntime.loadBookProductionPlan(chs: List<ComicChapter>): ComicBookProductionPlan? {
     val remembered = comicBookStore?.loadProductionSettings(pid) ?: ComicBookPlanner.rememberedProductionSettings(pid)
@@ -41,33 +43,39 @@ internal fun AgentComicRuntime.deleteChaptersRecoverably(targetIds: List<String>
         val result = withContext(Dispatchers.IO) {
             store.deleteChaptersRecoverably(pid, targetIds, protectedPaths, expectedChapters)
         }
-        comicBatchDeleteResult = result
-        val activeId = activeComicChapter?.id
-        if (activeId != null && activeId in result.succeededIds) activeComicChapter = null
-        reloadComicChapters(activeComicChapter?.id)
-        val msg = if (result.failures.isEmpty()) {
-            "已将 ${result.successCount} 话移入回收站，可随时恢复"
-        } else {
-            "已移入回收站 ${result.successCount} 话，${result.failureCount} 话未删除"
+        if (isCurrent()) {
+            comicBatchDeleteResult = result
+            val activeId = activeComicChapter?.id
+            if (activeId != null && activeId in result.succeededIds) activeComicChapter = null
+            reloadComicChapters(activeComicChapter?.id)
+            val msg = if (result.failures.isEmpty()) {
+                "已将 ${result.successCount} 话移入回收站，可随时恢复"
+            } else {
+                "已移入回收站 ${result.successCount} 话，${result.failureCount} 话未删除"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
-        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 }
 
-internal fun AgentComicRuntime.loadRecoverableDeleteBatches(): List<ComicTrashBatchInfo> = comicBookStore?.listRecoverableBatches(pid).orEmpty()
+internal suspend fun AgentComicRuntime.loadRecoverableDeleteBatches(): List<ComicTrashBatchInfo> = withContext(Dispatchers.IO) {
+    comicBookStore?.listRecoverableBatches(pid).orEmpty()
+}
 
 internal fun AgentComicRuntime.restoreDeletedChapters(batchId: String) {
     val store = comicBookStore ?: return
     launchComicTask("恢复回收站漫画话次") {
         val result = withContext(Dispatchers.IO) { store.restoreDeletedChapters(pid, batchId) }
-        comicBatchRestoreResult = result
-        reloadComicChapters(activeComicChapter?.id)
-        val msg = if (result.failures.isEmpty()) {
-            "已恢复 ${result.restoredCount} 话"
-        } else {
-            "已恢复 ${result.restoredCount} 话，${result.failureCount} 话失败"
+        if (isCurrent()) {
+            comicBatchRestoreResult = result
+            reloadComicChapters(activeComicChapter?.id)
+            val msg = if (result.failures.isEmpty()) {
+                "已恢复 ${result.restoredCount} 话"
+            } else {
+                "已恢复 ${result.restoredCount} 话，${result.failureCount} 话失败"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
-        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 }
 
@@ -76,8 +84,10 @@ internal fun AgentComicRuntime.branchEdition(original: ComicChapter) {
     launchComicTask("创建漫画分支稿") {
         check(original.projectId == pid) { "漫画项目已切换" }
         val branch = withContext(Dispatchers.IO) { store.branchEdition(original) }
-        activeComicChapter = branch
-        Toast.makeText(context, "已复制分支稿，可单独编辑", Toast.LENGTH_SHORT).show()
+        if (isCurrent()) {
+            activeComicChapter = branch
+            Toast.makeText(context, "已复制分支稿，可单独编辑", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -87,9 +97,11 @@ internal fun AgentComicRuntime.setPrimaryEdition(chapterId: String, expectedChap
         val updated = withContext(Dispatchers.IO) {
             store.setPrimaryEdition(pid, chapterId, expectedChapter = expectedChapter)
         }
-        if (activeComicChapter?.id == chapterId && updated != null) activeComicChapter = updated
-        reloadComicChapters(activeComicChapter?.id)
-        Toast.makeText(context, "已更新主版本标记", Toast.LENGTH_SHORT).show()
+        if (isCurrent()) {
+            if (activeComicChapter?.id == chapterId && updated != null) activeComicChapter = updated
+            reloadComicChapters(activeComicChapter?.id)
+            Toast.makeText(context, "已更新主版本标记", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -99,9 +111,11 @@ internal fun AgentComicRuntime.updateEditionLabel(chapterId: String, label: Stri
         val updated = withContext(Dispatchers.IO) {
             store.updateEditionLabel(pid, chapterId, label, expectedChapter = expectedChapter)
         }
-        if (activeComicChapter?.id == chapterId && updated != null) activeComicChapter = updated
-        reloadComicChapters(activeComicChapter?.id)
-        Toast.makeText(context, "已保存版本名称", Toast.LENGTH_SHORT).show()
+        if (isCurrent()) {
+            if (activeComicChapter?.id == chapterId && updated != null) activeComicChapter = updated
+            reloadComicChapters(activeComicChapter?.id)
+            Toast.makeText(context, "已保存版本名称", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -109,12 +123,14 @@ internal fun AgentComicRuntime.normalizePrimaryEditions() {
     val store = comicBookStore ?: return
     launchComicTask("整理唯一主版本") {
         val changed = withContext(Dispatchers.IO) { store.normalizePrimaryEditions(pid) }
-        reloadComicChapters(activeComicChapter?.id)
-        Toast.makeText(
-            context,
-            if (changed > 0) "已整理 $changed 个版本的主稿标记" else "各版本组主稿标记已唯一",
-            Toast.LENGTH_SHORT
-        ).show()
+        if (isCurrent()) {
+            reloadComicChapters(activeComicChapter?.id)
+            Toast.makeText(
+                context,
+                if (changed > 0) "已整理 $changed 个版本的主稿标记" else "各版本组主稿标记已唯一",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 }
 

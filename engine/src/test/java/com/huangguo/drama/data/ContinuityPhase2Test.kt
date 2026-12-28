@@ -471,4 +471,30 @@ class ContinuityPhase2Test {
         val roundTripped = Json.decodeFromString<ChapterResponse>(Json.encodeToString(withDelta))
         assertEquals("""{"openingTransition":"NEXT_DAY"}""", roundTripped.continuityDeltaJson)
     }
+
+    @Test
+    fun parser_missingOrMalformedConfidence_routesToPendingReview_andPreservesAccentedAsciiLimit() {
+        val raw = """
+            {
+              "events": [
+                {
+                  "shotIndex": 1,
+                  "op": "SET",
+                  "category": "PROP",
+                  "subjectId": "char_lin",
+                  "subjectName": "林渊",
+                  "slotSuffix": "sword",
+                  "visualTag": "holding a glowing—silver blade",
+                  "confidence": "high"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = requireNotNull(
+            ContinuityDeltaParser.parse(raw, "p1", "e1", "e1", 1, sampleChars, sampleScenes)
+        )
+        val ev = parsed.chapterEvents.events.single()
+        assertEquals(ReviewStatus.PENDING_REVIEW, ev.reviewStatus)
+        assertTrue("Expected full non-CJK tag preserved, got: ${ev.visualTag}", ev.visualTag.length > 15)
+    }
 }

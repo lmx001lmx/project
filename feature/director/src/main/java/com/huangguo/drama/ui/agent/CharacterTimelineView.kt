@@ -100,9 +100,10 @@ fun CharacterTimelineView(data: CharacterTimeline, edit: () -> Unit) {
                         Text(focus.characterName, fontWeight = FontWeight.Bold)
                     }
                     Canvas(Modifier.width(48.dp).height(52.dp * partners.size)) {
+                        val maxShared = focus.partners.maxOfOrNull { it.sharedShotCount }?.coerceAtLeast(1) ?: 1
                         partners.forEachIndexed { i, other ->
                             val end = Offset(size.width, size.height * (i + .5f) / partners.size)
-                            val share = other.sharedShotCount.toFloat() / focus.partners.first().sharedShotCount
+                            val share = (other.sharedShotCount.toFloat() / maxShared).coerceIn(0f, 1f)
                             drawLine(blue, Offset(0f, size.height / 2), end, (1 + 3 * share).dp.toPx())
                             drawCircle(blue, 4.dp.toPx(), end)
                         }

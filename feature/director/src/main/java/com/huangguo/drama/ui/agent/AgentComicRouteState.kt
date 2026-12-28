@@ -34,6 +34,7 @@ internal class AgentComicRouteState {
     var pickingBundle by mutableStateOf(false)
     var pendingBundlePolicy by mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION)
     var pendingBundleResult by mutableStateOf<((Result<Int>) -> Unit)?>(null)
+    val discardingBatchPaths: MutableSet<String> = mutableSetOf()
 }
 
 /** 旧版公共存储权限请求只保留最近一次待执行动作，切换会话/epoch 时失效。 */

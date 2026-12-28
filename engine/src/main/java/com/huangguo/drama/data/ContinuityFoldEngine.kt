@@ -191,6 +191,15 @@ object ContinuityFoldEngine {
         val pinnedSlots = HashSet<String>()
         // slotKey -> 触发 CLEAR_FROM_THIS_SHOT 的话数，用于压制起始话数 <= clearEp 的旧 MANUAL 条目
         val clearedByOverrideAtEp = HashMap<String, Int>()
+        // 预扫描 Season Rebase 基线之前触发过的 CLEAR_FROM_THIS_SHOT，防止被截断的历史清除记录丢失导致旧 MANUAL 条目复活
+        for (ov in input.shotOverrides) {
+            if (ov.episodeNumber < startEpisode && ov.action == ShotOverrideAction.CLEAR_FROM_THIS_SHOT) {
+                val prevClear = clearedByOverrideAtEp[ov.slotKey]
+                if (prevClear == null || ov.episodeNumber > prevClear) {
+                    clearedByOverrideAtEp[ov.slotKey] = ov.episodeNumber
+                }
+            }
+        }
 
         val resolvedByShot = LinkedHashMap<Pair<Int, Int>, ResolvedShotContinuity>()
         val episodeEndStates = LinkedHashMap<Int, List<ActiveContinuityState>>()
@@ -240,8 +249,10 @@ object ContinuityFoldEngine {
 
             val isWholeChapterFlashback = openingTransition == SceneTransitionType.FLASHBACK && sceneBlocks.isEmpty()
             var wholeChapterMainBackup: LinkedHashMap<String, ActiveContinuityState>? = null
+            var wholeChapterPrevSceneId: String? = null
             if (isWholeChapterFlashback) {
                 wholeChapterMainBackup = LinkedHashMap(mainStateMap)
+                wholeChapterPrevSceneId = previousSceneId
             } else if (!isBaselineStartEpisode && previousEpisodeNumber != null) {
                 val firstSceneId = sceneBlocks.firstOrNull()?.sceneId?.ifBlank { "" }
                     ?: shotMetas.firstOrNull()?.sceneId.orEmpty()
@@ -404,9 +415,10 @@ object ContinuityFoldEngine {
                     }
                 }
 
-                // 叠加当前话生效的旧台账 MANUAL 高优先级条目（低于单镜 Override，高于 LLM 与继承态）
+                // 叠加当前话生效的旧台账 MANUAL 高优先级条目（低于单镜 Override，高于 LLM 与继承态；不复活早于 Season Rebase 基线的历史条目）
                 val effectiveMap = LinkedHashMap(workingMap)
                 for (legacy in legacyEntries) {
+                    if (activeBaseline != null && legacy.startEpisodeIndex < activeBaseline.effectiveFromEpisode) continue
                     if (episodeNumber < legacy.startEpisodeIndex) continue
                     if (legacy.endEpisodeIndex != null && episodeNumber > legacy.endEpisodeIndex) continue
                     val clearedAt = clearedByOverrideAtEp[legacy.slotKey]
@@ -516,11 +528,13 @@ object ContinuityFoldEngine {
             }
             if (isWholeChapterFlashback && wholeChapterMainBackup != null) {
                 mainStateMap = wholeChapterMainBackup
+                wholeChapterPrevSceneId?.let { previousSceneId = it }
             }
 
             // 计算章末主线快照（含当前话生效的旧 MANUAL 条目，供 UI 与 Season Rebase 固化使用）
             val endSnapshotMap = LinkedHashMap(mainStateMap)
             for (legacy in legacyEntries) {
+                if (activeBaseline != null && legacy.startEpisodeIndex < activeBaseline.effectiveFromEpisode) continue
                 if (episodeNumber < legacy.startEpisodeIndex) continue
                 if (legacy.endEpisodeIndex != null && episodeNumber > legacy.endEpisodeIndex) continue
                 val clearedAt = clearedByOverrideAtEp[legacy.slotKey]
@@ -749,8 +763,8 @@ object ContinuityFoldEngine {
             prev != null
         ) {
             val prevTier = prev.numericTier ?: 0
-            val nextTier = event.numericTier ?: 0
-            if (nextTier < prevTier) {
+            val nextTier = event.numericTier ?: prevTier
+            if (nextTier < prevTier || (event.numericTier == null && prev.numericTier != null && event.visualTag.isBlank())) {
                 return null
             }
             val mergedTag = event.visualTag.trim().ifEmpty { prev.visualTag }

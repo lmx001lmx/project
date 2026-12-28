@@ -792,8 +792,10 @@ fun ComicBibleSheet(
                                             extractionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                                 try {
                                                     submission.submit("画风提取失败", {
+                                                        val legacyExtract = onExtractStyle
                                                         if (onExtractStyleProfile != null) onExtractStyleProfile(pack.images)
-                                                        else ComicStyleExtractionDraft(prompt = onExtractStyle!!.invoke(pack.images))
+                                                        else if (legacyExtract != null) ComicStyleExtractionDraft(prompt = legacyExtract(pack.images))
+                                                        else error("未配置画风提取回调")
                                                     }) { result ->
                                                         if (state.stylePacks.any { it.name == pack.name && it.images == pack.images }) {
                                                             proposals[pack.name] = pack.images to result

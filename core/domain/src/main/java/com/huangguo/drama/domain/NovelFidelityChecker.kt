@@ -197,9 +197,10 @@ object NovelFidelityChecker {
             else -> {
                 val plotSegments = extractedNarrations.filterNot { PSYCH_OR_ENV_REGEX.containsMatchIn(it.raw) }
                 val missingSet = missingNarrationSentences.toSet()
+                val translatedSet = translatedVisualSentences.toHashSet()
                 val coveredPlot = plotSegments.count { it.raw !in missingSet }
                 val coveredPsych = psychOrEnvSegments.count {
-                    it.raw in translatedVisualSentences || it.raw !in missingSet
+                    it.raw in translatedSet || it.raw !in missingSet
                 }
                 val matchedDialogues = extractedQuotes.count { it.status == DialogueStatus.MATCHED }
                 val totalUnits = extractedQuotes.size + plotSegments.size + psychOrEnvSegments.size

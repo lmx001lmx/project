@@ -36,41 +36,39 @@ data class BackgroundWorkPolicy(
 ) {
 
     fun sanitized(): BackgroundWorkPolicy = copy(
+        requireBatteryNotLow = false,
         minBatteryPercent = minBatteryPercent.coerceIn(MIN_BATTERY_PERCENT, MAX_BATTERY_PERCENT)
     )
 
-    /** Network requirement is always honored; [ignorePowerLimits] drops charging and battery gates. */
+    /** Network requirement is always honored; [ignorePowerLimits] drops charging gate. Low-battery gating is disabled. */
     fun toConstraints(ignorePowerLimits: Boolean = false): Constraints {
         val safe = sanitized()
         return Constraints.Builder()
             .setRequiredNetworkType(safe.network.networkType)
             .setRequiresCharging(!ignorePowerLimits && safe.requireCharging)
-            .setRequiresBatteryNotLow(!ignorePowerLimits && safe.requireBatteryNotLow)
+            .setRequiresBatteryNotLow(false)
             .build()
     }
 
-    /** Local exports need no network but keep the storage-space guard and configured power gates. */
+    /** Local exports need no network but keep the storage-space guard and optional charging gate. */
     fun toLocalOnlyConstraints(ignorePowerLimits: Boolean = false): Constraints {
         val safe = sanitized()
         return Constraints.Builder()
             .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .setRequiresStorageNotLow(true)
             .setRequiresCharging(!ignorePowerLimits && safe.requireCharging)
-            .setRequiresBatteryNotLow(!ignorePowerLimits && safe.requireBatteryNotLow)
+            .setRequiresBatteryNotLow(false)
             .build()
     }
 
     /**
-     * Charging always counts as safe. Unknown battery readings never block work.
-     * When [requireBatteryNotLow] is set, the battery percentage must reach [minBatteryPercent].
+     * Charging always counts as safe. Low-battery percentage restrictions are disabled;
+     * only [requireCharging] can block when not charging.
      */
     fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean {
         if (charging) return true
         if (requireCharging) return false
-        if (level < 0 || scale <= 0) return true
-        if (!requireBatteryNotLow) return true
-        val percent = ((level.toLong() * 100L) / scale.toLong()).toInt()
-        return percent >= sanitized().minBatteryPercent
+        return true
     }
 
     companion object {
@@ -127,14 +125,8 @@ object QueueWaitingReasonResolver {
             }
         }
         val powerStateKnown = device.isCharging || device.batteryPercent >= 0 || device.isBatteryLow
-        if (!ignorePowerLimits && powerStateKnown) {
-            when {
-                safe.requireCharging && !device.isCharging -> reasons += REASON_WAITING_CHARGING
-                !device.isCharging && safe.requireBatteryNotLow && (
-                    (device.batteryPercent >= 0 && device.batteryPercent < safe.minBatteryPercent) ||
-                        (device.batteryPercent < 0 && device.isBatteryLow)
-                    ) -> reasons += "等待电量充足（至少 ${safe.minBatteryPercent}%）"
-            }
+        if (!ignorePowerLimits && powerStateKnown && safe.requireCharging && !device.isCharging) {
+            reasons += REASON_WAITING_CHARGING
         }
         return reasons
     }

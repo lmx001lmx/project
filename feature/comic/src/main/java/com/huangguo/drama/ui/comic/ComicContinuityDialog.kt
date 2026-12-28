@@ -94,7 +94,7 @@ private fun ComicChapterEndSnapshot?.comparable(): ComicChapterEndSnapshot? =
 internal fun ComicContinuityDialog(
     chapter: ComicChapter,
     isBusy: Boolean,
-    loadBible: () -> ComicBibleState?,
+    loadBible: suspend () -> ComicBibleState?,
     onDismiss: () -> Unit,
     onSave: (notes: String, snapshot: ComicChapterEndSnapshot?, snapshotChanged: Boolean) -> Unit
 ) {

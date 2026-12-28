@@ -35,22 +35,24 @@ internal suspend fun DramaRepository.commitAutomaticShotEdits(
     projectId: String, episodeId: String, original: List<StoryboardShot>,
     modified: List<StoryboardShot>, label: String
 ): List<StoryboardShot> = lockedShotsMutex.withLock {
-    runInRoomTransaction {
-        check(dao.getEpisode(episodeId)?.projectId == projectId &&
-            dao.getEpisodeShots(episodeId).map { it.toDomain() } == original) { "章节已变更，请重新分析" }
-        val locked = getLockedShotIds()
-        check(modified.none { it.id in locked }) { "分镜已锁定，请重新分析" }
-        val previous = original.associateBy { it.id }
-        val now = System.currentTimeMillis()
-        val changes = modified.associate { shot ->
-            val before = previous.getValue(shot.id)
-            requireShotEditable(before)
-            shot.id to shot.copy(updatedAt = now).invalidateChangedMedia(before)
+    withSnapshotRollback { trackSnapshot ->
+        runInRoomTransaction {
+            check(dao.getEpisode(episodeId)?.projectId == projectId &&
+                dao.getEpisodeShots(episodeId).map { it.toDomain() } == original) { "章节已变更，请重新分析" }
+            val locked = getLockedShotIds()
+            check(modified.none { it.id in locked }) { "分镜已锁定，请重新分析" }
+            val previous = original.associateBy { it.id }
+            val now = System.currentTimeMillis()
+            val changes = modified.associate { shot ->
+                val before = previous.getValue(shot.id)
+                requireShotEditable(before)
+                shot.id to shot.copy(updatedAt = now).invalidateChangedMedia(before)
+            }
+            trackSnapshot(saveSnapshotWithTakes(projectId, episodeId, label, original))
+            dao.upsertShots(changes.values.map { it.toEntity() })
+            dao.invalidateEpisodeExport(episodeId)
+            original.map { changes[it.id] ?: it }
         }
-        saveSnapshotWithTakes(projectId, episodeId, label, original)
-        dao.upsertShots(changes.values.map { it.toEntity() })
-        dao.invalidateEpisodeExport(episodeId)
-        original.map { changes[it.id] ?: it }
     }
 }
 

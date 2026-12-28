@@ -11,9 +11,9 @@ internal fun storyboardWiringOnRetryFailed(
 ): (episodeId: String) -> Unit = { epId ->
             val retrier = onRetryFailedShots
             if (retrier != null && epId !in session.batchGeneratingEpisodeIds) {
+                session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds + epId
+                session.statusBanner = "正在重试本集失败分镜..."
                 scope.launch {
-                    session.batchGeneratingEpisodeIds = session.batchGeneratingEpisodeIds + epId
-                    session.statusBanner = "正在重试本集失败分镜..."
                     try {
                         retrier(epId).fold(
                             onSuccess = { count ->

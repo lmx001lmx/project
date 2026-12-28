@@ -315,6 +315,12 @@ internal fun AgentModelProfileEditorDialog(
                                             name = "${preset.shortLabel} · ${preset.recommendedModel}"
                                             thinkingEnabled = preset.defaultThinkingEnabled
                                             thinkingEffort = preset.defaultThinkingEffort
+                                            imageMagpieMode = false
+                                            imageUseEditsDirectUpload = false
+                                            imageUseImageArray = false
+                                            imageSizeText = ""
+                                            imageMaxReferenceImagesText = ""
+                                            imageCostPerCallCnyText = ""
                                             probeResult = null
                                         },
                                         shape = RoundedCornerShape(14.dp),

@@ -226,7 +226,7 @@ object ContinuityDeltaParser {
                 )
                 if (alignedId.isEmpty() && alignedName.isEmpty()) return@mapIndexedNotNull null
 
-                val confidence = (obj.floatField("confidence") ?: 0.85f).coerceIn(0f, 1f)
+                val confidence = (obj.floatField("confidence") ?: 0.50f).coerceIn(0f, 1f)
                 val rawReview = parseReviewStatus(obj.stringField("reviewStatus"))
                 val finalReview = when {
                     rawReview == ReviewStatus.DISMISSED -> ReviewStatus.DISMISSED
@@ -496,8 +496,8 @@ object ContinuityDeltaParser {
             .replace(TRAILING_EDGE_PUNCT_REGEX, "")
             .trim()
         if (cleaned.isEmpty()) return ""
-        val isPureAscii = cleaned.all { it.code < 128 }
-        val limit = if (isPureAscii) MAX_VISUAL_TAG_ASCII_CHARS else MAX_VISUAL_TAG_CJK_CHARS
+        val cjkCount = cleaned.count { it.code >= 0x2E80 }
+        val limit = if (cjkCount == 0) MAX_VISUAL_TAG_ASCII_CHARS else MAX_VISUAL_TAG_CJK_CHARS
         return if (cleaned.length <= limit) cleaned else cleaned.take(limit).trimEnd()
     }
 

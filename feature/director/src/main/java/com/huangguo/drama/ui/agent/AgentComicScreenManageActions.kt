@@ -164,7 +164,7 @@ internal fun AgentComicRuntime.moveComicPanelUp(panelId: String) {
                 val updated = withContext(Dispatchers.IO) {
                     store.reorderPanels(current.projectId, current.id, ids, current)
                 }
-                if (updated != null) activeComicChapter = updated
+                if (isCurrent() && updated != null) activeComicChapter = updated
             }
         }
     }
@@ -183,7 +183,7 @@ internal fun AgentComicRuntime.moveComicPanelDown(panelId: String) {
                 val updated = withContext(Dispatchers.IO) {
                     store.reorderPanels(current.projectId, current.id, ids, current)
                 }
-                if (updated != null) activeComicChapter = updated
+                if (isCurrent() && updated != null) activeComicChapter = updated
             }
         }
     }
@@ -196,7 +196,7 @@ internal fun AgentComicRuntime.deleteComicPanel(current: ComicChapter, panelId: 
             val updated = withContext(Dispatchers.IO) {
                 store.deletePanel(pid, current.id, panelId, expectedChapter = current)
             }
-            if (updated != null) {
+            if (isCurrent() && updated != null) {
                 activeComicChapter = updated
                 refreshComicSummaries(store)
                 Toast.makeText(context, "已删除该分格", Toast.LENGTH_SHORT).show()
@@ -213,7 +213,7 @@ internal fun AgentComicRuntime.changeComicPageLayout(pageIndex: Int, template: C
             val updated = withContext(Dispatchers.IO) {
                 store.updatePageLayout(current.projectId, current.id, pageIndex, template, current)
             }
-            if (updated != null) {
+            if (isCurrent() && updated != null) {
                 activeComicChapter = updated
                 Toast.makeText(context, "已切换为「${template.label}」", Toast.LENGTH_SHORT).show()
             }
@@ -232,7 +232,7 @@ internal fun AgentComicRuntime.toggleComicBookmark(pageIndex: Int) {
             val updated = withContext(Dispatchers.IO) {
                 store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
             }
-            if (updated != null) activeComicChapter = updated
+            if (isCurrent() && updated != null) activeComicChapter = updated
         }
     }
 }
@@ -244,7 +244,7 @@ internal fun AgentComicRuntime.renameComicChapter(newTitle: String) {
         val updated = withContext(Dispatchers.IO) {
             store.renameChapter(current.projectId, current.id, newTitle, current)
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             refreshComicSummaries(store)
             Toast.makeText(context, "已重命名为《${updated.title}》", Toast.LENGTH_SHORT).show()
@@ -260,7 +260,7 @@ internal fun AgentComicRuntime.deleteComicChapter(expected: ComicChapter) {
             val paths = repository.comicDeletionProtectedPaths()
             store.deleteChapter(pid, chapterId, paths, expectedChapter = expected)
         }
-        if (deleted) {
+        if (isCurrent() && deleted) {
             if (activeComicChapter?.id == chapterId) activeComicChapter = null
             reloadComicChapters()
             Toast.makeText(context, "已删除该漫画章节", Toast.LENGTH_SHORT).show()
@@ -291,11 +291,11 @@ internal fun AgentComicRuntime.shareComic(chapterId: String, paths: List<String>
                 }
             }
             currentCoroutineContext()[ComicCallBudget]?.verify()
-            omnibusFiles = files
+            if (isCurrent()) omnibusFiles = files
         } else {
             val chapter = loadExact(chapterId)
             check(chapter.shareFormats().isNotEmpty()) { "请先导出当前版本的 PDF、CBZ 或图片" }
-            shareChapter = chapter
+            if (isCurrent()) shareChapter = chapter
         }
     }
 }
@@ -306,7 +306,7 @@ internal fun AgentComicRuntime.shareComicPanel(panelId: String) {
     launchComicTask("分享分格") {
         val intent = withContext(Dispatchers.IO) {
             val chapter = loadExact(current.id)
-            val panel = chapter.panels.single { it.id == panelId }
+            val panel = checkNotNull(chapter.panels.singleOrNull { it.id == panelId }) { "目标分格不存在或已变更" }
             check(panel.isProductionReady(chapter.enableQualityGate, comicRequiresVision)) {
                 "请先完成该分格的绘制和质检再分享"
             }
@@ -324,7 +324,7 @@ internal fun AgentComicRuntime.shareComicPanel(panelId: String) {
             ComicShareHelper.buildShareIntent(context = context, files = listOf(file), chooserTitle = "分享第 ${panel.panelIndex + 1} 格").getOrThrow()
         }
         currentCoroutineContext()[ComicCallBudget]?.verify()
-        context.startActivity(intent)
+        if (isCurrent()) context.startActivity(intent)
     }
 }
 
@@ -339,7 +339,7 @@ internal fun AgentComicRuntime.toggleComicFormat(newFormat: ComicFormat) {
                 check(live.contentVersion == current.contentVersion && live.createdAtMs == current.createdAtMs)
                 val pages = ComicScriptAdapter.autoAssignPages(live.panels, newFormat)
                 val pageByPanel = pages.flatMap { page -> page.panelIds.map { it to page.pageIndex } }.toMap()
-                val panels = live.panels.map { it.copy(pageIndex = pageByPanel.getValue(it.id)) }
+                val panels = live.panels.map { it.copy(pageIndex = pageByPanel[it.id] ?: it.pageIndex) }
                 val changed = live.copy(format = newFormat, panels = panels, pages = pages,
                     updatedAtMs = System.currentTimeMillis())
                 currentCoroutineContext()[ComicCallBudget]?.verify()
@@ -352,8 +352,10 @@ internal fun AgentComicRuntime.toggleComicFormat(newFormat: ComicFormat) {
                     store.finishTask(task)
                 }
             }
-            activeComicChapter = updated
-            refreshComicSummaries(store)
+            if (isCurrent()) {
+                activeComicChapter = updated
+                refreshComicSummaries(store)
+            }
         }
     }
 }
@@ -367,10 +369,12 @@ internal fun AgentComicRuntime.toggleComicReadingDirection(direction: ComicReadi
                 val live = loadExact(current.id)
                 checkNotNull(store.updateReadingDirection(pid, live.id, direction, expectedChapter = live))
             }
-            activeComicChapter = updated
-            refreshComicSummaries(store)
-            val dirLabel = if (direction == ComicReadingDirection.RTL) "从右到左（日漫）" else "从左到右"
-            Toast.makeText(context, "已切换阅读方向：$dirLabel", Toast.LENGTH_SHORT).show()
+            if (isCurrent()) {
+                activeComicChapter = updated
+                refreshComicSummaries(store)
+                val dirLabel = if (direction == ComicReadingDirection.RTL) "从右到左（日漫）" else "从左到右"
+                Toast.makeText(context, "已切换阅读方向：$dirLabel", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }
@@ -392,52 +396,69 @@ internal fun AgentComicRuntime.resumeIncompleteComicBatch(batch: ComicIncomplete
 }
 
 internal fun AgentComicRuntime.discardIncompleteComicBatch(batch: ComicIncompleteBatch) {
+    val key = batch.manifestFile.absolutePath
+    if (!state.discardingBatchPaths.add(key)) return
     scope.launch {
-        val removed = withContext(Dispatchers.IO) {
-            val activePaths = runCatchingCancellable {
-                BatchGenerationScheduler.activeComicManifestPaths(context, pid)
-            }.getOrElse { return@withContext false }
-            runCatchingCancellable {
-                val checkpoints = WorkerCheckpointStore(context)
-                val checkpoint = if (batch.metadata.batchId.isBlank()) null else
-                    checkpoints.comicCheckpoint(batch.manifestFile, batch.metadata)
-                val removed = ComicBatchCoordinator.discardBatchManifest(context.filesDir,
-                    batch.manifestFile, activePaths, batch.metadata)
-                if (removed && checkpoint != null) checkpoints.removeCompletedComicCheckpoint(checkpoint)
-                removed
-            }.getOrDefault(false)
+        try {
+            val removed = withContext(Dispatchers.IO) {
+                val activePaths = runCatchingCancellable {
+                    BatchGenerationScheduler.activeComicManifestPaths(context, pid)
+                }.getOrElse { return@withContext false }
+                runCatchingCancellable {
+                    val checkpoints = WorkerCheckpointStore(context)
+                    val checkpoint = if (batch.metadata.batchId.isBlank()) null else
+                        checkpoints.comicCheckpoint(batch.manifestFile, batch.metadata)
+                    val removed = ComicBatchCoordinator.discardBatchManifest(context.filesDir,
+                        batch.manifestFile, activePaths, batch.metadata)
+                    if (removed && checkpoint != null) checkpoints.removeCompletedComicCheckpoint(checkpoint)
+                    removed
+                }.getOrDefault(false)
+            }
+            if (isCurrent()) {
+                reloadIncompleteComicBatches()
+                val msg = if (removed) "已放弃该未完成漫画断点" else "该后台漫画任务仍在队列或运行中，请先取消后再删除断点"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        } finally {
+            state.discardingBatchPaths.remove(key)
         }
-        reloadIncompleteComicBatches()
-        val msg = if (removed) "已放弃该未完成漫画断点" else "该后台漫画任务仍在队列或运行中，请先取消后再删除断点"
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 }
 
 internal fun AgentComicRuntime.saveComicPublicationSettings(expected: ComicChapter, author: String, cover: Boolean) {
     launchComicTask("保存出版设置") {
-        activeComicChapter = withContext(Dispatchers.IO) {
+        val updated = withContext(Dispatchers.IO) {
             checkNotNull(comicBookStore?.updatePublicationSettings(pid, expected.id, author, cover, expected))
         }
-        Toast.makeText(context, "已保存，重新导出即可应用封面与署名", Toast.LENGTH_SHORT).show()
+        if (isCurrent()) {
+            activeComicChapter = updated
+            Toast.makeText(context, "已保存，重新导出即可应用封面与署名", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
 internal fun AgentComicRuntime.insertComicPanel(expected: ComicChapter, panel: ComicPanel, index: Int) {
     launchComicTask("插入分格") {
-        activeComicChapter = withContext(Dispatchers.IO) {
+        val updated = withContext(Dispatchers.IO) {
             checkNotNull(comicBookStore?.addPanel(pid, expected.id, panel, index, expected))
         }
-        Toast.makeText(context, "已插入待绘制分格，可编辑气泡并单独生成图片", Toast.LENGTH_LONG).show()
+        if (isCurrent()) {
+            activeComicChapter = updated
+            Toast.makeText(context, "已插入待绘制分格，可编辑气泡并单独生成图片", Toast.LENGTH_LONG).show()
+        }
     }
 }
 
 internal fun AgentComicRuntime.restoreComicPanelImage(expected: ComicChapter, panelId: String, path: String) {
     launchComicTask("恢复历史成图") {
-        activeComicChapter = withContext(Dispatchers.IO) {
+        val updated = withContext(Dispatchers.IO) {
             checkNotNull(comicBookStore?.revertPanelRevision(pid, expected.id, panelId, path, expected)) {
                 "历史成图不存在或已损坏"
             }
         }
-        Toast.makeText(context, "已恢复历史底图，请重新质检后导出", Toast.LENGTH_LONG).show()
+        if (isCurrent()) {
+            activeComicChapter = updated
+            Toast.makeText(context, "已恢复历史底图，请重新质检后导出", Toast.LENGTH_LONG).show()
+        }
     }
 }

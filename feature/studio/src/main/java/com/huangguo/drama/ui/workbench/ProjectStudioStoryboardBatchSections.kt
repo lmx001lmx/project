@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.DramaProject
@@ -58,6 +59,7 @@ internal fun StoryboardBatchAndDirectorSection(
     onEditChapterTextPrompt: (() -> Unit)?,
     onEditChapterPrompt: (() -> Unit)?,
     onSelectChapterModel: (() -> Unit)?,
+    onSetChapterImageMode: ((ShotImageMode) -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -120,6 +122,20 @@ internal fun StoryboardBatchAndDirectorSection(
         }
         if (onEditChapterPrompt != null && shots.isNotEmpty()) {
             ChipButton("整章图生图提示词", selected = false, enabled = chapterSettingsEnabled, onClick = onEditChapterPrompt)
+        }
+        if (onSetChapterImageMode != null && shots.isNotEmpty()) {
+            ChipButton(
+                label = "整章设为图生图",
+                selected = false,
+                enabled = chapterSettingsEnabled,
+                onClick = { onSetChapterImageMode(ShotImageMode.IMAGE_TO_IMAGE) }
+            )
+            ChipButton(
+                label = "整章设为文生图",
+                selected = false,
+                enabled = chapterSettingsEnabled,
+                onClick = { onSetChapterImageMode(ShotImageMode.TEXT_TO_IMAGE) }
+            )
         }
         val failedShotCountInline = episodeProgressById[selectedEpisodeId]?.failedShots
             ?: shots.count { it.status == ShotStatus.FAILED }

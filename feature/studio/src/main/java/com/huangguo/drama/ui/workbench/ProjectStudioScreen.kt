@@ -183,7 +183,7 @@ fun ProjectStudioScreen(
             onActiveEpisodeChanged?.invoke(epId)
         }
     }
-    var pendingHighlightShotId by remember { mutableStateOf<String?>(null) }
+    var pendingHighlightShotId by remember(project.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(jumpToEpisodeAndShot) {
         val target = jumpToEpisodeAndShot
         if (target != null && target.first.isNotBlank()) {
@@ -519,8 +519,8 @@ private fun StudioExportButton(
     val resolver = LocalContext.current.contentResolver
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri ->
         if (uri != null && !exporting) {
+            onBusy(true)
             exportScope.launch {
-                onBusy(true)
                 try {
                     val file = export()
                     withContext(Dispatchers.IO) {

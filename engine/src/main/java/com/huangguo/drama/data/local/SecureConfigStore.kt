@@ -153,7 +153,7 @@ data class ExportedBackgroundWorkPolicy(
     fun toDomain(): BackgroundWorkPolicy = BackgroundWorkPolicy(
         network = BackgroundNetworkPolicy.fromId(networkPolicyId),
         requireCharging = requireCharging,
-        requireBatteryNotLow = requireBatteryNotLow,
+        requireBatteryNotLow = false,
         minBatteryPercent = minBatteryPercent
     ).sanitized()
 
@@ -317,7 +317,7 @@ class SecureConfigStore(
                 prefs[backgroundNetworkPolicyKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.network.id
             ),
             requireCharging = prefs[backgroundRequireChargingKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.requireCharging,
-            requireBatteryNotLow = prefs[backgroundRequireBatteryNotLowKey] ?: BackgroundWorkPolicy.SAFE_DEFAULT.requireBatteryNotLow,
+            requireBatteryNotLow = false,
             minBatteryPercent = prefs[backgroundMinBatteryPercentKey]
                 ?: BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
         ).sanitized()

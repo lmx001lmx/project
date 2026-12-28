@@ -244,13 +244,18 @@ internal class AgentComicRuntime(
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val bitmap = BitmapFactory.decodeFile(rawTemp.absolutePath, decodeOpts) ?: return false
+            val tmpPng = File(targetPng.parentFile ?: context.cacheDir, "${targetPng.name}.${UUID.randomUUID()}.tmp")
             try {
-                FileOutputStream(targetPng).use { out ->
+                FileOutputStream(tmpPng).use { out ->
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "图片编码失败" }
                     out.flush()
                     out.fd.sync()
                 }
+                com.huangguo.drama.media.moveFileAtomically(tmpPng, targetPng)
                 true
+            } catch (err: Exception) {
+                tmpPng.delete()
+                throw err
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
@@ -325,16 +330,17 @@ internal class AgentComicRuntime(
                     if (publication) state.publicationExport = ComicPublicationExportState(error = message)
                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { onFinally() }
+                }
             }
         }
         tasks[pid] = ComicUiTask(id, type, job)
         comicStatusMessage = type
         if (publication) state.publicationExport = ComicPublicationExportState(running = true, message = type)
         job.invokeOnCompletion { cause ->
-            comicScope.launch(Dispatchers.IO) {
-                runCatching { onFinally() }
-            }
-            comicScope.launch(Dispatchers.Main.immediate) {
+            scope.launch(Dispatchers.Main.immediate) {
                 if (tasks[pid]?.id == id) {
                     tasks.remove(pid)
                     if (isCurrent()) {

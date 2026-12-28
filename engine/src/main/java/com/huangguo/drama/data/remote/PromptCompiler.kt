@@ -174,7 +174,6 @@ object PromptCompiler {
         continuityDirectives: String
     ): Boolean {
         if (continuityDirectives.isBlank()) return false
-        val charName = char.name.trim()
         val lines = continuityDirectives
             .split('\n', '；')
             .map { it.trim() }
@@ -280,9 +279,9 @@ object PromptCompiler {
                 ContinuityV2Category.WEATHER_TIME -> true
                 ContinuityV2Category.LOCATION_STATE,
                 ContinuityV2Category.ARENA_DESTRUCTION ->
-                    st.subjectId == "GLOBAL" || sceneId.isBlank() || st.subjectId == sceneId
+                    st.subjectId == "GLOBAL" || (sceneId.isNotBlank() && st.subjectId == sceneId)
                 else ->
-                    st.subjectId == "GLOBAL" || activeCharIds.isEmpty() || st.subjectId in activeCharIds
+                    st.subjectId == "GLOBAL" || st.subjectId in activeCharIds
             }
         }
         if (filtered.isEmpty()) return ""
@@ -685,11 +684,13 @@ object PromptCompiler {
             append("，身份不变量：")
             append(immutableAnchor)
         }
-        if (char.appearancePrompt.isNotBlank() &&
-            char.appearancePrompt.trim() != immutableAnchor
+        val trimmedAppearance = char.appearancePrompt.trim()
+        if (trimmedAppearance.isNotEmpty() &&
+            trimmedAppearance != immutableAnchor &&
+            (immutableAnchor.isEmpty() || !immutableAnchor.contains(trimmedAppearance))
         ) {
             append("，外貌：")
-            append(char.appearancePrompt.trim())
+            append(trimmedAppearance)
         }
         if (resolvedVariant != null && resolvedVariant.appearanceDelta.isNotBlank() &&
             resolvedVariant.appearanceDelta.trim() !in char.appearancePrompt) {

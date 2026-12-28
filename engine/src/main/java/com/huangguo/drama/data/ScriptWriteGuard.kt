@@ -67,9 +67,10 @@ suspend fun DramaRepository.appendScript(
     newScenes: List<SceneAsset> = emptyList(),
     sourceEpisodes: List<Episode> = emptyList(),
     previousShots: List<StoryboardShot>? = null
-) = requireRoomTransaction {
+) = withScriptEditTransaction {
     checkScriptInputs(project, characters, scenes, summaries, sourceEpisodes)
     if (previousShots != null) {
+        require(sourceEpisodes.isNotEmpty()) { "校验上章分镜时必须提供 sourceEpisodes" }
         check(dao.getEpisodeShots(sourceEpisodes.last().id).map { it.toDomain() } == previousShots) {
             "续写期间上章分镜已变更，请重新生成"
         }

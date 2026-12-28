@@ -143,7 +143,7 @@ fun ComicCreationDialog(
     onDismiss: () -> Unit,
     availableCharacterNames: List<String> = emptyList(),
     incompleteBatches: List<ComicIncompleteBatch> = emptyList(),
-    loadTrash: () -> List<ComicTrashBatchInfo> = { emptyList() },
+    loadTrash: suspend () -> List<ComicTrashBatchInfo> = { emptyList() },
     onRestoreBatch: (String) -> Unit = {},
     onImportEditableBundle: (() -> Unit)? = null,
     onBackupEditableBundle: (() -> Unit)? = null,

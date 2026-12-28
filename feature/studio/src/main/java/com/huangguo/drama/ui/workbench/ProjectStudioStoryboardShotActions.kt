@@ -95,8 +95,8 @@ internal fun storyboardWiringOnToggleShotLocked(
             } else {
                 val lockKey = "lock:$shotId"
                 if (lockKey !in session.busyShotActions) {
+                    session.busyShotActions = session.busyShotActions + lockKey
                     scope.launch {
-                        session.busyShotActions = session.busyShotActions + lockKey
                         try {
                             val locked = toggler(shotId)
                             session.statusBanner = if (locked) "已锁定分镜定稿，防误覆盖" else "已解除分镜定稿锁定"
@@ -123,8 +123,8 @@ internal fun storyboardWiringOnDuplicateShot(
             } else {
                 val lockKey = "dup:$shotId"
                 if (lockKey !in session.busyShotActions) {
+                    session.busyShotActions = session.busyShotActions + lockKey
                     scope.launch {
-                        session.busyShotActions = session.busyShotActions + lockKey
                         session.statusBanner = "正在克隆分镜..."
                         try {
                             val res = duplicator(shotId)
@@ -157,8 +157,8 @@ internal fun storyboardWiringOnPreviewCompiledPrompt(
                 session.compiledPromptsByShot = session.compiledPromptsByShot - shotId
                 val lockKey = "prompt_preview:$shotId"
                 if (lockKey !in session.busyShotActions) {
+                    session.busyShotActions = session.busyShotActions + lockKey
                     scope.launch {
-                        session.busyShotActions = session.busyShotActions + lockKey
                         try {
                             val res = previewer(project.id, shotId)
                             res.fold(

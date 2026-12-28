@@ -77,10 +77,12 @@ private suspend fun DramaRepository.importGlobalCharacterLocked(projectId: Strin
     try {
         val portrait = copyLibraryImage(asset.portraitLocalPath, created)
         if (asset.turnaroundLocalPath.isNotBlank()) {
+            val turnaroundSource = File(asset.turnaroundLocalPath)
+            require(turnaroundSource.isFile && turnaroundSource.length() > 0L) { "全局角色三视图缺失，请重新保存资产" }
             val target = turnaroundFileFor(id)
             check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) { "无法创建三视图目录" }
             created += target
-            atomicCopyFile(File(asset.turnaroundLocalPath), target)
+            atomicCopyFile(turnaroundSource, target)
         }
         val character = CharacterAsset(
             id = id,
@@ -93,14 +95,16 @@ private suspend fun DramaRepository.importGlobalCharacterLocked(projectId: Strin
             aliases = asset.aliases,
             roleTier = asset.roleTier
         )
-        asset.defaultVariants.forEach { template ->
+        val preparedVariants = asset.defaultVariants.map { template ->
             val variantId = UUID.randomUUID().toString()
-            variantIds += variantId
-            variants.upsertVariant(template.copy(
-                id = variantId, projectId = projectId, characterId = id,
-                boundShotIds = emptySet(), localImagePath = copyLibraryImage(template.localImagePath, created),
+            template.copy(
+                id = variantId,
+                projectId = projectId,
+                characterId = id,
+                boundShotIds = emptySet(),
+                localImagePath = copyLibraryImage(template.localImagePath, created),
                 updatedAtMs = System.currentTimeMillis()
-            ))
+            )
         }
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
@@ -108,7 +112,18 @@ private suspend fun DramaRepository.importGlobalCharacterLocked(projectId: Strin
                 check(dao.getProject(projectId) != null) { "项目已删除" }
                 dao.upsertCharacter(character.toEntity())
             }
-            committed = true
+            try {
+                preparedVariants.forEach { variant ->
+                    variants.upsertVariant(variant)
+                    variantIds += variant.id
+                }
+                committed = true
+            } catch (variantError: Throwable) {
+                runCatching {
+                    runInRoomTransaction { dao.deleteCharacter(id) }
+                }.exceptionOrNull()?.let(variantError::addSuppressed)
+                throw variantError
+            }
         }
         return character
     } catch (error: Throwable) {

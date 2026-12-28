@@ -1014,11 +1014,15 @@ class ComicGenerationPipeline(
                     results += candidate
                     continue
                 }
+                val candidatePanel = draftPanel.copy(
+                    imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
+                    usedRemote = true, isPlaceholder = false
+                )
                 val report = qualityGate.inspectPanel(
-                    draftPanel.copy(imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
-                        usedRemote = true, isPlaceholder = false),
+                    candidatePanel,
                     chapter.artStyle, qualityLlmProfile, qualityApiKey,
-                    visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }, comparison
+                    visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }, comparison,
+                    hardAnchors = resolveHardAnchorsForPanel(chapter, candidatePanel)
                 )
                 val reviewed = candidate.copy(qualityScore = report.score, qualityStatus = report.status,
                     summary = report.summary.ifBlank { candidateStatusSummary(report.status) })
@@ -1354,7 +1358,8 @@ class ComicGenerationPipeline(
                             visionCall(projectId, chapterId) { comicStore.verifyPanel(task, source) }, comparison,
                             chapterPostProcess = chapter.tonePostProcess,
                             fullPage = chapter.isFullPage(source),
-                            previousMetrics = prevMetrics
+                            previousMetrics = prevMetrics,
+                            hardAnchors = resolveHardAnchorsForPanel(chapter, source)
                         )
                         checkProject(projectId)
                         original = comicStore.commitPanel(task, source, source.copy(qualityStatus = report.status,
@@ -1458,6 +1463,22 @@ class ComicGenerationPipeline(
 
     private fun ComicPanel.failed(reason: String) = copy(status = ComicPanelStatus.FAILED,
         failureReason = reason.ifBlank { "漫画质检未通过" }, errorMessage = reason.ifBlank { "漫画质检未通过" })
+
+    private fun resolveHardAnchorsForPanel(chapter: ComicChapter, panel: ComicPanel): List<String> {
+        val prevChapter = resolvePreviousChapter(
+            comicStore,
+            chapter.projectId,
+            chapter.parentChapterNumber ?: chapter.chapterNumber,
+            chapter.subEpisodeIndex
+        )
+        val prevSnapshot = ComicContinuity.currentSnapshot(prevChapter)
+        return ComicContinuity.snapshotInstructionsForPanel(
+            panel = panel,
+            previousSnapshot = prevSnapshot,
+            isOpeningPanel = panel.panelIndex == 0,
+            previousContinuityNotes = prevChapter?.continuityNotes.orEmpty()
+        ).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(ComicQualityGate.MAX_PD_HARD_ANCHORS)
+    }
 
     private suspend fun generateCandidate(
         task: ComicBookStore.Task, dir: File, original: ComicPanel, initial: ComicPanel, config: ImageModelConfig?, refs: List<String>,
@@ -1583,8 +1604,9 @@ class ComicGenerationPipeline(
         suspend fun inspect(panel: ComicPanel): ComicPanelQualityReport {
             comicStore.verifyPanel(task, original)
             val reviewFile = checkNotNull(reviewFiles[panel.imagePath])
+            val panelHardAnchors = withContext(Dispatchers.IO) { resolveHardAnchorsForPanel(chapter, panel) }
             val reviewDigest = withContext(Dispatchers.IO) {
-                comicRequestDigest(gate.reviewDigest(panel, chapter.artStyle, profile, key, comparison),
+                comicRequestDigest(gate.reviewDigest(panel, chapter.artStyle, profile, key, comparison, hardAnchors = panelHardAnchors),
                     ComicPublishManifest.sha256Hex(File(panel.imagePath)))
             }
             val cached = withContext(Dispatchers.IO) {
@@ -1602,7 +1624,8 @@ class ComicGenerationPipeline(
                     visionCall(projectId, chapter.id) { comicStore.verifyPanel(task, original) }, comparison,
                     chapterPostProcess = chapter.tonePostProcess,
                     fullPage = chapter.isFullPage(panel),
-                    previousMetrics = prevMetrics
+                    previousMetrics = prevMetrics,
+                    hardAnchors = panelHardAnchors
                 ).also { report ->
                     withContext(NonCancellable + Dispatchers.IO) {
                         withComicCheckpoint("漫画审核") {

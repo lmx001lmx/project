@@ -34,7 +34,7 @@ internal fun AgentComicRuntime.undoComic() {
     val current = activeComicChapter ?: return
     launchComicTask("撤销操作") {
         val restored = withContext(Dispatchers.IO) { store.undoChapter(pid, current.id, current) }
-        if (restored != null) {
+        if (isCurrent() && restored != null) {
             activeComicChapter = restored
             refreshComicSummaries(store)
             Toast.makeText(context, "已撤销上一步修改", Toast.LENGTH_SHORT).show()
@@ -47,7 +47,7 @@ internal fun AgentComicRuntime.redoComic() {
     val current = activeComicChapter ?: return
     launchComicTask("重做操作") {
         val restored = withContext(Dispatchers.IO) { store.redoChapter(pid, current.id, current) }
-        if (restored != null) {
+        if (isCurrent() && restored != null) {
             activeComicChapter = restored
             refreshComicSummaries(store)
             Toast.makeText(context, "已重做恢复", Toast.LENGTH_SHORT).show()
@@ -59,11 +59,14 @@ internal fun AgentComicRuntime.confirmPanelReplacement(expected: ComicChapter, p
     val store = comicBookStore ?: return
     if (expected.projectId != pid || activeComicChapter?.id != expected.id) return
     launchComicTask("确认替换图") {
-        activeComicChapter = withContext(Dispatchers.IO) {
+        val updated = withContext(Dispatchers.IO) {
             store.confirmReplacement(expected, panelId)
         }
-        refreshComicSummaries(store)
-        Toast.makeText(context, "已确认底图，可仅补检此格，无需重绘", Toast.LENGTH_LONG).show()
+        if (isCurrent()) {
+            activeComicChapter = updated
+            refreshComicSummaries(store)
+            Toast.makeText(context, "已确认底图，可仅补检此格，无需重绘", Toast.LENGTH_LONG).show()
+        }
     }
 }
 
@@ -72,7 +75,7 @@ internal fun AgentComicRuntime.restoreSnapshot(snapshotId: String) {
     val current = activeComicChapter ?: return
     launchComicTask("恢复快照") {
         val restored = withContext(Dispatchers.IO) { store.restoreSnapshot(pid, current.id, snapshotId, current) }
-        if (restored != null) {
+        if (isCurrent() && restored != null) {
             activeComicChapter = restored
             refreshComicSummaries(store)
             Toast.makeText(context, "已恢复至选中快照", Toast.LENGTH_SHORT).show()
@@ -85,9 +88,12 @@ internal fun AgentComicRuntime.splitPanel(panelId: String) {
     val current = activeComicChapter ?: return
     launchComicTask("拆格") {
         val updated = withContext(Dispatchers.IO) { store.splitPanel(pid, current.id, panelId, current) }
-        activeComicChapter = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
-        refreshComicSummaries(store)
-        Toast.makeText(context, "已拆分为相邻两格", Toast.LENGTH_SHORT).show()
+        val nonNull = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
+        if (isCurrent()) {
+            activeComicChapter = nonNull
+            refreshComicSummaries(store)
+            Toast.makeText(context, "已拆分为相邻两格", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -96,9 +102,12 @@ internal fun AgentComicRuntime.mergeAdjacentPanels(firstPanelId: String, secondP
     val current = activeComicChapter ?: return
     launchComicTask("合并分格") {
         val updated = withContext(Dispatchers.IO) { store.mergeAdjacentPanels(pid, current.id, firstPanelId, secondPanelId, current) }
-        activeComicChapter = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
-        refreshComicSummaries(store)
-        Toast.makeText(context, "已合并两格内容", Toast.LENGTH_SHORT).show()
+        val nonNull = checkNotNull(updated) { "分格已变化，请重新打开章节后再试" }
+        if (isCurrent()) {
+            activeComicChapter = nonNull
+            refreshComicSummaries(store)
+            Toast.makeText(context, "已合并两格内容", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -113,7 +122,7 @@ internal fun AgentComicRuntime.fixFidelityIssue(issue: ComicFidelityIssue) {
         val updated = withContext(Dispatchers.IO) {
             store.repairFidelityIssue(pid, current.id, issue, novelSourceText = novelText, expectedChapter = current)
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "已自动修复对白并更新覆盖率", Toast.LENGTH_SHORT).show()
         }
@@ -131,16 +140,18 @@ internal fun AgentComicRuntime.recheckFidelity() {
         val updated = withContext(Dispatchers.IO) {
             store.recheckChapterFidelity(pid, current.id, novelText, expectedChapter = current)
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "对白与原著对比已更新", Toast.LENGTH_SHORT).show()
         }
     }
 }
 
-internal fun AgentComicRuntime.loadComicBible(): ComicBibleState? {
+internal suspend fun AgentComicRuntime.loadComicBible(): ComicBibleState? {
     val store = comicBookStore ?: return null
-    return ComicBibleStore(store.rootFilesDir).loadOrSeedFromAssets(pid, characters, scenes)
+    return withContext(Dispatchers.IO) {
+        ComicBibleStore(store.rootFilesDir).loadOrSeedFromAssets(pid, characters, scenes)
+    }
 }
 
 internal suspend fun AgentComicRuntime.saveComicBible(state: ComicBibleState): ComicBibleState {
@@ -167,7 +178,7 @@ internal fun AgentComicRuntime.selectPanelCandidate(panelId: String, candidateId
         val updated = withContext(Dispatchers.IO) {
             store.selectPanelCandidate(pid, current.id, panelId, candidateId, current)
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             refreshComicSummaries(store)
             Toast.makeText(context, "已将该方案设为正式成图", Toast.LENGTH_SHORT).show()
@@ -180,7 +191,7 @@ internal fun AgentComicRuntime.updateChapterAspect(aspect: ComicPanelAspect, pan
     val current = activeComicChapter ?: return
     launchComicTask("切换画幅") {
         val updated = withContext(Dispatchers.IO) { store.updateChapterAspect(pid, current.id, aspect, panelId, current) }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "已切换画幅至 ${aspect.ratioLabel}", Toast.LENGTH_SHORT).show()
         }
@@ -200,6 +211,9 @@ internal fun AgentComicRuntime.updatePageAdvancedLayout(
     val store = comicBookStore ?: return
     val current = activeComicChapter ?: return
     launchComicTask("调整高级版式") {
+        require(gutterScale.isFinite() && marginScale.isFinite() && customPanelWeights.all { it.isFinite() && it > 0f }) {
+            "版式缩放或分格权重包含无效数值"
+        }
         val updated = withContext(Dispatchers.IO) {
             store.updatePageAdvancedLayout(
                 pid,
@@ -215,7 +229,7 @@ internal fun AgentComicRuntime.updatePageAdvancedLayout(
                 current
             )
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "已更新第 ${pageIndex + 1} 页版式参数", Toast.LENGTH_SHORT).show()
         }
@@ -244,7 +258,7 @@ internal fun AgentComicRuntime.applyBubbleStyleToChapter(bubble: ComicSpeechBubb
         val updated = withContext(Dispatchers.IO) {
             store.applyBubbleStyleToChapter(pid, current.id, bubble.fontScale, bubble.verticalTextOverride, bubble.type, current, bubble.caption)
         }
-        if (updated != null) {
+        if (isCurrent() && updated != null) {
             activeComicChapter = updated
             Toast.makeText(context, "已同步字号、排版方向和描边文字样式到全话同类气泡", Toast.LENGTH_SHORT).show()
         }

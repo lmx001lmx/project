@@ -106,7 +106,7 @@ internal fun ComfyUiConfigSection(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val imported = withContext(Dispatchers.IO) {
-                runCatching {
+                com.huangguo.drama.runCatchingCancellable {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                         val out = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(8192)

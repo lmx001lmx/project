@@ -14,20 +14,20 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val EPISODE_NUMBER_REGEX = Regex("""第(\d+)集""")
+
 internal suspend fun runModelHubPreflight(
     activeProject: DramaProject?,
     activeEpisodes: List<Episode>,
     activeShots: List<StoryboardShot>,
     activeContinuityWarnings: List<String>,
-    activeDefaultProviderId: String,
     imageConfig: ImageModelConfig,
     llmConfig: LlmModelConfig,
     imageHostConfig: ImageHostConfig,
     providerHealthStatuses: List<ProviderHealthStatus>,
     ledgerRepository: DramaRepository?,
     preflightChecker: ProductionPreflightChecker
-): PreflightReport {
-
+): PreflightReport = withContext(Dispatchers.IO) {
     val projectId = activeProject?.id
     val slots = ledgerRepository?.preflightAgentSlots()
     val effectiveImage = projectId?.let { ledgerRepository?.resolveImageConfigForProject(it) } ?: imageConfig
@@ -55,7 +55,7 @@ internal suspend fun runModelHubPreflight(
             val detail = trimmed.substring(separatorIdx + 1).trim()
             if (detail.isEmpty()) null else target to detail
         } else {
-            val episodeNum = Regex("""第(\d+)集""").find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val episodeNum = EPISODE_NUMBER_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
             val matchedEpisodeId = episodeNum?.let { num ->
                 episodeEntities.firstOrNull { it.episodeNumber == num }?.id?.trim()?.takeIf { it.isNotEmpty() }
             }
@@ -76,5 +76,5 @@ internal suspend fun runModelHubPreflight(
         agentSlots = slots,
     )
     check(ledgerRepository?.preflightAgentSlots() == slots) { "模型槽位已更改，请重新体检" }
-    return report
+    report
 }

@@ -339,7 +339,13 @@ class ComfyUiImageClient(
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .build()
-            support.httpClient.newCall(request).execute().use { /* best-effort interrupt */ }
+            val shortClient = support.httpClient.newBuilder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            shortClient.newCall(request).execute().use { /* best-effort interrupt */ }
         }
 
     private fun extractComfyError(result: HttpCallResult): String {

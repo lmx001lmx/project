@@ -15,14 +15,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -279,63 +279,140 @@ internal fun EpisodeQuickNavigatorBar(
     onStatusMessage: (String) -> Unit = {},
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap()
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    val filteredEpisodes = remember(episodes, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) {
-            episodes
-        } else {
-            episodes.filter { ep ->
-                ep.title.contains(q, ignoreCase = true) ||
-                    "第${ep.episodeNumber}章".contains(q, ignoreCase = true) ||
-                    "第${ep.episodeNumber}话".contains(q, ignoreCase = true) ||
-                    ep.episodeNumber.toString() == q
-            }
-        }
+    var showDirectorySheet by remember { mutableStateOf(false) }
+    val currentIndex = remember(episodes, selectedEpisodeId) {
+        episodes.indexOfFirst { it.id == selectedEpisodeId }
     }
+    val currentEp = episodes.getOrNull(currentIndex) ?: episodes.firstOrNull()
     val firstUnexportedEp = remember(episodes) {
         episodes.firstOrNull { it.exportedComicPath.isBlank() }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+    val canGoPrev = currentIndex > 0
+    val canGoNext = currentIndex in 0 until episodes.lastIndex
+    val jumpFirstUnexported = {
+        if (firstUnexportedEp != null) {
+            onSelectEpisode(firstUnexportedEp.id)
+            onStatusMessage("已定位至首个未导出章：第${firstUnexportedEp.episodeNumber}章 ${firstUnexportedEp.title}")
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (canGoPrev) HuangguoColors.SurfaceElevated else HuangguoColors.InsetSurface)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .clickable(enabled = canGoPrev, role = Role.Button) {
+                    episodes.getOrNull(currentIndex - 1)?.let { onSelectEpisode(it.id) }
+                },
+            contentAlignment = Alignment.Center
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("章节快搜", fontSize = 12.sp, color = HuangguoColors.TextMuted) },
-                singleLine = true,
-                colors = studioFieldColors(),
-                modifier = Modifier.weight(1f)
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                contentDescription = "上一章",
+                tint = if (canGoPrev) HuangguoColors.TextPrimary else HuangguoColors.TextMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(20.dp)
             )
-            ChipButton(
-                label = "跳至首个未导出章",
-                selected = false,
-                enabled = firstUnexportedEp != null
-            ) {
-                if (firstUnexportedEp != null) {
-                    searchQuery = ""
-                    onSelectEpisode(firstUnexportedEp.id)
-                    onStatusMessage("已定位至首个未导出章：第${firstUnexportedEp.episodeNumber}章 ${firstUnexportedEp.title}")
-                }
-            }
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filteredEpisodes, key = { it.id }) { ep ->
-                val epRow = episodeProgressById[ep.id]
-                val epLabel = if (epRow != null && epRow.totalShots > 0) {
-                    "第${ep.episodeNumber}章 (${epRow.completedShots}/${epRow.totalShots})"
+
+        val currentProgress = currentEp?.let { episodeProgressById[it.id] }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .clickable(enabled = episodes.isNotEmpty(), role = Role.Button) {
+                    showDirectorySheet = true
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                val primaryLabel = if (currentEp == null) {
+                    "选择章节"
                 } else {
-                    "第${ep.episodeNumber}章"
+                    val cleanTitle = currentEp.title.trim()
+                    if (cleanTitle.isNotEmpty()) "第${currentEp.episodeNumber}章 · $cleanTitle"
+                    else "第${currentEp.episodeNumber}章"
                 }
-                ChipButton(
-                    label = epLabel,
-                    selected = ep.id == selectedEpisodeId
-                ) { onSelectEpisode(ep.id) }
+                Text(
+                    text = primaryLabel,
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaParts = buildList {
+                    if (currentProgress != null && currentProgress.totalShots > 0) {
+                        add("${currentProgress.completedShots}/${currentProgress.totalShots}镜")
+                    }
+                    if (currentEp != null) {
+                        add(if (currentEp.exportedComicPath.isNotBlank()) "已导出" else "未导出")
+                    }
+                    add("共${episodes.size}章 · 点选目录")
+                }
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "展开章节目录",
+                tint = HuangguoColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
         }
+
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (canGoNext) HuangguoColors.SurfaceElevated else HuangguoColors.InsetSurface)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .clickable(enabled = canGoNext, role = Role.Button) {
+                    episodes.getOrNull(currentIndex + 1)?.let { onSelectEpisode(it.id) }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "下一章",
+                tint = if (canGoNext) HuangguoColors.TextPrimary else HuangguoColors.TextMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        if (firstUnexportedEp != null && firstUnexportedEp.id != selectedEpisodeId) {
+            ChipButton(
+                label = "未导出",
+                selected = false,
+                onClick = jumpFirstUnexported
+            )
+        }
+    }
+
+    if (showDirectorySheet && episodes.isNotEmpty()) {
+        EpisodeDirectorySheet(
+            episodes = episodes,
+            selectedEpisodeId = selectedEpisodeId,
+            episodeProgressById = episodeProgressById,
+            onSelectEpisode = onSelectEpisode,
+            onJumpFirstUnexported = jumpFirstUnexported,
+            onDismiss = { showDirectorySheet = false }
+        )
     }
 }
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -104,12 +105,14 @@ suspend fun DramaRepository.applySingleShotRewrite(
         dialogue = resolvedDialogue,
         updatedAt = System.currentTimeMillis()
     )
-    val (saved, edit) = runInRoomTransaction {
-        check(dao.getShot(existing.id)?.toDomain() == existing && !isShotLocked(existing.id)) { "分镜已修改，请刷新后重试" }
-        val before = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        val saved = checkNotNull(saveShotEditableFields(updated))
-        val after = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
+    val (saved, edit) = lockedShotsMutex.withLock {
+        runInRoomTransaction {
+            check(dao.getShot(existing.id)?.toDomain() == existing && !isShotLocked(existing.id)) { "分镜已修改，请刷新后重试" }
+            val before = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            val saved = checkNotNull(saveShotEditableFields(updated))
+            val after = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
+        }
     }
     undoRedoManager.recordEdit(edit)
     saved

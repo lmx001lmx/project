@@ -1060,7 +1060,22 @@ object ProjectBackupManager {
         val createdFiles = mutableListOf<File>()
         val rollbackBackups = mutableListOf<ImportRollbackBackup>()
         val seenEntries = HashSet<String>()
-        var remainingBytes = maxTotalBytes
+        val usableDiskBytes = targetRootCanonical.usableSpace
+        val diskSafeBudget = if (usableDiskBytes > 0L) {
+            (usableDiskBytes - 16L * 1024L * 1024L).coerceAtLeast(0L)
+        } else {
+            maxTotalBytes
+        }
+        val ratioSafeBudget = maxOf(
+            64L * 1024L * 1024L,
+            zipFile.length().coerceAtLeast(1L).let { len ->
+                if (len > Long.MAX_VALUE / 100L) maxTotalBytes else len * 100L
+            }
+        )
+        var remainingBytes = minOf(maxTotalBytes, diskSafeBudget, ratioSafeBudget)
+        if (remainingBytes <= 0L) {
+            throw IOException("设备剩余存储空间不足，无法安全解压工程包")
+        }
         var remainingSidecarTextBytes = MAX_ZIP_TEXT_ENTRY_BYTES
 
         try {

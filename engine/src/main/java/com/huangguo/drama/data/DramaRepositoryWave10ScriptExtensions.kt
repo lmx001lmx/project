@@ -249,8 +249,10 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                     .all { after[it.start]?.status == DialogueStatus.MATCHED }) {
                     "拟补台词与原著顺序或说话人冲突，未写入，请人工核对"
                 }
-                saveSnapshotWithTakes(project.id, cleanEpisodeId, "原著对白修复前备份", existingShots)
-                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, renumbered, existingShots)
+                withSnapshotRollback { trackSnapshot ->
+                    trackSnapshot(saveSnapshotWithTakes(project.id, cleanEpisodeId, "原著对白修复前备份", existingShots))
+                    replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, renumbered, existingShots)
+                }
             }
         }
     }
@@ -327,8 +329,10 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
                 byId[shot.id]?.let { shot.invalidateChangedMedia(it) } ?: shot
             }
             if (updated != existingShots) {
-                saveEpisodeSnapshot(cleanProjectId, cleanEpisodeId, "Markdown脚本导入前备份").getOrThrow()
-                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, updated, existingShots)
+                withSnapshotRollback { trackSnapshot ->
+                    trackSnapshot(saveEpisodeSnapshot(cleanProjectId, cleanEpisodeId, "Markdown脚本导入前备份").getOrThrow())
+                    replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, updated, existingShots)
+                }
             }
             preview.copy(updatedShots = updated)
         }
@@ -378,6 +382,8 @@ suspend fun DramaRepository.reorderEpisodes(
             val rollback = store.reorderRanges(cleanProjectId, oldNumbersInNewOrder, reorderId)
             files.onRollback { rollback() }
         }
+        val v2Rollback = continuityV2Store.reorderEpisodes(cleanProjectId, oldNumbersInNewOrder)
+        files.onRollback { v2Rollback() }
     }
 }
 

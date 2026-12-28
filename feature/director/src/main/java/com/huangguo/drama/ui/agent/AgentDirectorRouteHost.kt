@@ -219,7 +219,7 @@ fun rememberAgentDirectorRoute(
     val externalWorkBusy = runtime.isComicBusy || isImportingNovel
     SideEffect { onExternalWorkBusyChanged(externalWorkBusy) }
 
-    DisposableEffect(pid, sessionId) {
+    DisposableEffect(pid, sessionId, sessionEpoch) {
         onDispose {
             tasks[pid]?.job?.cancel()
             onExternalWorkBusyChanged(false)
@@ -536,7 +536,8 @@ fun rememberAgentDirectorRoute(
                             } else {
                                 trimmed
                             }
-                            if (filePath != null && !File(filePath).exists()) {
+                            val fileMissing = filePath != null && withContext(Dispatchers.IO) { !File(filePath).exists() }
+                            if (fileMissing) {
                                 Toast.makeText(context, "漫画成品文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
                             } else {
                                 imagePreview = trimmed to resolveExportTitle(trimmed)

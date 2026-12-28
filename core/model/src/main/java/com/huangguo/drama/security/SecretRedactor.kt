@@ -12,6 +12,10 @@ object SecretRedactor {
         """(?i)("([^"]*(?:api[_-]?key|secret|token|authorization|password|passphrase|signature|credential|secondary[_-]?key|ossaccesskeyid)[^"]*)"\s*:\s*")([^"\\]+(?:\\.[^"\\]*)*)(")"""
     )
 
+    private val URL_USERINFO_REGEX = Regex(
+        """(?i)(https?://)([^/\s@:]+:[^/\s@]+@)"""
+    )
+
     private val URL_QUERY_SECRET_REGEX = Regex(
         """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth|secret|credential|password|passphrase)[^=&\s]*|sig|X-Amz-Credential|X-Amz-Signature|X-Amz-Security-Token|OSSAccessKeyId|X-Cos-Signature)=)([^&#\s]+)"""
     )
@@ -29,6 +33,9 @@ object SecretRedactor {
         result = JSON_SECRET_FIELD_REGEX.replace(result) { match ->
             "${match.groupValues[1]}$REDACTED${match.groupValues[4]}"
         }
+        result = URL_USERINFO_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}$REDACTED@"
+        }
         result = URL_QUERY_SECRET_REGEX.replace(result) { match ->
             "${match.groupValues[1]}$REDACTED"
         }
@@ -44,6 +51,10 @@ object SecretRedactor {
 
     private val AUTH_HEADER_REGEX = Regex(
         """(?i)\b(Authorization|Proxy-Authorization|X-Api-Key|Api-Key|X-Auth-Token)\s*[:=]\s*(?:(Bearer|Key|Basic|Token)\s+)?([^\r\n,;]+)"""
+    )
+
+    private val COOKIE_HEADER_REGEX = Regex(
+        """(?i)\b(Set-Cookie|Cookie)\s*:\s*([^\r\n]+)"""
     )
 
     private val KEY_SCHEME_REGEX = Regex(
@@ -68,6 +79,9 @@ object SecretRedactor {
             } else {
                 "$headerName: $REDACTED"
             }
+        }
+        result = COOKIE_HEADER_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}: $REDACTED"
         }
         result = KEY_SCHEME_REGEX.replace(result) { match ->
             "${match.groupValues[1]} $REDACTED"

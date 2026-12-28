@@ -226,7 +226,6 @@ internal fun ModelHubRoute(
         activeDefaultProviderId = activeDefaultProviderId,
         llmConfig = inputs.llmConfig,
         taskLogs = taskLogs,
-        onSetDefaultProvider = { id -> withContext(Dispatchers.IO) { repository.setActiveDefaultProvider(id) } },
         onSaveLlmConfig = { cfg -> withContext(Dispatchers.IO) { repository.saveLlmConfig(cfg) } },
         onClearLogs = { scope.launch { repository.clearTaskLogs() } },
         imageConfig = inputs.imageConfig,

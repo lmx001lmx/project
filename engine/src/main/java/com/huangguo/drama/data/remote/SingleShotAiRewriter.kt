@@ -173,28 +173,45 @@ class SingleShotAiRewriter(
                 if (rpmLimit > 0) {
                     ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
                 }
-                circuitBreaker.withProviderRequest(providerId, support) {
-                    if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                val submission = currentCoroutineContext()[ModelSubmission]
+                try {
+                    val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
                         support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
                     } else {
                         support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
                     }
+                    if (submission?.unresolved == true && response.code !in 200..299) {
+                        checkScriptResponse(response, protocol)
+                        throw BudgetExceededException("HTTP ${response.code}，单镜改写费用待核实，已停止自动重试")
+                    }
+                    response
+                } catch (error: java.io.IOException) {
+                    if (error is java.net.ConnectException || error is java.net.UnknownHostException ||
+                        error is java.net.NoRouteToHostException) {
+                        submission?.connectionFailedBeforeSend()
+                    } else if (submission?.unresolved == true) {
+                        throw BudgetExceededException("单镜改写请求中断，费用待核实，已停止自动重试：${error.message}")
+                    }
+                    throw error
                 }
             }
             val send: suspend () -> HttpCallResult = {
-                var resp = doPost()
-                var attempt = 0
-                while ((resp.code == 429 || resp.code == 503) && attempt < REWRITE_MAX_RETRIES) {
-                    val submission = currentCoroutineContext()[ModelSubmission]
-                    // An unresolved submission may already have been charged upstream; never replay it.
-                    if (submission?.unresolved == true) break
-                    val delayMs = rewriteBackoffDelayMs(attempt, resp.retryAfterMs)
-                    submission?.prepareRetry()
-                    delay(delayMs)
-                    attempt++
-                    resp = doPost()
+                circuitBreaker.withProviderRequest(providerId, support) {
+                    var resp = doPost()
+                    var attempt = 0
+                    while ((resp.code == 429 || resp.code == 503) && attempt < REWRITE_MAX_RETRIES) {
+                        checkScriptResponse(resp, protocol)
+                        val submission = currentCoroutineContext()[ModelSubmission]
+                        // An unresolved submission may already have been charged upstream; never replay it.
+                        if (submission?.unresolved == true) break
+                        val delayMs = rewriteBackoffDelayMs(attempt, resp.retryAfterMs)
+                        submission?.prepareRetry()
+                        delay(delayMs)
+                        attempt++
+                        resp = doPost()
+                    }
+                    resp
                 }
-                resp
             }
             val budget = currentCoroutineContext()[ScriptRequestBudget]
             val resp = if (budget == null) send() else budget.post(estimate, model, body, send)

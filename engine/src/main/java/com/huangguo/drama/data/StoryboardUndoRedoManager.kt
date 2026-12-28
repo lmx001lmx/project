@@ -44,9 +44,11 @@ class StoryboardUndoRedoManager(
     private val lock = Any()
     private val histories = HashMap<String, EpisodeHistory>()
 
-    fun recordEdit(step: StoryboardEditStep): UndoRedoState = recordEdit(
-        (step.afterShots.firstOrNull() ?: step.beforeShots.first()).episodeId, step.label, step.beforeShots, step.afterShots
-    )
+    fun recordEdit(step: StoryboardEditStep): UndoRedoState {
+        val episodeId = (step.afterShots.firstOrNull() ?: step.beforeShots.firstOrNull())?.episodeId
+            ?: return UndoRedoState()
+        return recordEdit(episodeId, step.label, step.beforeShots, step.afterShots)
+    }
 
     fun recordEdit(
         episodeId: String,

@@ -63,6 +63,97 @@ class ContinuityV2Store(private val baseDir: File) {
         writeSnapshotAtomicallyLocked(storeFileFor(normalizedProjectId), normalized)
     }
 
+    /** 原子化读-改-写，避免高并发（如 16 路并行改写）下的 TOCTOU 竞态与多轮重复 fsync。 */
+    fun mutateSnapshot(
+        projectId: String,
+        transform: (ContinuityV2ProjectSnapshot) -> ContinuityV2ProjectSnapshot
+    ): ContinuityV2ProjectSnapshot = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        val file = storeFileFor(normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId)
+        val mutated = transform(current)
+        val normalized = mutated.copy(
+            projectId = normalizedProjectId,
+            visualStandards = mutated.visualStandards.copy(projectId = normalizedProjectId),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        writeSnapshotAtomicallyLocked(file, normalized)
+        normalized
+    }
+
+    /** 删除项目的 V2 侧车快照及 .corrupt.* 隔离文件，并清理内存缓存。 */
+    fun deleteSnapshot(projectId: String) {
+        val normalizedProjectId = projectId.trim()
+        if (normalizedProjectId.isEmpty()) return
+        val cacheKey: String
+        synchronized(lock) {
+            val file = storeFileFor(normalizedProjectId)
+            cacheKey = file.absolutePath
+            memoryCache.remove(cacheKey)
+            runCatching { if (file.exists()) file.delete() }
+            val corruptPrefix = "${file.name}.corrupt."
+            baseDir.listFiles()?.filter { it.isFile && it.name.startsWith(corruptPrefix) }?.forEach {
+                runCatching { it.delete() }
+            }
+        }
+        // 在释放 this.lock 后清理其他实例缓存，避免并发 deleteSnapshot 触发 AB-BA 死锁
+        sharedInstances.values.forEach { other ->
+            if (other !== this) {
+                synchronized(other.lock) { other.memoryCache.remove(cacheKey) }
+            }
+        }
+    }
+
+    /** 章节重排时同步重映射话数，并返回可用于回滚的恢复函数。 */
+    fun reorderEpisodes(
+        projectId: String,
+        oldNumbersInNewOrder: List<Int>
+    ): () -> Unit = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        if (normalizedProjectId.isEmpty() || oldNumbersInNewOrder.isEmpty()) return@synchronized {}
+        val file = storeFileFor(normalizedProjectId)
+        if (!file.exists() || !file.isFile) return@synchronized {}
+        val previous = readSnapshotLocked(file, normalizedProjectId)
+        val oldToNew = HashMap<Int, Int>(oldNumbersInNewOrder.size)
+        val newToOld = HashMap<Int, Int>(oldNumbersInNewOrder.size)
+        oldNumbersInNewOrder.forEachIndexed { idx, oldEp ->
+            val newEp = idx + 1
+            oldToNew[oldEp] = newEp
+            newToOld[newEp] = oldEp
+        }
+        fun applyMapping(src: ContinuityV2ProjectSnapshot, mapping: Map<Int, Int>): ContinuityV2ProjectSnapshot {
+            fun remap(ep: Int): Int = mapping[ep] ?: ep
+            return src.copy(
+                chapters = src.chapters.map { ch ->
+                    ch.copy(
+                        episodeNumber = remap(ch.episodeNumber),
+                        events = ch.events.map { ev -> ev.copy(episodeNumber = remap(ev.episodeNumber)) }
+                    )
+                }.sortedWith(compareBy<ChapterContinuityEvents>({ it.episodeNumber }, { it.sourceChapterId }, { it.episodeId })),
+                baselines = src.baselines.map { cp ->
+                    cp.copy(effectiveFromEpisode = remap(cp.effectiveFromEpisode))
+                }.sortedWith(compareBy<ArcBaselineCheckpoint>({ it.effectiveFromEpisode }, { it.updatedAtMs }, { it.id })),
+                shotOverrides = src.shotOverrides.map { ov ->
+                    ov.copy(episodeNumber = remap(ov.episodeNumber))
+                }.sortedWith(compareBy<ShotContinuityOverride>({ it.episodeNumber }, { it.shotIndex }, { it.updatedAtMs }, { it.id })),
+                foreshadowings = src.foreshadowings.map { fs ->
+                    fs.copy(
+                        plantedEpisode = remap(fs.plantedEpisode),
+                        resolvedEpisode = fs.resolvedEpisode?.let(::remap)
+                    )
+                }.sortedWith(compareBy<ForeshadowingEntry>({ it.plantedEpisode }, { it.id })),
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        writeSnapshotAtomicallyLocked(file, applyMapping(previous, oldToNew))
+        return@synchronized {
+            mutateSnapshot(normalizedProjectId) { latest ->
+                applyMapping(latest, newToOld)
+            }
+        }
+    }
+
     fun upsertChapterEvents(projectId: String, chapter: ChapterContinuityEvents) = synchronized(lock) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }

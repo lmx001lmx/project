@@ -149,15 +149,19 @@ internal fun StoryboardPipelineTab(
     var episodeContinuityV2 by remember(project.id, selectedEpisodeId) { mutableStateOf<EpisodeContinuityV2Bundle?>(null) }
     var foreshadowings by remember(project.id) { mutableStateOf<List<ForeshadowingEntry>>(emptyList()) }
     var proofreadLines by remember(project.id, selectedEpisodeId) { mutableStateOf<List<ProofreadDialogueLine>?>(null) }
-    LaunchedEffect(project.id, selectedEpisodeId, continuityV2?.revision, continuityV2Revision, shots.size) {
+    val shotsContinuitySignature = remember(shots, selectedEpisodeId) {
+        shots.filter { it.episodeId == selectedEpisodeId }
+            .map { listOf(it.id, it.shotIndex, it.sceneId, it.characterIds) }
+    }
+    LaunchedEffect(project.id, selectedEpisodeId, continuityV2?.revision, continuityV2Revision, shotsContinuitySignature) {
         val loader = continuityV2?.loadEpisodeBundle ?: return@LaunchedEffect
         if (project.id.isBlank() || selectedEpisodeId.isBlank()) return@LaunchedEffect
-        loader(project.id, selectedEpisodeId).onSuccess { bundle ->
-            episodeContinuityV2 = bundle
-        }
-        continuityV2.loadForeshadowings?.invoke(project.id)?.onSuccess { items ->
-            foreshadowings = items
-        }
+        loader(project.id, selectedEpisodeId)
+            .onSuccess { bundle -> episodeContinuityV2 = bundle }
+            .onFailure { err -> onStatusMessage("加载连续性状态失败：${err.message ?: "未知错误"}") }
+        continuityV2.loadForeshadowings?.invoke(project.id)
+            ?.onSuccess { items -> foreshadowings = items }
+            ?.onFailure { err -> onStatusMessage("加载伏笔账本失败：${err.message ?: "未知错误"}") }
     }
     val activeProofreadLines = proofreadLines
     if (activeProofreadLines != null && currentEp != null) {
@@ -224,6 +228,22 @@ internal fun StoryboardPipelineTab(
                         onStatusMessage("第${number}章共 ${chapterIds.size} 镜，$action")
                     },
                     onFailure = { onStatusMessage(it.message ?: "更新本章定稿状态失败") }
+                )
+            } finally {
+                wave8Busy = false
+            }
+        }
+    }
+    val selectChapterMode = modelActions?.selectChapterMode
+    fun setChapterImageMode(mode: ShotImageMode) {
+        val update = selectChapterMode ?: return
+        if (!chapterSettingsEnabled || wave8Busy) return
+        wave8Busy = true
+        scope.launch {
+            try {
+                update(selectedEpisodeId, chapterIds, lockedInChapter, mode).fold(
+                    onSuccess = { message -> onStatusMessage(message) },
+                    onFailure = { onStatusMessage(it.message ?: "整章切换${mode.label}失败") }
                 )
             } finally {
                 wave8Busy = false
@@ -407,6 +427,7 @@ internal fun StoryboardPipelineTab(
                         onEditChapterTextPrompt = if (setChapterPrompt == null) null else ({ chapterPromptDialogMode = ShotImageMode.TEXT_TO_IMAGE }),
                         onEditChapterPrompt = if (setChapterPrompt == null) null else ({ chapterPromptDialogMode = ShotImageMode.IMAGE_TO_IMAGE }),
                         onSelectChapterModel = if (modelActions == null) null else ({ showChapterModels = true }),
+                        onSetChapterImageMode = if (selectChapterMode == null) null else ::setChapterImageMode,
                         productionCostEstimate = productionCostEstimate,
                         isEstimatingCost = isEstimatingCost,
                         onEstimateEpisodeCost = onEstimateEpisodeCost,
@@ -623,6 +644,21 @@ internal fun StoryboardPipelineTab(
                                     },
                                     onFailure = { err ->
                                         onStatusMessage(err.message ?: "更新连续性覆盖失败")
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onRemoveContinuityOverride = continuityV2?.let { actions ->
+                        { overrideId ->
+                            scope.launch {
+                                actions.onRemoveOverride(project.id, overrideId).fold(
+                                    onSuccess = {
+                                        continuityV2Revision++
+                                        onStatusMessage("已移除镜 #${shot.shotIndex} 的连续性锁定")
+                                    },
+                                    onFailure = { err ->
+                                        onStatusMessage(err.message ?: "移除连续性锁定失败")
                                     }
                                 )
                             }

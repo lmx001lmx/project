@@ -14,8 +14,8 @@ internal fun storyboardWiringOnUndoShotEdit(
             if (undoer == null) {
                 session.statusBanner = "当前环境暂未接入分镜撤销服务"
             } else if (!session.isUndoingOrRedoingShot && selectedEpisodeId.isNotBlank()) {
+                session.isUndoingOrRedoingShot = true
                 scope.launch {
-                    session.isUndoingOrRedoingShot = true
                     try {
                         undoer(selectedEpisodeId).fold(
                             onSuccess = { msg -> session.statusBanner = msg.ifBlank { "已撤销上一步分镜操作" } },
@@ -42,8 +42,8 @@ internal fun storyboardWiringOnRedoShotEdit(
             if (redoer == null) {
                 session.statusBanner = "当前环境暂未接入分镜重做服务"
             } else if (!session.isUndoingOrRedoingShot && selectedEpisodeId.isNotBlank()) {
+                session.isUndoingOrRedoingShot = true
                 scope.launch {
-                    session.isUndoingOrRedoingShot = true
                     try {
                         redoer(selectedEpisodeId).fold(
                             onSuccess = { msg -> session.statusBanner = msg.ifBlank { "已重做分镜操作" } },
@@ -70,8 +70,8 @@ internal fun storyboardWiringOnRunPromptLint(
             if (linter == null) {
                 session.statusBanner = "当前环境暂未接入提示词长度检查服务"
             } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
+                session.isRunningPromptLint = true
                 scope.launch {
-                    session.isRunningPromptLint = true
                     session.statusBanner = "正在检查本集分镜提示词长度..."
                     try {
                         linter(selectedEpisodeId).fold(
@@ -99,8 +99,8 @@ internal fun storyboardWiringOnAutoSanitizePrompts(
             if (sanitizer == null) {
                 session.statusBanner = "当前环境暂未接入提示词缩短服务"
             } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
+                session.isRunningPromptLint = true
                 scope.launch {
-                    session.isRunningPromptLint = true
                     session.statusBanner = "正在缩短超长提示词..."
                     try {
                         sanitizer(selectedEpisodeId).fold(
@@ -128,8 +128,8 @@ internal fun storyboardWiringOnAnalyzePacing(
             if (analyzer == null) {
                 session.statusBanner = "当前环境暂未接入分镜节奏诊断服务"
             } else if (!session.isAnalyzingPacing && selectedEpisodeId.isNotBlank()) {
+                session.isAnalyzingPacing = true
                 scope.launch {
-                    session.isAnalyzingPacing = true
                     session.statusBanner = "正在分析本集分镜剪辑节奏..."
                     try {
                         analyzer(selectedEpisodeId).fold(
@@ -157,8 +157,8 @@ internal fun storyboardWiringOnAutoOptimizePacing(
             if (optimizer == null) {
                 session.statusBanner = "当前环境暂未接入分镜节奏自动优化服务"
             } else if (!session.isAnalyzingPacing && selectedEpisodeId.isNotBlank()) {
+                session.isAnalyzingPacing = true
                 scope.launch {
-                    session.isAnalyzingPacing = true
                     session.statusBanner = "正在一键优化本集分镜节奏..."
                     try {
                         optimizer(selectedEpisodeId).fold(

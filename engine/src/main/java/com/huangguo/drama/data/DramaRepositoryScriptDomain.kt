@@ -174,8 +174,30 @@ fun remapContinuity(
     val mappedStart = if (mergeInto != null && start == mergeInto + 1) mergeInto
         else start - deleted.count { it < start }
     val mappedEnd = end?.let { last -> last - deleted.count { it <= last } }
-    return entry.copy(startEpisodeIndex = mappedStart, endEpisodeIndex = mappedEnd?.coerceAtLeast(mappedStart),
-        isActive = entry.isActive && (mappedEnd == null || mappedEnd >= mappedStart))
+    val stillActive = entry.isActive && (mappedEnd == null || mappedEnd >= mappedStart)
+    return entry.copy(
+        startEpisodeIndex = mappedStart,
+        endEpisodeIndex = if (stillActive) mappedEnd?.coerceAtLeast(mappedStart) else mappedEnd,
+        isActive = stillActive
+    )
+}
+
+/** Deletes snapshots created inside a failed Room transaction so sidecars do not outlive rollback. */
+internal suspend fun <T> DramaRepository.withSnapshotRollback(
+    block: suspend (trackSnapshot: (EpisodeSnapshot) -> Unit) -> T
+): T {
+    val created = mutableListOf<EpisodeSnapshot>()
+    return try {
+        block { created += it }
+    } catch (failure: Throwable) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            for (snapshot in created.asReversed()) {
+                runCatching { episodeSnapshotStore.deleteSnapshot(snapshot.episodeId, snapshot.id) }
+                    .onFailure { failure.addSuppressed(it) }
+            }
+        }
+        throw failure
+    }
 }
 
 // Files do not participate in Room rollback. Compensate only our own writes, not later edits.
@@ -960,12 +982,22 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             val v2Snapshot = continuityV2Store.loadSnapshot(project.id)
             val prevEndStates = if (episode.episodeNumber > 1) {
                 val priorChapters = v2Snapshot.chapters.filter { it.episodeNumber < episode.episodeNumber }
+                val epNumById = dao.getEpisodeSummaries(project.id).associateBy({ it.id }, { it.episodeNumber })
+                val priorShotsByEp = dao.getProjectShots(project.id)
+                    .map { it.toDomain() }
+                    .groupBy { epNumById[it.episodeId] ?: 0 }
+                    .filterKeys { it in 1 until episode.episodeNumber }
+                    .mapValues { (epNo, list) ->
+                        list.sortedBy { it.shotIndex }.map { s ->
+                            FoldShotMeta(s.episodeId, epNo, s.shotIndex, s.characterIds, s.sceneId)
+                        }
+                    }
                 val foldResult = ContinuityFoldEngine.foldProject(
                     ContinuityFoldInput(
                         projectId = project.id,
                         genre = project.genre,
                         chapters = priorChapters,
-                        shotsByEpisode = emptyMap(),
+                        shotsByEpisode = priorShotsByEp,
                         baselines = v2Snapshot.baselines,
                         shotOverrides = v2Snapshot.shotOverrides.filter { it.episodeNumber < episode.episodeNumber },
                         legacyManualEntries = continuityStateStore.listEntries(project.id)
@@ -1187,16 +1219,18 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                     "分镜与原文不一致，已取消替换"
                 }
             }
-            if (originalShots.isNotEmpty()) {
-                saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots)
+            withSnapshotRollback { trackSnapshot ->
+                if (originalShots.isNotEmpty()) {
+                    trackSnapshot(saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots))
+                }
+                insertScriptAssets(project.id, txNewChars, txNewScenes)
+                if (!onlyIfEmpty) {
+                    dao.deleteShotsByEpisode(episode.id)
+                }
+                dao.insertImportedShots(txShots.map { it.toEntity() })
+                dao.upsertEpisode(updatedEpisode.toEntity())
+                dao.upsertProject(latestProject.copy(updatedAt = System.currentTimeMillis()))
             }
-            insertScriptAssets(project.id, txNewChars, txNewScenes)
-            if (!onlyIfEmpty) {
-                dao.deleteShotsByEpisode(episode.id)
-            }
-            dao.insertImportedShots(txShots.map { it.toEntity() })
-            dao.upsertEpisode(updatedEpisode.toEntity())
-            dao.upsertProject(latestProject.copy(updatedAt = System.currentTimeMillis()))
             committedShots = txShots
             committedCharacters = txAllChars
             committedScenes = txAllScenes
@@ -1266,17 +1300,39 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             sceneIdRemap = committedSceneRemap
         )
         if (parsedDelta != null) {
-            continuityV2Store.upsertChapterEvents(project.id, parsedDelta.chapterEvents)
-            if (parsedDelta.foreshadowingUpdates.isNotEmpty()) {
-                val existingFs = continuityV2Store.loadSnapshot(project.id).foreshadowings
-                ContinuityDeltaParser.resolveForeshadowingUpserts(
+            continuityV2Store.mutateSnapshot(project.id) { current ->
+                val normalizedChapter = parsedDelta.chapterEvents.copy(
                     projectId = project.id,
-                    episodeNumber = episode.episodeNumber,
-                    existing = existingFs,
-                    updates = parsedDelta.foreshadowingUpdates
-                ).forEach { entry ->
-                    continuityV2Store.upsertForeshadowing(project.id, entry)
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                val remainingChapters = current.chapters.filterNot { existing ->
+                    if (normalizedChapter.episodeId.isNotBlank() && existing.episodeId.isNotBlank()) {
+                        existing.episodeId == normalizedChapter.episodeId
+                    } else {
+                        existing.sourceChapterId == normalizedChapter.sourceChapterId &&
+                            existing.episodeNumber == normalizedChapter.episodeNumber
+                    }
                 }
+                val sortedChapters = (remainingChapters + normalizedChapter).sortedWith(
+                    compareBy({ it.episodeNumber }, { it.sourceChapterId }, { it.episodeId })
+                )
+                val mergedForeshadowings = if (parsedDelta.foreshadowingUpdates.isNotEmpty()) {
+                    val upserts = ContinuityDeltaParser.resolveForeshadowingUpserts(
+                        projectId = project.id,
+                        episodeNumber = episode.episodeNumber,
+                        existing = current.foreshadowings,
+                        updates = parsedDelta.foreshadowingUpdates
+                    )
+                    val upsertIds = upserts.mapTo(HashSet()) { it.id }
+                    (current.foreshadowings.filterNot { it.id in upsertIds } + upserts)
+                        .sortedWith(compareBy({ it.plantedEpisode }, { it.id }))
+                } else {
+                    current.foreshadowings
+                }
+                current.copy(
+                    chapters = sortedChapters,
+                    foreshadowings = mergedForeshadowings
+                )
             }
         } else if (continuityV2Store.hasSnapshot(project.id) && candidates.isNotEmpty()) {
             val fallbackEvents = ContinuityDeltaParser.buildFallbackChapterEvents(
@@ -1785,7 +1841,7 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
             )
             else -> "$currentNotes\n\n$extractedDigest"
         }
-        requireRoomTransaction {
+        withScriptEditTransaction {
             checkScriptInputs(project, existingChars, existingScenes, episodeSummaries, episodes)
             insertScriptAssets(project.id, newCharacters, newScenes)
             if (updatedExistingCharacters.isNotEmpty()) {
@@ -2167,17 +2223,19 @@ internal suspend fun DramaRepository.applyBatchReplaceShotsImpl(
         val originals = targetShots.groupBy { it.episodeId }
         val affectedEpisodeIds = modifiedShots.map { it.episodeId }.distinct()
         lockedShotsMutex.withLock {
-            requireRoomTransaction {
-                check(modifiedShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "批量替换期间分镜已锁定或生成中，请重试" }
-                for (epId in affectedEpisodeIds) {
-                    val before = originals.getValue(epId).sortedBy { it.shotIndex }
-                    check(dao.getEpisode(epId)?.projectId == projectId &&
-                        dao.getEpisodeShots(epId).map { it.toDomain() } == before) { "批量替换期间章节已变更，请重试" }
-                    saveSnapshotWithTakes(projectId, epId, "批量替换前自动备份: $findText", before)
+            withSnapshotRollback { trackSnapshot ->
+                requireRoomTransaction {
+                    check(modifiedShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "批量替换期间分镜已锁定或生成中，请重试" }
+                    for (epId in affectedEpisodeIds) {
+                        val before = originals.getValue(epId).sortedBy { it.shotIndex }
+                        check(dao.getEpisode(epId)?.projectId == projectId &&
+                            dao.getEpisodeShots(epId).map { it.toDomain() } == before) { "批量替换期间章节已变更，请重试" }
+                        trackSnapshot(saveSnapshotWithTakes(projectId, epId, "批量替换前自动备份: $findText", before))
+                    }
+                    val beforeById = targetShots.associateBy { it.id }
+                    dao.upsertShots(modifiedShots.map { it.invalidateChangedMedia(beforeById.getValue(it.id)).toEntity() })
+                    affectedEpisodeIds.forEach { dao.invalidateEpisodeExport(it) }
                 }
-                val beforeById = targetShots.associateBy { it.id }
-                dao.upsertShots(modifiedShots.map { it.invalidateChangedMedia(beforeById.getValue(it.id)).toEntity() })
-                affectedEpisodeIds.forEach { dao.invalidateEpisodeExport(it) }
             }
         }
     }
@@ -2354,35 +2412,43 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
             }
     }
     val restoredIds = normalized.mapTo(hashSetOf()) { it.id }
-    requireRoomTransaction {
-        val ownerProjectId = dao.getEpisode(episodeId)?.projectId ?: error("章节已删除")
-        check(dao.getEpisodeShots(episodeId).map { it.toDomain() } == currentShots &&
-            (currentShots + normalized).none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "分镜已修改、锁定或生成中，请重试" }
-        require(dao.getProject(ownerProjectId) != null && snapshot.projectId == ownerProjectId && restoredIds.size == normalized.size &&
-            normalized.all { it.projectId == ownerProjectId }) { "快照分镜归属异常" }
-        // 全局归属校验必须在事务内完成：快照里的分镜 ID 若已被其他章节（或其他项目）占用，
-        // 直接 upsert 会把别的章节的分镜行改写到本章节。冲突时整体拒绝恢复。
-        val conflictingIds = normalized.mapNotNull { shot ->
-            val owner = dao.getShot(shot.id)
-            owner?.takeIf { it.episodeId != episodeId || it.projectId != ownerProjectId }?.id
+    lockedShotsMutex.withLock {
+        withSnapshotRollback { trackSnapshot ->
+            requireRoomTransaction {
+                val ownerProjectId = dao.getEpisode(episodeId)?.projectId ?: error("章节已删除")
+                check(dao.getEpisodeShots(episodeId).map { it.toDomain() } == currentShots &&
+                    (currentShots + normalized).none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "分镜已修改、锁定或生成中，请重试" }
+                require(dao.getProject(ownerProjectId) != null && snapshot.projectId == ownerProjectId && restoredIds.size == normalized.size &&
+                    normalized.all { it.projectId == ownerProjectId }) { "快照分镜归属异常" }
+                // 全局归属校验必须在事务内完成：快照里的分镜 ID 若已被其他章节（或其他项目）占用，
+                // 直接 upsert 会把别的章节的分镜行改写到本章节。冲突时整体拒绝恢复。
+                val conflictingIds = normalized.mapNotNull { shot ->
+                    val owner = dao.getShot(shot.id)
+                    owner?.takeIf { it.episodeId != episodeId || it.projectId != ownerProjectId }?.id
+                }
+                require(conflictingIds.isEmpty()) {
+                    "快照中的分镜 ID 已被其他章节占用（${conflictingIds.joinToString("、")}），已拒绝恢复以避免跨章节数据串号"
+                }
+                if (currentShots.isNotEmpty()) {
+                    trackSnapshot(
+                        episodeSnapshotStore.saveSnapshot(
+                            ownerProjectId, episodeId, "回滚前自动备份", currentShots,
+                            preserveHistory = true
+                        )
+                    )
+                }
+                dao.invalidateEpisodeExport(episodeId)
+                currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
+                // Historical snapshots stay immutable. A deleted asset must not be resurrected as a dangling binding.
+                val characters = dao.getCharacters(ownerProjectId).mapTo(hashSetOf()) { it.id }
+                val scenes = dao.getScenes(ownerProjectId).mapTo(hashSetOf()) { it.id }
+                val restored = normalized.map { shot ->
+                    shot.copy(characterIds = shot.characterIds.filter { it in characters },
+                        sceneId = shot.sceneId.takeIf { it in scenes }.orEmpty())
+                }
+                if (restored.isNotEmpty()) dao.upsertShots(restored.map { it.toEntity() })
+                restored
+            }
         }
-        require(conflictingIds.isEmpty()) {
-            "快照中的分镜 ID 已被其他章节占用（${conflictingIds.joinToString("、")}），已拒绝恢复以避免跨章节数据串号"
-        }
-        if (currentShots.isNotEmpty()) {
-            episodeSnapshotStore.saveSnapshot(ownerProjectId, episodeId, "回滚前自动备份", currentShots,
-                preserveHistory = true)
-        }
-        dao.invalidateEpisodeExport(episodeId)
-        currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
-        // Historical snapshots stay immutable. A deleted asset must not be resurrected as a dangling binding.
-        val characters = dao.getCharacters(ownerProjectId).mapTo(hashSetOf()) { it.id }
-        val scenes = dao.getScenes(ownerProjectId).mapTo(hashSetOf()) { it.id }
-        val restored = normalized.map { shot ->
-            shot.copy(characterIds = shot.characterIds.filter { it in characters },
-                sceneId = shot.sceneId.takeIf { it in scenes }.orEmpty())
-        }
-        if (restored.isNotEmpty()) dao.upsertShots(restored.map { it.toEntity() })
-        restored
     }
 }

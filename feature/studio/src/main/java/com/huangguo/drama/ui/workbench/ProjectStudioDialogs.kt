@@ -119,7 +119,7 @@ internal fun EditShotDialog(
                 isUploadingImage = true
                 uploadNotice = "正在读取相册图片..."
                 try {
-                    val copied = cacheStudioMedia(context, uri, "picked_frame_", ".jpg", StudioMediaLimit.IMAGE)
+                    val copied = persistStudioMedia(context, uri, "picked_frame_", ".jpg", StudioMediaLimit.IMAGE)
                     keyframeLocalPath = copied.absolutePath
                     uploadNotice = "已选相册图片，正在上传图床..."
                     uploadNotice = onUploadLocalImage(copied).fold(

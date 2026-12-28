@@ -721,6 +721,7 @@ class DramaRepository(
                 remove(File(dir, "continuity_$it.json"))
             }
         }
+        continuityV2Store.deleteSnapshot(projectId)
         exportsDir.listFiles()?.filter { it.isFile && it.name.startsWith("longfilm_${projectId}_") }?.forEach(::remove)
     }
 
@@ -766,15 +767,19 @@ class DramaRepository(
 
     suspend fun deleteEpisode(episodeId: String) {
         if (episodeId.isBlank()) return
-        val episode = dao.getEpisode(episodeId) ?: return
-        val episodeShots = dao.getEpisodeShots(episodeId)
-
-        deleteEpisodeWithPrefetched(
-            episodeId = episodeId,
-            projectId = episode.projectId,
-            exportedComicPath = episode.exportedComicPath,
-            episodeShots = episodeShots
-        )
+        val initialEpisode = dao.getEpisode(episodeId) ?: return
+        trashLock(initialEpisode.projectId).withLock {
+            episodeShotMutationLock(episodeId).withLock {
+                val episode = dao.getEpisode(episodeId) ?: return@withLock
+                val episodeShots = dao.getEpisodeShots(episodeId)
+                deleteEpisodeWithPrefetched(
+                    episodeId = episodeId,
+                    projectId = episode.projectId,
+                    exportedComicPath = episode.exportedComicPath,
+                    episodeShots = episodeShots
+                )
+            }
+        }
     }
 
     private suspend fun deleteEpisodeWithPrefetched(
@@ -871,7 +876,11 @@ class DramaRepository(
         bindSceneReferenceImageImpl(projectId, sceneId, localImageFile)
 
     suspend fun saveScene(scene: SceneAsset) {
-        dao.upsertScene(scene.toEntity())
+        runInRoomTransaction {
+            val previous = dao.getScene(scene.id)
+            require(previous == null || previous.projectId == scene.projectId) { "场景不属于当前项目" }
+            dao.upsertScene(scene.toEntity())
+        }
     }
 
     suspend fun deleteScene(sceneId: String) {
@@ -1284,7 +1293,6 @@ class DramaRepository(
 
     internal suspend fun deleteEpisodeShotsAndMedia(episodeId: String, ids: Set<String>, renumber: Boolean): Int =
         episodeShotMutationLock(episodeId).withLock {
-            collectAllReferencedCanonicalPathsWave7()
             val deleted = runInRoomTransaction {
                 val rows = dao.getEpisodeShots(episodeId)
                 val locked = getLockedShotIds()
@@ -1304,7 +1312,7 @@ class DramaRepository(
                     var nextIndex = 1
                     val changed = rows.filterNot { it.id in deleted }.mapNotNull { row ->
                         // Leave gaps before a running task rather than changing its persisted input.
-                        if (row.toDomain().hasActiveShotWork()) nextIndex = row.shotIndex
+                        if (row.toDomain().hasActiveShotWork()) nextIndex = maxOf(nextIndex, row.shotIndex)
                         val index = nextIndex++
                         if (row.shotIndex == index) null else row.copy(shotIndex = index, updatedAt = now)
                     }
@@ -1744,42 +1752,56 @@ class DramaRepository(
         }
     }
 
+    private suspend fun <T> withSortedEpisodeShotMutationLocks(
+        episodeIds: List<String>,
+        index: Int = 0,
+        block: suspend () -> T
+    ): T {
+        if (index >= episodeIds.size) return block()
+        return episodeShotMutationLock(episodeIds[index]).withLock {
+            withSortedEpisodeShotMutationLocks(episodeIds, index + 1, block)
+        }
+    }
+
     suspend fun batchDeleteEpisodes(
         projectId: String,
         episodeIds: List<String>
     ): Result<Int> = runSuspendCatching {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-        dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
         val targetSet = episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         if (targetSet.isEmpty()) return@runSuspendCatching 0
+        trashLock(projectId).withLock {
+            withSortedEpisodeShotMutationLocks(targetSet.sorted()) {
+                dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+                val initialEpisodeRows = dao.getProjectEpisodes(projectId)
+                val allEpisodes = initialEpisodeRows
+                    .map { it.toDomain() }
+                    .sortedBy { it.episodeNumber }
+                val toDelete = allEpisodes.filter { it.id in targetSet }
+                if (toDelete.isEmpty()) return@withSortedEpisodeShotMutationLocks 0
 
-        val initialEpisodeRows = dao.getProjectEpisodes(projectId)
-        val allEpisodes = initialEpisodeRows
-            .map { it.toDomain() }
-            .sortedBy { it.episodeNumber }
-        val toDelete = allEpisodes.filter { it.id in targetSet }
-        if (toDelete.isEmpty()) return@runSuspendCatching 0
-
-        val initialShots = dao.getProjectShots(projectId)
-        val deletedShots = initialShots.filter { it.episodeId in targetSet }
-        val deletedIds = deletedShots.mapTo(hashSetOf()) { it.id }
-        val candidates = buildSet<String> {
-            toDelete.forEach { ep -> ep.exportedComicPath.takeIf(String::isNotBlank)?.let(::add) }
-            deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-        }
-        deleteChaptersAtomically {
-            check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots) {
-                "批量删除期间项目内容已变更，请重试"
+                val initialShots = dao.getProjectShots(projectId)
+                val deletedShots = initialShots.filter { it.episodeId in targetSet }
+                val deletedIds = deletedShots.mapTo(hashSetOf()) { it.id }
+                val candidates = buildSet<String> {
+                    toDelete.forEach { ep -> ep.exportedComicPath.takeIf(String::isNotBlank)?.let(::add) }
+                    deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
+                }
+                deleteChaptersAtomically {
+                    check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots) {
+                        "批量删除期间项目内容已变更，请重试"
+                    }
+                    deletedShots.forEach { requireShotEditable(it.toDomain()) }
+                    val ids = toDelete.map { it.id }
+                    prepareChapterDeletion(DeletionCleanup(projectId, ids, deletedIds.toList(), candidates))
+                    toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id) }
+                    renumberAfterDeletion(projectId)
+                }
+                toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
+                retryDeletionCleanup()
+                toDelete.size
             }
-            deletedShots.forEach { requireShotEditable(it.toDomain()) }
-            val ids = toDelete.map { it.id }
-            prepareChapterDeletion(DeletionCleanup(projectId, ids, deletedIds.toList(), candidates))
-            toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id) }
-            renumberAfterDeletion(projectId)
         }
-        toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
-        retryDeletionCleanup()
-        toDelete.size
     }
 
     suspend fun updateEpisodeStoryMemory(
@@ -2306,14 +2328,7 @@ class DramaRepository(
     internal suspend fun <T> requireRoomTransaction(block: suspend () -> T): T =
         checkNotNull(resolveRoomDatabase()) { "无法获取工程数据库事务" }.withTransaction { block() }
 
-    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T {
-        val db = resolveRoomDatabase()
-        return if (db != null) {
-            db.withTransaction { block() }
-        } else {
-            block()
-        }
-    }
+    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T = requireRoomTransaction(block)
 
     internal suspend fun <T : Any> saveProducedMedia(
         file: File,

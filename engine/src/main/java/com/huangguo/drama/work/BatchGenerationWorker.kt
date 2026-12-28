@@ -861,11 +861,6 @@ class BatchGenerationWorker(
                 )
             )
 
-        val ignorePowerLimits = inputData.getBoolean(KEY_IGNORE_POWER_LIMITS, false)
-        if (!ignorePowerLimits && !hasSafeBatteryForGeneration(applicationContext, repository.getBackgroundWorkPolicy())) {
-            return Result.retry()
-        }
-
         // An episode-only payload has no project tag. Check the actual owner before
         // consuming a resume token or starting work.
         val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()

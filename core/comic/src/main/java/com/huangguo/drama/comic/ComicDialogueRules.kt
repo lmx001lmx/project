@@ -5,7 +5,7 @@ import java.util.Locale
 /** Shared quotation, speaker and normalization rules for adaptation and repair. */
 internal object ComicDialogueRules {
     val dialogueRegex = Regex(
-        pattern = """([“「『"])([^”」』"]+)([”」』"])"""
+        pattern = """([“「『"])((?:(?<=“)[^”]+(?=”)|(?<=「)[^」]+(?=」)|(?<=『)[^』]+(?=』)|(?<=")[^"]+(?=")))([”」』"])"""
     )
 
     private const val SPEECH_CUE = "(?:也|又|抬起头|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)"

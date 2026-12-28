@@ -131,11 +131,11 @@ object DiagnosticBundleExporter {
                 .take(MAX_FAILED_TASK_LOGS)
                 .map { entry ->
                     SanitizedFailedTaskLog(
-                        id = entry.id,
+                        id = sanitizeText(entry.id),
                         timestamp = entry.timestamp,
-                        providerName = entry.providerName,
-                        shotId = entry.shotId,
-                        action = entry.action,
+                        providerName = sanitizeText(entry.providerName),
+                        shotId = sanitizeText(entry.shotId),
+                        action = sanitizeText(entry.action),
                         httpCode = entry.httpCode,
                         message = sanitizeText(entry.message),
                         rawSnippet = sanitizeText(entry.rawSnippet)

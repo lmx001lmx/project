@@ -158,8 +158,10 @@ internal suspend fun executeNovelFileImport(
                 } else {
                     val rawText = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { it.readWorkbenchText() }
-                    }.orEmpty()
-                    if (rawText.isBlank()) {
+                    }
+                    if (rawText == null) {
+                        Result.failure(IllegalStateException("无法读取所选 Markdown 文件"))
+                    } else if (rawText.isBlank()) {
                         Result.failure(IllegalStateException("所选 Markdown 文件为空"))
                     } else {
                         onImportNovelMarkdown(
@@ -198,8 +200,10 @@ internal suspend fun executeNovelFileImport(
                     ext != "epub" && onImportNovelMarkdown != null -> {
                         val rawText = withContext(Dispatchers.IO) {
                             context.contentResolver.openInputStream(uri)?.use { it.readWorkbenchText() }
-                        }.orEmpty()
-                        if (rawText.isBlank()) {
+                        }
+                        if (rawText == null) {
+                            Result.failure(IllegalStateException("无法读取所选小说文件"))
+                        } else if (rawText.isBlank()) {
                             Result.failure(IllegalStateException("所选小说文件为空"))
                         } else {
                             onImportNovelMarkdown(
@@ -221,6 +225,8 @@ internal suspend fun executeNovelFileImport(
         )
     } catch (e: CancellationException) {
         throw e
+    } catch (_: OutOfMemoryError) {
+        "导入小说失败：文件过大导致内存不足，请拆分后重试"
     } catch (e: Exception) {
         "导入小说异常：${e.message ?: "未知错误"}"
     } finally {

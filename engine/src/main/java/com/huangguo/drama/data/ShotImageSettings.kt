@@ -282,6 +282,34 @@ suspend fun DramaRepository.selectChapterImageProfile(
     }
 }
 
+/** Switching chapter mode never drops either mode's prompt or references, and never submits a paid request. */
+suspend fun DramaRepository.selectChapterImageMode(
+    episodeId: String,
+    expectedIds: Set<String>,
+    expectedLocked: Set<String>,
+    mode: ShotImageMode
+): Result<String> = runSuspendCatching {
+    var missingRefs = 0
+    updateChapterImageSettings(episodeId, expectedIds, expectedLocked) { previous ->
+        val updated = previous.copy(mode = mode)
+        if (mode == ShotImageMode.IMAGE_TO_IMAGE && updated.references.isEmpty() && !updated.includeAutomatic) {
+            missingRefs++
+        }
+        updated
+    }
+    val editableCount = expectedIds.size - expectedLocked.size
+    buildString {
+        append("本章 $editableCount 镜已设为${mode.label}")
+        if (expectedLocked.isNotEmpty()) append("，跳过 ${expectedLocked.size} 个已锁定分镜")
+        when (mode) {
+            ShotImageMode.TEXT_TO_IMAGE -> append("（不发送参考图，保留图生图草稿）")
+            ShotImageMode.IMAGE_TO_IMAGE -> if (missingRefs > 0) {
+                append("。其中 $missingRefs 镜暂无参考图且未开启自动补图，请补充后再生成")
+            }
+        }
+    }
+}
+
 /**
  * Null restores each matching shot's own compiled prompt.
  * Only modifies unlocked shots in [targetMode], strictly isolating text-to-image and image-to-image prompts.

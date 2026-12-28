@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
-import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
@@ -22,13 +21,9 @@ import java.util.Locale
 
 @Composable
 internal fun LlmAndLogsTab(
-    draftMemory: ModelHubDraftMemory,
-    llmConfig: LlmModelConfig,
     taskLogs: List<TaskLogEntry>,
-    onSaveLlm: (LlmModelConfig) -> Unit,
     onNotice: (String) -> Unit,
     onClearLogs: () -> Unit,
-    onProbeLlmConnectivity: (suspend (LlmModelConfig) -> Result<String>)? = null,
     onClearModelLogs: (suspend () -> Int)? = null,
     lastCrashLog: String = "",
     onClearCrashLog: (() -> Unit)? = null,
@@ -38,10 +33,10 @@ internal fun LlmAndLogsTab(
     onRefreshLedger: (suspend () -> ActualCostLedgerSummary)? = null,
     onExportLedgerCsv: (suspend () -> Result<File>)? = null,
     onClearLedger: (suspend () -> Int)? = null,
-    modelSettingsManagedElsewhere: Boolean = false,
     onOpenModelRoles: (() -> Unit)? = null
 ) {
-    val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val locale = Locale.getDefault()
+    val fmt = remember(locale) { SimpleDateFormat("HH:mm:ss", locale) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

@@ -280,6 +280,8 @@ object ComicShareHelper {
     ): Result<String> = runCatchingCancellable {
         checkActive()
         requireCurrentExport(context, imageFile)
+        val initialLength = imageFile.length()
+        val initialLastModified = imageFile.lastModified()
         require(resolveComicMimeType(imageFile.name).startsWith("image/"))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, imageFile.name)
         val cleanSubDir = validateRelativeSubDir(albumSubDir, "相册子目录")
@@ -308,8 +310,12 @@ object ComicShareHelper {
                         }
                     }
                 } ?: error("无法打开系统相册输出流: $itemUri")
-                requireCurrentExport(context, imageFile)
-                check(written == imageFile.length() && written > 0L) { "写入系统相册不完整" }
+                check(
+                    imageFile.isFile &&
+                        imageFile.length() == initialLength &&
+                        imageFile.lastModified() == initialLastModified
+                ) { "漫画成品在保存过程中已变更，请重试" }
+                check(written == initialLength && written > 0L) { "写入系统相册不完整" }
 
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -361,6 +367,8 @@ object ComicShareHelper {
     ): Result<String> = runCatchingCancellable {
         checkActive()
         requireCurrentExport(context, docFile)
+        val initialLength = docFile.length()
+        val initialLastModified = docFile.lastModified()
         require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ, MIME_ZIP, MIME_HTML))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, docFile.name)
         val cleanSubDir = validateRelativeSubDir(subDir, "下载子目录")
@@ -391,8 +399,12 @@ object ComicShareHelper {
                         }
                     }
                 } ?: error("无法打开系统下载目录输出流: $itemUri")
-                requireCurrentExport(context, docFile)
-                check(written == docFile.length() && written > 0L) { "写入系统下载目录不完整" }
+                check(
+                    docFile.isFile &&
+                        docFile.length() == initialLength &&
+                        docFile.lastModified() == initialLastModified
+                ) { "漫画成品在保存过程中已变更，请重试" }
+                check(written == initialLength && written > 0L) { "写入系统下载目录不完整" }
 
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
@@ -472,7 +484,7 @@ object ComicShareHelper {
         context: Context,
         files: List<File>,
         chooserTitle: String = "分享漫画作品"
-    ): Result<Intent> = runCatching {
+    ): Result<Intent> = runCatchingCancellable {
         val staged = stageFilesForProvider(context, files)
         val uris = staged.map { it.second }
 
@@ -524,7 +536,7 @@ object ComicShareHelper {
         context: Context,
         file: File,
         chooserTitle: String = "打开漫画成品"
-    ): Result<Intent> = runCatching {
+    ): Result<Intent> = runCatchingCancellable {
         val (sourceFile, uri) = stageFilesForProvider(context, listOf(file)).single()
         val mimeType = resolveComicMimeType(sourceFile.name)
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -601,7 +613,15 @@ object ComicShareHelper {
         require(candidate.isNotEmpty() && candidate != "." && candidate != "..") {
             "无效的导出文件名: $displayName"
         }
-        return candidate
+        if (candidate.toByteArray(Charsets.UTF_8).size <= MAX_FILENAME_UTF8_BYTES) return candidate
+        val dotIndex = candidate.lastIndexOf('.')
+        val ext = if (dotIndex in 1 until candidate.lastIndex) candidate.substring(dotIndex) else ""
+        val stem = if (ext.isNotEmpty()) candidate.substring(0, dotIndex) else candidate
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        val stemBudget = (MAX_FILENAME_UTF8_BYTES - extBytes).coerceAtLeast(1)
+        val truncatedStem = truncateUtf8Safely(stem, stemBudget).trimEnd { it <= ' ' || it == '.' }
+            .ifEmpty { "comic" }
+        return truncatedStem + ext
     }
 
     private fun validateRelativeSubDir(subDir: String, label: String): String {
@@ -684,17 +704,33 @@ object ComicShareHelper {
         }
     }
 
+    private fun truncateUtf8FromStartSafely(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val totalBytes = text.toByteArray(Charsets.UTF_8).size
+        if (totalBytes <= maxBytes) return text
+        var remainingBytes = totalBytes
+        var i = 0
+        while (i < text.length && remainingBytes > maxBytes) {
+            val codePoint = text.codePointAt(i)
+            val charCount = Character.charCount(codePoint)
+            remainingBytes -= text.substring(i, i + charCount).toByteArray(Charsets.UTF_8).size
+            i += charCount
+        }
+        return text.substring(i)
+    }
+
     // The destination is public and may already belong to the user. Never request replacement.
     @Synchronized
     private fun publishLegacyFile(tmp: File, requested: File, checkActive: () -> Unit): File {
         val extension = requested.name.removePrefix(requested.nameWithoutExtension)
+        val maxAttempts = 10_000
         var index = 1
-        while (true) {
+        while (index <= maxAttempts) {
             val dest = if (index == 1) requested else {
                 val ending = " ($index)$extension"
                 // Make room at the start of the title so the edition and page remain intact.
-                val budget = MAX_FILENAME_UTF8_BYTES - ending.toByteArray().size
-                val stem = truncateUtf8Safely(requested.nameWithoutExtension.reversed(), budget).reversed()
+                val budget = (MAX_FILENAME_UTF8_BYTES - ending.toByteArray(Charsets.UTF_8).size).coerceAtLeast(1)
+                val stem = truncateUtf8FromStartSafely(requested.nameWithoutExtension, budget)
                 File(requested.parentFile, stem + ending)
             }
             checkActive()
@@ -705,6 +741,7 @@ object ComicShareHelper {
                 index++
             }
         }
+        throw java.io.IOException("公共目录同名文件过多，无法保存: ${requested.name}")
     }
 
     private fun copyStream(

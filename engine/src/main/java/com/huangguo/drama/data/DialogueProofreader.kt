@@ -98,6 +98,7 @@ object DialogueProofreader {
                     for ((pairKey, expectedAddress) in activeAddresses) {
                         if (!pairKey.startsWith(prefix)) continue
                         val targetId = pairKey.removePrefix(prefix)
+                        if (shot.characterIds.isNotEmpty() && targetId !in shot.characterIds) continue
                         val targetAsset = charById[targetId] ?: continue
                         val cleanExpected = expectedAddress.trim()
                         if (cleanExpected.isEmpty()) continue

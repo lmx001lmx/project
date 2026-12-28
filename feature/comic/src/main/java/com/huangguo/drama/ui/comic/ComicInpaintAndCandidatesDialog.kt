@@ -704,7 +704,8 @@ private fun writeInpaintMask(
     cacheDir: File
 ): File {
     val outW = 512
-    val outH = (outW / aspectRatio).roundToInt().coerceIn(128, 2048)
+    val safeAspect = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 1f
+    val outH = (outW / safeAspect).roundToInt().coerceIn(128, 2048)
     var bitmap: Bitmap? = null
     var maskFile: File? = null
     try {

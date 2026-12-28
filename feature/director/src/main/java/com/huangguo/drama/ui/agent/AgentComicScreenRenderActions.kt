@@ -24,12 +24,14 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
     val store = comicBookStore ?: return
     val current = activeComicChapter ?: return
     launchComicTask("单格重绘", paid = true) { progress ->
-        val expected = current.panels.single { it.id == panelId }
-        val config = repository.resolveImageConfigForProject(pid)
+        val expected = checkNotNull(current.panels.singleOrNull { it.id == panelId }) { "目标分格不存在或已删除" }
+        val config = withContext(Dispatchers.IO) { repository.resolveImageConfigForProject(pid) }
         val ctx = currentComicContext(current)
         val suggested = ComicGenerationPipeline.suggestedRepairPromptFor(expected)
         val useGate = current.enableQualityGate || (promptOverride != null && promptOverride == suggested)
-        val vision = if (useGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (useGate && comicRequiresVision) withContext(Dispatchers.IO) {
+            modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+        } else null
         val gate = if (useGate) ComicQualityGate(llmBackend = agentClient) else null
         val visionCost = ComicGenerationPipeline.estimateVisionCheckCny(expected, vision,
             promptOverride?.takeIf { it.isNotBlank() } ?: expected.visualPrompt)
@@ -63,7 +65,7 @@ internal fun AgentComicRuntime.regenerateComicPanel(panelId: String, promptOverr
         currentCoroutineContext()[ComicCallBudget]?.verify()
         activeComicChapter = updated
         refreshComicSummaries(store)
-        val result = updated.panels.single { it.id == panelId }
+        val result = checkNotNull(updated.panels.singleOrNull { it.id == panelId }) { "重绘结果中未找到目标分格" }
         if (result.revision > expected.revision && result.needsVisionReview() &&
             withContext(Dispatchers.IO) { result.hasReadableImage() }) {
             Toast.makeText(context, "已保留底图，请仅补做视觉质检，无需重绘", Toast.LENGTH_LONG).show()
@@ -98,14 +100,16 @@ internal fun AgentComicRuntime.renderMissingComicPanels() {
     val store = comicBookStore ?: return
     val current = activeComicChapter ?: return
     launchComicTask("补绘分格", paid = true) { progress ->
-        val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+        val vision = if (current.enableQualityGate && comicRequiresVision) withContext(Dispatchers.IO) {
+            modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+        } else null
         val gate = if (current.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
         val missingPanels = withContext(Dispatchers.IO) { current.panels.filter { it.needsRedraw || !it.meetsQuality(gate, vision?.first) } }
         if (missingPanels.isEmpty()) {
             Toast.makeText(context, "本话没有待补绘分格", Toast.LENGTH_SHORT).show()
             return@launchComicTask
         }
-        val config = repository.resolveImageConfigForProject(pid)
+        val config = withContext(Dispatchers.IO) { repository.resolveImageConfigForProject(pid) }
         val ctx = currentComicContext(current)
         val estimate = withContext(Dispatchers.IO) { ComicGenerationPipeline.estimateChapterRenderAndRepairCostCny(
             panels = missingPanels,
@@ -166,17 +170,18 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
     val current = activeComicChapter ?: return
     launchComicTask(if (autoHeal) "视觉质检并自愈" else "画质体检", paid = true) { progress ->
         val ctx = currentComicContext(current)
-        val configuredVision = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION)
+        val configuredVision = withContext(Dispatchers.IO) { modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) }
         val vision = configuredVision.takeIf { comicRequiresVision }
         val effectiveVision = if (panelId != null) configuredVision else vision
         val gate = ComicQualityGate(llmBackend = agentClient)
-        val config = repository.resolveImageConfigForProject(pid)
+        val config = withContext(Dispatchers.IO) { repository.resolveImageConfigForProject(pid) }
         val selected = withContext(Dispatchers.IO) {
             current.panels.filter { (panelId == null || it.id == panelId) && it.canInspectDrawing() }
         }
         check(selected.isNotEmpty()) { "暂无可检查的成图，待审、待选候选和待重绘分格已跳过" }
-        if (panelId != null) {
-            val panel = selected.single()
+        val targetPanel = if (panelId != null) checkNotNull(selected.singleOrNull()) { "目标分格不存在或已变化" } else null
+        if (targetPanel != null) {
+            val panel = targetPanel
             check(!autoHeal && (panel.needsVisionReview() || panel.qualityStatus == ComicQualityStatus.NOT_CHECKED)) {
                 "分格已变化，请刷新后重新选择"
             }
@@ -199,7 +204,7 @@ internal fun AgentComicRuntime.inspectComicQuality(autoHeal: Boolean, panelId: S
                     repository.estimateImageCallCostCny(config), true, vision?.first, vision?.second.orEmpty())
             }
         }
-        val label = if (panelId != null) "《${current.title}》第 ${selected.single().panelIndex + 1} 格仅补检，不重绘"
+        val label = if (targetPanel != null) "《${current.title}》第 ${targetPanel.panelIndex + 1} 格仅补检，不重绘"
             else "《${current.title}》${if (autoHeal) "视觉质检并自愈" else "画质体检"} · ${ids.size} 格"
         progress(label)
         val updated = paidChapter(

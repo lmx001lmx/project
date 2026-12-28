@@ -65,6 +65,7 @@ object ComicRegionMaskCompositor {
             val start = y / 128 * 128
             if (start != top) {
                 stripe?.recycle()
+                stripe = null
                 stripe = checkNotNull(decoder.decodeRegion(Rect(0, start, width, minOf(start + 128, height)), options)) {
                     "无法读取局部重绘图像"
                 }
@@ -494,16 +495,18 @@ object ComicRegionMaskCompositor {
     ): Boolean {
         com.huangguo.drama.media.writeFileAtomically(outputFile) { out ->
             out.write(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
-            fun writeChunk(type: String, data: ByteArray, length: Int = data.size) {
+            val crc32 = CRC32()
+            val ihdrType = "IHDR".toByteArray(Charsets.US_ASCII)
+            val idatType = "IDAT".toByteArray(Charsets.US_ASCII)
+            val iendType = "IEND".toByteArray(Charsets.US_ASCII)
+            fun writeChunk(typeBytes: ByteArray, data: ByteArray, length: Int = data.size) {
                 writeIntBigEndian(out, length)
-                val typeBytes = type.toByteArray(Charsets.US_ASCII)
                 out.write(typeBytes)
                 out.write(data, 0, length)
-                val crc = CRC32().apply {
-                    update(typeBytes)
-                    update(data, 0, length)
-                }.value
-                writeIntBigEndian(out, crc.toInt())
+                crc32.reset()
+                crc32.update(typeBytes)
+                crc32.update(data, 0, length)
+                writeIntBigEndian(out, crc32.value.toInt())
             }
             val ihdr = ByteArray(13)
             putIntBigEndian(ihdr, 0, width)
@@ -513,7 +516,7 @@ object ComicRegionMaskCompositor {
             ihdr[10] = 0
             ihdr[11] = 0
             ihdr[12] = 0
-            writeChunk("IHDR", ihdr)
+            writeChunk(ihdrType, ihdr)
 
             val rowBytes = ByteArray(width * 4 + 1)
             val deflater = Deflater(Deflater.BEST_SPEED)
@@ -524,18 +527,18 @@ object ComicRegionMaskCompositor {
                     deflater.setInput(rowBytes)
                     while (!deflater.needsInput()) {
                         val count = deflater.deflate(buffer)
-                        if (count > 0) writeChunk("IDAT", buffer, count)
+                        if (count > 0) writeChunk(idatType, buffer, count)
                     }
                 }
                 deflater.finish()
                 while (!deflater.finished()) {
                     val count = deflater.deflate(buffer)
-                    if (count > 0) writeChunk("IDAT", buffer, count)
+                    if (count > 0) writeChunk(idatType, buffer, count)
                 }
             } finally {
                 deflater.end()
             }
-            writeChunk("IEND", ByteArray(0))
+            writeChunk(iendType, ByteArray(0))
             out.flush()
         }
         return true

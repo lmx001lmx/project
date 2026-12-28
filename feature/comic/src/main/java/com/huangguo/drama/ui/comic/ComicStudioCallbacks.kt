@@ -74,7 +74,7 @@ data class ComicStudioCallbacks(
     val onMergeAdjacentPanels: (firstPanelId: String, secondPanelId: String) -> Unit = { _, _ -> },
     val onFixFidelityIssue: (issue: ComicFidelityIssue) -> Unit = {},
     val onRecheckFidelity: () -> Unit = {},
-    val loadComicBible: () -> ComicBibleState? = { null },
+    val loadComicBible: suspend () -> ComicBibleState? = { null },
     val onSaveComicBible: suspend (ComicBibleState) -> ComicBibleState = { error("视觉设定暂不可用") },
     val onPickAssetImage: ((onPickedPath: (String) -> Unit) -> Unit)? = null,
     val onSubmitRegionInpaint: (panelId: String, maskPngFile: File, instruction: String, regionSummary: String) -> Unit = { _, _, _, _ -> },
@@ -92,14 +92,14 @@ data class ComicStudioCallbacks(
         marginScale: Float
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     val onApplyBubbleStyleToChapter: (ComicSpeechBubble) -> Unit = {},
-    val loadAllProjectChapters: () -> List<ComicChapter> = { emptyList() },
+    val loadAllProjectChapters: suspend () -> List<ComicChapter> = { emptyList() },
     val loadBookProductionPlan: suspend (List<ComicChapter>) -> ComicBookProductionPlan? = { null },
     val loadProjectQualityReport: (List<ComicChapter>) -> ComicProjectQualityReport? = { null },
     val onDeleteChaptersRecoverably: (
         chapterIds: List<String>,
         expectedChapters: Map<String, ComicChapter>
     ) -> Unit = { _, _ -> },
-    val loadRecoverableDeleteBatches: () -> List<ComicTrashBatchInfo> = { emptyList() },
+    val loadRecoverableDeleteBatches: suspend () -> List<ComicTrashBatchInfo> = { emptyList() },
     val onRestoreDeletedChapters: (batchId: String) -> Unit = {},
     val batchDeleteResult: ComicBatchDeleteResult? = null,
     val onClearBatchDeleteResult: () -> Unit = {},

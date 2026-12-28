@@ -701,5 +701,124 @@ class ContinuityV2EngineTest {
         assertTrue(fallback.chapters.isEmpty())
         assertFalse(store.hasSnapshot(projectId))
         assertTrue(baseDir.listFiles().orEmpty().any { it.name.contains(".corrupt.") })
+
+        // deleteSnapshot purges main snapshot + corrupt quarantine files + cache
+        store.upsertChapterEvents(projectId, ChapterContinuityEvents(projectId, "ep1", "ch1", 1))
+        assertTrue(store.hasSnapshot(projectId))
+        store.deleteSnapshot(projectId)
+        assertFalse(store.hasSnapshot(projectId))
+        assertTrue(baseDir.listFiles().orEmpty().none { it.name.contains(".corrupt.") })
+    }
+
+    @Test
+    fun seasonRebase_doesNotResurrectPreBaselineLegacyManualEntries() {
+        val costumeSlot = ContinuitySlotKey.build(ContinuityV2Category.COSTUME, "c1")
+        val legacy = ContinuityEntry(
+            id = "legacy_m1",
+            projectId = "p1",
+            category = ContinuityCategory.COSTUME,
+            subjectName = "林渊",
+            description = "旧白袍",
+            startEpisodeIndex = 1,
+            endEpisodeIndex = null,
+            origin = ContinuityOrigin.MANUAL
+        )
+        val baseline = ArcBaselineCheckpoint(
+            id = "cp10",
+            projectId = "p1",
+            effectiveFromEpisode = 10,
+            label = "第二卷基线",
+            baselineStates = listOf(
+                ActiveContinuityState(
+                    slotKey = costumeSlot,
+                    category = ContinuityV2Category.COSTUME,
+                    subjectId = "c1",
+                    subjectName = "林渊",
+                    visualTag = "黑金战甲",
+                    scope = PersistenceScope.ARC,
+                    salience = SalienceLevel.HIGH,
+                    provenance = StateProvenance(StateProvenanceKind.ARC_BASELINE, 10, badgeLabel = "第二卷基线")
+                )
+            )
+        )
+        val ep10 = ChapterContinuityEvents("p1", "e10", "ch10", 10)
+        val result = ContinuityFoldEngine.foldProject(
+            ContinuityFoldInput(
+                projectId = "p1",
+                chapters = listOf(ep10),
+                shotsByEpisode = mapOf(10 to listOf(FoldShotMeta("e10", 10, 1, listOf("c1")))),
+                baselines = listOf(baseline),
+                legacyManualEntries = listOf(legacy),
+                characterNameToId = mapOf("林渊" to "c1")
+            )
+        )
+        val resolved = requireNotNull(result.get(10, 1))
+        val activeCostume = resolved.activeStates.single { it.slotKey == costumeSlot }
+        assertEquals("黑金战甲", activeCostume.visualTag)
+    }
+
+    @Test
+    fun wholeChapterFlashback_restoresPreviousSceneIdForNextSeamlessChapter() {
+        val weatherSlot = ContinuitySlotKey.build(ContinuityV2Category.WEATHER_TIME, "GLOBAL")
+        val ep1 = ChapterContinuityEvents(
+            projectId = "p1", episodeId = "e1", sourceChapterId = "ch1", episodeNumber = 1,
+            events = listOf(
+                ContinuityDeltaEvent(
+                    id = "ev1", sourceChapterId = "ch1", episodeNumber = 1, shotIndex = 1,
+                    op = ContinuityDeltaOp.SET, category = ContinuityV2Category.WEATHER_TIME,
+                    subjectId = "GLOBAL", subjectName = "全局", visualTag = "暴雨夜",
+                    scope = PersistenceScope.SCENE, salience = SalienceLevel.HIGH
+                )
+            )
+        )
+        val ep2Flashback = ChapterContinuityEvents(
+            projectId = "p1", episodeId = "e2", sourceChapterId = "ch2", episodeNumber = 2,
+            openingTransition = SceneTransitionType.FLASHBACK
+        )
+        val ep3Seamless = ChapterContinuityEvents(
+            projectId = "p1", episodeId = "e3", sourceChapterId = "ch3", episodeNumber = 3,
+            openingTransition = SceneTransitionType.SEAMLESS
+        )
+        val result = ContinuityFoldEngine.foldProject(
+            ContinuityFoldInput(
+                projectId = "p1",
+                chapters = listOf(ep1, ep2Flashback, ep3Seamless),
+                shotsByEpisode = mapOf(
+                    1 to listOf(FoldShotMeta("e1", 1, 1, sceneId = "scene_street")),
+                    2 to listOf(FoldShotMeta("e2", 2, 1, sceneId = "scene_childhood_room")),
+                    3 to listOf(FoldShotMeta("e3", 3, 1, sceneId = "scene_street"))
+                )
+            )
+        )
+        val ep3Shot1 = requireNotNull(result.get(3, 1))
+        assertTrue(ep3Shot1.activeStates.any { it.slotKey == weatherSlot && it.visualTag == "暴雨夜" })
+    }
+
+    @Test
+    fun store_mutateSnapshot_andReorderEpisodesWithRollback() {
+        val baseDir = tempFolder.newFolder("v2_reorder")
+        val store = ContinuityV2Store(baseDir)
+        val pid = "proj_reorder"
+        store.mutateSnapshot(pid) { snap ->
+            snap.copy(
+                chapters = listOf(
+                    ChapterContinuityEvents(pid, "e1", "ch1", 1),
+                    ChapterContinuityEvents(pid, "e2", "ch2", 2)
+                ),
+                foreshadowings = listOf(
+                    ForeshadowingEntry("f1", pid, plantedEpisode = 2, visualCue = "古玉裂纹")
+                )
+            )
+        }
+        val rollback = store.reorderEpisodes(pid, listOf(2, 1))
+        val reordered = store.loadSnapshot(pid)
+        assertEquals(listOf("e2", "e1"), reordered.chapters.map { it.episodeId })
+        assertEquals(listOf(1, 2), reordered.chapters.map { it.episodeNumber })
+        assertEquals(1, reordered.foreshadowings.single().plantedEpisode)
+
+        rollback()
+        val restored = store.loadSnapshot(pid)
+        assertEquals(listOf("e1", "e2"), restored.chapters.map { it.episodeId })
+        assertEquals(2, restored.foreshadowings.single().plantedEpisode)
     }
 }

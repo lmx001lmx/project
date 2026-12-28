@@ -17,32 +17,40 @@ internal fun StudioSessionEffects(
 ) {
     DisposableEffect(session) {
         onDispose {
-            session.exportJobTracker.clearIfSame(null)
+            session.exportJobTracker.cancelActive()
         }
     }
 
-    LaunchedEffect(selectedEpisodeId, wave2Actions.onLoadEpisodeReviewNotes) {
+    LaunchedEffect(episodeState, selectedEpisodeId, wave2Actions.onLoadEpisodeReviewNotes) {
         val loader = wave2Actions.onLoadEpisodeReviewNotes
-        if (selectedEpisodeId.isNotBlank() && loader != null) {
-            episodeState.episodeReviewNotes = runCatchingCancellable { loader(selectedEpisodeId) }.getOrElse { emptyList() }
+        if (selectedEpisodeId.isBlank()) {
+            episodeState.episodeReviewNotes = emptyList()
+        } else if (loader != null) {
+            runCatchingCancellable { loader(selectedEpisodeId) }
+                .onSuccess { episodeState.episodeReviewNotes = it }
         }
     }
-    LaunchedEffect(selectedEpisodeId, wave2Actions.onLoadEpisodeSnapshots) {
+    LaunchedEffect(episodeState, selectedEpisodeId, wave2Actions.onLoadEpisodeSnapshots) {
         val loader = wave2Actions.onLoadEpisodeSnapshots
-        if (selectedEpisodeId.isNotBlank() && loader != null) {
-            episodeState.episodeSnapshots = runCatchingCancellable { loader(selectedEpisodeId) }.getOrElse { emptyList() }
+        if (selectedEpisodeId.isBlank()) {
+            episodeState.episodeSnapshots = emptyList()
+        } else if (loader != null) {
+            runCatchingCancellable { loader(selectedEpisodeId) }
+                .onSuccess { episodeState.episodeSnapshots = it }
         }
     }
-    LaunchedEffect(projectId, characterCount, wave2Actions.onLoadTurnaroundCharacterIds) {
+    LaunchedEffect(session, projectId, characterCount, wave2Actions.onLoadTurnaroundCharacterIds) {
         val loader = wave2Actions.onLoadTurnaroundCharacterIds
         if (loader != null) {
-            session.turnaroundCharacterIds = runCatchingCancellable { loader(projectId) }.getOrElse { emptySet() }
+            runCatchingCancellable { loader(projectId) }
+                .onSuccess { session.turnaroundCharacterIds = it }
         }
     }
-    LaunchedEffect(projectId, wave2Actions.onLoadStyleControls) {
+    LaunchedEffect(session, projectId, wave2Actions.onLoadStyleControls) {
         val loader = wave2Actions.onLoadStyleControls
         if (loader != null) {
-            session.styleControls = runCatchingCancellable { loader(projectId) }.getOrElse { ProjectStyleControls() }
+            runCatchingCancellable { loader(projectId) }
+                .onSuccess { session.styleControls = it }
         }
     }
 }

@@ -100,7 +100,7 @@ internal fun AgentComicRuntime.submitRegionInpaint(panelId: String, maskPng: Fil
         return
     }
     launchComicTask("局部涂抹重绘", paid = true, onFinally = { runCatching { maskPng.delete() } }) { progress ->
-        val expected = current.panels.single { it.id == panelId }
+        val expected = current.panels.singleOrNull { it.id == panelId } ?: error("目标分格已变化，请刷新后重试")
         val config = repository.resolveImageConfigForProject(pid)
         val ctx = currentComicContext(current)
         val vision = if (current.enableQualityGate && comicRequiresVision) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null

@@ -119,6 +119,7 @@ object ProjectSidecarRegistry {
 
     const val ID_CHARACTER_VARIANTS = "character_variants"
     const val ID_CONTINUITY_STATE = "continuity_state"
+    const val ID_CONTINUITY_V2 = "continuity_v2"
     const val ID_EPISODE_SNAPSHOTS = "episode_snapshots"
     const val ID_GLOBAL_ASSET_LIBRARY = "global_asset_library"
     const val ID_PROJECT_ARCS = "project_arcs"
@@ -186,6 +187,19 @@ object ProjectSidecarRegistry {
             subdirectory = ContinuityStateStore.DEFAULT_SUBDIR,
             filePattern = "continuity_<projectId>.json",
             filePrefix = "continuity_",
+            fileSuffix = ".json",
+            includeInPortableBackup = true,
+            cascadeDeleteWithProject = true
+        ),
+        SidecarStoreDescriptor(
+            id = ID_CONTINUITY_V2,
+            storeClassName = "ContinuityV2Store",
+            displayName = "跨章连续性 V2 引擎侧车 (ContinuityV2Store)",
+            scope = SidecarScope.PROJECT_SCOPED,
+            storageLayout = SidecarStorageLayout.PER_PROJECT_FILE,
+            subdirectory = com.huangguo.drama.data.ContinuityV2Store.DEFAULT_SUBDIR,
+            filePattern = "continuity_v2_<projectId>.json",
+            filePrefix = "continuity_v2_",
             fileSuffix = ".json",
             includeInPortableBackup = true,
             cascadeDeleteWithProject = true
@@ -639,6 +653,7 @@ object ProjectSidecarRegistry {
         val safeToken = when (descriptor.id) {
             ID_CHARACTER_VARIANTS -> CharacterVariantStore.toSafeProjectId(cleanProjectId)
             ID_CONTINUITY_STATE -> ContinuityStateStore.toSafeProjectId(cleanProjectId)
+            ID_CONTINUITY_V2 -> ContinuityStateStore.toSafeProjectId(cleanProjectId)
             ID_PROJECT_MODEL_ROUTING -> ProjectModelRoutingStore.sanitizeProjectId(cleanProjectId)
             ID_PROJECT_ARCS -> ProjectArcStore.sanitizeProjectToken(cleanProjectId)
             else -> return null

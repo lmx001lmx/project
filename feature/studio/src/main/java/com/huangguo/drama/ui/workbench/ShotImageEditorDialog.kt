@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,6 +31,7 @@ import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -48,11 +50,12 @@ internal fun ShotImageEditorDialog(
     onSaved: (generate: Boolean, mode: ShotImageMode) -> Unit
 ) {
     val shot = preview.shot
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var saved by remember(preview) { mutableStateOf(preview.settings) }
-    var showChapterPrompt by remember(preview) { mutableStateOf(false) }
-    var chapterMessage by remember(preview) { mutableStateOf<String?>(null) }
-    var draft by remember(preview) { mutableStateOf(preview.settings) }
+    var saved by remember(shot.id) { mutableStateOf(preview.settings) }
+    var showChapterPrompt by remember(shot.id) { mutableStateOf(false) }
+    var chapterMessage by remember(shot.id) { mutableStateOf<String?>(null) }
+    var draft by remember(shot.id) { mutableStateOf(preview.settings) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
@@ -75,11 +78,31 @@ internal fun ShotImageEditorDialog(
     val canSaveAndGenerate = canSave && !missingI2IRefs
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (enabled && isI2I && uris.isNotEmpty()) {
-            val selected = (refs + uris.map { it.toString() }).distinct()
-            if (selected.size > limit) error = "本镜最多 $limit 张，还能添加 ${limit - refs.size} 张，请重新选择"
-            else {
-                draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = selected)
-                error = null
+            if (refs.size + uris.size > limit) {
+                error = "本镜最多 $limit 张，还能添加 ${(limit - refs.size).coerceAtLeast(0)} 张，请重新选择"
+                return@rememberLauncherForActivityResult
+            }
+            saving = true
+            error = null
+            scope.launch {
+                try {
+                    val persisted = uris.map { uri ->
+                        persistStudioMedia(context, uri, "shot_ref_", ".jpg", StudioMediaLimit.IMAGE).absolutePath
+                    }
+                    val selected = (draft.references + persisted).distinct()
+                    if (selected.size > limit) {
+                        error = "本镜最多 $limit 张，请重新选择"
+                    } else {
+                        draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, references = selected)
+                        error = null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = "参考图读取失败：${e.message ?: "未知错误"}"
+                } finally {
+                    saving = false
+                }
             }
         }
     }
@@ -93,12 +116,22 @@ internal fun ShotImageEditorDialog(
         saving = true
         error = null
         scope.launch {
+            var succeeded = false
             try {
                 onSave(preview.copy(settings = saved), toSave).fold(
-                    onSuccess = { onSaved(generate, activeMode) },
+                    onSuccess = {
+                        succeeded = true
+                        onSaved(generate, activeMode)
+                    },
                     onFailure = { error = it.message ?: "本镜设置保存失败" }
                 )
-            } finally { saving = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "本镜设置保存失败"
+            } finally {
+                if (!succeeded) saving = false
+            }
         }
     }
     Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {

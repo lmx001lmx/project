@@ -1,5 +1,7 @@
 package com.huangguo.drama.comic
 
+import java.util.Locale
+
 /** 诊断只用于选择约束，不把模型回复或给编辑的操作说明复制到绘图请求。 */
 object ComicRepair {
     private enum class Rule(val keywords: Regex, val positive: String, val negative: String) {
@@ -20,8 +22,8 @@ object ComicRepair {
     }
 
     fun prompt(panel: ComicPanel, report: ComicPanelQualityReport): String {
-        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase()
-        val names = panel.characterNames.filter { it.isNotBlank() && it.lowercase() in diagnosis }.distinct()
+        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase(Locale.ROOT)
+        val names = panel.characterNames.filter { it.isNotBlank() && it.lowercase(Locale.ROOT) in diagnosis }.distinct()
         val parts = mutableListOf(panel.visualPrompt.substringBefore(". Quality fix: ").trim())
         for (rule in Rule.entries) {
             if (!rule.keywords.containsMatchIn(diagnosis) || rule.positive in parts.first()) continue
@@ -48,7 +50,7 @@ object ComicRepair {
             return false
         }
         if (report.issues.size > 3) return false
-        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase()
+        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase(Locale.ROOT)
         if (diagnosis.isBlank() || GLOBAL_FAILURE_KEYWORDS.containsMatchIn(diagnosis)) return false
         if (Rule.STYLE.keywords.containsMatchIn(diagnosis)) return false
         return Rule.TEXT.keywords.containsMatchIn(diagnosis) ||

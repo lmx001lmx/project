@@ -135,7 +135,7 @@ internal fun ActualCostLedgerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LedgerKpiCell(
-                    value = String.format(Locale.US, "¥%.2f", data.totalAmountCny),
+                    value = formatLedgerCny(data.totalAmountCny),
                     label = "明细合计",
                     accent = HuangguoColors.MangoGold,
                     modifier = Modifier.weight(1f)
@@ -176,7 +176,7 @@ internal fun ActualCostLedgerCard(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label, color = HuangguoColors.TextPrimary, fontSize = 11.sp)
-                        Text(String.format(Locale.US, "¥%.4f", amount), color = HuangguoColors.MangoGold, fontSize = 11.sp)
+                        Text(formatLedgerCny(amount, decimals = 4), color = HuangguoColors.MangoGold, fontSize = 11.sp)
                     }
                 }
             }
@@ -207,8 +207,8 @@ internal fun ActualCostLedgerCard(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = String.format(Locale.US, "¥%.2f", entry.amountCny),
-                            color = if (entry.amountCny > 0.0) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            text = formatLedgerCny(entry.amountCny),
+                            color = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -422,7 +422,7 @@ private fun LedgerGroupSection(title: String, groups: List<LedgerGroupSummary>) 
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "${group.succeededCount}笔 · ${String.format(Locale.US, "¥%.2f", group.amountCny)}",
+                    text = "${group.succeededCount}笔 · ${formatLedgerCny(group.amountCny)}",
                     color = HuangguoColors.MangoGold,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -431,3 +431,6 @@ private fun LedgerGroupSection(title: String, groups: List<LedgerGroupSummary>) 
         }
     }
 }
+
+private fun formatLedgerCny(amount: Double, decimals: Int = 2): String =
+    if (amount.isFinite()) String.format(Locale.US, "¥%.${decimals}f", amount) else "—"

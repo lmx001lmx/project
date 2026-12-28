@@ -151,8 +151,8 @@ internal fun ConfigTransferSection(
                                 if (exporter == null) {
                                     onNotice("当前环境暂未接入配置导出服务")
                                 } else {
+                                    isConfigTransferBusy = true
                                     scope.launch {
-                                        isConfigTransferBusy = true
                                         try {
                                             val json = exporter()
                                             configTransferJson = json

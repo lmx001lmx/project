@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -481,15 +482,20 @@ internal fun StudioRouteContent(
                 availableStyleTemplates = availableStyleTemplates,
                 onTemplateRefresh = onTemplateRefresh,
             ),
-            wave8Actions = buildStudioWave8Actions(
-                repo = repository,
-                allShotsProvider = { shots },
-                onLocksChanged = { status.lockedShotIds = it },
-                shotModels = shotModels,
-                onOpenModelHub = onGoToModelHub,
-                onOpenGlobalSearch = { showWave8GlobalSearch = true },
-                onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
-            ),
+            wave8Actions = run {
+                val latestShots by rememberUpdatedState(shots)
+                remember(repository, shotModels, onGoToModelHub) {
+                    buildStudioWave8Actions(
+                        repo = repository,
+                        allShotsProvider = { latestShots },
+                        onLocksChanged = { status.lockedShotIds = it },
+                        shotModels = shotModels,
+                        onOpenModelHub = onGoToModelHub,
+                        onOpenGlobalSearch = { showWave8GlobalSearch = true },
+                        onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
+                    )
+                }
+            },
             imageMaxConcurrency = studioImageConfig.effectiveMaxConcurrency(),
             imageMaxConsecutiveFailures = studioImageConfig.effectiveMaxConsecutiveFailures(),
             jumpToEpisodeAndShot = wave8JumpTarget,
@@ -595,9 +601,6 @@ internal fun StudioRouteContent(
             characters = chars,
             scenes = scenes,
             llmConfig = studioLlmConfig,
-            configuredImageProviderId = studioImageConfig.takeIf { it.isReadyForRemote() }?.providerType?.id.orEmpty(),
-            onOpenModelCenter = onGoToModelHub,
-            globalDefaultImageModel = studioImageConfig.modelName,
             showGlobalSearch = showWave8GlobalSearch,
             onDismissGlobalSearch = { showWave8GlobalSearch = false },
             onJumpToComic = onOpenComicStudio,

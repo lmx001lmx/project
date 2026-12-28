@@ -133,17 +133,17 @@ data class ComicBibleState(
 
     fun effectiveMaxReferenceImages(): Int = maxReferenceImages.coerceIn(0, MAX_REFERENCE_IMAGES_LIMIT)
     fun withoutCharacter(name: String): ComicBibleState {
-        val key = name.trim().lowercase()
+        val key = name.trim().lowercase(Locale.ROOT)
         return copy(
-            characters = characters.filterNot { it.characterName.trim().lowercase() == key },
+            characters = characters.filterNot { it.characterName.trim().lowercase(Locale.ROOT) == key },
             excludedCharacterNames = excludedCharacterNames + key
         )
     }
 
     fun withoutScene(name: String): ComicBibleState {
-        val key = name.trim().lowercase()
+        val key = name.trim().lowercase(Locale.ROOT)
         return copy(
-            scenes = scenes.filterNot { it.sceneName.trim().lowercase() == key },
+            scenes = scenes.filterNot { it.sceneName.trim().lowercase(Locale.ROOT) == key },
             excludedSceneNames = excludedSceneNames + key
         )
     }
@@ -199,12 +199,16 @@ class ComicBibleStore(private val rootFilesDir: File) {
         scenes: List<SceneAsset>
     ): ComicBibleState = lock.withLock {
         val existing = archiveBible(projectId) ?: ComicBibleState(projectId = projectId)
-        val existingCharsByName = existing.characters.mapTo(existing.excludedCharacterNames.toMutableSet()) { it.characterName.trim().lowercase() }
-        val existingScenesByName = existing.scenes.mapTo(existing.excludedSceneNames.toMutableSet()) { it.sceneName.trim().lowercase() }
+        val existingCharsByName = existing.excludedCharacterNames.mapTo(mutableSetOf()) { it.trim().lowercase(Locale.ROOT) }.apply {
+            existing.characters.forEach { add(it.characterName.trim().lowercase(Locale.ROOT)) }
+        }
+        val existingScenesByName = existing.excludedSceneNames.mapTo(mutableSetOf()) { it.trim().lowercase(Locale.ROOT) }.apply {
+            existing.scenes.forEach { add(it.sceneName.trim().lowercase(Locale.ROOT)) }
+        }
 
         val mergedChars = existing.characters.toMutableList()
         characters.filter { it.projectId == projectId }.forEach { asset ->
-            val key = asset.name.trim().lowercase()
+            val key = asset.name.trim().lowercase(Locale.ROOT)
             if (key.isEmpty()) return@forEach
             if (existingCharsByName.add(key)) {
                 val defaultOutfit = if (asset.wardrobePrompt.isNotBlank() || asset.outfitState.isNotBlank()) {
@@ -230,7 +234,7 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
         val mergedScenes = existing.scenes.toMutableList()
         scenes.filter { it.projectId == projectId }.forEach { asset ->
-            val key = asset.name.trim().lowercase()
+            val key = asset.name.trim().lowercase(Locale.ROOT)
             if (key.isEmpty()) return@forEach
             if (existingScenesByName.add(key)) {
                 mergedScenes += ComicSceneBibleEntry(
@@ -280,10 +284,10 @@ class ComicBibleStore(private val rootFilesDir: File) {
             val existing = archiveBible(incoming.projectId)
             saveBibleLocked(if (existing == null) incoming else existing.copy(
                 seriesSeed = existing.seriesSeed ?: incoming.seriesSeed,
-                props = (existing.props + incoming.props).distinctBy { it.name.trim().lowercase() },
-                stylePacks = (existing.stylePacks + incoming.stylePacks).distinctBy { it.name.trim().lowercase() },
-                characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase() },
-                scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase() }
+                props = (existing.props + incoming.props).distinctBy { it.name.trim().lowercase(Locale.ROOT) },
+                stylePacks = (existing.stylePacks + incoming.stylePacks).distinctBy { it.name.trim().lowercase(Locale.ROOT) },
+                characters = (existing.characters + incoming.characters).distinctBy { it.characterName.trim().lowercase(Locale.ROOT) },
+                scenes = (existing.scenes + incoming.scenes).distinctBy { it.sceneName.trim().lowercase(Locale.ROOT) }
             ))
         }
         ComicStoreEventBus.emit(comicsRootDir, ComicStoreEvent(merged.projectId, ComicStoreEvent.Kind.BIBLE_SAVED))
@@ -291,8 +295,16 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
     fun allProtectedCanonicalPaths(projectId: String): Set<String> = lock.withLock {
         val bible = archiveBible(projectId) ?: return@withLock emptySet()
-        bible.allMediaPaths().mapTo(mutableSetOf()) { path ->
-            File(path.trim().removePrefix("file://")).canonicalPath
+        bible.allMediaPaths().mapNotNullTo(mutableSetOf()) { rawPath ->
+            val trimmed = rawPath.trim()
+            if (trimmed.isEmpty() ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("content://", ignoreCase = true)
+            ) {
+                return@mapNotNullTo null
+            }
+            runCatching { File(trimmed.removePrefix("file://")).canonicalPath }.getOrNull()
         }
     }
 
@@ -326,9 +338,6 @@ class ComicBibleStore(private val rootFilesDir: File) {
 
     private fun bibleFile(projectId: String): File {
         val clean = projectId.trim()
-        if (!java.nio.file.Files.notExists(File(comicsRootDir, ".bundle_imports").toPath())) {
-            ComicBookStore(rootFilesDir).recoverBundleInstalls(clean)
-        }
         require(clean.isNotEmpty() && !clean.contains("..") && !clean.contains('/') && !clean.contains('\\')) {
             "Invalid projectId for ComicBibleStore: $projectId"
         }
@@ -337,6 +346,9 @@ class ComicBibleStore(private val rootFilesDir: File) {
         val projectPath = projectDir.canonicalFile.toPath()
         require(projectPath.startsWith(rootPath) && projectPath != rootPath) {
             "Resolved ComicBible path escapes root"
+        }
+        if (!java.nio.file.Files.notExists(File(comicsRootDir, ".bundle_imports").toPath())) {
+            ComicBookStore(rootFilesDir).recoverBundleInstalls(clean)
         }
         return File(projectDir, BIBLE_FILE_NAME)
     }
@@ -365,6 +377,12 @@ class ComicBibleStore(private val rootFilesDir: File) {
             fun <V> filterCharacterMap(map: Map<String, V>): Map<String, V> =
                 if (allowedCharacterKeys == null) map else map.filterKeys(::characterAllowed)
 
+            fun <V> MutableMap<String, V>.putAuthoritative(key: String, value: V) {
+                val normalizedKey = key.lowercase(Locale.ROOT)
+                keys.removeAll { it.trim().lowercase(Locale.ROOT) == normalizedKey }
+                put(key, value)
+            }
+
             val portraits = filterCharacterMap(base.characterPortraitMap).toMutableMap()
             val anchors = filterCharacterMap(base.characterAppearanceAnchors).toMutableMap()
             val charMultiRefs = filterCharacterMap(base.characterMultiAngleRefs).toMutableMap()
@@ -382,15 +400,15 @@ class ComicBibleStore(private val rootFilesDir: File) {
                     val baseEntry = entry.copy(outfits = listOfNotNull(entry.defaultOutfit()))
                     val refs = baseEntry.allReferencePaths()
                     if (refs.isNotEmpty()) {
-                        charMultiRefs[name] = refs
-                        portraits[name] = refs.first()
+                        charMultiRefs.putAuthoritative(name, refs)
+                        portraits.putAuthoritative(name, refs.first())
                     }
                     val bibleAnchor = baseEntry.buildConsistencyAnchor()
                     if (bibleAnchor.isNotEmpty()) {
                         // A locked character bible entry is authoritative for the current look/outfit.
-                        anchors[name] = bibleAnchor
+                        anchors.putAuthoritative(name, bibleAnchor)
                     }
-                    entry.pinnedSeed?.let { seed -> charSeeds[name] = seed }
+                    entry.pinnedSeed?.let { seed -> charSeeds.putAuthoritative(name, seed) }
                 }
             }
 
@@ -403,12 +421,12 @@ class ComicBibleStore(private val rootFilesDir: File) {
                     if (name.isEmpty() || !scene.locked) return@forEach
                     val refs = scene.allReferencePaths()
                     if (refs.isNotEmpty()) {
-                        sceneMultiRefs[name] = refs
-                        sceneRefs[name] = refs.first()
+                        sceneMultiRefs.putAuthoritative(name, refs)
+                        sceneRefs.putAuthoritative(name, refs.first())
                     }
                     val anchor = scene.buildSceneAnchor()
                     if (anchor.isNotEmpty()) {
-                        sceneAnchors[name] = anchor
+                        sceneAnchors.putAuthoritative(name, anchor)
                     }
                 }
             }

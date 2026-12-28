@@ -54,7 +54,6 @@ fun ModelHubAndProfileScreen(
     activeDefaultProviderId: String,
     llmConfig: LlmModelConfig,
     taskLogs: List<TaskLogEntry>,
-    onSetDefaultProvider: suspend (String) -> Unit,
     onSaveLlmConfig: suspend (LlmModelConfig) -> Unit,
     onClearLogs: () -> Unit,
     onOpenModelRoles: (() -> Unit)? = null,
@@ -215,7 +214,6 @@ fun ModelHubAndProfileScreen(
                                                 activeEpisodes = activeEpisodes,
                                                 activeShots = activeShots,
                                                 activeContinuityWarnings = activeContinuityWarnings,
-                                                activeDefaultProviderId = activeDefaultProviderId,
                                                 imageConfig = imageConfig,
                                                 llmConfig = llmConfig,
                                                 imageHostConfig = imageHostConfig,
@@ -276,24 +274,17 @@ fun ModelHubAndProfileScreen(
 
                 1 -> ImageAndHostTab(
                     draftMemory = draftMemory,
-                    imageConfig = imageConfig,
                     imageHostConfig = imageHostConfig,
-                    onSaveImage = { save("文生图关键帧配置") { onSaveImageConfig(it) } },
                     onSaveImageHost = { save("图床配置") { onSaveImageHostConfig(it) } },
                     onNotice = { testNotice = it },
-                    onProbeImageConnectivity = onProbeImageConnectivity,
                     onProbeImageHostConnectivity = onProbeImageHostConnectivity,
                     onOpenModelRoles = onOpenModelRoles
                 )
 
                 else -> LlmAndLogsTab(
-                    draftMemory = draftMemory,
-                    llmConfig = llmConfig,
                     taskLogs = taskLogs,
-                    onSaveLlm = { save("AI 编剧模型配置") { onSaveLlmConfig(it) } },
                     onNotice = { testNotice = it },
                     onClearLogs = onClearLogs,
-                    onProbeLlmConnectivity = onProbeLlmConnectivity,
                     onClearModelLogs = onClearModelLogs,
                     lastCrashLog = lastCrashLog,
                     onClearCrashLog = onClearCrashLog,
@@ -303,7 +294,6 @@ fun ModelHubAndProfileScreen(
                     onRefreshLedger = onRefreshLedger,
                     onExportLedgerCsv = onExportLedgerCsv,
                     onClearLedger = onClearLedger,
-                    modelSettingsManagedElsewhere = onOpenModelRoles != null,
                     onOpenModelRoles = onOpenModelRoles
                 )
             }

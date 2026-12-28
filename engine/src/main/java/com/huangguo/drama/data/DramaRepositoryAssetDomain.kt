@@ -86,13 +86,17 @@ internal suspend fun DramaRepository.bindCharacterVoiceReferenceImpl(
         }.getOrDefault("")
     }
 
-    saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃写入音色参考") {
-        val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
-            ?: return@saveProducedMedia null
-        if (latest != character) return@saveProducedMedia null
-        val updated = latest
-        saveCharacter(updated)
-        updated
+    try {
+        saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃写入音色参考") {
+            val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
+                ?: return@saveProducedMedia null
+            if (latest != character) return@saveProducedMedia null
+            saveCharacter(latest)
+            latest
+        }
+    } finally {
+        // CharacterAsset no longer persists local voice reference paths; avoid leaking orphaned audio files.
+        withContext(NonCancellable + Dispatchers.IO) { runCatching { destFile.delete() } }
     }
 }
 
@@ -811,19 +815,37 @@ internal suspend fun DramaRepository.cleanupUnusedProjectAssetsImpl(
     require(projectId.isNotBlank() && preview.projectId == projectId) { "待清理资产预览不属于当前项目，请刷新" }
     val confirmedCharacters = preview.unusedCharacterIds.toSet()
     val confirmedScenes = preview.unusedSceneIds.toSet()
-    val (characters, scenes) = runInRoomTransaction {
-        checkNotNull(dao.getProject(projectId)) { "项目不存在" }
-        val unused = findUnusedProjectAssetsImpl(projectId)
-        val characters = unused.unusedCharacterIds.filter { it in confirmedCharacters }.mapNotNull { dao.getCharacter(it) }
-        val scenes = unused.unusedSceneIds.filter { it in confirmedScenes }.mapNotNull { dao.getScene(it) }
-        characters.forEach { dao.deleteCharacter(it.id) }
-        scenes.forEach { dao.deleteScene(it.id) }
-        characters to scenes
+    val (characters, scenes) = trashLock(projectId).withLock {
+        characterRewriteMutex.withLock {
+            finishCharacterRewrites(projectId)
+            try {
+                runInRoomTransaction {
+                    checkNotNull(dao.getProject(projectId)) { "项目不存在" }
+                    val unused = findUnusedProjectAssetsImpl(projectId)
+                    val characters = unused.unusedCharacterIds.filter { it in confirmedCharacters }.mapNotNull { dao.getCharacter(it) }
+                    val scenes = unused.unusedSceneIds.filter { it in confirmedScenes }.mapNotNull { dao.getScene(it) }
+                    characters.forEach { dao.deleteCharacter(it.id) }
+                    scenes.forEach { dao.deleteScene(it.id) }
+                    if (characters.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val stores = characterVariantStores()
+                            characters.forEach { character ->
+                                stores.forEach { it.stageCharacterRewrite(projectId, character.id, null) }
+                            }
+                        }
+                    }
+                    characters to scenes
+                }
+            } finally {
+                withContext(NonCancellable) { finishCharacterRewrites(projectId) }
+            }
+        }
     }
     val retained = collectAllReferencedCanonicalPathsWave7()
     characters.forEach { cleanupDeletedCharacter(it.toDomain(), retained) }
     withContext(Dispatchers.IO) {
-        scenes.map { it.localImagePath }.filter { it.isNotBlank() && canonicalOrAbsolute(it) !in retained }
+        scenes.map { it.localImagePath.trim().removePrefix("file://") }
+            .filter { it.startsWith("/") && canonicalOrAbsolute(it) !in retained }
             .forEach { File(it).delete() }
     }
     characters.size + scenes.size
@@ -1005,9 +1027,19 @@ internal suspend fun DramaRepository.getTurnaroundCharacterIdsImpl(projectId: St
 }
 
 fun DramaRepository.turnaroundFileFor(characterId: String): File {
-    val safeCharId = characterId.trim()
+    val trimmed = characterId.trim()
+    val sanitized = trimmed
         .replace(Regex("[^a-zA-Z0-9_-]"), "_")
         .ifBlank { "character" }
+    val safeCharId = if (sanitized == trimmed && trimmed.isNotEmpty()) {
+        sanitized
+    } else {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(trimmed.toByteArray(Charsets.UTF_8))
+            .take(6)
+            .joinToString("") { "%02x".format(it) }
+        "${sanitized.take(48)}_$digest"
+    }
     return File(characterTurnaroundsDir, "$safeCharId.png")
 }
 
@@ -1050,7 +1082,7 @@ internal suspend fun DramaRepository.updateProjectStyleControlsImpl(
     if (cleanId.isEmpty()) return updated
     return projectStyleControlsMutex.withLock {
         withContext(Dispatchers.IO) {
-            val map = readProjectStyleControlsMapLocked().toMutableMap()
+            val map = readProjectStyleControlsMapCheckedLocked().toMutableMap()
             map[cleanId] = updated
             atomicWriteText(projectStyleControlsFile, repoJson.encodeToString(map))
             updated
@@ -1063,7 +1095,8 @@ internal suspend fun DramaRepository.deleteProjectStyleControls(projectId: Strin
     if (cleanId.isEmpty()) return
     projectStyleControlsMutex.withLock {
         withContext(Dispatchers.IO) {
-            val map = readProjectStyleControlsMapLocked().toMutableMap()
+            val map = runCatching { readProjectStyleControlsMapCheckedLocked().toMutableMap() }
+                .getOrElse { return@withContext }
             if (map.remove(cleanId) != null) {
                 try {
                     atomicWriteText(projectStyleControlsFile, repoJson.encodeToString(map))
@@ -1076,12 +1109,16 @@ internal suspend fun DramaRepository.deleteProjectStyleControls(projectId: Strin
     }
 }
 
-internal fun DramaRepository.readProjectStyleControlsMapLocked(): Map<String, ProjectStyleControls> {
+internal fun DramaRepository.readProjectStyleControlsMapCheckedLocked(): Map<String, ProjectStyleControls> {
     if (!projectStyleControlsFile.exists() || !projectStyleControlsFile.isFile) return emptyMap()
+    val raw = projectStyleControlsFile.readText(Charsets.UTF_8).trim()
+    if (raw.isEmpty()) return emptyMap()
+    return repoJson.decodeFromString<Map<String, ProjectStyleControls>>(raw)
+}
+
+internal fun DramaRepository.readProjectStyleControlsMapLocked(): Map<String, ProjectStyleControls> {
     return try {
-        val raw = projectStyleControlsFile.readText(Charsets.UTF_8).trim()
-        if (raw.isEmpty()) emptyMap()
-        else repoJson.decodeFromString<Map<String, ProjectStyleControls>>(raw)
+        readProjectStyleControlsMapCheckedLocked()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -1139,9 +1176,16 @@ internal suspend fun DramaRepository.updateCharacterVoiceSpeedImpl(
     val clamped = speed.coerceIn(0.75f, 1.35f)
     val cleanId = characterId.trim()
     if (cleanId.isEmpty()) return clamped
-    return runInRoomTransaction {
-        val character = dao.getCharacter(cleanId) ?: error("角色已删除，未保存语速")
-        clamped
+    return characterVoiceSpeedsMutex.withLock {
+        runInRoomTransaction {
+            dao.getCharacter(cleanId) ?: error("角色已删除，未保存语速")
+            withContext(Dispatchers.IO) {
+                val map = readCharacterVoiceSpeedsMapCheckedLocked().toMutableMap()
+                map[cleanId] = clamped
+                atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(map))
+            }
+            clamped
+        }
     }
 }
 
@@ -1150,7 +1194,8 @@ internal suspend fun DramaRepository.deleteCharacterVoiceSpeed(characterId: Stri
     if (cleanId.isEmpty()) return
     characterVoiceSpeedsMutex.withLock {
         withContext(Dispatchers.IO) {
-            val map = readCharacterVoiceSpeedsMapLocked().toMutableMap()
+            val map = runCatching { readCharacterVoiceSpeedsMapCheckedLocked().toMutableMap() }
+                .getOrElse { return@withContext }
             if (map.remove(cleanId) != null) {
                 try {
                     atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(map))
@@ -1163,13 +1208,17 @@ internal suspend fun DramaRepository.deleteCharacterVoiceSpeed(characterId: Stri
     }
 }
 
-internal fun DramaRepository.readCharacterVoiceSpeedsMapLocked(): Map<String, Float> {
+internal fun DramaRepository.readCharacterVoiceSpeedsMapCheckedLocked(): Map<String, Float> {
     if (!characterVoiceSpeedsFile.exists() || !characterVoiceSpeedsFile.isFile) return emptyMap()
+    val raw = characterVoiceSpeedsFile.readText(Charsets.UTF_8).trim()
+    if (raw.isEmpty()) return emptyMap()
+    return repoJson.decodeFromString<Map<String, Float>>(raw)
+        .mapValues { (_, v) -> v.coerceIn(0.75f, 1.35f) }
+}
+
+internal fun DramaRepository.readCharacterVoiceSpeedsMapLocked(): Map<String, Float> {
     return try {
-        val raw = characterVoiceSpeedsFile.readText(Charsets.UTF_8).trim()
-        if (raw.isEmpty()) emptyMap()
-        else repoJson.decodeFromString<Map<String, Float>>(raw)
-            .mapValues { (_, v) -> v.coerceIn(0.75f, 1.35f) }
+        readCharacterVoiceSpeedsMapCheckedLocked()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

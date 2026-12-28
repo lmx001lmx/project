@@ -24,6 +24,10 @@ class StudioExportJobTracker {
         get() = activeJob?.isActive == true
 
     fun track(job: Job) {
+        val previous = activeJob
+        if (previous != null && previous !== job && previous.isActive) {
+            previous.cancel()
+        }
         activeJob = job
     }
 

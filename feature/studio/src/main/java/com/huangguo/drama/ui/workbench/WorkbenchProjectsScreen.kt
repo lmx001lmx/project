@@ -187,8 +187,8 @@ fun WorkbenchProjectsScreen(
             return@rememberLauncherForActivityResult
         }
         if (isImportingBackup) return@rememberLauncherForActivityResult
+        isImportingBackup = true
         scope.launch {
-            isImportingBackup = true
             statusBanner = "正在解析并导入项目备份 JSON..."
             try {
                 statusBanner = executeProjectBackupImport(context, uri, importer)
@@ -208,8 +208,8 @@ fun WorkbenchProjectsScreen(
             return@rememberLauncherForActivityResult
         }
         if (isImportingPortableZip) return@rememberLauncherForActivityResult
+        isImportingPortableZip = true
         scope.launch {
-            isImportingPortableZip = true
             statusBanner = "正在解包并导入便携工程包 (.zip)..."
             try {
                 statusBanner = executePortableZipImport(context, uri, importer)
@@ -223,8 +223,8 @@ fun WorkbenchProjectsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null || isImportingNovel) return@rememberLauncherForActivityResult
+        isImportingNovel = true
         scope.launch {
-            isImportingNovel = true
             val displayName = withContext(Dispatchers.IO) {
                 resolveDocumentDisplayName(context, uri)
             }
@@ -522,9 +522,9 @@ fun WorkbenchProjectsScreen(
                         val duplicator = onDuplicateProject
                         if (duplicator == null) {
                             statusBanner = "当前环境暂未接入项目克隆服务"
-                        } else {
+                        } else if (proj.id !in duplicatingProjectIds) {
+                            duplicatingProjectIds = duplicatingProjectIds + proj.id
                             scope.launch {
-                                duplicatingProjectIds = duplicatingProjectIds + proj.id
                                 statusBanner = "正在克隆项目「${proj.title}」..."
                                 try {
                                     duplicator(proj.id).onSuccess { cloned ->

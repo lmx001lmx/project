@@ -307,7 +307,7 @@ fun AgentDirectorScreen(
     var openComicWorksHub by rememberSaveable(sessionState.projectId) { mutableStateOf(false) }
     val openOmnibus: (() -> Unit)? = if (busy || currentChapters.isEmpty()) null else ({
         openComicWorksHub = true
-        if (activeComic == null) onSelectComicChapter(currentChapters.first().id)
+        if (activeComic == null) currentChapters.firstOrNull()?.id?.let(onSelectComicChapter)
         activeSubPage = AgentSubPage.COMIC_READER
     })
     val hasComicSourceText = activeProject != null && availableComicChapterNumbers.isNotEmpty()
@@ -374,8 +374,8 @@ fun AgentDirectorScreen(
             else -> {
                 initialComicTarget = null
                 if (!isComicBusy) {
-                    val targetId = comicTargetSummary?.id ?: currentChapters.first().id
-                    onSelectComicChapter(targetId)
+                    val targetId = comicTargetSummary?.id ?: currentChapters.firstOrNull()?.id
+                    if (targetId != null) onSelectComicChapter(targetId)
                 }
                 activeSubPage = AgentSubPage.COMIC_READER
             }

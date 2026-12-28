@@ -62,7 +62,7 @@ class BackgroundWorkPolicyTest {
         val full = policy.toConstraints(ignorePowerLimits = false)
         assertEquals(NetworkType.UNMETERED, full.requiredNetworkType)
         assertTrue(full.requiresCharging())
-        assertTrue(full.requiresBatteryNotLow())
+        assertFalse(full.requiresBatteryNotLow())
         assertFalse(full.requiresStorageNotLow())
         assertFalse(full.requiresDeviceIdle())
 
@@ -75,7 +75,7 @@ class BackgroundWorkPolicyTest {
         assertEquals(NetworkType.NOT_REQUIRED, local.requiredNetworkType)
         assertTrue(local.requiresStorageNotLow())
         assertTrue(local.requiresCharging())
-        assertTrue(local.requiresBatteryNotLow())
+        assertFalse(local.requiresBatteryNotLow())
 
         val localBypass = policy.toLocalOnlyConstraints(ignorePowerLimits = true)
         assertEquals(NetworkType.NOT_REQUIRED, localBypass.requiredNetworkType)
@@ -86,7 +86,7 @@ class BackgroundWorkPolicyTest {
         val sanitized = policy.sanitized()
         assertEquals(BackgroundNetworkPolicy.UNMETERED_ONLY, sanitized.network)
         assertTrue(sanitized.requireCharging)
-        assertTrue(sanitized.requireBatteryNotLow)
+        assertFalse(sanitized.requireBatteryNotLow)
         assertEquals(
             BackgroundWorkPolicy.MAX_BATTERY_PERCENT,
             policy.copy(minBatteryPercent = 500).sanitized().minBatteryPercent
@@ -98,13 +98,11 @@ class BackgroundWorkPolicyTest {
     }
 
     @Test
-    fun `battery level threshold honors charging and clamps configured minimum`() {
+    fun `low battery restriction is disabled while charging gate still applies`() {
         val batteryOnly = BackgroundWorkPolicy(requireBatteryNotLow = true, minBatteryPercent = 30)
         assertTrue(batteryOnly.isBatteryLevelSafe(29, 100, charging = true))
-        assertFalse(batteryOnly.isBatteryLevelSafe(29, 100, charging = false))
-        assertTrue(batteryOnly.isBatteryLevelSafe(30, 100, charging = false))
-        assertTrue(batteryOnly.isBatteryLevelSafe(60, 200, charging = false))
-        assertFalse(batteryOnly.isBatteryLevelSafe(59, 200, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(29, 100, charging = false))
+        assertTrue(batteryOnly.isBatteryLevelSafe(1, 100, charging = false))
         assertTrue(batteryOnly.isBatteryLevelSafe(-1, 100, charging = false))
         assertTrue(batteryOnly.isBatteryLevelSafe(50, 0, charging = false))
 
@@ -125,14 +123,14 @@ class BackgroundWorkPolicyTest {
             assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level, scale, charging, noPowerGate))
         }
 
-        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(29, 100, charging = false, policy = batteryOnly))
-        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(30, 100, charging = false, policy = batteryOnly))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(29, 100, charging = false, policy = batteryOnly))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(1, 100, charging = false, policy = batteryOnly))
         assertFalse(BatchGenerationWorker.isBatteryLevelSafe(100, 100, charging = false, policy = chargingRequired))
 
         val clamped = BackgroundWorkPolicy(requireBatteryNotLow = true, minBatteryPercent = 500)
         assertEquals(BackgroundWorkPolicy.MAX_BATTERY_PERCENT, clamped.sanitized().minBatteryPercent)
-        assertFalse(clamped.isBatteryLevelSafe(94, 100, charging = false))
-        assertTrue(clamped.isBatteryLevelSafe(95, 100, charging = false))
+        assertFalse(clamped.sanitized().requireBatteryNotLow)
+        assertTrue(clamped.isBatteryLevelSafe(5, 100, charging = false))
     }
 
     @Test
@@ -229,9 +227,8 @@ class BackgroundWorkPolicyTest {
             isMeteredNetwork = false,
             isNetworkKnown = true
         )
-        assertEquals(
-            listOf("等待电量充足（至少 30%）"),
-            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBattery)
+        assertTrue(
+            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBattery).isEmpty()
         )
         assertTrue(
             QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBattery, ignorePowerLimits = true)
@@ -245,9 +242,8 @@ class BackgroundWorkPolicyTest {
             isMeteredNetwork = false,
             isNetworkKnown = true
         )
-        assertEquals(
-            listOf("等待电量充足（至少 30%）"),
-            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBatteryFlag)
+        assertTrue(
+            QueueWaitingReasonResolver.resolveBlockingReasons(batteryOnly, lowBatteryFlag).isEmpty()
         )
 
         assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(strict, BackgroundDeviceState.UNKNOWN).isEmpty())

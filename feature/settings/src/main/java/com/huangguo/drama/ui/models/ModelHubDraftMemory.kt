@@ -20,4 +20,12 @@ internal class ModelHubDraftMemory {
         }
         return cells.getValue(key).state as MutableState<T>
     }
+
+    fun clear(prefix: String) {
+        cells.keys.removeAll { it.startsWith(prefix) }
+    }
+
+    fun clearAll() {
+        cells.clear()
+    }
 }

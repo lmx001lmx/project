@@ -1211,7 +1211,7 @@ class LlmScriptGenerator(
             按原顺序从 S001 到最后一个编号各引用一次，不能遗漏、重复、调序、虚构或拆开编号，覆盖优先于镜数。
             画面与动作结果须符合对应段落，visualPrompt 只写画面。遵循已有设定和档案，优先复用原有角色和场景。
             90/10 心理视觉化与旁白删除测试：尽量将内心描写与情绪氛围转译为具体动作、微表情、肢体和光影指令（写入 visualPrompt）；若删掉冗余旁白单看画面仍能理解剧情，仅保留必要的时空转场桥接。
-            可选在 JSON 顶层附带 "continuityDelta"（仅记录显著视觉变化 salience=HIGH，visualTag≤15字，含 openingTransition / sceneBlocks / shotPriorities / events / foreshadowingUpdates；未知或无变更可省略）。
+            可选在 JSON 顶层附带 "continuityDelta"（未知或无变更可省略），字段协议：openingTransition(SEAMLESS|SAME_DAY_LATER|NEXT_DAY|TIME_SKIP|POV_SWITCH|FLASHBACK)、sceneBlocks[{blockId,startShotIndex,endShotIndex,sceneId,sceneName,transitionFromPrev,lightDirection,stageLeftCharacterIds,stageRightCharacterIds,isFlashback}]、shotPriorities{shotIndex:"KEY_SHOT"|"TRANSITION_SHOT"}、events[{shotIndex,op:"SET"|"UPDATE"|"CLEAR",category:"COSTUME"|"INJURY_MAKEUP"|"DAMAGE_TIER"|"PROP"|"WEATHER_TIME"|"LOCATION_STATE"|"ARENA_DESTRUCTION"|"AGE_STAGE"|"RELATIONSHIP_ADDRESS",subjectId,subjectName,slotSuffix,visualTag(≤15字),numericTier,variantId,scope:"PERMANENT"|"ARC"|"DAY"|"SCENE",salience:"HIGH",confidence(0~1)}]、foreshadowingUpdates[{action:"PLANT"|"RESOLVE"|"CUT",relatedEntityIds,visualCue,adaptationNote}]。
             仅返回如下 JSON，characters 和 scenes 可为空数组：
             {
               "characters": [

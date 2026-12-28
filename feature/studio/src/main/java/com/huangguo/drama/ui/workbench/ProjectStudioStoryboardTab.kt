@@ -364,6 +364,15 @@ internal fun ProjectStudioStoryboardTabHost(
                         { shot, mode ->
                             changeMode(shot, mode).onSuccess { modelRevision++ }
                         }
+                    },
+                    selectChapterMode = models.selectChapterMode?.let { changeChapterMode ->
+                        { episodeId, ids, locked, mode ->
+                            try {
+                                changeChapterMode(episodeId, ids, locked, mode)
+                            } finally {
+                                modelRevision++
+                            }
+                        }
                     }
                 )
             }

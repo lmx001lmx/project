@@ -193,7 +193,7 @@ object ComicContinuity {
             ?: bible?.scenes?.firstOrNull { it.sceneName.trim().equals(lastScene, true) }?.let {
                 listOf(it.timeAndWeather.trim(), it.lightingAnchors.trim()).filter(String::isNotEmpty).joinToString("，")
             }.orEmpty()
-            .ifBlank { if (lastScene == previousSnapshot?.sceneName) previousSnapshot.lightingOrWeather else "" }
+            .ifBlank { if (lastScene.equals(previousSnapshot?.sceneName, ignoreCase = true)) previousSnapshot?.lightingOrWeather.orEmpty() else "" }
 
         val chapterNo = chapter.parentChapterNumber ?: chapter.chapterNumber
         val prevByChar = previousSnapshot?.characterStates
@@ -346,9 +346,36 @@ object ComicContinuity {
         return instructions
     }
 
+    private val injuryNegationRegex = Regex("(未|没|没有|并未|毫无|不曾|无)")
+
+    private fun lastPositiveMatchOffset(text: String, term: String): Int {
+        var idx = text.indexOf(term)
+        var lastHit = -1
+        while (idx >= 0) {
+            val prefix = text.substring((idx - 3).coerceAtLeast(0), idx)
+            if (!injuryNegationRegex.containsMatchIn(prefix)) {
+                lastHit = idx
+            }
+            idx = text.indexOf(term, idx + term.length)
+        }
+        return lastHit
+    }
+
     private fun detectInjury(text: String, previousInjury: String): String {
-        if (healedTerms.any { text.contains(it) }) return ""
-        val found = injuryTerms.filter { text.contains(it) }.distinct().take(2)
+        val lastHealedOffset = healedTerms.maxOfOrNull { lastPositiveMatchOffset(text, it) } ?: -1
+        val positiveInjuries = injuryTerms.mapNotNull { term ->
+            val offset = lastPositiveMatchOffset(text, term)
+            if (offset >= 0) term to offset else null
+        }
+        if (lastHealedOffset >= 0) {
+            val injuriesAfterHeal = positiveInjuries
+                .filter { (_, offset) -> offset > lastHealedOffset }
+                .map { it.first }
+                .distinct()
+                .take(2)
+            return injuriesAfterHeal.joinToString("、")
+        }
+        val found = positiveInjuries.map { it.first }.distinct().take(2)
         return if (found.isNotEmpty()) found.joinToString("、") else previousInjury
     }
 

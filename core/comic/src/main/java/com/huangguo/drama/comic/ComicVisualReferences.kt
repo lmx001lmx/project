@@ -1,5 +1,6 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -241,7 +242,9 @@ data class ComicPanelReferences(
 }
 
 // Panel rules outrank chapter rules. For equal specificity the first listed preset wins.
-private fun String.visualRank(chapterNo: Int, panelNo: Int): Int = visualRanges().maxOfOrNull {
+private fun String.visualRank(chapterNo: Int, panelNo: Int): Int {
+    val ranges = runCatching { visualRanges() }.getOrElse { return -1 }
+    return ranges.maxOfOrNull {
         when {
             chapterNo !in it.chapters -> -1
             it.panels == null -> 1
@@ -249,6 +252,7 @@ private fun String.visualRank(chapterNo: Int, panelNo: Int): Int = visualRanges(
             else -> -1
         }
     } ?: 0
+}
 fun ComicCharacterBibleEntry.outfitAt(chapterNo: Int, panelNo: Int): ComicCharacterOutfit? {
     if (!locked) return null
     return outfits.filter { it.scope.visualRank(chapterNo, panelNo) > 0 }
@@ -290,7 +294,8 @@ fun ComicBibleState?.referencesFor(
         val name = prop.name.trim()
         if (name.isEmpty()) return@forEach
         val use = if (prop.scope.isNotBlank()) rank(prop.scope) > 0 else
-            panel.visualPrompt.contains(name, true) || scene?.propsList?.any { it.trim().equals(name, true) } == true
+            CharacterNameMatcher.containsBoundarySafe(panel.visualPrompt, name, ignoreCase = true) ||
+                scene?.propsList?.any { it.trim().equals(name, true) } == true
         if (use) {
             val path = prop.referenceImagePath.trim()
             if (path.isNotEmpty()) bindings += ComicImageBinding.prop(path, name)

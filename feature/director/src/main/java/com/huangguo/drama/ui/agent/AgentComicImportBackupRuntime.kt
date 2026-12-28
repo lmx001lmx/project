@@ -49,7 +49,6 @@ internal fun AgentComicRuntime.onBundlePickerResult(uri: Uri?) {
         )))
         return
     }
-    val previousTask = tasks[pid]
     launchComicTask("导入漫画工程包") { progress ->
         try {
             val count = withContext(Dispatchers.IO) {
@@ -79,13 +78,13 @@ internal fun AgentComicRuntime.onBundlePickerResult(uri: Uri?) {
             throw err
         }
     }
-    val started = tasks[pid]?.takeIf { it !== previousTask }
+    val started = tasks[pid]
     if (started == null) {
         settleImport(Result.failure(IllegalStateException("无法启动导入任务，请稍后重试")))
     } else {
         started.job.invokeOnCompletion { cause ->
             if (!settled.get()) {
-                comicScope.launch {
+                scope.launch(Dispatchers.Main.immediate) {
                     settleImport(Result.failure(IllegalStateException(
                         if (cause is CancellationException) "导入已取消" else "导入任务未完成"
                     )))
@@ -133,6 +132,7 @@ internal fun AgentComicRuntime.backupComicProject(title: String, publication: Bo
     val store = comicBookStore
     if (store == null) {
         if (publication) state.publicationExport = com.huangguo.drama.ui.comic.ComicPublicationExportState(error = "漫画存储不可用")
+        else Toast.makeText(context, "漫画存储不可用", Toast.LENGTH_SHORT).show()
         return
     }
     runWithLegacyStoragePermission {
@@ -173,16 +173,18 @@ internal fun AgentComicRuntime.onGalleryPickerResult(pickedUri: Uri?) {
     val (expectedChapter, panelId, _) = target
     val store = comicBookStore ?: return
     launchComicTask("替换分格配图") {
-        val tempPng = File.createTempFile("comic_panel_replace_", ".png", context.cacheDir)
+        var tempPng: File? = null
         try {
             val updated = withContext(Dispatchers.IO) {
-                check(decodeBoundedGalleryPng(pickedUri, tempPng)) { "所选图片无效或无法读取" }
+                val createdTemp = File.createTempFile("comic_panel_replace_", ".png", context.cacheDir)
+                tempPng = createdTemp
+                check(decodeBoundedGalleryPng(pickedUri, createdTemp)) { "所选图片无效或无法读取" }
                 checkNotNull(
                     store.replacePanelImageFromFile(
                         projectId = pid,
                         chapterId = expectedChapter.id,
                         panelId = panelId,
-                        imageFile = tempPng,
+                        imageFile = createdTemp,
                         expectedChapter = expectedChapter
                     )
                 ) { "分格已删除，无法替换配图" }
@@ -242,7 +244,11 @@ internal fun AgentComicRuntime.onGalleryPickerResult(pickedUri: Uri?) {
                 Toast.makeText(context, "已从相册替换分格底图，保留原气泡", Toast.LENGTH_SHORT).show()
             }
         } finally {
-            tempPng.delete()
+            tempPng?.let { file ->
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { file.delete() }
+                }
+            }
         }
     }
 }
@@ -251,27 +257,28 @@ internal fun AgentComicRuntime.onAssetPickerResult(pickedUri: Uri?) {
     val cb = pendingAssetPickCallback?.also { pendingAssetPickCallback = null } ?: return
     if (pickedUri == null) return
     val safePid = pid.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "default" }
-    val assetDir = File(context.filesDir, "agent_comics/$safePid/assets").apply { mkdirs() }
-    val targetFile = File(assetDir, "asset_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.png")
     scope.launch {
+        val assetDir = File(context.filesDir, "agent_comics/$safePid/assets")
+        val targetFile = File(assetDir, "asset_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.png")
         val savedPath = runCatchingCancellable {
             withContext(Dispatchers.IO) {
+                if (!assetDir.isDirectory) assetDir.mkdirs()
                 check(decodeBoundedGalleryPng(pickedUri, targetFile)) { "所选图片无效" }
                 targetFile.absolutePath
             }
         }.getOrElse {
-            targetFile.delete()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { targetFile.delete() } }
             null
         }
         if (!isCurrent()) {
-            targetFile.delete()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { targetFile.delete() } }
             return@launch
         }
         if (savedPath != null) {
             cb(savedPath)
             Toast.makeText(context, "已载入视觉参考图片", Toast.LENGTH_SHORT).show()
         } else {
-            targetFile.delete()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { targetFile.delete() } }
             Toast.makeText(context, "无法读取所选图片", Toast.LENGTH_SHORT).show()
         }
     }

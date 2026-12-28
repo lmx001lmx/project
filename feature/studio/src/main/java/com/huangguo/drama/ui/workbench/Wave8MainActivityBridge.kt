@@ -1,13 +1,13 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import com.huangguo.drama.domain.ComicSearchPanel
 import com.huangguo.drama.data.loadComicSearchPanels
 import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applyChapterOpeningContinuityChoice
 import com.huangguo.drama.data.applyShotContinuityOverride
@@ -21,6 +21,7 @@ import com.huangguo.drama.data.proofreadEpisodeDialogue
 import com.huangguo.drama.data.removeShotContinuityOverride
 import com.huangguo.drama.data.saveForeshadowing
 import com.huangguo.drama.data.saveShotImageSettings
+import com.huangguo.drama.data.selectChapterImageMode
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotImageMode
 import com.huangguo.drama.data.selectShotImageProfile
@@ -84,25 +85,36 @@ fun buildStudioWave8Actions(
     },
     onBatchLockShots = { shotIds, locked ->
         withContext(Dispatchers.IO) {
-            runCatchingCancellable { repo.batchSetShotsLocked(shotIds, locked) }
-        }.onSuccess { onLocksChanged(repo.getLockedShotIds()) }
+            runCatchingCancellable {
+                val count = repo.batchSetShotsLocked(shotIds, locked)
+                count to repo.getLockedShotIds()
+            }
+        }.onSuccess { (_, lockedIds) -> onLocksChanged(lockedIds) }.map { it.first }
     },
     shotModels = ShotModelActions(
         models = shotModels,
-        load = { shot -> runCatchingCancellable { repo.shotImageProfileId(shot) } },
-        select = { shot, id -> repo.selectShotImageProfile(shot, id) },
+        load = { shot -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.shotImageProfileId(shot) } } },
+        select = { shot, id -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageProfile(shot, id).getOrThrow() } } },
         openModelHub = onOpenModelHub,
-        selectChapter = repo::selectChapterImageProfile,
-        loadSummary = { shot -> runCatchingCancellable { repo.shotImageSummary(shot) } },
-        selectMode = { shot, mode -> repo.selectShotImageMode(shot, mode) },
-        loadChapterModes = { episodeId -> runCatchingCancellable { repo.chapterImageModes(episodeId) } }
+        selectChapter = { episodeId, ids, locked, profileId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageProfile(episodeId, ids, locked, profileId).getOrThrow() } } },
+        loadSummary = { shot -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.shotImageSummary(shot) } } },
+        selectMode = { shot, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageMode(shot, mode).getOrThrow() } } },
+        selectChapterMode = { episodeId, ids, locked, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageMode(episodeId, ids, locked, mode).getOrThrow() } } },
+        loadChapterModes = { episodeId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.chapterImageModes(episodeId) } } }
     ),
-    onSetChapterImagePrompt = repo::setChapterImagePrompt,
-    onSaveShotImage = { preview, edited -> repo.saveShotImageSettings(preview, edited) },
+    onSetChapterImagePrompt = { episodeId, ids, locked, prompt, source, targetMode ->
+        withContext(Dispatchers.IO) { runCatchingCancellable { repo.setChapterImagePrompt(episodeId, ids, locked, prompt, source, targetMode).getOrThrow() } }
+    },
+    onSaveShotImage = { preview, edited ->
+        withContext(Dispatchers.IO) { runCatchingCancellable { repo.saveShotImageSettings(preview, edited).getOrThrow() } }
+    },
     onSetChapterLocked = { episodeId, expectedIds, locked ->
         withContext(Dispatchers.IO) {
-            runCatchingCancellable { repo.setChapterShotsLocked(episodeId, expectedIds, locked) }
-        }.onSuccess { onLocksChanged(repo.getLockedShotIds()) }
+            runCatchingCancellable {
+                val count = repo.setChapterShotsLocked(episodeId, expectedIds, locked)
+                count to repo.getLockedShotIds()
+            }
+        }.onSuccess { (_, lockedIds) -> onLocksChanged(lockedIds) }.map { it.first }
     },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
@@ -114,24 +126,28 @@ fun buildStudioWave8Actions(
     onOpenProjectModelRouting = onOpenProjectModelRouting,
     continuityV2 = ContinuityV2UiActions(
         loadEpisodeBundle = { projectId, episodeId ->
-            runCatchingCancellable { repo.loadEpisodeContinuityV2(projectId, episodeId) }
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.loadEpisodeContinuityV2(projectId, episodeId) } }
         },
-        onApplyOverride = { override -> repo.applyShotContinuityOverride(override) },
-        onRemoveOverride = { projectId, overrideId -> repo.removeShotContinuityOverride(projectId, overrideId) },
+        onApplyOverride = { override ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.applyShotContinuityOverride(override).getOrThrow() } }
+        },
+        onRemoveOverride = { projectId, overrideId ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.removeShotContinuityOverride(projectId, overrideId).getOrThrow() } }
+        },
         onApplyOpeningChoice = { projectId, episodeId, choice ->
-            repo.applyChapterOpeningContinuityChoice(projectId, episodeId, choice)
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.applyChapterOpeningContinuityChoice(projectId, episodeId, choice).getOrThrow() } }
         },
         onSolidifyBaseline = { projectId, episodeId, label ->
-            repo.solidifyArcBaselineFromEpisode(projectId, episodeId, label)
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.solidifyArcBaselineFromEpisode(projectId, episodeId, label).getOrThrow() } }
         },
         loadForeshadowings = { projectId ->
-            runCatchingCancellable { repo.loadForeshadowings(projectId) }
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.loadForeshadowings(projectId) } }
         },
         onSaveForeshadowing = { projectId, entry ->
-            repo.saveForeshadowing(projectId, entry)
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.saveForeshadowing(projectId, entry).getOrThrow() } }
         },
         onProofreadDialogue = { projectId, episodeId ->
-            runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) }
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) } }
         }
     ),
 )
@@ -150,20 +166,12 @@ fun Wave8StudioModalHost(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     llmConfig: LlmModelConfig,
-    configuredImageProviderId: String = "",
-    onOpenModelCenter: (() -> Unit)? = null,
-    globalDefaultImageModel: String,
     showGlobalSearch: Boolean,
     onDismissGlobalSearch: () -> Unit,
     onJumpToComic: (String, String) -> Unit,
     onJumpToEpisodeShot: (episodeId: String, shotId: String) -> Unit,
     rewriteTargetShotId: String?,
     onDismissSingleShotRewrite: () -> Unit,
-    showModelRouting: Boolean = false,
-    projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = project.id),
-    routingCorruptionNotice: String? = null,
-    onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit = {},
-    onDismissModelRouting: () -> Unit = {},
     reviewNotesByShotId: Map<String, List<ShotReviewNote>> = emptyMap(),
     onRewriteApplied: () -> Unit = {},
     onMessage: (String) -> Unit = {}
@@ -237,6 +245,12 @@ fun Wave8StudioModalHost(
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, llmConfig) {
+            val applyingRewrite = remember(project.id, targetShot.id) { mutableStateOf(false) }
+            val dialogActive = remember(project.id, targetShot.id) { mutableStateOf(true) }
+            DisposableEffect(project.id, targetShot.id) {
+                dialogActive.value = true
+                onDispose { dialogActive.value = false }
+            }
             SingleShotRewriteDialog(
                 context = rewriteContext,
                 onGenerateProposal = { preset, instruction ->
@@ -248,21 +262,31 @@ fun Wave8StudioModalHost(
                     }
                 },
                 onApplyProposal = { proposal: ShotRewriteProposal ->
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            repo.applySingleShotRewrite(
-                                shotId = targetShot.id,
-                                visualPrompt = proposal.visualPrompt,
-                                dialogue = proposal.dialogue,
-                                expectedShot = targetShot
-                            )
-                        }
-                        result.onSuccess {
-                            onRewriteApplied()
-                            onDismissSingleShotRewrite()
-                            onMessage("已应用第 ${targetShot.shotIndex} 镜 AI 改写")
-                        }.onFailure { error ->
-                            onMessage(error.message?.takeIf { it.isNotBlank() } ?: "应用分镜改写失败")
+                    if (!applyingRewrite.value && dialogActive.value) {
+                        applyingRewrite.value = true
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatchingCancellable {
+                                        repo.applySingleShotRewrite(
+                                            shotId = targetShot.id,
+                                            visualPrompt = proposal.visualPrompt,
+                                            dialogue = proposal.dialogue,
+                                            expectedShot = targetShot
+                                        ).getOrThrow()
+                                    }
+                                }
+                                if (!dialogActive.value) return@launch
+                                result.onSuccess {
+                                    onRewriteApplied()
+                                    onDismissSingleShotRewrite()
+                                    onMessage("已应用第 ${targetShot.shotIndex} 镜 AI 改写")
+                                }.onFailure { error ->
+                                    onMessage(error.message?.takeIf { it.isNotBlank() } ?: "应用分镜改写失败")
+                                }
+                            } finally {
+                                applyingRewrite.value = false
+                            }
                         }
                     }
                 },

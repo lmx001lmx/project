@@ -46,6 +46,26 @@ fun Wave8EncryptedBackupCard(
     var importPassphrase by remember { mutableStateOf("") }
     var revealPassphrase by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var showEncryptedImportConfirm by remember { mutableStateOf(false) }
+
+    if (showEncryptedImportConfirm) {
+        ConfigOverwriteDialog(
+            encrypted = true,
+            onDismiss = { showEncryptedImportConfirm = false },
+            onConfirm = {
+                showEncryptedImportConfirm = false
+                if (importPassphrase.isBlank()) {
+                    localError = "请输入解密口令"
+                } else {
+                    localError = null
+                    val passphrase = importPassphrase.toCharArray()
+                    importPassphrase = ""
+                    revealPassphrase = false
+                    onImportEncryptedConfig(passphrase)
+                }
+            }
+        )
+    }
 
     val isBusy = state.isExporting || state.isImporting
     val visualTransformation = if (revealPassphrase) {
@@ -89,7 +109,11 @@ fun Wave8EncryptedBackupCard(
                 label = "导出备份",
                 selected = modeTab == 0,
                 onClick = {
-                    modeTab = 0
+                    if (modeTab != 0) {
+                        modeTab = 0
+                        importPassphrase = ""
+                        revealPassphrase = false
+                    }
                     localError = null
                 },
                 modifier = Modifier.weight(1f)
@@ -98,7 +122,12 @@ fun Wave8EncryptedBackupCard(
                 label = "导入恢复",
                 selected = modeTab == 1,
                 onClick = {
-                    modeTab = 1
+                    if (modeTab != 1) {
+                        modeTab = 1
+                        exportPassphrase = ""
+                        confirmPassphrase = ""
+                        revealPassphrase = false
+                    }
                     localError = null
                 },
                 modifier = Modifier.weight(1f)
@@ -220,10 +249,7 @@ fun Wave8EncryptedBackupCard(
                         localError = "请输入解密口令"
                     } else {
                         localError = null
-                        val passphrase = importPassphrase.toCharArray()
-                        importPassphrase = ""
-                        revealPassphrase = false
-                        onImportEncryptedConfig(passphrase)
+                        showEncryptedImportConfirm = true
                     }
                 },
                 enabled = !isBusy,

@@ -2106,6 +2106,7 @@ class NovelAgentClient(
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .callTimeout(150, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
             .build()
 
         fun defaultJson(): Json = Json {

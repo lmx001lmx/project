@@ -678,6 +678,18 @@ internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
             }
         }
 
+    val globalLib = globalAssetLibrary()
+    globalLib.listActors().forEach { actor ->
+        recordIfLocal(actor.portraitLocalPath)
+        recordIfLocal(actor.turnaroundLocalPath)
+        recordIfLocal(actor.voiceRefLocalPath)
+        actor.defaultVariants.forEach { variant -> recordIfLocal(variant.localImagePath) }
+    }
+    globalLib.listScenes().forEach { scene ->
+        recordIfLocal(scene.localImagePath)
+        recordIfLocal(scene.referenceImageUrl)
+    }
+
     undoRedoManager.referencedShots().forEach(::recordShot)
     return referenced
 }

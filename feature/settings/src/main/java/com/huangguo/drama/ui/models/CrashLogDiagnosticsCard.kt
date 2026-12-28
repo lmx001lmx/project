@@ -105,8 +105,19 @@ internal fun CrashLogDiagnosticsCard(
                         .background(HuangguoColors.InfoSoftBg)
                         .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                         .clickable {
-                            clipboardManager.setText(AnnotatedString(effectiveCrashLog))
-                            onNotice("崩溃日志已复制到剪贴板")
+                            val maxChars = 256 * 1024
+                            val payload = if (effectiveCrashLog.length > maxChars) {
+                                effectiveCrashLog.take(maxChars) + "\n...(日志已截断)"
+                            } else {
+                                effectiveCrashLog
+                            }
+                            runCatching {
+                                clipboardManager.setText(AnnotatedString(payload))
+                            }.onSuccess {
+                                onNotice(if (effectiveCrashLog.length > maxChars) "崩溃日志已截断并复制到剪贴板" else "崩溃日志已复制到剪贴板")
+                            }.onFailure {
+                                onNotice("复制失败：日志过长或剪贴板不可用")
+                            }
                         }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
@@ -118,26 +129,28 @@ internal fun CrashLogDiagnosticsCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(HuangguoColors.ErrorSoftBg)
-                        .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                        .clickable {
-                            onClearCrashLog?.invoke()
-                            localClearedCrashLog = true
-                            onNotice("已清除真机崩溃日志")
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "清除日志",
-                        color = HuangguoColors.CrimsonHot,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (onClearCrashLog != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.ErrorSoftBg)
+                            .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onClearCrashLog()
+                                localClearedCrashLog = true
+                                onNotice("已清除真机崩溃日志")
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "清除日志",
+                            color = HuangguoColors.CrimsonHot,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

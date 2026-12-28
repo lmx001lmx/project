@@ -118,7 +118,7 @@ object ComicScriptAdapter {
             .replace(Regex("""[“”「」『』"]"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .take(100)
+            .safePrefix(100)
         val snapshotSummary = ComicContinuity.summarizeSnapshot(
             snapshot = ComicContinuity.currentSnapshot(prev),
             excludeLocationNotes = prev.continuityNotes
@@ -133,7 +133,7 @@ object ComicScriptAdapter {
             }
             if (lastPanel.cameraAngle.isNotBlank()) append("·镜头[${lastPanel.cameraAngle.trim()}]")
             if (visualCue.isNotEmpty()) append("：$visualCue")
-        }.take(480)
+        }.safePrefix(480)
     }
 
     fun buildComicScriptMessages(
@@ -478,7 +478,8 @@ object ComicScriptAdapter {
      */
     fun splitLongChapterText(
         chapterText: String,
-        maxChunkChars: Int = DEFAULT_CHUNK_MAX_CHARS
+        maxChunkChars: Int = DEFAULT_CHUNK_MAX_CHARS,
+        failOnTruncate: Boolean = false
     ): List<String> {
         val safeMaxChunk = maxChunkChars.coerceAtLeast(1)
         val normalized = chapterText
@@ -487,6 +488,11 @@ object ComicScriptAdapter {
             .trim()
         if (normalized.isEmpty()) return emptyList()
 
+        if (failOnTruncate) {
+            require(normalized.length <= MAX_TOTAL_CHUNKED_CHARS) {
+                "章节正文字数(${normalized.length})超出单话上限($MAX_TOTAL_CHUNKED_CHARS)，请启用自动分话或拆分后重试"
+            }
+        }
         // Never feed a dangling half of a quotation to the visual prompt builder at the hard cap.
         val crossing = if (normalized.length > MAX_TOTAL_CHUNKED_CHARS) dialogueRegex.findAll(normalized)
             .takeWhile { it.range.first < MAX_TOTAL_CHUNKED_CHARS }
@@ -542,6 +548,11 @@ object ComicScriptAdapter {
         }
 
         flushCurrent()
+        if (failOnTruncate) {
+            require(chunks.sumOf { part -> part.count { !it.isWhitespace() } } == normalized.count { !it.isWhitespace() }) {
+                "章节超出最多 $MAX_CHAPTER_CHUNKS 段拆分上限，请启用自动分话或缩短原文后重试"
+            }
+        }
         return chunks
     }
 
@@ -870,9 +881,13 @@ object ComicScriptAdapter {
                 missing.add(snippet)
 
                 // 分类诊断问题：说话人错位 / 对白倒置 / 彻底漏台词
+                val afterCursorMatch = text.indexOf(line, cursor)
                 val earlierMatch = if (cursor > 0) text.indexOf(line, 0) else -1
-                val anyTextMatch = text.indexOf(line, cursor.takeIf { earlierMatch < 0 } ?: 0)
-                val diagOffset = if (earlierMatch in 0 until cursor) earlierMatch else anyTextMatch
+                val diagOffset = when {
+                    afterCursorMatch >= 0 -> afterCursorMatch
+                    earlierMatch in 0 until cursor -> earlierMatch
+                    else -> -1
+                }
                 val matchedPanel = diagOffset.takeIf { it >= 0 }?.let { panelForCharOffset.getOrNull(it) }
                 val actualSpeaker = if (diagOffset >= 0) {
                     (diagOffset until (diagOffset + line.length).coerceAtMost(speakers.size))
@@ -882,9 +897,11 @@ object ComicScriptAdapter {
                 } else ""
 
                 val kind = when {
-                    speaker.isNotBlank() && anyTextMatch >= 0 && actualSpeaker.isNotBlank() &&
+                    afterCursorMatch >= 0 && speaker.isNotBlank() && actualSpeaker.isNotBlank() &&
                         !actualSpeaker.equals(speaker, ignoreCase = true) -> ComicFidelityIssueKind.WRONG_SPEAKER
                     earlierMatch in 0 until cursor -> ComicFidelityIssueKind.OUT_OF_ORDER
+                    speaker.isNotBlank() && diagOffset >= 0 && actualSpeaker.isNotBlank() &&
+                        !actualSpeaker.equals(speaker, ignoreCase = true) -> ComicFidelityIssueKind.WRONG_SPEAKER
                     else -> ComicFidelityIssueKind.MISSING_DIALOGUE
                 }
                 issues += ComicFidelityIssue(
@@ -1055,45 +1072,67 @@ object ComicScriptAdapter {
         // 去除推理模型可能输出的 <think>...</think>
         cleaned = cleaned.replace(Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE), "").trim()
 
-        // 如果包含 markdown 代码围栏，优先提取围栏内的正文
+        // 如果包含 markdown 代码围栏，依次检查每个围栏内的 JSON 对象
         val fenceRegex = Regex("""```(?:json)?\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE)
-        val fencedMatch = fenceRegex.find(cleaned)
-        val searchSpace = fencedMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } ?: cleaned
+        for (match in fenceRegex.findAll(cleaned)) {
+            val fenced = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (fenced.isNotEmpty()) {
+                findFirstBalancedJsonObject(fenced)?.let { return it }
+            }
+        }
 
-        return findFirstBalancedJsonObject(searchSpace) ?: findFirstBalancedJsonObject(cleaned)
+        return findFirstBalancedJsonObject(cleaned)
     }
 
     private fun findFirstBalancedJsonObject(text: String): String? {
-        val start = text.indexOf('{')
-        if (start < 0) return null
+        var firstBalancedFallback: String? = null
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val start = text.indexOf('{', searchFrom)
+            if (start < 0) break
 
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (i in start until text.length) {
-            val ch = text[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var matchedEnd = -1
+            for (i in start until text.length) {
+                val ch = text[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                    continue
                 }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) {
-                        return text.substring(start, i + 1)
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            matchedEnd = i
+                            break
+                        }
                     }
                 }
             }
+            if (matchedEnd >= 0) {
+                val candidate = text.substring(start, matchedEnd + 1)
+                if (runCatching { lenientJson.parseToJsonElement(candidate) is JsonObject }.getOrDefault(false)) {
+                    return candidate
+                }
+                if (firstBalancedFallback == null) {
+                    firstBalancedFallback = candidate
+                }
+                searchFrom = matchedEnd + 1
+            } else {
+                searchFrom = start + 1
+            }
         }
-        return null
+        return firstBalancedFallback
     }
 
     private fun parsePanelObject(
@@ -1357,6 +1396,7 @@ object ComicScriptAdapter {
         val current = StringBuilder()
         var inDoubleQuote = false
         var cnQuoteDepth = 0
+        val unmatchedAsciiQuoteIdx = if (text.count { it == '"' } % 2 != 0) text.lastIndexOf('"') else -1
 
         for (i in text.indices) {
             val ch = text[i]
@@ -1364,7 +1404,8 @@ object ComicScriptAdapter {
             when (ch) {
                 '“', '「', '『' -> cnQuoteDepth++
                 '”', '」', '』' -> if (cnQuoteDepth > 0) cnQuoteDepth--
-                '"' -> inDoubleQuote = !inDoubleQuote
+                '"' -> if (i != unmatchedAsciiQuoteIdx) inDoubleQuote = !inDoubleQuote
+                '\n' -> inDoubleQuote = false
             }
             val outsideQuotes = !inDoubleQuote && cnQuoteDepth == 0
             if (outsideQuotes && (ch in "。！？!?…”」』\"" || (clauses && ch in "，；,;"))) {
@@ -1489,7 +1530,7 @@ object ComicScriptAdapter {
         val cleanContinuity = openingContinuity
             .replace(Regex("""[“”「」『』"]"""), "")
             .trim()
-            .take(80)
+            .safePrefix(80)
         return buildString {
             if (cleanContinuity.isNotEmpty()) {
                 append("承接前文状态：$cleanContinuity。")
@@ -1497,10 +1538,10 @@ object ComicScriptAdapter {
             if (matchedScene != null) {
                 append("场景：${matchedScene.name}")
                 if (matchedScene.environmentPrompt.isNotBlank()) {
-                    append("（${matchedScene.environmentPrompt.trim().take(60)}）")
+                    append("（${matchedScene.environmentPrompt.trim().safePrefix(60)}）")
                 }
                 if (matchedScene.lightingStyle.isNotBlank()) {
-                    append("，光影：${matchedScene.lightingStyle.trim().take(40)}")
+                    append("，光影：${matchedScene.lightingStyle.trim().safePrefix(40)}")
                 }
                 append("。")
             }
@@ -1508,8 +1549,8 @@ object ComicScriptAdapter {
                 val charDesc = matchedCharacters.take(2).joinToString("；") { c ->
                     buildString {
                         append(c.name.trim())
-                        if (c.appearancePrompt.isNotBlank()) append("，${c.appearancePrompt.trim().take(40)}")
-                        if (c.wardrobePrompt.isNotBlank()) append("，身穿${c.wardrobePrompt.trim().take(35)}")
+                        if (c.appearancePrompt.isNotBlank()) append("，${c.appearancePrompt.trim().safePrefix(40)}")
+                        if (c.wardrobePrompt.isNotBlank()) append("，身穿${c.wardrobePrompt.trim().safePrefix(35)}")
                     }
                 }
                 append("角色：$charDesc。")
