@@ -1458,6 +1458,20 @@ class DramaRepository(
     )
 
     /**
+     * 按语义框选预设一键局部精修（修脸/修眼神/修手/修领口锁骨/修衣褶/绯红微汗）。
+     */
+    suspend fun refineShotBySemanticPreset(
+        shotId: String,
+        preset: com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset,
+        maskLocalPath: String? = null
+    ): Result<StoryboardShot> = repairShotRegionImpl(
+        shotId = shotId,
+        instruction = preset.instruction,
+        denoiseStrength = preset.recommendedDenoise.coerceIn(0.15f, 0.50f),
+        maskLocalPath = maskLocalPath
+    )
+
+    /**
      * 批量一键人脸/眼神精修（自动跳过未出图或已锁定分镜，每镜独立留存旧图历史）。
      */
     suspend fun batchRefineShotFaceDetails(

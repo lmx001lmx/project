@@ -638,8 +638,18 @@ enum class WebtoonRhythmIssueKind(val label: String) {
     CLOSEUP_OVERLOAD("连续特写缺空间交代"),
     MISSING_BREATHING_CLIMAX("缺少情绪长格/大格留白"),
     AXIS_FLIP("双人越轴/左右站位跳变"),
-    WARDROBE_REGRESSION("同场着装状态倒退穿帮")
+    WARDROBE_REGRESSION("同场着装状态倒退穿帮"),
+    MISSING_SILENT_BREATHING("缺少无台词静音呼吸格"),
+    DIALOGUE_PACKED_STREAK("连续多格台词过密")
 }
+
+data class SilentBreathingCandidate(
+    val shotId: String,
+    val shotIndex: Int,
+    val reason: String,
+    val clearDialogue: Boolean,
+    val clearNarration: Boolean
+)
 
 data class WebtoonRhythmIssue(
     val kind: WebtoonRhythmIssueKind,
@@ -652,7 +662,9 @@ data class WebtoonRhythmIssue(
 
 data class WebtoonRhythmAuditReport(
     val totalShots: Int,
-    val issues: List<WebtoonRhythmIssue>
+    val issues: List<WebtoonRhythmIssue>,
+    val silentShotCount: Int = 0,
+    val silentShotRatio: Float = 0f
 ) {
     val hasIssues: Boolean get() = issues.isNotEmpty()
 }
@@ -665,6 +677,10 @@ object WebtoonRhythmAuditor {
     private const val MONOTONOUS_THRESHOLD = 5
     private const val CLOSEUP_THRESHOLD = 4
     private const val LONG_CHAPTER_THRESHOLD = 12
+    private const val SILENT_AUDIT_MIN_SHOTS = 8
+    private const val MIN_SILENT_RATIO = 0.15f
+    private const val DIALOGUE_PACKED_THRESHOLD = 6
+    private val FILLER_INTERJECTION_REGEX = Regex("""^[….\s，。！？!?,~～—\-]*(?:嗯|啊|唔|嘶|呼|哈|呃|哦|喂)[….\s，。！？!?,~～—\-]*$""")
 
     fun audit(
         shots: List<StoryboardShot>,
@@ -808,7 +824,94 @@ object WebtoonRhythmAuditor {
             }
         }
 
-        return WebtoonRhythmAuditReport(ordered.size, issues)
+        // 6. Silent breathing panel ratio & long dialogue-packed streaks
+        val silentShotCount = ordered.count { it.dialogue.isBlank() && it.narration.isBlank() }
+        val silentShotRatio = if (ordered.isEmpty()) 0f else silentShotCount.toFloat() / ordered.size.toFloat()
+        if (ordered.size >= SILENT_AUDIT_MIN_SHOTS && silentShotRatio < MIN_SILENT_RATIO) {
+            val recommended = buildSilentBreathingSuggestions(ordered, settingsByShotId)
+            val firstTarget = recommended.firstOrNull()?.let { c -> ordered.firstOrNull { it.id == c.shotId } } ?: ordered[ordered.size / 2]
+            issues += WebtoonRhythmIssue(
+                kind = WebtoonRhythmIssueKind.MISSING_SILENT_BREATHING,
+                startShotIndex = ordered.first().shotIndex,
+                endShotIndex = ordered.last().shotIndex,
+                firstShotId = firstTarget.id,
+                summary = "静音呼吸格仅 $silentShotCount/${ordered.size}（${(silentShotRatio * 100).toInt()}%），低于顶通推荐 15%",
+                suggestion = "建议将纯旁白/轻叹词反应格精简为无台词静音格，保留 2~3 格眼神与动作停顿"
+            )
+        }
+        var packedStart = 0
+        while (packedStart < ordered.size) {
+            val hasText = ordered[packedStart].dialogue.isNotBlank() || ordered[packedStart].narration.isNotBlank()
+            if (hasText) {
+                var packedEnd = packedStart
+                while (packedEnd + 1 < ordered.size &&
+                    (ordered[packedEnd + 1].dialogue.isNotBlank() || ordered[packedEnd + 1].narration.isNotBlank())
+                ) {
+                    packedEnd++
+                }
+                val len = packedEnd - packedStart + 1
+                if (len >= DIALOGUE_PACKED_THRESHOLD) {
+                    val first = ordered[packedStart]
+                    val last = ordered[packedEnd]
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.DIALOGUE_PACKED_STREAK,
+                        startShotIndex = first.shotIndex,
+                        endShotIndex = last.shotIndex,
+                        firstShotId = first.id,
+                        summary = "镜 #${first.shotIndex}–#${last.shotIndex} 连续 $len 格均塞满台词或旁白，缺少静音停顿",
+                        suggestion = "建议在中间特写格一键静默化精简，用拉长留白带出情绪呼吸"
+                    )
+                }
+                packedStart = packedEnd + 1
+            } else {
+                packedStart++
+            }
+        }
+
+        return WebtoonRhythmAuditReport(ordered.size, issues, silentShotCount, silentShotRatio)
+    }
+
+    /**
+     * 安全筛选适合转为「静音呼吸格」的候选镜头：
+     * 优先纯旁白格与短语气词特写反应格，绝不自动清空长段核心对白。
+     */
+    fun buildSilentBreathingSuggestions(
+        shots: List<StoryboardShot>,
+        settingsByShotId: Map<String, ShotImageSettings>
+    ): List<SilentBreathingCandidate> {
+        val ordered = shots.sortedBy { it.shotIndex }
+        val candidates = mutableListOf<SilentBreathingCandidate>()
+        for (shot in ordered) {
+            val dlg = shot.dialogue.trim()
+            val nar = shot.narration.trim()
+            if (dlg.isEmpty() && nar.isEmpty()) continue
+            val s = settingsByShotId[shot.id] ?: ShotImageSettings()
+            val isReactionShot = shot.scale == ShotScale.ECU ||
+                shot.scale == ShotScale.CU ||
+                s.cameraAngle == ShotCameraAngle.DETAIL_INSERT ||
+                s.panelRhythm == WebtoonPanelRhythm.LONG_EMOTION
+            when {
+                dlg.isEmpty() && nar.isNotEmpty() && nar.length <= 28 -> {
+                    candidates += SilentBreathingCandidate(
+                        shotId = shot.id,
+                        shotIndex = shot.shotIndex,
+                        reason = if (isReactionShot) "特写纯旁白格可转画面静音停顿" else "短旁白过场可转视觉留白",
+                        clearDialogue = false,
+                        clearNarration = true
+                    )
+                }
+                isReactionShot && dlg.isNotEmpty() && FILLER_INTERJECTION_REGEX.matches(dlg) -> {
+                    candidates += SilentBreathingCandidate(
+                        shotId = shot.id,
+                        shotIndex = shot.shotIndex,
+                        reason = "短叹词反应格可改纯拟声/静音眼神格",
+                        clearDialogue = true,
+                        clearNarration = nar.isNotEmpty() && nar.length <= 24
+                    )
+                }
+            }
+        }
+        return candidates
     }
 
     /**

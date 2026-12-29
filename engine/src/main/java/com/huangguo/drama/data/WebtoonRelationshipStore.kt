@@ -1,5 +1,8 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.domain.model.ChapterContinuityEvents
+import com.huangguo.drama.domain.model.ContinuityV2Category
+import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -52,13 +55,35 @@ data class WebtoonRelationshipCard(
 )
 
 /**
- * 项目级顶通创作偏好的轻量持久化快照（关系状态卡 + 整场张力阶梯预设），零 Room 迁移。
+ * 话末自动提炼的跨章关系卡更新提案，需经作者点击采纳后写回正式关系卡。
+ */
+@Serializable
+data class RelationshipUpdateProposal(
+    val id: String = "rprop_${UUID.randomUUID().toString().take(8)}",
+    val projectId: String,
+    val sourceEpisodeNumber: Int,
+    val characterAId: String = "",
+    val characterAName: String,
+    val characterBId: String = "",
+    val characterBName: String,
+    val suggestedStage: RelationshipIntimacyStage? = null,
+    val suggestedPowerDynamic: RelationshipPowerDynamic? = null,
+    val suggestedAddressAToB: String = "",
+    val suggestedAddressBToA: String = "",
+    val reason: String,
+    val evidenceQuote: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * 项目级顶通创作偏好的轻量持久化快照（关系状态卡 + 整场张力阶梯预设 + 待审更新提案），零 Room 迁移。
  */
 @Serializable
 data class ProjectWebtoonScriptState(
     val projectId: String,
     val tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
-    val relationships: List<WebtoonRelationshipCard> = emptyList()
+    val relationships: List<WebtoonRelationshipCard> = emptyList(),
+    val pendingProposals: List<RelationshipUpdateProposal> = emptyList()
 )
 
 private val relationshipJson = Json {
@@ -166,4 +191,178 @@ suspend fun DramaRepository.deleteWebtoonRelationshipCard(
     val nextList = current.relationships.filterNot { it.id == cardId }
     writeProjectWebtoonScriptState(file, current.copy(relationships = nextList))
     nextList
+}
+
+suspend fun DramaRepository.appendRelationshipUpdateProposals(
+    projectId: String,
+    proposals: List<RelationshipUpdateProposal>
+): List<RelationshipUpdateProposal> = withContext(Dispatchers.IO) {
+    if (proposals.isEmpty()) return@withContext getProjectWebtoonScriptState(projectId).pendingProposals
+    val file = relationshipStateFile(projectId)
+    val current = readProjectWebtoonScriptState(file, projectId)
+    val existingKeys = current.pendingProposals.map { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" }.toSet()
+    val fresh = proposals.filter { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" !in existingKeys }
+    val merged = (fresh + current.pendingProposals).take(16)
+    writeProjectWebtoonScriptState(file, current.copy(pendingProposals = merged))
+    merged
+}
+
+suspend fun DramaRepository.acceptRelationshipProposal(
+    projectId: String,
+    proposalId: String
+): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
+    val file = relationshipStateFile(projectId)
+    val current = readProjectWebtoonScriptState(file, projectId)
+    val proposal = current.pendingProposals.firstOrNull { it.id == proposalId } ?: return@withContext current
+    val matchIdx = current.relationships.indexOfFirst { card ->
+        (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
+            (card.characterAName.equals(proposal.characterBName, true) && card.characterBName.equals(proposal.characterAName, true))
+    }
+    val updatedCards = if (matchIdx >= 0) {
+        val old = current.relationships[matchIdx]
+        val swapped = !old.characterAName.equals(proposal.characterAName, true)
+        val merged = old.copy(
+            intimacyStage = proposal.suggestedStage ?: old.intimacyStage,
+            powerDynamic = proposal.suggestedPowerDynamic ?: old.powerDynamic,
+            addressAToB = (if (swapped) proposal.suggestedAddressBToA else proposal.suggestedAddressAToB).ifBlank { old.addressAToB },
+            addressBToA = (if (swapped) proposal.suggestedAddressAToB else proposal.suggestedAddressBToA).ifBlank { old.addressBToA },
+            crossedBoundariesNote = listOf(old.crossedBoundariesNote.trim(), "第${proposal.sourceEpisodeNumber}话：${proposal.reason}")
+                .filter { it.isNotBlank() }.distinct().joinToString("；").take(160),
+            updatedAt = System.currentTimeMillis()
+        )
+        current.relationships.toMutableList().apply { set(matchIdx, merged) }
+    } else {
+        listOf(
+            WebtoonRelationshipCard(
+                projectId = projectId,
+                characterAId = proposal.characterAId,
+                characterAName = proposal.characterAName,
+                characterBId = proposal.characterBId,
+                characterBName = proposal.characterBName,
+                intimacyStage = proposal.suggestedStage ?: RelationshipIntimacyStage.AMBIGUOUS_HEAT,
+                powerDynamic = proposal.suggestedPowerDynamic ?: RelationshipPowerDynamic.EQUAL,
+                addressAToB = proposal.suggestedAddressAToB,
+                addressBToA = proposal.suggestedAddressBToA,
+                crossedBoundariesNote = "第${proposal.sourceEpisodeNumber}话：${proposal.reason}"
+            )
+        ) + current.relationships
+    }.take(MAX_RELATIONSHIP_CARDS)
+    val nextState = current.copy(
+        relationships = updatedCards,
+        pendingProposals = current.pendingProposals.filterNot { it.id == proposalId }
+    )
+    writeProjectWebtoonScriptState(file, nextState)
+    nextState
+}
+
+suspend fun DramaRepository.dismissRelationshipProposal(
+    projectId: String,
+    proposalId: String
+): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
+    val file = relationshipStateFile(projectId)
+    val current = readProjectWebtoonScriptState(file, projectId)
+    val nextState = current.copy(pendingProposals = current.pendingProposals.filterNot { it.id == proposalId })
+    writeProjectWebtoonScriptState(file, nextState)
+    nextState
+}
+
+/**
+ * 话末跨章关系卡更新提案提炼器（纯 Kotlin）：
+ * 根据本章 `continuityDelta` 称呼变更与亲密越界对白/画面线索，生成待确认更新建议。
+ */
+object WebtoonRelationshipProposalEngine {
+    private val FORMAL_SUFFIX = Regex("(?:总|先生|小姐|老师|教授|经理|老板|大人|前辈|师兄|师姐|殿下|少爷|夫人)$")
+    private val INTIMATE_PREFIX = Regex("^(?:阿|小)")
+    private val BOUNDARY_CROSS_REGEX = Regex("吻|亲吻|拥吻|抱紧|相拥|同床|留下来|别走|表白|喜欢你|爱你|越界|喘息|滚烫")
+
+    fun extractProposals(
+        projectId: String,
+        episodeNumber: Int,
+        existingCards: List<WebtoonRelationshipCard>,
+        chapterEvents: ChapterContinuityEvents?,
+        shots: List<StoryboardShot>,
+        characterNameById: Map<String, String> = emptyMap()
+    ): List<RelationshipUpdateProposal> {
+        val proposals = mutableListOf<RelationshipUpdateProposal>()
+
+        // 1) 从本章 RELATIONSHIP_ADDRESS 事件提炼称呼滑动与阶段升级建议
+        val addrEvents = chapterEvents?.events.orEmpty()
+            .filter { it.category == ContinuityV2Category.RELATIONSHIP_ADDRESS && it.visualTag.isNotBlank() && it.slotSuffix.isNotBlank() }
+        for (ev in addrEvents) {
+            val speakerName = ev.subjectName.ifBlank { characterNameById[ev.subjectId].orEmpty() }.trim()
+            val targetName = characterNameById[ev.slotSuffix]?.trim().orEmpty().ifBlank { ev.slotSuffix.trim() }
+            if (speakerName.isEmpty() || targetName.isEmpty() || speakerName == targetName) continue
+            val newAddr = ev.visualTag.trim()
+            val card = existingCards.firstOrNull {
+                (it.characterAName.equals(speakerName, true) && it.characterBName.equals(targetName, true)) ||
+                    (it.characterAName.equals(targetName, true) && it.characterBName.equals(speakerName, true))
+            }
+            val swapped = card != null && !card.characterAName.equals(speakerName, true)
+            val prevAddr = if (card == null) "" else if (swapped) card.addressBToA else card.addressAToB
+            if (prevAddr.equals(newAddr, ignoreCase = true)) continue
+            val becameIntimate = (prevAddr.isNotBlank() && FORMAL_SUFFIX.containsMatchIn(prevAddr) && !FORMAL_SUFFIX.containsMatchIn(newAddr)) ||
+                INTIMATE_PREFIX.containsMatchIn(newAddr)
+            val suggestedStage = when {
+                card == null && becameIntimate -> RelationshipIntimacyStage.AMBIGUOUS_HEAT
+                card != null && becameIntimate && card.intimacyStage.ordinal < RelationshipIntimacyStage.BOUNDARY_CROSSED.ordinal ->
+                    RelationshipIntimacyStage.BOUNDARY_CROSSED
+                else -> null
+            }
+            val reason = when {
+                prevAddr.isNotBlank() && suggestedStage != null ->
+                    "称呼由「$prevAddr」滑向「$newAddr」，建议升级为「${suggestedStage.label}」"
+                prevAddr.isNotBlank() ->
+                    "称呼由「$prevAddr」变更为「$newAddr」"
+                suggestedStage != null ->
+                    "出现亲密称呼「$newAddr」，建议建立/升级关系为「${suggestedStage.label}」"
+                else ->
+                    "新增互称「$newAddr」"
+            }
+            proposals += RelationshipUpdateProposal(
+                projectId = projectId,
+                sourceEpisodeNumber = episodeNumber,
+                characterAId = if (swapped) card?.characterAId.orEmpty() else ev.subjectId,
+                characterAName = if (swapped) card!!.characterAName else speakerName,
+                characterBId = if (swapped) ev.subjectId else ev.slotSuffix,
+                characterBName = if (swapped) card!!.characterBName else targetName,
+                suggestedStage = suggestedStage,
+                suggestedAddressAToB = if (swapped) "" else newAddr,
+                suggestedAddressBToA = if (swapped) newAddr else "",
+                reason = reason,
+                evidenceQuote = ev.evidenceQuote.take(80)
+            )
+        }
+
+        // 2) 从本章双人同框镜头提炼亲密越界阶段升级建议
+        for (card in existingCards) {
+            if (card.intimacyStage.ordinal >= RelationshipIntimacyStage.BOUNDARY_CROSSED.ordinal) continue
+            val alreadyProposed = proposals.any {
+                (it.characterAName.equals(card.characterAName, true) && it.characterBName.equals(card.characterBName, true)) &&
+                    it.suggestedStage != null
+            }
+            if (alreadyProposed) continue
+            val hitShot = shots.firstOrNull { shot ->
+                val names = shot.characterIds.mapNotNull { characterNameById[it] }
+                val hasBoth = (card.characterAId.isNotBlank() && card.characterBId.isNotBlank() &&
+                    card.characterAId in shot.characterIds && card.characterBId in shot.characterIds) ||
+                    (names.any { it.equals(card.characterAName, true) } && names.any { it.equals(card.characterBName, true) })
+                hasBoth && BOUNDARY_CROSS_REGEX.containsMatchIn("${shot.visualPrompt} ${shot.dialogue}")
+            }
+            if (hitShot != null) {
+                val cue = BOUNDARY_CROSS_REGEX.find("${hitShot.visualPrompt} ${hitShot.dialogue}")?.value.orEmpty()
+                proposals += RelationshipUpdateProposal(
+                    projectId = projectId,
+                    sourceEpisodeNumber = episodeNumber,
+                    characterAId = card.characterAId,
+                    characterAName = card.characterAName,
+                    characterBId = card.characterBId,
+                    characterBName = card.characterBName,
+                    suggestedStage = RelationshipIntimacyStage.BOUNDARY_CROSSED,
+                    reason = "第${hitShot.shotIndex}镜出现「$cue」等越界互动，建议升级为「越界亲密」",
+                    evidenceQuote = hitShot.dialogue.ifBlank { hitShot.visualPrompt }.take(80)
+                )
+            }
+        }
+        return proposals.distinctBy { "${it.characterAName}|${it.characterBName}|${it.suggestedStage}|${it.suggestedAddressAToB}|${it.suggestedAddressBToA}" }.take(8)
+    }
 }

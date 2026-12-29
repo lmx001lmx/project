@@ -1,7 +1,11 @@
 package com.huangguo.drama.ui.workbench
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.Offset
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -583,18 +587,23 @@ internal fun StoryboardWebtoonPreviewPanel(
         loadSummary?.invoke(shot)?.onSuccess { summary = it }
     }
     val rhythm = summary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
+    val gutterTransition = summary?.gutterTransition ?: WebtoonGutterTransition.DEFAULT
+    val gutterHeightMultiplier = summary?.gutterHeightMultiplier ?: 1.0f
+    val compositeLayout = summary?.compositeLayout ?: WebtoonCompositeLayout.NONE
     val angle = summary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
     val bubbleStyle = summary?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD
     val bubblePlacement = summary?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
     val sfxText = summary?.sfxText.orEmpty().trim()
     val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
     val horizontalPad = if (rhythm.fullBleed) 0.dp else 6.dp
-    val bottomBreathingGap = when (rhythm) {
-        WebtoonPanelRhythm.COMPACT_BEAT -> 10.dp
-        WebtoonPanelRhythm.STANDARD -> 22.dp
-        WebtoonPanelRhythm.LONG_EMOTION -> 56.dp
-        WebtoonPanelRhythm.FULL_BLEED_HERO -> 36.dp
+    val baseGapDp = when (rhythm) {
+        WebtoonPanelRhythm.COMPACT_BEAT -> 10f
+        WebtoonPanelRhythm.STANDARD -> 22f
+        WebtoonPanelRhythm.LONG_EMOTION -> 56f
+        WebtoonPanelRhythm.FULL_BLEED_HERO -> 36f
     }
+    val effectiveScale = (gutterTransition.heightMultiplier * gutterHeightMultiplier).coerceIn(0.35f, 3.6f)
+    val bottomBreathingGap = (baseGapDp * effectiveScale).dp
     val aspect = when (rhythm) {
         WebtoonPanelRhythm.COMPACT_BEAT -> 0.88f
         WebtoonPanelRhythm.STANDARD -> 0.68f
@@ -652,11 +661,32 @@ internal fun StoryboardWebtoonPreviewPanel(
                 }
             }
 
-            // Subtle top-left badge showing shot index + rhythm/angle
+            // Subtle top-left badge showing shot index + rhythm/angle/layout
             val metaText = buildString {
                 append("#${shot.shotIndex}")
                 if (angle != ShotCameraAngle.EYE_LEVEL) append(" · ${angle.label}")
                 if (rhythm != WebtoonPanelRhythm.STANDARD) append(" · ${rhythm.shortBadge}")
+                if (compositeLayout != WebtoonCompositeLayout.NONE) append(" · ${compositeLayout.shortBadge}")
+            }
+            if (compositeLayout == WebtoonCompositeLayout.SPLIT_VERTICAL_LR || compositeLayout == WebtoonCompositeLayout.DIAGONAL_SPLIT_LR) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (compositeLayout == WebtoonCompositeLayout.SPLIT_VERTICAL_LR) {
+                        val x = size.width * 0.5f
+                        drawLine(Color.White.copy(alpha = 0.85f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 4f)
+                    } else {
+                        drawLine(Color.White.copy(alpha = 0.85f), Offset(size.width * 0.58f, 0f), Offset(size.width * 0.42f, size.height), strokeWidth = 4f)
+                    }
+                }
+            } else if (compositeLayout == WebtoonCompositeLayout.INSET_BOTTOM_RIGHT || compositeLayout == WebtoonCompositeLayout.INSET_BOTTOM_LEFT) {
+                Box(
+                    modifier = Modifier
+                        .align(if (compositeLayout == WebtoonCompositeLayout.INSET_BOTTOM_RIGHT) Alignment.BottomEnd else Alignment.BottomStart)
+                        .padding(10.dp)
+                        .fillMaxWidth(0.32f)
+                        .aspectRatio(1.1f)
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .border(2.dp, Color.White.copy(alpha = 0.9f))
+                )
             }
             Text(
                 text = metaText,
@@ -925,7 +955,23 @@ internal fun StoryboardWebtoonPreviewPanel(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(bottomBreathingGap))
+        if (gutterTransition.isDarkOrMist) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(bottomBreathingGap)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(gutterTransition.topColorHex),
+                                Color(gutterTransition.bottomColorHex)
+                            )
+                        )
+                    )
+            )
+        } else {
+            Spacer(modifier = Modifier.height(bottomBreathingGap))
+        }
     }
 }
 

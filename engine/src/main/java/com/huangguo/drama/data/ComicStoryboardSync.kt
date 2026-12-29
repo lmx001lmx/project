@@ -3,6 +3,8 @@ package com.huangguo.drama.data
 import com.huangguo.drama.comic.*
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -246,9 +248,13 @@ data class ComicShotReport(
         sfxRotationOverride: Float? = null,
         sfxFontScale: Float = 1.0f,
         primaryBubbleFontScale: Float = 1.0f,
-        primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
+        primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO,
+        gutterTransition: WebtoonGutterTransition? = null,
+        gutterHeightMultiplier: Float = 1.0f,
+        compositeLayout: WebtoonCompositeLayout? = null,
+        secondaryImagePath: String = ""
     ): ComicPanel {
-        val draft = when (field) {
+        val basePanel = when (field) {
             SyncField.CAST -> {
                 val values = cast(shot)
                 check(ids(values) == shot.characterIds.distinct()) { "无法唯一解析角色" }
@@ -271,6 +277,16 @@ data class ComicShotReport(
                 )
             )
         }
+        val draft = basePanel.copy(
+            gutterTransition = gutterTransition ?: basePanel.gutterTransition,
+            gutterHeightMultiplier = if (kotlin.math.abs(gutterHeightMultiplier - 1.0f) > 0.01f) {
+                gutterHeightMultiplier
+            } else {
+                basePanel.gutterHeightMultiplier
+            },
+            compositeLayout = compositeLayout ?: basePanel.compositeLayout,
+            secondaryImagePath = secondaryImagePath.ifBlank { basePanel.secondaryImagePath }
+        )
         return panel.mergeEditorDraft(panel, draft)
     }
 
@@ -347,7 +363,11 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                         sfxRotationOverride = shotSettings?.sfxRotationOverride,
                         sfxFontScale = shotSettings?.sfxFontScale ?: 1.0f,
                         primaryBubbleFontScale = shotSettings?.primaryBubbleFontScale ?: 1.0f,
-                        primaryBubbleTailDirection = shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO
+                        primaryBubbleTailDirection = shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO,
+                        gutterTransition = shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT },
+                        gutterHeightMultiplier = shotSettings?.gutterHeightMultiplier ?: 1.0f,
+                        compositeLayout = shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE },
+                        secondaryImagePath = shotSettings?.secondaryImagePath.orEmpty()
                     )
                 )
             }

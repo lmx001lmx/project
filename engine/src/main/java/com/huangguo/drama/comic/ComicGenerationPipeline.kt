@@ -11,6 +11,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
+import com.huangguo.drama.data.enrichWebtoonPanelsFromShotSettings
 import com.huangguo.drama.data.readWebtoonLayoutHintsForChapter
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
@@ -1736,6 +1737,11 @@ class ComicGenerationPipeline(
             val (rhythmGutterScales, fullBleedPanels) = budgetRepository?.let { repo ->
                 runCatching { repo.readWebtoonLayoutHintsForChapter(chapter) }.getOrNull()
             } ?: (emptyMap<Int, Float>() to emptySet<Int>())
+            val enrichedChapter = if (chapter.format == ComicFormat.WEBTOON_STRIP) {
+                budgetRepository?.let { repo ->
+                    runCatching { repo.enrichWebtoonPanelsFromShotSettings(chapter) }.getOrNull()
+                } ?: chapter
+            } else chapter
             withComicCancellation {
                 fun render(source: ComicChapter, cover: Boolean): List<File> = when (source.format) {
                     ComicFormat.WEBTOON_STRIP -> pageRenderer.renderWebtoonStrips(source, dir,
@@ -1756,10 +1762,10 @@ class ComicGenerationPipeline(
                             compressionFormat = renderOptions.compressionFormat, compressionQuality = renderOptions.compressionQuality)
                     }
                 }
-                val images = render(chapter, renderOptions.includeCoverPage)
+                val images = render(enrichedChapter, renderOptions.includeCoverPage)
                 val alternate = if (includeAlternateLayout) {
                     val format = if (chapter.format.isPaged) ComicFormat.WEBTOON_STRIP else ComicFormat.MANGA_PAGE
-                    render(chapter.copy(format = format, pages = emptyList()), false).also {
+                    render(enrichedChapter.copy(format = format, pages = emptyList()), false).also {
                         check(it.isNotEmpty()) { "未能生成另一版式的图片" }
                     }
                 } else emptyList()

@@ -8,6 +8,8 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.IMAGE_LIMIT
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -60,7 +62,13 @@ data class ShotImageSummary(
     val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
     val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
     val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
-    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
+    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE,
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
+    val gutterHeightMultiplier: Float = 1.0f,
+    val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+    val insetFocusPrompt: String = "",
+    val secondaryImagePath: String = "",
+    val sceneAnchorOverride: String = ""
 )
 
 /**
@@ -113,7 +121,13 @@ data class ShotImageSettings(
     val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
     val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
     val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
-    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
+    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE,
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
+    val gutterHeightMultiplier: Float = 1.0f,
+    val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+    val insetFocusPrompt: String = "",
+    val secondaryImagePath: String = "",
+    val sceneAnchorOverride: String = ""
 ) {
     /**
      * 计算本镜最终生图画幅比例：支持跟随项目、显式指定比例，或按条漫格高节奏自动切换。
@@ -387,7 +401,13 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             microExpression = settings.microExpression,
             heightContrast = settings.heightContrast,
             detailInsertFocus = settings.detailInsertFocus,
-            triadLayering = settings.triadLayering
+            triadLayering = settings.triadLayering,
+            gutterTransition = settings.gutterTransition,
+            gutterHeightMultiplier = settings.gutterHeightMultiplier,
+            compositeLayout = settings.compositeLayout,
+            insetFocusPrompt = settings.insetFocusPrompt,
+            secondaryImagePath = settings.secondaryImagePath,
+            sceneAnchorOverride = settings.sceneAnchorOverride
         )
     }
 
@@ -521,6 +541,10 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
             microExpression = hint?.microExpression?.takeIf { it != WebtoonMicroExpression.NONE } ?: inferred.microExpression,
             detailInsertFocus = hint?.detailInsertFocus?.takeIf { it != DetailInsertFocus.NONE } ?: inferred.detailInsertFocus,
             triadLayering = hint?.triadLayering?.takeIf { it != TriadSceneLayering.NONE } ?: inferred.triadLayering,
+            gutterTransition = hint?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT } ?: inferred.gutterTransition,
+            gutterHeightMultiplier = hint?.gutterHeightMultiplier?.takeIf { kotlin.math.abs(it - 1.0f) > 0.01f } ?: inferred.gutterHeightMultiplier,
+            compositeLayout = hint?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } ?: inferred.compositeLayout,
+            insetFocusPrompt = hint?.insetFocusPrompt?.takeIf { it.isNotBlank() } ?: inferred.insetFocusPrompt,
             innerMonologue = hint?.innerMonologue?.takeIf { it.isNotBlank() } ?: inferred.innerMonologue,
             bubbleStyle = hint?.bubbleStyle?.takeIf { it != WebtoonBubbleStyle.STANDARD } ?: inferred.bubbleStyle,
             sfxText = hint?.sfxText?.takeIf { it.isNotBlank() } ?: inferred.sfxText,
@@ -708,6 +732,34 @@ internal suspend fun DramaRepository.readWebtoonLayoutHintsForChapter(
         }
     }
     scales to bleeds
+}
+
+/**
+ * 将关联分镜的格间留白渐变、格距倍率与复合分格排版（画中画/斜切对峙）同步到渲染用 ComicChapter 副本。
+ * 显式在 ComicPanel 上设置的值优先，不破坏旧章节与手动排版。
+ */
+internal suspend fun DramaRepository.enrichWebtoonPanelsFromShotSettings(
+    chapter: ComicChapter
+): ComicChapter = withContext(Dispatchers.IO) {
+    if (chapter.shotLinks.isEmpty()) return@withContext chapter
+    val updatedPanels = chapter.panels.map { panel ->
+        val shotId = chapter.shotLinks[panel.id] ?: return@map panel
+        val shot = dao.getShot(shotId)?.toDomain() ?: return@map panel
+        val settings = runCatching { readShotImageSettings(shot) }.getOrNull() ?: return@map panel
+        panel.copy(
+            gutterTransition = panel.gutterTransition
+                ?: settings.gutterTransition.takeIf { it != WebtoonGutterTransition.DEFAULT },
+            gutterHeightMultiplier = if (kotlin.math.abs(panel.gutterHeightMultiplier - 1.0f) > 0.01f) {
+                panel.gutterHeightMultiplier
+            } else {
+                settings.gutterHeightMultiplier
+            },
+            compositeLayout = panel.compositeLayout
+                ?: settings.compositeLayout.takeIf { it != WebtoonCompositeLayout.NONE },
+            secondaryImagePath = panel.secondaryImagePath.ifBlank { settings.secondaryImagePath }
+        )
+    }
+    chapter.copy(panels = updatedPanels)
 }
 
 

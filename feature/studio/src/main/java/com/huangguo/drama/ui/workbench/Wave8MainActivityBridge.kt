@@ -8,14 +8,22 @@ import com.huangguo.drama.domain.ComicSearchPanel
 import com.huangguo.drama.data.loadComicSearchPanels
 import androidx.compose.runtime.remember
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.DialogueProofreader
 import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.acceptRelationshipProposal
 import com.huangguo.drama.data.applyChapterOpeningContinuityChoice
 import com.huangguo.drama.data.applyShotContinuityOverride
+import com.huangguo.drama.data.applySilentBreathingTrim
 import com.huangguo.drama.data.applySingleShotRewrite
 import com.huangguo.drama.data.deleteWebtoonRelationshipCard
+import com.huangguo.drama.data.dismissRelationshipProposal
 import com.huangguo.drama.data.expandShotToSlowMotionBeats
 import com.huangguo.drama.data.formatRelationshipCardsForPrompt
 import com.huangguo.drama.data.getProjectWebtoonScriptState
+import com.huangguo.drama.data.loadCharacterContinuityProfiles
+import com.huangguo.drama.data.loadSceneSpatialAnchors
+import com.huangguo.drama.data.saveCharacterContinuityProfile
+import com.huangguo.drama.data.saveSceneSpatialAnchor
 import com.huangguo.drama.data.updateProjectTensionArcPreset
 import com.huangguo.drama.data.upsertWebtoonRelationshipCard
 import com.huangguo.drama.data.batchDeleteShots
@@ -187,6 +195,18 @@ fun buildStudioWave8Actions(
         },
         onProofreadDialogue = { projectId, episodeId ->
             withContext(Dispatchers.IO) { runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) } }
+        },
+        loadSceneSpatialAnchors = { projectId ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.loadSceneSpatialAnchors(projectId) } }
+        },
+        onSaveSceneSpatialAnchor = { projectId, anchor ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.saveSceneSpatialAnchor(projectId, anchor).getOrThrow() } }
+        },
+        loadCharacterProfiles = { projectId ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.loadCharacterContinuityProfiles(projectId) } }
+        },
+        onSaveCharacterProfile = { projectId, profile ->
+            withContext(Dispatchers.IO) { runCatchingCancellable { repo.saveCharacterContinuityProfile(projectId, profile).getOrThrow() } }
         }
     ),
     onRepairShotRegion = { shotId, instruction, denoise, maskLocalPath ->
@@ -249,6 +269,18 @@ fun buildStudioWave8Actions(
     },
     onDeleteRelationshipCard = { projectId, cardId ->
         runCatchingCancellable { repo.deleteWebtoonRelationshipCard(projectId, cardId) }
+    },
+    onAcceptRelationshipProposal = { projectId, proposalId ->
+        runCatchingCancellable { repo.acceptRelationshipProposal(projectId, proposalId) }
+    },
+    onDismissRelationshipProposal = { projectId, proposalId ->
+        runCatchingCancellable { repo.dismissRelationshipProposal(projectId, proposalId) }
+    },
+    onRefineShotByPreset = { shotId, preset, maskLocalPath ->
+        withContext(Dispatchers.IO) { repo.refineShotBySemanticPreset(shotId, preset, maskLocalPath) }
+    },
+    onApplySilentBreathingTrim = { episodeId, candidateShotIds ->
+        withContext(Dispatchers.IO) { repo.applySilentBreathingTrim(episodeId, candidateShotIds) }
     },
 )
 
@@ -334,9 +366,24 @@ fun Wave8StudioModalHost(
         val epShots = allShots.filter { it.episodeId == targetShot.episodeId }.sortedBy { it.shotIndex }
         val idx = epShots.indexOfFirst { it.id == targetShot.id }
         val relationshipContextState = remember(project.id, targetShot.id) { mutableStateOf("") }
+        val voiceContextState = remember(project.id, targetShot.id) { mutableStateOf("") }
+        val sceneAnchorState = remember(project.id, targetShot.id) { mutableStateOf("") }
         LaunchedEffect(project.id, targetShot.id) {
             relationshipContextState.value = runCatching {
                 formatRelationshipCardsForPrompt(repo.getProjectWebtoonScriptState(project.id).relationships)
+            }.getOrDefault("")
+            voiceContextState.value = runCatching {
+                val profiles = repo.loadCharacterContinuityProfiles(project.id).associateBy { it.characterId }
+                DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(
+                    characters.filter { it.id in targetShot.characterIds },
+                    profiles
+                )
+            }.getOrDefault("")
+            sceneAnchorState.value = runCatching {
+                repo.loadSceneSpatialAnchors(project.id)
+                    .firstOrNull { it.sceneId == targetShot.sceneId }
+                    ?.formatPromptHint()
+                    .orEmpty()
             }.getOrDefault("")
         }
         val rewriteContext = ShotRewriteContext(
@@ -348,7 +395,9 @@ fun Wave8StudioModalHost(
             currentShot = targetShot,
             nextShot = epShots.getOrNull(idx + 1),
             characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" },
-            relationshipContext = relationshipContextState.value
+            relationshipContext = relationshipContextState.value,
+            characterVoiceContext = voiceContextState.value,
+            sceneAnchorHint = sceneAnchorState.value
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, llmConfig) {

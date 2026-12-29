@@ -552,6 +552,12 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     val memorySummary = PromptCompiler.buildStoryMemorySummary(recentEpisodes)
     val webtoonScriptState = getProjectWebtoonScriptState(projectId)
     val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
+    val voiceBlock = runCatching {
+        if (continuityV2Store.hasSnapshot(projectId)) {
+            val profiles = continuityV2Store.loadSnapshot(projectId).characterProfiles.associateBy { it.characterId }
+            DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(chars, profiles)
+        } else ""
+    }.getOrDefault("")
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val rawResult = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
@@ -571,6 +577,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
                 visualStyle = project.visualStyle,
                 tensionArcPreset = webtoonScriptState.tensionArcPreset,
                 relationshipContext = relationshipBlock,
+                characterVoiceContext = voiceBlock,
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }
@@ -1062,12 +1069,25 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     val chapterText = episode.sourceNovelText
     require(chapterText.isNotBlank()) { "请先保存本章原著正文，再进行忠实拆解" }
 
+    val webtoonScriptState = runCatching { getProjectWebtoonScriptState(project.id) }
+        .getOrDefault(ProjectWebtoonScriptState(projectId = project.id))
+    val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
+    val characterVoiceBlock = runCatching {
+        if (continuityV2Store.hasSnapshot(project.id)) {
+            val profiles = continuityV2Store.loadSnapshot(project.id).characterProfiles.associateBy { it.characterId }
+            DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(existingChars, profiles)
+        } else ""
+    }.getOrDefault("")
+
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val bundle = if (mode == ChapterScriptMode.LOCAL) {
         scriptGenerator.adaptNovelChapterFaithfully(
             com.huangguo.drama.domain.model.LlmModelConfig(apiKey = ""), project,
             episode.episodeNumber, episode.title, chapterText, existingChars, existingScenes,
-            previousSummary, targetShotCount, mode = mode
+            previousSummary, targetShotCount, mode = mode,
+            tensionArcPreset = webtoonScriptState.tensionArcPreset,
+            relationshipContext = relationshipBlock,
+            characterVoiceContext = characterVoiceBlock
         )
     } else withScriptExecutionConfig {
         val llmConfig = resolveLlmConfigForProject(project.id)
@@ -1095,7 +1115,10 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
                 arcContextBlock = arcContextBlock,
                 continuityDirectiveBlock = continuityDirectiveBlock,
-                mode = mode
+                mode = mode,
+                tensionArcPreset = webtoonScriptState.tensionArcPreset,
+                relationshipContext = relationshipBlock,
+                characterVoiceContext = characterVoiceBlock
             ) }
         }
     } ?: return emptyList()
@@ -1328,6 +1351,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             charIdRemap = committedCharRemap,
             sceneIdRemap = committedSceneRemap
         )
+        var committedChapterEvents = parsedDelta?.chapterEvents
         if (parsedDelta != null) {
             continuityV2Store.mutateSnapshot(project.id) { current ->
                 val normalizedChapter = parsedDelta.chapterEvents.copy(
@@ -1372,7 +1396,20 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 candidates = candidates,
                 characters = committedCharacters
             )
+            committedChapterEvents = fallbackEvents
             continuityV2Store.upsertChapterEvents(project.id, fallbackEvents)
+        }
+        // Auto-extract cross-chapter relationship update proposals at chapter end
+        val proposals = WebtoonRelationshipProposalEngine.extractProposals(
+            projectId = project.id,
+            episodeNumber = episode.episodeNumber,
+            existingCards = webtoonScriptState.relationships,
+            chapterEvents = committedChapterEvents,
+            shots = committedShots,
+            characterNameById = committedCharacters.associate { it.id to it.name }
+        )
+        if (proposals.isNotEmpty()) {
+            appendRelationshipUpdateProposals(project.id, proposals)
         }
     } catch (ce: CancellationException) {
         throw ce

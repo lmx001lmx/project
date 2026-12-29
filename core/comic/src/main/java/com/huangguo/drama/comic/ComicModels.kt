@@ -2,6 +2,8 @@ package com.huangguo.drama.comic
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -449,6 +451,10 @@ data class ComicPanel(
     val historyStyles: List<ComicStyleSnapshot?> = emptyList(),
     val lightingKey: ComicLightingKey? = null,
     val accentColorHint: String = "",
+    val gutterTransition: WebtoonGutterTransition? = null,
+    val gutterHeightMultiplier: Float = 1.0f,
+    val compositeLayout: WebtoonCompositeLayout? = null,
+    val secondaryImagePath: String = "",
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {

@@ -142,7 +142,12 @@ data class CharacterContinuityProfile(
     val dominantHand: String = "RIGHT",  // 动作戏武器惯用手（LEFT / RIGHT）
     val signatureVfxColor: String = "",  // 招牌特效/魔力色（可由 CharacterAsset.accentColor 映射）
     val voiceCard: String = "",          // 5~6行语气卡（含第一人称、句长、情绪变化与1~2句禁说台词）
-    val neverSayExamples: List<String> = emptyList()
+    val neverSayExamples: List<String> = emptyList(),
+    val speechFingerprint: String = "",  // 综合说话指纹/腔调约束
+    val selfPronoun: String = "",        // 固定第一人称自称（如 本座/朕/在下/我）
+    val catchphrases: List<String> = emptyList(), // 常用口癖/高频尾音
+    val sentenceStyle: String = "",      // 句式特征（如 冷淡祈使短句/慵懒反问）
+    val voicePresetId: String = ""       // 绑定的 SpeechFingerprintPreset.name
 )
 
 /** 高频场景的多机位参考图预设与银行空镜（对应 SketchUp Scene Tab + Bank Cut） */
@@ -281,6 +286,7 @@ data class ContinuityV2ProjectSnapshot(
     val colorScripts: List<ColorScriptPreset> = emptyList(),
     val characterProfiles: List<CharacterContinuityProfile> = emptyList(),
     val sceneCameraPresets: List<SceneCameraPreset> = emptyList(),
+    val sceneSpatialAnchors: List<SceneSpatialAnchor> = emptyList(),
     val chapters: List<ChapterContinuityEvents> = emptyList(),
     val baselines: List<ArcBaselineCheckpoint> = emptyList(),
     val shotOverrides: List<ShotContinuityOverride> = emptyList(),

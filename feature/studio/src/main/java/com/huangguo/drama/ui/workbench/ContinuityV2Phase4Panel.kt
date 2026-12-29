@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,8 +39,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.DialogueLintSeverity
 import com.huangguo.drama.data.ProofreadDialogueLine
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.ForeshadowingEntry
 import com.huangguo.drama.domain.model.ForeshadowingStatus
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
+import com.huangguo.drama.domain.model.SpeechFingerprintPreset
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.UUID
@@ -280,6 +288,228 @@ internal fun DialogueProofreadDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+/** 场景核心陈设锚点编辑弹窗：锁定左右陈设、桌角道具与主光源，防止中景/特写来回切时背景漂移。 */
+@Composable
+internal fun SceneSpatialAnchorDialog(
+    scenes: List<SceneAsset>,
+    anchors: List<SceneSpatialAnchor>,
+    onSave: (SceneSpatialAnchor) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (scenes.isEmpty()) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("场景陈设锚点", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = { Text("当前项目暂无场景资产，请先创建或拆解生成场景。", fontSize = 12.sp) },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        )
+        return
+    }
+    var selectedSceneId by remember(scenes) { mutableStateOf(scenes.first().id) }
+    val selectedScene = scenes.firstOrNull { it.id == selectedSceneId } ?: scenes.first()
+    val existing = anchors.firstOrNull { it.sceneId == selectedScene.id }
+    var leftProps by remember(selectedScene.id, existing) { mutableStateOf(existing?.leftAnchorProps.orEmpty()) }
+    var rightProps by remember(selectedScene.id, existing) { mutableStateOf(existing?.rightAnchorProps.orEmpty()) }
+    var centerProps by remember(selectedScene.id, existing) { mutableStateOf(existing?.centerOrTableProps.orEmpty()) }
+    var lightSource by remember(selectedScene.id, existing) { mutableStateOf(existing?.fixedLightSource.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("场景核心陈设锚点（防背景漂移）", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "同场景连续 15~30 格时自动注入生图提示词，锁死家具位置与主光方位。",
+                    fontSize = 11.sp,
+                    color = HuangguoColors.TextMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    scenes.forEach { sc ->
+                        val hasAnchor = anchors.any { it.sceneId == sc.id && it.hasContent() }
+                        val label = if (hasAnchor) "${sc.name}✓" else sc.name
+                        ChipButton(label, selectedScene.id == sc.id, true) { selectedSceneId = sc.id }
+                    }
+                }
+                OutlinedTextField(
+                    value = leftProps,
+                    onValueChange = { leftProps = it },
+                    label = { Text("左侧固定陈设（如：床头暖灯、深灰窗帘）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = rightProps,
+                    onValueChange = { rightProps = it },
+                    label = { Text("右侧固定陈设（如：雨夜落地窗、书架）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = centerProps,
+                    onValueChange = { centerProps = it },
+                    label = { Text("中景/桌角道具（如：红酒杯、松开领带）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lightSource,
+                    onValueChange = { lightSource = it },
+                    label = { Text("锁定主光源（如：左侧暖橘台灯侧逆光）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(
+                    SceneSpatialAnchor(
+                        sceneId = selectedScene.id,
+                        sceneName = selectedScene.name,
+                        leftAnchorProps = leftProps.trim(),
+                        rightAnchorProps = rightProps.trim(),
+                        centerOrTableProps = centerProps.trim(),
+                        fixedLightSource = lightSource.trim(),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }) { Text("保存锚点") }
+        }
+    )
+}
+
+/** 角色说话指纹 / 口癖与自称约束编辑弹窗：防连载多话台词趋同产生 AI 腔。 */
+@Composable
+internal fun CharacterVoiceFingerprintDialog(
+    characters: List<CharacterAsset>,
+    profiles: List<CharacterContinuityProfile>,
+    onSave: (CharacterContinuityProfile) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (characters.isEmpty()) return
+    var selectedCharId by remember(characters) { mutableStateOf(characters.first().id) }
+    val selectedChar = characters.firstOrNull { it.id == selectedCharId } ?: characters.first()
+    val existing = profiles.firstOrNull { it.characterId == selectedChar.id }
+    var presetId by remember(selectedChar.id, existing) { mutableStateOf(existing?.voicePresetId.orEmpty()) }
+    var selfPronoun by remember(selectedChar.id, existing) { mutableStateOf(existing?.selfPronoun.orEmpty()) }
+    var sentenceStyle by remember(selectedChar.id, existing) { mutableStateOf(existing?.sentenceStyle.orEmpty()) }
+    var speechFingerprint by remember(selectedChar.id, existing) { mutableStateOf(existing?.speechFingerprint.orEmpty()) }
+    var catchphrasesText by remember(selectedChar.id, existing) { mutableStateOf(existing?.catchphrases?.joinToString("、").orEmpty()) }
+    var neverSayText by remember(selectedChar.id, existing) { mutableStateOf(existing?.neverSayExamples?.joinToString("、").orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("角色说话指纹 & 口癖约束", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "拆新章、单镜改写与纯台词校对自动生效，锁定角色专属语感并检测自称串味。",
+                    fontSize = 11.sp,
+                    color = HuangguoColors.TextMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    characters.forEach { ch ->
+                        val configured = profiles.any {
+                            it.characterId == ch.id && (it.speechFingerprint.isNotBlank() || it.selfPronoun.isNotBlank() || it.catchphrases.isNotEmpty())
+                        }
+                        ChipButton(if (configured) "${ch.name}✓" else ch.name, selectedChar.id == ch.id, true) {
+                            selectedCharId = ch.id
+                        }
+                    }
+                }
+                Text("一键填入预设模板", fontSize = 11.sp, color = HuangguoColors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SpeechFingerprintPreset.entries.forEach { preset ->
+                        ChipButton(preset.label, presetId == preset.name, true) {
+                            presetId = preset.name
+                            selfPronoun = preset.selfPronoun
+                            sentenceStyle = preset.sentenceStyle
+                            speechFingerprint = preset.voiceCard
+                            catchphrasesText = preset.catchphrases.joinToString("、")
+                            neverSayText = preset.neverSayExamples.joinToString("、")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = selfPronoun,
+                    onValueChange = { selfPronoun = it },
+                    label = { Text("固定自称（如：我 / 本座 / 在下）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sentenceStyle,
+                    onValueChange = { sentenceStyle = it },
+                    label = { Text("句式节奏（如：冷淡祈使短句、敬语反差）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = speechFingerprint,
+                    onValueChange = { speechFingerprint = it },
+                    label = { Text("语言风格锚点（语气卡核心描述）", fontSize = 11.sp) },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = catchphrasesText,
+                    onValueChange = { catchphrasesText = it },
+                    label = { Text("高频口癖（顿号/逗号分隔）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = neverSayText,
+                    onValueChange = { neverSayText = it },
+                    label = { Text("禁说词/OOC 词（顿号/逗号分隔）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            val splitter = Regex("[,，、;；/]+")
+            TextButton(onClick = {
+                val base = existing ?: CharacterContinuityProfile(characterId = selectedChar.id)
+                onSave(
+                    base.copy(
+                        voicePresetId = presetId,
+                        selfPronoun = selfPronoun.trim(),
+                        sentenceStyle = sentenceStyle.trim(),
+                        speechFingerprint = speechFingerprint.trim(),
+                        catchphrases = catchphrasesText.split(splitter).map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                        neverSayExamples = neverSayText.split(splitter).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    )
+                )
+            }) { Text("保存说话指纹") }
         }
     )
 }

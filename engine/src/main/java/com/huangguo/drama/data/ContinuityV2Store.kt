@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.ContinuityV2ProjectSnapshot
 import com.huangguo.drama.domain.model.ForeshadowingEntry
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.domain.model.ShotContinuityOverride
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -267,6 +268,31 @@ class ContinuityV2Store(private val baseDir: File) {
             .sortedBy { it.characterId }
         val updated = current.copy(
             characterProfiles = sortedProfiles,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        writeSnapshotAtomicallyLocked(file, updated)
+    }
+
+    fun upsertSceneSpatialAnchor(projectId: String, anchor: SceneSpatialAnchor) = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        val normalizedSceneId = anchor.sceneId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        require(normalizedSceneId.isNotEmpty()) { "sceneId 不能为空" }
+        val file = storeFileFor(normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId)
+        val cleanAnchor = anchor.copy(
+            sceneId = normalizedSceneId,
+            sceneName = anchor.sceneName.trim(),
+            leftAnchorProps = anchor.leftAnchorProps.trim(),
+            rightAnchorProps = anchor.rightAnchorProps.trim(),
+            centerOrTableProps = anchor.centerOrTableProps.trim(),
+            fixedLightSource = anchor.fixedLightSource.trim(),
+            updatedAtMs = if (anchor.updatedAtMs > 0L) anchor.updatedAtMs else System.currentTimeMillis()
+        )
+        val sortedAnchors = (current.sceneSpatialAnchors.filterNot { it.sceneId == normalizedSceneId } + cleanAnchor)
+            .sortedBy { it.sceneId }
+        val updated = current.copy(
+            sceneSpatialAnchors = sortedAnchors,
             updatedAtMs = System.currentTimeMillis()
         )
         writeSnapshotAtomicallyLocked(file, updated)

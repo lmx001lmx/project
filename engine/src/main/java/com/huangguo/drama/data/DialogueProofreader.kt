@@ -39,8 +39,41 @@ data class ProofreadDialogueLine(
 object DialogueProofreader {
 
     private val SPEAKER_PREFIX_REGEX = Regex("""^([^：:“‘「『"\s]{1,16})[：:]\s*(.+)$""")
+    private val QUOTED_SEGMENT_REGEX = Regex("""[“「『"][^”」』"]*[”」』"]""")
+    private val CASUAL_SELF_PRONOUN_REGEX = Regex("""(?<![自忘超无])我""")
 
     const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 28
+
+    /**
+     * 将角色说话指纹（自称、句式、语气卡、口癖、禁说词）格式化为编剧与改写 Prompt 强约束块。
+     */
+    fun formatCharacterVoiceFingerprintsForPrompt(
+        characters: List<CharacterAsset>,
+        profiles: Map<String, CharacterContinuityProfile>
+    ): String {
+        if (characters.isEmpty() || profiles.isEmpty()) return ""
+        val lines = buildList {
+            for (ch in characters) {
+                val p = profiles[ch.id] ?: profiles[ch.id.trim()] ?: continue
+                val selfP = p.selfPronoun.trim()
+                val style = p.sentenceStyle.trim()
+                val fp = p.speechFingerprint.trim()
+                val catches = p.catchphrases.map { it.trim() }.filter { it.isNotEmpty() }
+                val nevers = p.neverSayExamples.map { it.trim() }.filter { it.isNotEmpty() }
+                if (selfP.isEmpty() && style.isEmpty() && fp.isEmpty() && catches.isEmpty() && nevers.isEmpty()) continue
+                val parts = buildList {
+                    if (selfP.isNotEmpty()) add("自称「$selfP」")
+                    if (style.isNotEmpty()) add("句式：$style")
+                    if (fp.isNotEmpty()) add("语气：$fp")
+                    if (catches.isNotEmpty()) add("口癖：${catches.joinToString("/")}")
+                    if (nevers.isNotEmpty()) add("禁说：${nevers.joinToString("/")}")
+                }
+                add("- ${ch.name.trim()}：${parts.joinToString("｜")}")
+            }
+        }
+        if (lines.isEmpty()) return ""
+        return "【角色说话指纹与口癖约束（严禁千人一面 AI 腔）】\n${lines.joinToString("\n")}"
+    }
 
     fun proofreadChapter(
         episode: Episode,
@@ -97,6 +130,24 @@ object DialogueProofreader {
                                 kind = "VOICE_CARD_VIOLATION",
                                 message = "命中「$speakerName」语气卡禁说词：$token",
                                 severity = DialogueLintSeverity.ERROR
+                            )
+                        }
+                    }
+                    // 1b) 自称漂移校验（例如古风设定锁定“本座/在下/朕”，却冒出现代口语“我”）
+                    val expectedPronoun = profile.selfPronoun.trim()
+                    if (expectedPronoun.isNotEmpty() && expectedPronoun != "我") {
+                        val unquoted = QUOTED_SEGMENT_REGEX.replace(speechText, "")
+                        if (CASUAL_SELF_PRONOUN_REGEX.containsMatchIn(unquoted) && !unquoted.contains(expectedPronoun)) {
+                            issues += DialogueLintIssue(
+                                episodeId = episode.id,
+                                episodeNumber = episode.episodeNumber,
+                                shotIndex = shot.shotIndex,
+                                speakerId = speakerId,
+                                speakerName = speakerName,
+                                dialogueLine = speechText,
+                                kind = "VOICE_PRONOUN_DRIFT",
+                                message = "「$speakerName」设定自称为「$expectedPronoun」，本句出现「我」疑似人设串味",
+                                severity = DialogueLintSeverity.WARNING
                             )
                         }
                     }

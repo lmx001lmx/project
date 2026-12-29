@@ -20,9 +20,12 @@ import com.huangguo.drama.data.WebtoonRelationshipCard
 import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
+import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.ForeshadowingEntry
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.domain.model.ShotContinuityOverride
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset
 
 data class ContinuityV2UiActions(
     val revision: Int = 0,
@@ -33,7 +36,11 @@ data class ContinuityV2UiActions(
     val onSolidifyBaseline: suspend (projectId: String, episodeId: String, String) -> Result<ArcBaselineCheckpoint>,
     val loadForeshadowings: (suspend (projectId: String) -> Result<List<ForeshadowingEntry>>)? = null,
     val onSaveForeshadowing: (suspend (projectId: String, ForeshadowingEntry) -> Result<List<ForeshadowingEntry>>)? = null,
-    val onProofreadDialogue: (suspend (projectId: String, episodeId: String) -> Result<List<ProofreadDialogueLine>>)? = null
+    val onProofreadDialogue: (suspend (projectId: String, episodeId: String) -> Result<List<ProofreadDialogueLine>>)? = null,
+    val loadSceneSpatialAnchors: (suspend (projectId: String) -> Result<List<SceneSpatialAnchor>>)? = null,
+    val onSaveSceneSpatialAnchor: (suspend (projectId: String, SceneSpatialAnchor) -> Result<List<SceneSpatialAnchor>>)? = null,
+    val loadCharacterProfiles: (suspend (projectId: String) -> Result<List<CharacterContinuityProfile>>)? = null,
+    val onSaveCharacterProfile: (suspend (projectId: String, CharacterContinuityProfile) -> Result<List<CharacterContinuityProfile>>)? = null
 )
 
 data class ShotModelActions(
@@ -89,13 +96,17 @@ data class StudioWave8Actions(
     val onUpdateTensionArcPreset: (suspend (projectId: String, WebtoonTensionArcPreset) -> Result<ProjectWebtoonScriptState>)? = null,
     val onUpsertRelationshipCard: (suspend (projectId: String, WebtoonRelationshipCard) -> Result<List<WebtoonRelationshipCard>>)? = null,
     val onDeleteRelationshipCard: (suspend (projectId: String, cardId: String) -> Result<List<WebtoonRelationshipCard>>)? = null,
+    val onAcceptRelationshipProposal: (suspend (projectId: String, proposalId: String) -> Result<ProjectWebtoonScriptState>)? = null,
+    val onDismissRelationshipProposal: (suspend (projectId: String, proposalId: String) -> Result<ProjectWebtoonScriptState>)? = null,
+    val onRefineShotByPreset: (suspend (shotId: String, preset: WebtoonRepairSemanticPreset, maskLocalPath: String?) -> Result<StoryboardShot>)? = null,
+    val onApplySilentBreathingTrim: (suspend (episodeId: String, candidateShotIds: Collection<String>) -> Result<Int>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || onBatchRefineShotFaces != null || onInsertEmotionBeatAfter != null || onExpandShotToSlowMotion != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || onBatchRefineShotFaces != null || onInsertEmotionBeatAfter != null || onExpandShotToSlowMotion != null || onAcceptRelationshipProposal != null || onDismissRelationshipProposal != null || onRefineShotByPreset != null || onApplySilentBreathingTrim != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

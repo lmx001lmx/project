@@ -28,8 +28,10 @@ import com.huangguo.drama.domain.model.ProjectVisualStandards
 import com.huangguo.drama.domain.model.ResolvedShotContinuity
 import com.huangguo.drama.domain.model.ReviewStatus
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 
 data class CompiledShotPrompt(
     val prompt: String,
@@ -107,7 +109,11 @@ object PromptCompiler {
         microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
         heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
         detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
-        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE,
+        compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+        insetFocusPrompt: String = "",
+        sceneSpatialAnchor: SceneSpatialAnchor? = null,
+        sceneAnchorOverride: String = ""
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -136,7 +142,11 @@ object PromptCompiler {
             microExpression = microExpression,
             heightContrast = heightContrast,
             detailInsertFocus = detailInsertFocus,
-            triadLayering = triadLayering
+            triadLayering = triadLayering,
+            compositeLayout = compositeLayout,
+            insetFocusPrompt = insetFocusPrompt,
+            sceneSpatialAnchor = sceneSpatialAnchor,
+            sceneAnchorOverride = sceneAnchorOverride
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
@@ -424,7 +434,11 @@ object PromptCompiler {
         microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
         heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
         detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
-        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE,
+        compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+        insetFocusPrompt: String = "",
+        sceneSpatialAnchor: SceneSpatialAnchor? = null,
+        sceneAnchorOverride: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -440,6 +454,10 @@ object PromptCompiler {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            if (compositeLayout.promptDirective.isNotBlank()) {
+                val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
+                add("${compositeLayout.promptDirective}$insetExtra")
+            }
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
             if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
             if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
@@ -557,6 +575,13 @@ object PromptCompiler {
                 parts += "场景与光线：${sceneParts.joinToString("，")}"
             }
         }
+        val anchorHintKeyframe = listOfNotNull(
+            sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
+            sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
+        ).joinToString("；")
+        if (anchorHintKeyframe.isNotEmpty()) {
+            parts += anchorHintKeyframe
+        }
 
         if (lightingPreset.positiveDirective.isNotBlank()) {
             parts += "顶通系韩漫光影预设（${lightingPreset.label}）：${lightingPreset.positiveDirective}"
@@ -649,7 +674,11 @@ object PromptCompiler {
         microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
         heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
         detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
-        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE,
+        compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+        insetFocusPrompt: String = "",
+        sceneSpatialAnchor: SceneSpatialAnchor? = null,
+        sceneAnchorOverride: String = ""
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -764,6 +793,13 @@ object PromptCompiler {
             "符合剧情氛围的场景细节与光影"
         }
         sections += "【场景与布光】$sceneContent"
+        val anchorHintDirector = listOfNotNull(
+            sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
+            sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
+        ).joinToString("；")
+        if (anchorHintDirector.isNotEmpty()) {
+            sections += "【场景空间锚点】$anchorHintDirector"
+        }
 
         val angleSuffix = if (cameraAngle != ShotCameraAngle.EYE_LEVEL) "，机位：${cameraAngle.label}" else ""
         val rhythmSuffix = if (panelRhythm != WebtoonPanelRhythm.STANDARD) "，条漫格高：${panelRhythm.label}" else ""
@@ -774,6 +810,10 @@ object PromptCompiler {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            if (compositeLayout.promptDirective.isNotBlank()) {
+                val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
+                add("${compositeLayout.promptDirective}$insetExtra")
+            }
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
             if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
             if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)

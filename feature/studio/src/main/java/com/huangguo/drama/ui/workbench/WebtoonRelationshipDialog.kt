@@ -31,9 +31,11 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectWebtoonScriptState
 import com.huangguo.drama.data.RelationshipIntimacyStage
 import com.huangguo.drama.data.RelationshipPowerDynamic
+import com.huangguo.drama.data.RelationshipUpdateProposal
 import com.huangguo.drama.data.WebtoonRelationshipCard
 import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -54,9 +56,12 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
         mutableStateOf(ProjectWebtoonScriptState(projectId = projectId))
     }
     var showRelDialog by remember(projectId) { mutableStateOf(false) }
+    var showVoiceDialog by remember(projectId) { mutableStateOf(false) }
+    var charProfiles by remember(projectId) { mutableStateOf<List<CharacterContinuityProfile>>(emptyList()) }
 
     LaunchedEffect(projectId) {
         loadState(projectId).onSuccess { scriptState = it }
+        wave8Actions.continuityV2?.loadCharacterProfiles?.invoke(projectId)?.onSuccess { charProfiles = it }
     }
 
     Surface(
@@ -82,12 +87,24 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                TextButton(onClick = { showRelDialog = true }) {
-                    Text(
-                        "关系卡 (${scriptState.relationships.size})",
-                        fontSize = 11.sp,
-                        color = HuangguoColors.MangoGold
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (wave8Actions.continuityV2?.onSaveCharacterProfile != null && characters.isNotEmpty()) {
+                        TextButton(onClick = { showVoiceDialog = true }) {
+                            Text(
+                                "说话指纹",
+                                fontSize = 11.sp,
+                                color = HuangguoColors.TextSecondary
+                            )
+                        }
+                    }
+                    TextButton(onClick = { showRelDialog = true }) {
+                        val badgeSuffix = if (scriptState.pendingProposals.isNotEmpty()) "·待审${scriptState.pendingProposals.size}" else ""
+                        Text(
+                            "关系卡 (${scriptState.relationships.size})$badgeSuffix",
+                            fontSize = 11.sp,
+                            color = HuangguoColors.MangoGold
+                        )
+                    }
                 }
             }
             Row(
@@ -124,7 +141,34 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fontSize = 11.sp
                 )
             }
+            if (scriptState.pendingProposals.isNotEmpty()) {
+                Text(
+                    "话末新提炼 ${scriptState.pendingProposals.size} 条关系更新建议，点右上角「关系卡」审阅采纳。",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp
+                )
+            }
         }
+    }
+
+    val saveVoiceProfile = wave8Actions.continuityV2?.onSaveCharacterProfile
+    if (showVoiceDialog && saveVoiceProfile != null) {
+        CharacterVoiceFingerprintDialog(
+            characters = characters,
+            profiles = charProfiles,
+            onSave = { profile ->
+                scope.launch {
+                    saveVoiceProfile(projectId, profile).onSuccess { next ->
+                        charProfiles = next
+                        val name = characters.firstOrNull { it.id == profile.characterId }?.name.orEmpty()
+                        onStatus("已保存「$name」说话指纹与口癖约束")
+                    }.onFailure {
+                        onStatus("保存说话指纹失败：${it.message ?: "未知错误"}")
+                    }
+                }
+            },
+            onDismiss = { showVoiceDialog = false }
+        )
     }
 
     if (showRelDialog) {
@@ -132,6 +176,25 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
             projectId = projectId,
             characters = characters,
             cards = scriptState.relationships,
+            pendingProposals = scriptState.pendingProposals,
+            onAcceptProposal = { proposalId ->
+                val fn = wave8Actions.onAcceptRelationshipProposal ?: return@WebtoonRelationshipCardsDialog
+                scope.launch {
+                    fn(projectId, proposalId).onSuccess { next ->
+                        scriptState = next
+                        onStatus("已采纳关系更新提案并写回关系卡")
+                    }
+                }
+            },
+            onDismissProposal = { proposalId ->
+                val fn = wave8Actions.onDismissRelationshipProposal ?: return@WebtoonRelationshipCardsDialog
+                scope.launch {
+                    fn(projectId, proposalId).onSuccess { next ->
+                        scriptState = next
+                        onStatus("已忽略该条关系更新建议")
+                    }
+                }
+            },
             onUpsert = { card ->
                 val fn = wave8Actions.onUpsertRelationshipCard ?: return@WebtoonRelationshipCardsDialog
                 scope.launch {
@@ -160,6 +223,9 @@ private fun WebtoonRelationshipCardsDialog(
     projectId: String,
     characters: List<CharacterAsset>,
     cards: List<WebtoonRelationshipCard>,
+    pendingProposals: List<RelationshipUpdateProposal> = emptyList(),
+    onAcceptProposal: (String) -> Unit = {},
+    onDismissProposal: (String) -> Unit = {},
     onUpsert: (WebtoonRelationshipCard) -> Unit,
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit
@@ -188,6 +254,51 @@ private fun WebtoonRelationshipCardsDialog(
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp
                 )
+                if (pendingProposals.isNotEmpty()) {
+                    Text(
+                        "话末自动提炼更新建议 (${pendingProposals.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = HuangguoColors.MangoGold
+                    )
+                    pendingProposals.forEach { proposal ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = HuangguoColors.InsetSurface,
+                            border = BorderStroke(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "第${proposal.sourceEpisodeNumber}话 · ${proposal.characterAName} × ${proposal.characterBName}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = HuangguoColors.TextPrimary
+                                )
+                                Text(
+                                    proposal.reason,
+                                    fontSize = 11.sp,
+                                    color = HuangguoColors.TextSecondary
+                                )
+                                if (proposal.evidenceQuote.isNotBlank()) {
+                                    Text(
+                                        "依据：「${proposal.evidenceQuote}」",
+                                        fontSize = 10.5.sp,
+                                        color = HuangguoColors.TextMuted
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ChipButton("采纳更新", true, true) { onAcceptProposal(proposal.id) }
+                                    ChipButton("忽略", false, true) { onDismissProposal(proposal.id) }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                }
                 if (cards.isNotEmpty()) {
                     cards.forEach { card ->
                         Surface(

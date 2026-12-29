@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import com.huangguo.drama.domain.model.NormalizedMaskBox
+import com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -669,26 +672,31 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             keyframeLocalPath = shot.keyframeLocalPath,
             busy = repairingRegion,
             onDismiss = { if (!repairingRegion) showRepairDialog = false },
-            onConfirm = { instruction, denoise, strokes, canvasSize ->
+            onConfirm = { instruction, denoise, strokes, rectBoxes, canvasSize ->
                 showRepairDialog = false
                 repairingRegion = true
                 onWave8BusyChange(true)
                 scope.launch {
                     try {
-                        val maskPath = if (strokes.isNotEmpty() && canvasSize.width > 0 && canvasSize.height > 0) {
+                        val maskPath = if ((strokes.isNotEmpty() || rectBoxes.isNotEmpty()) && canvasSize.width > 0 && canvasSize.height > 0) {
                             withContext(Dispatchers.IO) {
                                 renderShotRepairMaskPng(
                                     context = repairContext,
                                     shotId = shot.id,
                                     originalImagePath = shot.keyframeLocalPath,
                                     strokes = strokes,
+                                    rectBoxes = rectBoxes,
                                     canvasSize = canvasSize
                                 )
                             }
                         } else null
                         wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise, maskPath).fold(
                             onSuccess = {
-                                val modeNote = if (maskPath != null) "（已按涂抹遮罩局部重绘）" else "（整图定向微调）"
+                                val modeNote = when {
+                                    rectBoxes.isNotEmpty() -> "（已按语义框选遮罩精修）"
+                                    maskPath != null -> "（已按涂抹遮罩局部重绘）"
+                                    else -> "（整图定向微调）"
+                                }
                                 onStatusMessage("镜 #${shot.shotIndex} 局部修图已完成$modeNote")
                             },
                             onFailure = { onStatusMessage("镜 #${shot.shotIndex} 局部修图失败：${it.message ?: "未知错误"}") }
@@ -708,21 +716,15 @@ private data class RepairMaskStroke(
     val strokeWidthPx: Float
 )
 
-private val TOPTOON_REPAIR_PRESETS = listOf(
-    "修手/指节" to "修正人物手部结构与手指粘连问题，保持五指自然纤细，其余构图、人物五官、服装和光影完全不变",
-    "修脸/眼神" to "精修人物面部五官与眼眸水光微表情，眼神更具情绪张力，保持构图、姿势与整体光影不变",
-    "绯红/微汗" to "增强人物双颊绯红、锁骨红晕与肌肤微汗高光质感，其余构图、五官和动作完全不变",
-    "清噪点/线稿" to "清理画面局部杂乱线稿、穿模瑕疵与色块噪点，提升韩漫厚涂线条清晰度，保持原构图与人物一致"
-)
-
 private fun renderShotRepairMaskPng(
     context: Context,
     shotId: String,
     originalImagePath: String,
     strokes: List<RepairMaskStroke>,
+    rectBoxes: List<NormalizedMaskBox> = emptyList(),
     canvasSize: IntSize
 ): String? {
-    if (strokes.isEmpty() || canvasSize.width <= 0 || canvasSize.height <= 0) return null
+    if ((strokes.isEmpty() && rectBoxes.isEmpty()) || canvasSize.width <= 0 || canvasSize.height <= 0) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(originalImagePath, bounds)
     val srcW = bounds.outWidth.takeIf { it > 0 } ?: canvasSize.width
@@ -746,6 +748,10 @@ private fun renderShotRepairMaskPng(
     val dotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         style = AndroidPaint.Style.FILL
+    }
+    rectBoxes.forEach { box ->
+        val px = box.toPixelBounds(outW, outH)
+        canvas.drawRect(px[0].toFloat(), px[1].toFloat(), px[2].toFloat(), px[3].toFloat(), dotPaint)
     }
     strokes.forEach { stroke ->
         val pts = stroke.points
@@ -779,12 +785,14 @@ private fun ShotRegionRepairDialog(
     keyframeLocalPath: String,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (instruction: String, denoise: Float, strokes: List<RepairMaskStroke>, canvasSize: IntSize) -> Unit
+    onConfirm: (instruction: String, denoise: Float, strokes: List<RepairMaskStroke>, rectBoxes: List<NormalizedMaskBox>, canvasSize: IntSize) -> Unit
 ) {
-    var instruction by remember(shotId) { mutableStateOf(TOPTOON_REPAIR_PRESETS.first().second) }
-    var denoise by remember(shotId) { mutableStateOf(0.55f) }
+    var selectedPreset by remember(shotId) { mutableStateOf<WebtoonRepairSemanticPreset?>(WebtoonRepairSemanticPreset.HANDS) }
+    var instruction by remember(shotId) { mutableStateOf(WebtoonRepairSemanticPreset.HANDS.instruction) }
+    var denoise by remember(shotId) { mutableStateOf(WebtoonRepairSemanticPreset.HANDS.recommendedDenoise) }
     var brushSizePx by remember(shotId) { mutableStateOf(38f) }
     var strokes by remember(shotId) { mutableStateOf<List<RepairMaskStroke>>(emptyList()) }
+    var rectBoxes by remember(shotId) { mutableStateOf<List<NormalizedMaskBox>>(emptyList()) }
     var activePoints by remember(shotId) { mutableStateOf<List<Offset>>(emptyList()) }
     var canvasSize by remember(shotId) { mutableStateOf(IntSize.Zero) }
     val aspect = remember(keyframeLocalPath) {
@@ -809,10 +817,13 @@ private fun ShotRegionRepairDialog(
             ) {
                 Text("镜 #$shotIndex · 局部重绘 / 画笔遮罩修图", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
                 Text(
-                    text = if (strokes.isEmpty()) "手指在下方画面上直接涂抹需要修补的区域（留空则整图低重绘微调）。"
-                    else "已涂抹 ${strokes.size} 笔遮罩：仅重绘标红区域，选区外保持原图一致。",
+                    text = when {
+                        strokes.isEmpty() && rectBoxes.isEmpty() -> "点选下方语义模板自动框选区域，或直接用手指涂抹遮罩（全留空则整图低重绘微调）。"
+                        rectBoxes.isNotEmpty() -> "已启用 ${rectBoxes.size} 个语义框选区 + ${strokes.size} 笔涂抹遮罩：仅重绘标红区域。"
+                        else -> "已涂抹 ${strokes.size} 笔遮罩：仅重绘标红区域，选区外保持原图一致。"
+                    },
                     fontSize = 11.5.sp,
-                    color = if (strokes.isEmpty()) HuangguoColors.TextSecondary else HuangguoColors.FlameOrange
+                    color = if (strokes.isEmpty() && rectBoxes.isEmpty()) HuangguoColors.TextSecondary else HuangguoColors.FlameOrange
                 )
                 Box(
                     modifier = Modifier
@@ -857,6 +868,16 @@ private fun ShotRegionRepairDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                         Canvas(modifier = Modifier.fillMaxSize()) {
+                            val boxFill = Color(0x55FF6B2B)
+                            val boxBorder = Color(0xCCFFD166)
+                            rectBoxes.forEach { box ->
+                                val l = box.left.coerceIn(0f, 1f) * size.width
+                                val t = box.top.coerceIn(0f, 1f) * size.height
+                                val r = box.right.coerceIn(0f, 1f) * size.width
+                                val b = box.bottom.coerceIn(0f, 1f) * size.height
+                                drawRect(color = boxFill, topLeft = Offset(l, t), size = Size((r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f)))
+                                drawRect(color = boxBorder, topLeft = Offset(l, t), size = Size((r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f)), style = Stroke(width = 3f))
+                            }
                             val maskColor = Color(0x99FF2E63)
                             fun drawStroke(pts: List<Offset>, width: Float) {
                                 if (pts.isEmpty()) return
@@ -888,20 +909,25 @@ private fun ShotRegionRepairDialog(
                     listOf("细" to 22f, "中" to 38f, "粗" to 58f).forEach { (label, px) ->
                         ChipButton(label, kotlin.math.abs(brushSizePx - px) < 1f, !busy) { brushSizePx = px }
                     }
-                    ChipButton("撤销", false, !busy && strokes.isNotEmpty()) {
-                        strokes = strokes.dropLast(1)
+                    ChipButton("撤销", false, !busy && (strokes.isNotEmpty() || rectBoxes.isNotEmpty())) {
+                        if (strokes.isNotEmpty()) strokes = strokes.dropLast(1)
+                        else rectBoxes = rectBoxes.dropLast(1)
                     }
-                    ChipButton("清空遮罩", false, !busy && strokes.isNotEmpty()) {
+                    ChipButton("清空遮罩", false, !busy && (strokes.isNotEmpty() || rectBoxes.isNotEmpty())) {
                         strokes = emptyList()
+                        rectBoxes = emptyList()
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    TOPTOON_REPAIR_PRESETS.forEach { (label, prompt) ->
-                        ChipButton(label, instruction == prompt, !busy) {
-                            instruction = prompt
+                    WebtoonRepairSemanticPreset.entries.forEach { preset ->
+                        ChipButton(preset.label, selectedPreset == preset, !busy) {
+                            selectedPreset = preset
+                            instruction = preset.instruction
+                            denoise = preset.recommendedDenoise
+                            rectBoxes = listOf(preset.defaultBox)
                         }
                     }
                 }
@@ -940,11 +966,11 @@ private fun ShotRegionRepairDialog(
                 ) {
                     ChipButton("取消", false, !busy, onDismiss)
                     ChipButton(
-                        label = if (strokes.isEmpty()) "开始定向修图" else "按遮罩局部重绘",
+                        label = if (strokes.isEmpty() && rectBoxes.isEmpty()) "开始定向修图" else "按遮罩局部重绘",
                         selected = true,
                         enabled = !busy && instruction.isNotBlank()
                     ) {
-                        onConfirm(instruction.trim(), denoise, strokes, canvasSize)
+                        onConfirm(instruction.trim(), denoise, strokes, rectBoxes, canvasSize)
                     }
                 }
             }

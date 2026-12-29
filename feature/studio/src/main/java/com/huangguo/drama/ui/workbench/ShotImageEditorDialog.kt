@@ -51,6 +51,8 @@ import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.inheritDirectionAndLoraFrom
 import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -397,6 +399,65 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                         }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("格间", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonGutterTransition.entries.forEach { tr ->
+                                ChipButton(tr.shortBadge, draft.gutterTransition == tr, enabled) {
+                                    draft = draft.copy(gutterTransition = tr)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("留白", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            listOf("0.6x" to 0.6f, "1.0x" to 1.0f, "1.8x" to 1.8f, "2.8x" to 2.8f).forEach { (label, mult) ->
+                                ChipButton(label, kotlin.math.abs(draft.gutterHeightMultiplier - mult) < 0.05f, enabled) {
+                                    draft = draft.copy(gutterHeightMultiplier = mult)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("排版", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonCompositeLayout.entries.forEach { layout ->
+                                ChipButton(layout.shortBadge, draft.compositeLayout == layout, enabled) {
+                                    draft = draft.copy(compositeLayout = layout)
+                                    error = null
+                                }
+                            }
+                        }
+                        if (draft.compositeLayout != WebtoonCompositeLayout.NONE) {
+                            OutlinedTextField(
+                                value = draft.insetFocusPrompt,
+                                onValueChange = { draft = draft.copy(insetFocusPrompt = it); error = null },
+                                label = { Text("插格/副格聚焦（如：咬唇眼神、紧攥手指）", fontSize = 11.sp) },
+                                singleLine = true,
+                                readOnly = !enabled,
+                                colors = studioFieldColors(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        OutlinedTextField(
+                            value = draft.sceneAnchorOverride,
+                            onValueChange = { draft = draft.copy(sceneAnchorOverride = it); error = null },
+                            label = { Text("本镜陈设/光源锚点覆盖（可选，防背景漂移）", fontSize = 11.sp) },
+                            singleLine = true,
+                            readOnly = !enabled,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

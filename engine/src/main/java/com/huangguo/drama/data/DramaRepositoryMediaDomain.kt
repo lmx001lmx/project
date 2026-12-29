@@ -84,6 +84,9 @@ internal suspend fun DramaRepository.prepareShotImage(
     val resolvedContinuity = v2Pair?.second?.get(episodeNumber, shot.shotIndex)
     val v2ColorScript = v2Snapshot?.colorScripts?.firstOrNull { it.id == resolvedContinuity?.colorScriptId }
     val v2CharProfiles = v2Snapshot?.characterProfiles?.associateBy { it.characterId }.orEmpty()
+    val v2SceneAnchor = if (shot.sceneId.isNotBlank()) {
+        v2Snapshot?.sceneSpatialAnchors?.firstOrNull { it.sceneId == shot.sceneId }
+    } else null
     val resolvedVariantsByCharId = run {
         val variantStore = CharacterVariantStore(sidecarRootDir)
         shot.characterIds.mapNotNull { charId ->
@@ -123,7 +126,11 @@ internal suspend fun DramaRepository.prepareShotImage(
         microExpression = settings.microExpression,
         heightContrast = settings.heightContrast,
         detailInsertFocus = settings.detailInsertFocus,
-        triadLayering = settings.triadLayering
+        triadLayering = settings.triadLayering,
+        compositeLayout = settings.compositeLayout,
+        insetFocusPrompt = settings.insetFocusPrompt,
+        sceneSpatialAnchor = v2SceneAnchor,
+        sceneAnchorOverride = settings.sceneAnchorOverride
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {

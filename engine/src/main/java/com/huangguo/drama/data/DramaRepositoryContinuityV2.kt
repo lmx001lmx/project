@@ -1,10 +1,12 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
 import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.ContinuityV2ProjectSnapshot
 import com.huangguo.drama.domain.model.DramaGenre
@@ -13,10 +15,12 @@ import com.huangguo.drama.domain.model.PersistenceScope
 import com.huangguo.drama.domain.model.ResolvedShotContinuity
 import com.huangguo.drama.domain.model.ReviewStatus
 import com.huangguo.drama.domain.model.SalienceLevel
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.domain.model.SceneTransitionType
 import com.huangguo.drama.domain.model.ShotContinuityOverride
 import com.huangguo.drama.domain.model.ShotOverrideAction
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -333,4 +337,97 @@ suspend fun DramaRepository.proofreadEpisodeDialogue(
         resolvedByShotIndex = bundle.resolvedByShotIndex,
         extraBubblesByShotId = extraBubblesByShotId
     )
+}
+
+suspend fun DramaRepository.loadSceneSpatialAnchors(projectId: String): List<SceneSpatialAnchor> =
+    withContext(Dispatchers.IO) {
+        if (projectId.isBlank() || !continuityV2Store.hasSnapshot(projectId)) emptyList()
+        else continuityV2Store.loadSnapshot(projectId).sceneSpatialAnchors
+    }
+
+suspend fun DramaRepository.saveSceneSpatialAnchor(
+    projectId: String,
+    anchor: SceneSpatialAnchor
+): Result<List<SceneSpatialAnchor>> = withContext(Dispatchers.IO) {
+    runCatching {
+        continuityV2Store.upsertSceneSpatialAnchor(projectId, anchor)
+        continuityV2Store.loadSnapshot(projectId).sceneSpatialAnchors
+    }
+}
+
+suspend fun DramaRepository.loadCharacterContinuityProfiles(projectId: String): List<CharacterContinuityProfile> =
+    withContext(Dispatchers.IO) {
+        if (projectId.isBlank() || !continuityV2Store.hasSnapshot(projectId)) emptyList()
+        else continuityV2Store.loadSnapshot(projectId).characterProfiles
+    }
+
+suspend fun DramaRepository.saveCharacterContinuityProfile(
+    projectId: String,
+    profile: CharacterContinuityProfile
+): Result<List<CharacterContinuityProfile>> = withContext(Dispatchers.IO) {
+    runCatching {
+        continuityV2Store.upsertCharacterProfile(projectId, profile)
+        continuityV2Store.loadSnapshot(projectId).characterProfiles
+    }
+}
+
+/**
+ * 一键静默化精简呼吸格：仅清理 `WebtoonRhythmAuditor.buildSilentBreathingSuggestions`
+ * 判定安全的短旁白/短叹词反应格，自动跳过已锁定分镜与长段核心对白，并将格高设为长留白。
+ */
+suspend fun DramaRepository.applySilentBreathingTrim(
+    episodeId: String,
+    candidateShotIds: Collection<String> = emptyList()
+): Result<Int> = runSuspendCatching {
+    withContext(Dispatchers.IO) {
+        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        if (shots.isEmpty()) return@withContext 0
+        val lockedIds = getLockedShotIds()
+        val settingsById = shots.associate { it.id to readShotImageSettings(it) }
+        val allowFilter = candidateShotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val suggestions = WebtoonRhythmAuditor.buildSilentBreathingSuggestions(shots, settingsById)
+            .filter { cand ->
+                cand.shotId !in lockedIds && (allowFilter.isEmpty() || cand.shotId in allowFilter)
+            }
+        if (suggestions.isEmpty()) return@withContext 0
+        val suggestionById = suggestions.associateBy { it.shotId }
+        var trimmedCount = 0
+        val now = System.currentTimeMillis()
+        for (shot in shots) {
+            val cand = suggestionById[shot.id] ?: continue
+            val nextDialogue = if (cand.clearDialogue) "" else shot.dialogue
+            val nextNarration = if (cand.clearNarration) "" else shot.narration
+            val updatedShot = shot.copy(
+                dialogue = nextDialogue,
+                narration = nextNarration,
+                updatedAt = now
+            )
+            val prevSettings = settingsById[shot.id] ?: ShotImageSettings()
+            val updatedSettings = prevSettings.copy(
+                panelRhythm = if (prevSettings.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                    WebtoonPanelRhythm.LONG_EMOTION
+                } else {
+                    prevSettings.panelRhythm
+                },
+                gutterTransition = if (prevSettings.gutterTransition == WebtoonGutterTransition.DEFAULT) {
+                    WebtoonGutterTransition.BREATHING_WHITE
+                } else {
+                    prevSettings.gutterTransition
+                }
+            )
+            runInRoomTransaction {
+                if (updatedShot.dialogue != shot.dialogue || updatedShot.narration != shot.narration) {
+                    dao.upsertShot(updatedShot.toEntity())
+                }
+                if (updatedSettings != prevSettings) {
+                    writeShotImageSettings(shot, updatedSettings)
+                }
+            }
+            trimmedCount++
+        }
+        if (trimmedCount > 0) {
+            dao.invalidateEpisodeExport(episodeId)
+        }
+        trimmedCount
+    }
 }

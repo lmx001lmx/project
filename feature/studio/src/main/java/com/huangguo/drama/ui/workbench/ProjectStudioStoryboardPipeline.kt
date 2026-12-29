@@ -49,6 +49,8 @@ import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonRhythmAuditReport
 import com.huangguo.drama.data.WebtoonRhythmAuditor
+import com.huangguo.drama.data.WebtoonRhythmIssueKind
+import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -301,6 +303,55 @@ internal fun StoryboardPipelineTab(
         WebtoonRhythmAuditor.audit(shots, chapterDirections)
     }
     var rhythmAuditExpanded by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var showSceneAnchorDialog by remember(project.id) { mutableStateOf(false) }
+    var sceneSpatialAnchors by remember(project.id) { mutableStateOf<List<SceneSpatialAnchor>>(emptyList()) }
+    LaunchedEffect(project.id, showSceneAnchorDialog) {
+        if (showSceneAnchorDialog) {
+            continuityV2?.loadSceneSpatialAnchors?.invoke(project.id)?.onSuccess {
+                sceneSpatialAnchors = it
+            }
+        }
+    }
+    val saveSceneAnchor = continuityV2?.onSaveSceneSpatialAnchor
+    if (showSceneAnchorDialog && saveSceneAnchor != null) {
+        SceneSpatialAnchorDialog(
+            scenes = scenes,
+            anchors = sceneSpatialAnchors,
+            onSave = { anchor ->
+                scope.launch {
+                    saveSceneAnchor(project.id, anchor).onSuccess { next ->
+                        sceneSpatialAnchors = next
+                        onStatusMessage("已保存「${anchor.sceneName}」陈设与光源锚点")
+                    }.onFailure {
+                        onStatusMessage("保存场景锚点失败：${it.message ?: "未知错误"}")
+                    }
+                }
+            },
+            onDismiss = { showSceneAnchorDialog = false }
+        )
+    }
+    val silentCandidates = remember(shots, chapterDirections) {
+        WebtoonRhythmAuditor.buildSilentBreathingSuggestions(shots, chapterDirections)
+    }
+    val applySilentTrim = wave8Actions.onApplySilentBreathingTrim
+    fun runSilentBreathingTrim() {
+        val trimFn = applySilentTrim ?: return
+        if (!chapterSettingsEnabled || wave8Busy || silentCandidates.isEmpty()) return
+        wave8Busy = true
+        scope.launch {
+            try {
+                trimFn(selectedEpisodeId, silentCandidates.map { it.shotId }).fold(
+                    onSuccess = { count ->
+                        onStatusMessage(if (count > 0) "已安全静默化 $count 个呼吸格（长段核心对白已保留）" else "暂无可安全静默化的短旁白/叹词格")
+                        modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)?.onSuccess { chapterDirections = it }
+                    },
+                    onFailure = { onStatusMessage(it.message ?: "静音呼吸格精简失败") }
+                )
+            } finally {
+                wave8Busy = false
+            }
+        }
+    }
     val autoOptimizeRhythm = modelActions?.autoOptimizeRhythm
     fun runAutoOptimizeRhythm() {
         val optimize = autoOptimizeRhythm ?: return
@@ -872,14 +923,36 @@ internal fun StoryboardPipelineTab(
             }
 
             if (filteredShots.isNotEmpty()) {
+                if (scenes.isNotEmpty() && continuityV2?.onSaveSceneSpatialAnchor != null) {
+                    item(key = "scene_spatial_anchor_bar_${selectedEpisodeId}") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ChipButton(
+                                label = "场景陈设锚点",
+                                selected = false,
+                                enabled = !wave8Busy
+                            ) { showSceneAnchorDialog = true }
+                        }
+                    }
+                }
                 if (rhythmAuditReport.hasIssues) {
                     item(key = "webtoon_rhythm_audit_${selectedEpisodeId}") {
+                        val hasSilentIssue = rhythmAuditReport.issues.any {
+                            it.kind == WebtoonRhythmIssueKind.MISSING_SILENT_BREATHING ||
+                                it.kind == WebtoonRhythmIssueKind.DIALOGUE_PACKED_STREAK
+                        }
                         WebtoonRhythmAuditCard(
                             report = rhythmAuditReport,
                             expanded = rhythmAuditExpanded,
                             onToggleExpanded = { rhythmAuditExpanded = !rhythmAuditExpanded },
                             canAutoOptimize = autoOptimizeRhythm != null && chapterSettingsEnabled && !wave8Busy,
                             onAutoOptimize = ::runAutoOptimizeRhythm,
+                            canTrimSilent = hasSilentIssue && applySilentTrim != null && silentCandidates.isNotEmpty() && chapterSettingsEnabled && !wave8Busy,
+                            silentCandidateCount = silentCandidates.size,
+                            onTrimSilent = ::runSilentBreathingTrim,
                             onJumpToShot = { targetShotId ->
                                 highlightedShotId = targetShotId
                                 inspectedShotId = targetShotId
@@ -1107,6 +1180,9 @@ private fun WebtoonRhythmAuditCard(
     onToggleExpanded: () -> Unit,
     canAutoOptimize: Boolean,
     onAutoOptimize: () -> Unit,
+    canTrimSilent: Boolean = false,
+    silentCandidateCount: Int = 0,
+    onTrimSilent: () -> Unit = {},
     onJumpToShot: (String) -> Unit
 ) {
     Column(
@@ -1130,7 +1206,7 @@ private fun WebtoonRhythmAuditCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "条漫视觉节奏体检 · 发现 ${report.issues.size} 处待破局",
+                    text = "条漫视觉节奏体检 · ${report.issues.size} 处待破局（静音 ${report.silentShotCount}/${report.totalShots}）",
                     color = HuangguoColors.FlameOrange,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -1139,6 +1215,13 @@ private fun WebtoonRhythmAuditCard(
                     text = if (expanded) "点击单条预警可直接打开该镜精修抽屉" else "${report.issues.first().summary}（点此展开详情）",
                     color = HuangguoColors.TextSecondary,
                     fontSize = 11.sp
+                )
+            }
+            if (canTrimSilent) {
+                ChipButton(
+                    label = "静默精简($silentCandidateCount)",
+                    selected = false,
+                    onClick = onTrimSilent
                 )
             }
             if (canAutoOptimize) {

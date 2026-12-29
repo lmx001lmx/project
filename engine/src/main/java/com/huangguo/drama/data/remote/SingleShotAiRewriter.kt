@@ -89,7 +89,9 @@ data class ShotRewriteContext(
     val characterNotes: String = "",
     val aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
     val visualStyle: String = "",
-    val relationshipContext: String = ""
+    val relationshipContext: String = "",
+    val characterVoiceContext: String = "",
+    val sceneAnchorHint: String = ""
 )
 
 /**
@@ -468,9 +470,15 @@ class SingleShotAiRewriter(
             val relationshipSection = context.relationshipContext.trim().takeIf { it.isNotEmpty() }?.let {
                 "\n$it"
             }.orEmpty()
+            val voiceSection = context.characterVoiceContext.trim().takeIf { it.isNotEmpty() }?.let {
+                "\n$it"
+            }.orEmpty()
+            val sceneAnchorSection = context.sceneAnchorHint.trim().takeIf { it.isNotEmpty() }?.let {
+                "\n$it"
+            }.orEmpty()
             val characterSection = context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let {
                 "\n角色设定与一致性备注：\n$it"
-            }.orEmpty() + relationshipSection
+            }.orEmpty() + relationshipSection + voiceSection + sceneAnchorSection
 
             return """
                 作品：《${context.projectTitle.ifBlank { "未命名项目" }}》

@@ -16,6 +16,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import com.huangguo.drama.domain.model.SceneTransitionType
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
@@ -429,6 +431,21 @@ object ComicLayoutEngine {
         val px = (safeW * ratio).roundToInt().coerceAtLeast(fallbackGutterPx.coerceAtLeast(0))
         val colorHex = if (transition == SceneTransitionType.FLASHBACK) 0xFF0E0E12L else 0xFFFFFFFFL
         return px to colorHex
+    }
+
+    /** 按单镜 `WebtoonGutterTransition` 计算竖向留白高度与上下渐变色（白/黑/渐暗/渐亮/雾边回忆）。 */
+    fun resolveWebtoonGutterBand(
+        baseGutterPx: Int,
+        transition: WebtoonGutterTransition?,
+        heightMultiplier: Float = 1.0f
+    ): Triple<Int, Long, Long> {
+        if (transition == null || transition == WebtoonGutterTransition.DEFAULT) {
+            val scaled = (baseGutterPx * heightMultiplier.coerceIn(0.3f, 4.0f)).roundToInt().coerceAtLeast(0)
+            return Triple(scaled, 0xFFFFFFFFL, 0xFFFFFFFFL)
+        }
+        val combinedScale = (transition.heightMultiplier * heightMultiplier).coerceIn(0.3f, 4.5f)
+        val px = (baseGutterPx * combinedScale).roundToInt().coerceAtLeast(8)
+        return Triple(px, transition.topColorHex, transition.bottomColorHex)
     }
 
     /** 支持可变转场留白高度的条漫切片，保证切割线严格落在画格间留白处。 */
@@ -1263,16 +1280,31 @@ class ComicPageRenderer {
             val targetW = if (panel.panelIndex in fullBleedPanelIndices) safeWidth else panelTargetW
             (targetW / aspect).roundToInt().coerceIn(120, min(4096, maxContentHeight))
         }
-        val hasVariableGutters = panelTransitions.isNotEmpty() || panelRhythmGutterScale.isNotEmpty()
-        val gutterPairs = orderedPanels.mapIndexed { idx, panel ->
+        val hasVariableGutters = panelTransitions.isNotEmpty() || panelRhythmGutterScale.isNotEmpty() ||
+            orderedPanels.any {
+                (it.gutterTransition != null && it.gutterTransition != WebtoonGutterTransition.DEFAULT) ||
+                    kotlin.math.abs(it.gutterHeightMultiplier - 1.0f) > 0.01f
+            }
+        val gutterBands = orderedPanels.mapIndexed { idx, panel ->
             val nextTransition = orderedPanels.getOrNull(idx + 1)?.let { next -> panelTransitions[next.panelIndex] }
-            val scale = (panelRhythmGutterScale[panel.panelIndex] ?: 1.0f).coerceIn(0.35f, 4.0f)
+            val scale = (panelRhythmGutterScale[panel.panelIndex] ?: 1.0f).coerceIn(0.35f, 4.0f) *
+                panel.gutterHeightMultiplier.coerceIn(0.3f, 4.0f)
             val scaledGutter = (gutterPx * scale).roundToInt().coerceAtLeast(8)
-            if (panelTransitions.isEmpty() || nextTransition == null) {
-                scaledGutter to (if (chapter.artStyle.isMonochrome) style.bubbleFill.toLong() else style.stripBg.toLong())
-            } else {
-                val (transPx, colorHex) = ComicLayoutEngine.resolveTransitionGutterPx(safeWidth, nextTransition, scaledGutter)
-                maxOf(transPx, scaledGutter) to colorHex
+            val ownGutterTransition = panel.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT }
+            when {
+                ownGutterTransition != null -> ComicLayoutEngine.resolveWebtoonGutterBand(
+                    baseGutterPx = gutterPx,
+                    transition = ownGutterTransition,
+                    heightMultiplier = scale
+                )
+                panelTransitions.isNotEmpty() && nextTransition != null -> {
+                    val (transPx, colorHex) = ComicLayoutEngine.resolveTransitionGutterPx(safeWidth, nextTransition, scaledGutter)
+                    Triple(maxOf(transPx, scaledGutter), colorHex, colorHex)
+                }
+                else -> {
+                    val defaultHex = (if (chapter.artStyle.isMonochrome) style.bubbleFill else style.stripBg).toLong() and 0xFFFFFFFFL
+                    Triple(scaledGutter, defaultHex, defaultHex)
+                }
             }
         }
         val chunks = if (!hasVariableGutters) {
@@ -1284,7 +1316,7 @@ class ComicPageRenderer {
         } else {
             ComicLayoutEngine.sliceStripChunksWithVariableGutters(
                 panelHeights = panelHeights,
-                gutterHeightsAfterPanel = gutterPairs.map { it.first },
+                gutterHeightsAfterPanel = gutterBands.map { it.first },
                 maxChunkHeightPx = maxContentHeight
             )
         }
@@ -1320,7 +1352,7 @@ class ComicPageRenderer {
             checkRenderActive()
             val range = chunks[chunkIdx]
             val internalGuttersH = if (range.last > range.first) {
-                (range.first until range.last).sumOf { gutterPairs[it].first }
+                (range.first until range.last).sumOf { gutterBands[it].first }
             } else 0
             val panelsInChunkHeight = range.sumOf { panelHeights[it] } + internalGuttersH
             val topSectionH = if (chunkIdx == 0) headerHeightPx + gutterPx else gutterPx
@@ -1347,15 +1379,38 @@ class ComicPageRenderer {
                     val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
                     val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
-                        canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
-                        val (gapAfter, gapColorHex) = gutterPairs[panelIdx]
-                        if (panelIdx < range.last && panelTransitions.isNotEmpty() && gapColorHex != 0xFFFFFFFFL && gapAfter > 0) {
+                        val drawLeft = (safeWidth - width) / 2f
+                        canvas.drawBitmap(panelBitmap, drawLeft, cursorY.toFloat(), null)
+                        drawCompositePanelOverlay(
+                            canvas = canvas,
+                            panel = panel,
+                            baseBitmap = panelBitmap,
+                            left = drawLeft,
+                            top = cursorY.toFloat(),
+                            width = width.toFloat(),
+                            height = panelBitmap.height.toFloat(),
+                            forceSrgb = forceSrgb
+                        )
+                        val (gapAfter, topColorHex, bottomColorHex) = gutterBands[panelIdx]
+                        val baseStripBgHex = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
+                        if (panelIdx < range.last && gapAfter > 0 &&
+                            ((topColorHex and 0xFFFFFFFFL) != baseStripBgHex || (bottomColorHex and 0xFFFFFFFFL) != baseStripBgHex)
+                        ) {
+                            val topY = (cursorY + panelBitmap.height).toFloat()
+                            val bottomY = topY + gapAfter.toFloat()
                             val gapPaint = Paint().apply {
-                                color = gapColorHex.toInt()
                                 this.style = Paint.Style.FILL
+                                if (topColorHex == bottomColorHex) {
+                                    color = topColorHex.toInt()
+                                } else {
+                                    shader = LinearGradient(
+                                        0f, topY, 0f, bottomY,
+                                        topColorHex.toInt(), bottomColorHex.toInt(),
+                                        Shader.TileMode.CLAMP
+                                    )
+                                }
                             }
-                            val top = (cursorY + panelBitmap.height).toFloat()
-                            canvas.drawRect(0f, top, safeWidth.toFloat(), top + gapAfter.toFloat(), gapPaint)
+                            canvas.drawRect(0f, topY, safeWidth.toFloat(), bottomY, gapPaint)
                         }
                         cursorY += panelBitmap.height + gapAfter
                     } finally {
@@ -1384,6 +1439,126 @@ class ComicPageRenderer {
         }
 
         return outputFiles
+    }
+
+    /** 绘制顶通高频复合分格（右下/左下叠画小插格、左右对切分格、斜切对峙分格）。 */
+    private fun drawCompositePanelOverlay(
+        canvas: Canvas,
+        panel: ComicPanel,
+        baseBitmap: Bitmap,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        forceSrgb: Boolean
+    ) {
+        val layout = panel.compositeLayout ?: return
+        if (layout == WebtoonCompositeLayout.NONE || width <= 4f || height <= 4f) return
+        val secondaryFile = panel.secondaryImagePath.trim().takeIf { it.isNotEmpty() }?.let { File(it) }
+            ?.takeIf { it.isFile && it.length() > 0L }
+        val secondaryRaw = secondaryFile?.let { ComicExporter.decodeBitmapSafely(it, width.toInt(), height.toInt()) }
+        val secondaryBitmap = if (secondaryRaw != null && forceSrgb) {
+            ComicExporter.normalizeBitmapToSrgb(secondaryRaw)
+        } else {
+            secondaryRaw
+        }
+        try {
+            val borderPx = (width * 0.012f).coerceIn(3f, 10f)
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                this.style = Paint.Style.STROKE
+                strokeWidth = borderPx
+            }
+            when (layout) {
+                WebtoonCompositeLayout.NONE -> Unit
+                WebtoonCompositeLayout.INSET_BOTTOM_RIGHT,
+                WebtoonCompositeLayout.INSET_BOTTOM_LEFT -> {
+                    val insetW = width * 0.36f
+                    val insetH = height * 0.30f
+                    val margin = width * 0.04f
+                    val insetLeft = if (layout == WebtoonCompositeLayout.INSET_BOTTOM_RIGHT) {
+                        left + width - insetW - margin
+                    } else {
+                        left + margin
+                    }
+                    val insetTop = top + height - insetH - margin
+                    val dstRect = RectF(insetLeft, insetTop, insetLeft + insetW, insetTop + insetH)
+                    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(90, 0, 0, 0)
+                        this.style = Paint.Style.FILL
+                    }
+                    canvas.drawRect(
+                        dstRect.left + borderPx * 0.6f,
+                        dstRect.top + borderPx * 0.6f,
+                        dstRect.right + borderPx * 0.6f,
+                        dstRect.bottom + borderPx * 0.6f,
+                        shadowPaint
+                    )
+                    val srcBitmap = secondaryBitmap ?: baseBitmap
+                    val save = canvas.save()
+                    canvas.clipRect(dstRect)
+                    if (secondaryBitmap != null) {
+                        canvas.drawBitmap(srcBitmap, null, dstRect, null)
+                    } else {
+                        val srcRect = android.graphics.Rect(
+                            (srcBitmap.width * 0.25f).toInt(),
+                            (srcBitmap.height * 0.14f).toInt(),
+                            (srcBitmap.width * 0.75f).toInt().coerceAtLeast(1),
+                            (srcBitmap.height * 0.56f).toInt().coerceAtLeast(1)
+                        )
+                        canvas.drawBitmap(srcBitmap, srcRect, dstRect, null)
+                    }
+                    canvas.restoreToCount(save)
+                    canvas.drawRect(dstRect, borderPaint)
+                }
+                WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> {
+                    val midX = left + width * 0.5f
+                    if (secondaryBitmap != null) {
+                        val rightRect = RectF(midX, top, left + width, top + height)
+                        val save = canvas.save()
+                        canvas.clipRect(rightRect)
+                        canvas.drawBitmap(secondaryBitmap, null, rightRect, null)
+                        canvas.restoreToCount(save)
+                    }
+                    val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = borderPx * 1.4f
+                    }
+                    canvas.drawLine(midX, top, midX, top + height, dividerPaint)
+                }
+                WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> {
+                    val topX = left + width * 0.58f
+                    val botX = left + width * 0.42f
+                    if (secondaryBitmap != null) {
+                        val clipPath = Path().apply {
+                            moveTo(topX, top)
+                            lineTo(left + width, top)
+                            lineTo(left + width, top + height)
+                            lineTo(botX, top + height)
+                            close()
+                        }
+                        val save = canvas.save()
+                        canvas.clipPath(clipPath)
+                        canvas.drawBitmap(secondaryBitmap, null, RectF(left, top, left + width, top + height), null)
+                        canvas.restoreToCount(save)
+                    }
+                    val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = borderPx * 1.5f
+                    }
+                    canvas.drawLine(topX, top, botX, top + height, dividerPaint)
+                }
+            }
+        } finally {
+            if (secondaryBitmap != null && secondaryBitmap !== secondaryRaw && !secondaryBitmap.isRecycled) {
+                secondaryBitmap.recycle()
+            }
+            if (secondaryRaw != null && !secondaryRaw.isRecycled) {
+                secondaryRaw.recycle()
+            }
+        }
     }
 
     /**
